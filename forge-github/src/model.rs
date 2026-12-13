@@ -104,6 +104,9 @@ pub(crate) struct PullRequest {
     pub(crate) state: String,
     #[serde(default)]
     pub(crate) merged_at: Option<Timestamp>,
+    /// Once merged, the commit the pull request landed as: merge, squash or last rebased.
+    #[serde(default)]
+    pub(crate) merge_commit_sha: Option<String>,
     pub(crate) head: Ref,
     pub(crate) base: Ref,
     #[serde(default)]

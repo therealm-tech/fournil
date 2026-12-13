@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use domain::ports::PortResult;
-use domain::ports::forge::{CiStatus, MergedPullRequest, ReleaseDraft, Releases};
+use domain::ports::forge::{CiStatus, MergedPullRequest, PullRequestId, ReleaseDraft, Releases};
 use domain::repo::RepoRef;
 use domain::run::CommitId;
 use reqwest::Method;
@@ -93,6 +93,12 @@ impl Releases for GithubForge {
         }
         debug!(%repo, tag, commits = commits.len(), pulls = found.len(), "listed the pull requests merged since a tag");
         Ok(found.into_values().collect())
+    }
+
+    async fn merge_commit(&self, pull_request: &PullRequestId) -> PortResult<Option<CommitId>> {
+        let at = self.locate(&pull_request.repo)?;
+        let pull = self.pull(&at, pull_request.number).await?;
+        Ok(pull.merged_at.and(pull.merge_commit_sha).map(CommitId))
     }
 
     async fn publish_release(&self, repo: &RepoRef, draft: &ReleaseDraft) -> PortResult<String> {
@@ -271,6 +277,42 @@ mod tests {
         assert_eq!(numbers, [3]);
         let asked = &received(&server, "GET", &format!("{BASE}/pulls")).await[0];
         assert!(asked.url.query().unwrap().contains("base=main"));
+    }
+
+    #[tokio::test]
+    async fn a_merged_pull_request_landed_as_its_merge_commit() {
+        let (server, forge) = forge().await;
+        let mut merged = pull(40, true, "main");
+        merged["merge_commit_sha"] = json!("squash1");
+        respond(&server, "GET", &format!("{BASE}/pulls/40"), 200, merged).await;
+
+        let commit = forge
+            .merge_commit(&PullRequestId {
+                repo: repo(),
+                number: 40,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(commit, Some(CommitId("squash1".into())));
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_not_merged_has_no_merge_commit() {
+        let (server, forge) = forge().await;
+        let mut open = pull(40, false, "main");
+        open["merge_commit_sha"] = json!("test-merge1");
+        respond(&server, "GET", &format!("{BASE}/pulls/40"), 200, open).await;
+
+        let commit = forge
+            .merge_commit(&PullRequestId {
+                repo: repo(),
+                number: 40,
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(commit, None);
     }
 
     fn draft() -> ReleaseDraft {

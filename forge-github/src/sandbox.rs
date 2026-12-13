@@ -639,3 +639,29 @@ async fn sandbox_reads_the_green_ci_of_the_default_branch() {
     })
     .await;
 }
+
+#[tokio::test]
+#[ignore = "calls GitHub: task test:sandbox:github"]
+async fn sandbox_reads_the_commit_a_merged_pull_request_landed_as() {
+    run(|s| async move {
+        let merged: Vec<crate::model::PullRequest> = s
+            .forge
+            .api
+            .list(
+                &s.at.owner,
+                &format!("{}/pulls?state=closed&base=main", s.at.base),
+            )
+            .await
+            .unwrap();
+        let landed = merged.into_iter().find(|p| p.merged_at.is_some()).unwrap();
+        let id = domain::ports::forge::PullRequestId {
+            repo: s.repo.clone(),
+            number: landed.number,
+        };
+
+        let commit = s.forge.merge_commit(&id).await.unwrap();
+
+        assert_eq!(commit.map(|c| c.0), landed.merge_commit_sha);
+    })
+    .await;
+}

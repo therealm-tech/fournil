@@ -59,6 +59,35 @@ pub struct MilestoneRepositoryResponse {
     pub open: bool,
     pub open_tickets: u32,
     pub closed_tickets: u32,
+    /// While it is open: what stands between it and its release.
+    pub next_release: Option<ReleaseReadinessResponse>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseReadinessResponse {
+    /// When on, fournil closes the milestone itself once every check passes; otherwise a
+    /// person closes it.
+    pub auto_release: bool,
+    pub checks: Vec<ReleaseCheckResponse>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseCheckResponse {
+    pub check: ReleaseCheck,
+    pub passed: bool,
+    /// What it waits on, such as the open tickets or the time left of the grace delay.
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseCheck {
+    ClosedTicket,
+    NoOpenTicket,
+    DefaultBranchGreen,
+    GraceElapsed,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

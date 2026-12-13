@@ -44,6 +44,7 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/projects/{projectName}",
             "/api/v1/projects/{projectName}/milestones",
             "/api/v1/projects/{projectName}/milestones/{milestoneTitle}",
+            "/api/v1/releases",
             "/api/v1/repositories",
             "/api/v1/repositories/{repositoryId}",
             "/api/v1/runs",

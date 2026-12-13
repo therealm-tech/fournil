@@ -10,12 +10,15 @@ use super::shared::{CostResponse, Page, PageQuery, Time};
 use super::{TAG_RUNS, read};
 use crate::error::ApiError;
 
-/// One run of an agent on a ticket.
+/// One run of an agent: on a ticket, or making a release commit.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSummaryResponse {
     pub id: String,
-    pub ticket_id: String,
+    /// Absent for a `releaser` run.
+    pub ticket_id: Option<String>,
+    /// The version a `releaser` run makes the release commit of.
+    pub release_version: Option<String>,
     pub repository_id: String,
     pub role: RoleResponse,
     pub model: String,
@@ -37,6 +40,7 @@ pub enum RoleResponse {
     SpecCheck,
     Author,
     Reviewer,
+    Releaser,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

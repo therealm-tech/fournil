@@ -5,5 +5,18 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+domain = { path = "../domain" }
+jiff.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+publisher = { path = "../publisher" }
+
+[dev-dependencies]
+domain = { path = "../domain", features = ["mock"] }
+mockall.workspace = true
+tempfile.workspace = true
+
 [lints]
 workspace = true

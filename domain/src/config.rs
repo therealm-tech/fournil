@@ -145,6 +145,7 @@ pub const DEFAULT_SENSITIVE_PATHS: &[&str] = &[
     "mise.toml",
     "mise.lock",
     "pollen.yaml",
+    "scripts/release.sh",
 ];
 
 impl RepositoryConfig {
@@ -161,6 +162,46 @@ impl RepositoryConfig {
             .iter()
             .copied()
             .chain(self.sensitive_paths.iter().map(String::as_str))
+    }
+
+    /// The changed `files` that match one of the repository's sensitive paths.
+    pub fn sensitive_files<'a>(&self, files: &'a [String]) -> Vec<&'a str> {
+        files
+            .iter()
+            .map(String::as_str)
+            .filter(|file| self.sensitive_paths().any(|glob| glob_matches(glob, file)))
+            .collect()
+    }
+}
+
+/// `**` stands for any number of directories, none included, and `*` for any part of a name.
+/// A trailing `/**` matches what is inside the directory, not a file of that name.
+fn glob_matches(glob: &str, path: &str) -> bool {
+    let glob: Vec<_> = glob.split('/').collect();
+    let path: Vec<_> = path.split('/').collect();
+    segments_match(&glob, &path)
+}
+
+fn segments_match(glob: &[&str], path: &[&str]) -> bool {
+    match (glob.split_first(), path.split_first()) {
+        (None, None) => true,
+        (Some((&"**", [])), _) => !path.is_empty(),
+        (Some((&"**", rest)), _) => {
+            segments_match(rest, path) || (!path.is_empty() && segments_match(glob, &path[1..]))
+        }
+        (Some((pattern, glob_rest)), Some((name, path_rest))) => {
+            name_matches(pattern.as_bytes(), name.as_bytes())
+                && segments_match(glob_rest, path_rest)
+        }
+        _ => false,
+    }
+}
+
+fn name_matches(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.split_first() {
+        None => name.is_empty(),
+        Some((b'*', rest)) => (0..=name.len()).any(|skip| name_matches(rest, &name[skip..])),
+        Some((c, rest)) => name.first() == Some(c) && name_matches(rest, &name[1..]),
     }
 }
 
@@ -514,6 +555,32 @@ mod tests {
         assert_eq!(paths.len(), DEFAULT_SENSITIVE_PATHS.len() + 1);
         assert!(paths.contains(&"infra/**"));
         assert!(paths.contains(&"**/CLAUDE.md"));
+    }
+
+    #[test]
+    fn finds_the_changed_files_on_a_sensitive_path() {
+        let mut json = minimal();
+        json["projects"][0]["repositories"][0]["sensitive_paths"] = serde_json::json!(["infra/**"]);
+        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+        let files: Vec<String> = [
+            "scripts/release.sh",
+            ".github/workflows/ci.yaml",
+            "CLAUDE.md",
+            "docs/CLAUDE.md",
+            "crates/core/Cargo.toml",
+            "requirements-dev.txt",
+            "infra/dns/main.tf",
+            "src/main.rs",
+            "scripts/release.sh.bak",
+            "infra",
+            ".github/dependabot.yml",
+        ]
+        .map(String::from)
+        .to_vec();
+
+        let sensitive = config.projects[0].repositories[0].sensitive_files(&files);
+
+        assert_eq!(sensitive, &files[..7]);
     }
 
     #[test]

@@ -1259,6 +1259,15 @@ dependencies = [
 [[package]]
 name = "publisher"
 version = "0.0.0"
+dependencies = [
+ "domain",
+ "jiff",
+ "mockall",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "puller"
@@ -1451,6 +1460,16 @@ dependencies = [
 [[package]]
 name = "reviewer"
 version = "0.0.0"
+dependencies = [
+ "domain",
+ "jiff",
+ "mockall",
+ "publisher",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "ring"

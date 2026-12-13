@@ -1,0 +1,390 @@
+use std::sync::{Arc, Mutex};
+
+use domain::event::EventKind;
+use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
+use domain::ports::PortError;
+use domain::ports::artifacts::MockArtifactStore;
+use domain::ports::event_log::MockEventLog;
+use domain::ports::forge::{PullRequestDraft, PullRequestState};
+use domain::run::{Bundle, CommitId, Manifest, Model, RunEnd, RunId, Usd};
+use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
+
+use crate::testing::{
+    Kept, MockForge, Origin, artifacts_with, pull_request, recorded_events, shop,
+};
+use crate::{Changes, Publication, PublishError, Publisher, Update};
+
+fn ticket() -> TicketId {
+    TicketId {
+        repo: shop(),
+        issue: IssueNumber(42),
+    }
+}
+
+fn issue() -> Issue {
+    Issue {
+        ticket: ticket(),
+        title: "Add a cart".into(),
+        body: String::new(),
+        author: Account {
+            login: "alice".into(),
+            access: Access::Write,
+        },
+        state: TicketState::Publishing,
+        ready_by: None,
+        ready_at: None,
+        milestone: None,
+        depends_on: Vec::new(),
+        unresolved_depends_on: Vec::new(),
+    }
+}
+
+fn run() -> RunId {
+    RunId("0193c1f0-0000-7000-8000-000000000001".into())
+}
+
+fn manifest(bundle: Bundle) -> Manifest {
+    Manifest {
+        run: run(),
+        ticket: ticket(),
+        role: Role::Author,
+        model: Model("claude-opus-5-5".into()),
+        base: bundle.base.clone(),
+        mirrors: Vec::new(),
+        session: None,
+        cost: Usd(1.0),
+        started_at: "2026-12-13T10:00:00Z".parse().unwrap(),
+        ended_at: Some("2026-12-13T10:20:00Z".parse().unwrap()),
+        end: Some(RunEnd::Finished {
+            outcome: Outcome::Author(AuthorOutcome::Done {
+                summary: "Adds a cart.".into(),
+            }),
+        }),
+        bundle: Some(bundle),
+    }
+}
+
+/// A forge on `origin` that opens the ticket's pull request, keeping the drafts it is given.
+fn opening_forge(origin: &Origin) -> (MockForge, Kept<PullRequestDraft>) {
+    let mut forge = origin.forge();
+    let drafts = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&drafts);
+    forge.expect_open_pull_request().returning(move |_, draft| {
+        kept.lock().unwrap().push(draft.clone());
+        Box::pin(std::future::ready(Ok(pull_request(
+            7,
+            PullRequestState::Open,
+        ))))
+    });
+    (forge, drafts)
+}
+
+fn publisher(
+    origin: &Origin,
+    forge: MockForge,
+    artifacts: MockArtifactStore,
+) -> (
+    Publisher<MockForge, MockArtifactStore, MockEventLog>,
+    Kept<EventKind>,
+) {
+    let (log, events) = recorded_events();
+    (
+        Publisher::new(forge, artifacts, log, &origin.state_dir()),
+        events,
+    )
+}
+
+#[tokio::test]
+async fn publishes_a_run_on_the_tickets_branch_and_opens_its_pull_request() {
+    let origin = Origin::new();
+    let base = origin.head("main").unwrap();
+    let (path, bundle) = origin.bundle(&base, "fournil/42", "cart.txt", "cart\n");
+    let (forge, drafts) = opening_forge(&origin);
+    let (publisher, events) = publisher(&origin, forge, artifacts_with(&run(), &path));
+
+    let publication = publisher.publish(&issue(), &manifest(bundle.clone())).await;
+
+    assert_eq!(
+        publication.unwrap(),
+        Publication::Opened(pull_request(7, PullRequestState::Open))
+    );
+    assert_eq!(origin.head("fournil/42"), Some(bundle.tip.clone()));
+    assert_eq!(
+        *drafts.lock().unwrap(),
+        [PullRequestDraft {
+            title: "Add a cart".into(),
+            body: "Adds a cart.\n\nCloses #42".into(),
+        }]
+    );
+    assert_eq!(
+        *events.lock().unwrap(),
+        [
+            EventKind::BranchPushed {
+                branch: "fournil/42".into(),
+                tip: bundle.tip,
+            },
+            EventKind::PullRequestOpened {
+                url: "https://github.com/acme/shop/pull/7".into(),
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn rebases_a_run_whose_base_fell_behind_the_default_branch() {
+    let origin = Origin::new();
+    let base = origin.head("main").unwrap();
+    let (path, bundle) = origin.bundle(&base, "fournil/42", "cart.txt", "cart\n");
+    let head = origin.commit("main", "LICENSE", "Apache-2.0\n");
+    let (forge, _) = opening_forge(&origin);
+    let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
+
+    publisher
+        .publish(&issue(), &manifest(bundle))
+        .await
+        .unwrap();
+
+    assert_eq!(origin.parent("fournil/42", 1), head);
+    assert_eq!(origin.file("fournil/42", "cart.txt"), "cart");
+}
+
+#[tokio::test]
+async fn publishing_the_same_run_again_pushes_the_same_commits() {
+    let origin = Origin::new();
+    let base = origin.head("main").unwrap();
+    let (path, bundle) = origin.bundle(&base, "fournil/42", "cart.txt", "cart\n");
+    origin.commit("main", "LICENSE", "Apache-2.0\n");
+    let (forge, _) = opening_forge(&origin);
+    let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
+    publisher
+        .publish(&issue(), &manifest(bundle.clone()))
+        .await
+        .unwrap();
+    let first = origin.head("fournil/42");
+
+    publisher
+        .publish(&issue(), &manifest(bundle))
+        .await
+        .unwrap();
+
+    assert_eq!(origin.head("fournil/42"), first);
+}
+
+#[tokio::test]
+async fn reports_the_conflicting_files_of_a_run_that_no_longer_applies() {
+    let origin = Origin::new();
+    let base = origin.head("main").unwrap();
+    let (path, bundle) = origin.bundle(&base, "fournil/42", "README.md", "# cart\n");
+    origin.commit("main", "README.md", "# boutique\n");
+    let mut forge = origin.forge();
+    forge.expect_open_pull_request().never();
+    let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
+
+    let publication = publisher.publish(&issue(), &manifest(bundle)).await;
+
+    assert_eq!(
+        publication.unwrap(),
+        Publication::Conflict {
+            files: vec!["README.md".into()]
+        }
+    );
+    assert_eq!(origin.head("fournil/42"), None);
+}
+
+#[tokio::test]
+async fn refuses_a_run_that_did_not_end_with_done() {
+    let origin = Origin::new();
+    let base = origin.head("main").unwrap();
+    let manifest = Manifest {
+        end: Some(RunEnd::Finished {
+            outcome: Outcome::Author(AuthorOutcome::Failed {
+                reason: "no network".into(),
+            }),
+        }),
+        ..manifest(Bundle {
+            base: base.clone(),
+            tip: base,
+        })
+    };
+    let (publisher, _) = publisher(&origin, MockForge::new(), MockArtifactStore::new());
+
+    let publication = publisher.publish(&issue(), &manifest).await;
+
+    assert!(matches!(publication, Err(PortError::Other(e)) if e.is::<PublishError>()));
+}
+
+#[tokio::test]
+async fn refuses_a_bundle_that_does_not_hold_the_commits_of_its_manifest() {
+    let origin = Origin::new();
+    let base = origin.head("main").unwrap();
+    let (path, bundle) = origin.bundle(&base, "fournil/42", "cart.txt", "cart\n");
+    let forged = Bundle {
+        tip: CommitId("1".repeat(40)),
+        ..bundle
+    };
+    let mut forge = origin.forge();
+    forge.expect_open_pull_request().never();
+    let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
+
+    let publication = publisher.publish(&issue(), &manifest(forged)).await;
+
+    assert!(
+        matches!(&publication, Err(PortError::Other(e)) if e.to_string().contains("does not hold")),
+        "{publication:?}"
+    );
+    assert_eq!(origin.head("fournil/42"), None);
+}
+
+#[tokio::test]
+async fn leaves_a_branch_holding_the_default_head_as_it_is() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "cart.txt", "cart\n");
+    let tip = origin.head("fournil/42");
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+
+    let update = publisher
+        .update(&ticket(), &pull_request(7, PullRequestState::Open))
+        .await;
+
+    assert_eq!(update.unwrap(), Update::UpToDate);
+    assert_eq!(origin.head("fournil/42"), tip);
+}
+
+#[tokio::test]
+async fn rebases_and_pushes_a_branch_behind_the_default_branch() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "cart.txt", "cart\n");
+    let head = origin.commit("main", "LICENSE", "Apache-2.0\n");
+    let (publisher, events) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+
+    let update = publisher
+        .update(&ticket(), &pull_request(7, PullRequestState::Open))
+        .await;
+
+    assert_eq!(update.unwrap(), Update::Rebased);
+    assert_eq!(origin.parent("fournil/42", 1), head);
+    assert!(matches!(
+        events.lock().unwrap().as_slice(),
+        [EventKind::BranchPushed { branch, .. }] if branch == "fournil/42"
+    ));
+}
+
+#[tokio::test]
+async fn reports_a_conflict_with_the_default_branch_and_pushes_nothing() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "README.md", "# cart\n");
+    let tip = origin.head("fournil/42");
+    origin.commit("main", "README.md", "# boutique\n");
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+
+    let update = publisher
+        .update(&ticket(), &pull_request(7, PullRequestState::Open))
+        .await;
+
+    assert_eq!(
+        update.unwrap(),
+        Update::Conflict {
+            files: vec!["README.md".into()]
+        }
+    );
+    assert_eq!(origin.head("fournil/42"), tip);
+}
+
+#[tokio::test]
+async fn measures_a_change_from_where_it_left_the_default_branch() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "cart.txt", "one\ntwo\n");
+    origin.commit("main", "LICENSE", "Apache-2.0\n");
+    let head = origin.head("main").unwrap();
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+
+    let changes = publisher.changes(&ticket()).await.unwrap();
+
+    let Changes {
+        base,
+        files,
+        lines,
+        diff,
+    } = changes;
+    assert_eq!((base, files, lines), (head, vec!["cart.txt".into()], 2));
+    assert!(diff.contains("+++ b/cart.txt\n"), "{diff}");
+    assert!(!diff.contains("LICENSE"), "{diff}");
+}
+
+#[tokio::test]
+async fn fails_on_a_ticket_whose_branch_is_gone() {
+    let origin = Origin::new();
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+
+    let changes = publisher.changes(&ticket()).await;
+
+    assert!(matches!(changes, Err(PortError::Other(e)) if e.to_string().contains("fournil/42")));
+}
+
+#[tokio::test]
+async fn posts_the_verdict_as_a_comment_and_records_it() {
+    let origin = Origin::new();
+    let verdict = Verdict::RequestChanges {
+        comments: Vec::new(),
+    };
+    let mut forge = MockForge::new();
+    let expected = verdict.clone();
+    forge
+        .expect_post_verdict()
+        .withf(move |pr, v| pr.number == 7 && *v == expected)
+        .times(1)
+        .returning(|_, _| Box::pin(std::future::ready(Ok(()))));
+    let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
+
+    publisher
+        .post_verdict(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open).id,
+            &verdict,
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        [EventKind::VerdictPosted { verdict }]
+    );
+}
+
+#[tokio::test]
+async fn enables_the_forges_auto_merge_and_records_it() {
+    let origin = Origin::new();
+    let mut forge = MockForge::new();
+    forge
+        .expect_enable_auto_merge()
+        .withf(|pr| pr.number == 7)
+        .times(1)
+        .returning(|_| Box::pin(std::future::ready(Ok(()))));
+    let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
+
+    publisher
+        .enable_auto_merge(&ticket(), &pull_request(7, PullRequestState::Open).id)
+        .await
+        .unwrap();
+
+    assert_eq!(*events.lock().unwrap(), [EventKind::AutoMergeEnabled]);
+}
+
+#[tokio::test]
+async fn reruns_the_ci_and_records_it() {
+    let origin = Origin::new();
+    let mut forge = MockForge::new();
+    forge
+        .expect_rerun_ci()
+        .withf(|pr| pr.number == 7)
+        .times(1)
+        .returning(|_| Box::pin(std::future::ready(Ok(()))));
+    let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
+
+    publisher
+        .rerun_ci(&ticket(), &pull_request(7, PullRequestState::Open).id)
+        .await
+        .unwrap();
+
+    assert_eq!(*events.lock().unwrap(), [EventKind::CiRerun]);
+}

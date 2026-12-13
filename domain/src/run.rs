@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::outcome::{Outcome, ReviewComment, Role};
 use crate::ports::forge::CiFailure;
+use crate::release::Version;
 use crate::repo::RepoRef;
 use crate::secret::Secret;
 use crate::ticket::{Comment, TicketId};
@@ -166,6 +167,19 @@ pub struct RunSpec {
     pub resume: Option<SessionId>,
     pub workspace: WorkspaceSpec,
     pub input: RunInput,
+}
+
+/// A release run: `scripts/release.sh app <version>` of the target, run with no engine and no
+/// model. The workspace is on the default branch, named by `target.checkout`, at
+/// `target.base`, its `origin` a remote the script fetches with no credential and where
+/// `origin/HEAD` and the default branch both point at `target.base`; `mise install` runs first,
+/// as before an agent run. The script commits the bump and tags it; the run's bundle holds the
+/// commit, the tag left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseSpec {
+    pub run: RunId,
+    pub target: TargetSpec,
+    pub version: Version,
 }
 
 /// The commits an author run produced, as a git bundle in the artifact store.

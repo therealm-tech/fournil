@@ -1,1 +1,384 @@
-//! Pushes, opens pull requests, posts verdicts, enables auto-merge and publishes releases.
+//! The only component that writes code to the forge: it publishes what the agents wrote, posts
+//! the reviewer's verdict, keeps pull requests rebased, enables auto-merge and releases.
+
+mod git;
+pub mod notes;
+pub mod release;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use domain::event::{Event, EventKind};
+use domain::outcome::{AuthorOutcome, Outcome, Verdict};
+use domain::ports::artifacts::ArtifactStore;
+use domain::ports::event_log::EventLog;
+use domain::ports::forge::{
+    ChangeRequests, PullRequest, PullRequestDraft, PullRequestId, Releases, Repositories,
+};
+use domain::ports::{PortError, PortResult};
+use domain::repo::RepoRef;
+use domain::run::{Bundle, CommitId, GitRemote, Manifest, RunEnd, RunId};
+use domain::ticket::{Issue, TicketId};
+use tracing::{debug, info};
+
+use crate::git::{Clone, Rebased};
+
+#[derive(Debug, thiserror::Error)]
+pub enum PublishError {
+    #[error("run {0} did not end with `done` and a bundle")]
+    NotDone(RunId),
+    #[error("the bundle of run {0} does not hold the commits its manifest names")]
+    BundleMismatch(RunId),
+    #[error("{repo} has no branch `{branch}`")]
+    NoBranch { repo: RepoRef, branch: String },
+}
+
+impl From<PublishError> for PortError {
+    fn from(error: PublishError) -> Self {
+        Self::Other(Box::new(error))
+    }
+}
+
+/// What publishing an author run gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Publication {
+    Opened(PullRequest),
+    /// The commits do not apply on the default branch: back to the author.
+    Conflict {
+        files: Vec<String>,
+    },
+}
+
+/// What bringing a pull request up to date with its default branch gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    UpToDate,
+    /// Rebased cleanly and pushed: the CI runs again.
+    Rebased,
+    Conflict {
+        files: Vec<String>,
+    },
+}
+
+/// What a pull request changes, measured from where its branch leaves the default branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changes {
+    /// The head of the default branch, which the reviewer reads the repository at.
+    pub base: CommitId,
+    pub files: Vec<String>,
+    pub lines: u32,
+    pub diff: String,
+}
+
+/// One clone per repository, each behind its own lock: two tickets of one repository never
+/// move its checkout at the same time.
+pub struct Publisher<F, A, E> {
+    forge: F,
+    artifacts: A,
+    events: E,
+    clones: PathBuf,
+    locks: Mutex<HashMap<RepoRef, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+pub(crate) fn event(ticket: Option<&TicketId>, run: Option<&RunId>, kind: EventKind) -> Event {
+    Event {
+        at: jiff::Timestamp::now(),
+        ticket: ticket.cloned(),
+        run: run.cloned(),
+        kind,
+    }
+}
+
+/// The publisher's clone of a repository, its default branch freshly fetched.
+pub(crate) struct Fetched {
+    pub clone: Clone,
+    pub remote: GitRemote,
+    pub head: CommitId,
+}
+
+impl<F, A, E> Publisher<F, A, E>
+where
+    F: ChangeRequests + Repositories + Releases,
+    A: ArtifactStore,
+    E: EventLog,
+{
+    /// The clones live in `<state_dir>/publisher`.
+    pub fn new(forge: F, artifacts: A, events: E, state_dir: &Path) -> Self {
+        Self {
+            forge,
+            artifacts,
+            events,
+            clones: state_dir.join("publisher"),
+            locks: Mutex::default(),
+        }
+    }
+
+    pub fn forge(&self) -> &F {
+        &self.forge
+    }
+
+    pub(crate) async fn record(&self, event: Event) -> PortResult<()> {
+        self.events.append(&event).await
+    }
+
+    pub(crate) async fn lock(&self, repo: &RepoRef) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self
+                .locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(locks.entry(repo.clone()).or_default())
+        };
+        lock.lock_owned().await
+    }
+
+    pub(crate) async fn fetch_default(&self, repo: &RepoRef) -> PortResult<Fetched> {
+        let info = self.forge.repository(repo).await?;
+        let remote = self.forge.remote(repo).await?;
+        let clone = Clone::open(&self.clones.join(&repo.forge.0).join(&repo.path)).await?;
+        let head = clone
+            .fetch_branch(&remote, &info.default_branch)
+            .await?
+            .ok_or_else(|| PublishError::NoBranch {
+                repo: repo.clone(),
+                branch: info.default_branch.clone(),
+            })?;
+        debug!(%repo, branch = info.default_branch, %head, "default branch fetched");
+        Ok(Fetched {
+            clone,
+            remote,
+            head,
+        })
+    }
+
+    /// Copies the run's bundle out of the artifact store and fetches its `branch`, checked
+    /// against the commits the run recorded.
+    pub(crate) async fn fetch_run(
+        &self,
+        fetched: &Fetched,
+        run: &RunId,
+        branch: &str,
+        bundle: &Bundle,
+    ) -> PortResult<CommitId> {
+        let dir = self.clones.join("bundles");
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .map_err(|e| PortError::Other(Box::new(e)))?;
+        let path = dir.join(format!("{run}.bundle"));
+        self.artifacts.fetch_bundle(run, &path).await?;
+        let tip = fetched
+            .clone
+            .fetch_bundle(&path, branch, &format!("refs/fournil/runs/{run}"))
+            .await;
+        tokio::fs::remove_file(&path).await.ok();
+        let tip = tip?;
+        let base_below_tip =
+            tip != bundle.base && fetched.clone.is_ancestor(&bundle.base, &tip).await?;
+        if tip != bundle.tip || !base_below_tip {
+            return Err(PublishError::BundleMismatch(run.clone()).into());
+        }
+        debug!(%run, %tip, base = %bundle.base, "bundle fetched");
+        Ok(tip)
+    }
+
+    pub(crate) async fn push(
+        &self,
+        fetched: &Fetched,
+        commit: &CommitId,
+        branch: &str,
+        ticket: Option<&TicketId>,
+        run: Option<&RunId>,
+    ) -> PortResult<()> {
+        fetched.clone.push(&fetched.remote, commit, branch).await?;
+        info!(branch, %commit, "branch pushed");
+        self.record(event(
+            ticket,
+            run,
+            EventKind::BranchPushed {
+                branch: branch.to_owned(),
+                tip: commit.clone(),
+            },
+        ))
+        .await
+    }
+
+    /// Publishes an author run that ended with `done`: its commits rebased on the default
+    /// branch, pushed to `fournil/<issue>`, and the pull request opened or updated. Publishing
+    /// the same run again gives the same branch.
+    ///
+    /// # Errors
+    ///
+    /// [`PublishError::NotDone`] for a run with no bundle, [`PublishError::BundleMismatch`]
+    /// for a bundle that does not hold the commits of the manifest, and the forge's errors.
+    pub async fn publish(&self, issue: &Issue, manifest: &Manifest) -> PortResult<Publication> {
+        let ticket = &issue.ticket;
+        let run = &manifest.run;
+        let (Some(bundle), Some(RunEnd::Finished { outcome })) = (&manifest.bundle, &manifest.end)
+        else {
+            return Err(PublishError::NotDone(run.clone()).into());
+        };
+        let Outcome::Author(AuthorOutcome::Done { summary }) = outcome else {
+            return Err(PublishError::NotDone(run.clone()).into());
+        };
+        let _guard = self.lock(&ticket.repo).await;
+        let fetched = self.fetch_default(&ticket.repo).await?;
+        let tip = self
+            .fetch_run(&fetched, run, &ticket.branch(), bundle)
+            .await?;
+        let commit = if fetched.clone.is_ancestor(&fetched.head, &tip).await? {
+            tip
+        } else {
+            match fetched
+                .clone
+                .rebase(&bundle.base, &fetched.head, &tip)
+                .await?
+            {
+                Rebased::Clean(commit) => commit,
+                Rebased::Conflict(files) => {
+                    info!(%ticket, ?files, "rebase conflict");
+                    return Ok(Publication::Conflict { files });
+                }
+            }
+        };
+        self.push(&fetched, &commit, &ticket.branch(), Some(ticket), Some(run))
+            .await?;
+        let draft = PullRequestDraft {
+            title: issue.title.clone(),
+            body: format!("{}\n\nCloses #{}", summary.trim(), ticket.issue),
+        };
+        let pull_request = self.forge.open_pull_request(ticket, &draft).await?;
+        info!(%ticket, url = pull_request.url, "pull request opened");
+        self.record(event(
+            Some(ticket),
+            Some(run),
+            EventKind::PullRequestOpened {
+                url: pull_request.url.clone(),
+            },
+        ))
+        .await?;
+        Ok(Publication::Opened(pull_request))
+    }
+
+    async fn fetch_ticket(&self, ticket: &TicketId) -> PortResult<(Fetched, CommitId)> {
+        let fetched = self.fetch_default(&ticket.repo).await?;
+        let tip = fetched
+            .clone
+            .fetch_branch(&fetched.remote, &ticket.branch())
+            .await?
+            .ok_or_else(|| PublishError::NoBranch {
+                repo: ticket.repo.clone(),
+                branch: ticket.branch(),
+            })?;
+        Ok((fetched, tip))
+    }
+
+    /// Rebases the ticket's branch when it no longer holds the head of the default branch,
+    /// which a forge requiring up-to-date branches needs to merge it.
+    ///
+    /// # Errors
+    ///
+    /// The forge's, and [`PublishError::NoBranch`] when the ticket's branch is gone.
+    pub async fn update(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequest,
+    ) -> PortResult<Update> {
+        let _guard = self.lock(&ticket.repo).await;
+        let (fetched, tip) = self.fetch_ticket(ticket).await?;
+        if fetched.clone.is_ancestor(&fetched.head, &tip).await? {
+            debug!(%ticket, pull_request = pull_request.id.number, "up to date");
+            return Ok(Update::UpToDate);
+        }
+        let upstream = fetched.clone.merge_base(&tip, &fetched.head).await?;
+        match fetched.clone.rebase(&upstream, &fetched.head, &tip).await? {
+            Rebased::Clean(commit) => {
+                self.push(&fetched, &commit, &ticket.branch(), Some(ticket), None)
+                    .await?;
+                Ok(Update::Rebased)
+            }
+            Rebased::Conflict(files) => {
+                info!(%ticket, ?files, "rebase conflict");
+                Ok(Update::Conflict { files })
+            }
+        }
+    }
+
+    /// What the ticket's pull request changes: the input of the gates and of the reviewer.
+    ///
+    /// # Errors
+    ///
+    /// The forge's, and [`PublishError::NoBranch`] when the ticket's branch is gone.
+    pub async fn changes(&self, ticket: &TicketId) -> PortResult<Changes> {
+        let _guard = self.lock(&ticket.repo).await;
+        let (fetched, tip) = self.fetch_ticket(ticket).await?;
+        let from = fetched.clone.merge_base(&tip, &fetched.head).await?;
+        let stat = fetched.clone.stat(&from, &tip).await?;
+        let diff = fetched.clone.diff(&from, &tip).await?;
+        Ok(Changes {
+            base: fetched.head,
+            files: stat.files,
+            lines: stat.lines,
+            diff,
+        })
+    }
+
+    /// Posts the reviewer's verdict on the pull request, as a comment and never as an
+    /// approval.
+    ///
+    /// # Errors
+    ///
+    /// The forge's.
+    pub async fn post_verdict(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequestId,
+        verdict: &Verdict,
+    ) -> PortResult<()> {
+        self.forge.post_verdict(pull_request, verdict).await?;
+        self.record(event(
+            Some(ticket),
+            None,
+            EventKind::VerdictPosted {
+                verdict: verdict.clone(),
+            },
+        ))
+        .await
+    }
+
+    /// Enables the forge's native auto-merge, once the scheduler found every gate passing.
+    ///
+    /// # Errors
+    ///
+    /// The forge's.
+    pub async fn enable_auto_merge(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequestId,
+    ) -> PortResult<()> {
+        self.forge.enable_auto_merge(pull_request).await?;
+        self.record(event(Some(ticket), None, EventKind::AutoMergeEnabled))
+            .await
+    }
+
+    /// Runs the CI again as it is, after the author found the failure was not the change's.
+    ///
+    /// # Errors
+    ///
+    /// The forge's.
+    pub async fn rerun_ci(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequestId,
+    ) -> PortResult<()> {
+        self.forge.rerun_ci(pull_request).await?;
+        self.record(event(Some(ticket), None, EventKind::CiRerun))
+            .await
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing;
+
+#[cfg(test)]
+mod tests;

@@ -89,6 +89,12 @@ pub enum EventKind {
         milestone: String,
         reason: String,
     },
+    /// The release pull request is open, for a person to merge.
+    ReleasePullRequestOpened {
+        repo: RepoRef,
+        version: String,
+        url: String,
+    },
     ReleasePublished {
         repo: RepoRef,
         version: String,
@@ -106,6 +112,7 @@ impl Event {
                 | EventKind::NeedsHuman { .. }
                 | EventKind::BudgetExceeded { .. }
                 | EventKind::MilestoneStuck { .. }
+                | EventKind::ReleasePullRequestOpened { .. }
                 | EventKind::ReleasePublished { .. }
         )
     }
@@ -189,12 +196,20 @@ mod tests {
                 version: "1.2.0".into(),
                 url: "https://example.com".into(),
             }),
+            event(EventKind::ReleasePullRequestOpened {
+                repo: RepoRef::new("github", "acme/shop"),
+                version: "1.2.0".into(),
+                url: "https://example.com".into(),
+            }),
             event(EventKind::AutoMergeEnabled),
             event(EventKind::CiRerun),
         ];
 
         let attention = events.map(|e| e.needs_attention());
 
-        assert_eq!(attention, [true, true, true, true, true, false, false]);
+        assert_eq!(
+            attention,
+            [true, true, true, true, true, true, false, false]
+        );
     }
 }

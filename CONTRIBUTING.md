@@ -34,7 +34,7 @@ task lint
 
 The code is a Cargo workspace: one crate per directory at the root, listed in
 [Cargo.toml](Cargo.toml). The tests are unit tests beside the code; apart from those against a
-real forge, below, they need nothing but the toolchain.
+real forge or the real `claude` CLI, below, they need nothing but the toolchain and Git.
 
 The whole suite, which must be green before a pull request:
 
@@ -78,6 +78,14 @@ sandbox, about a minute:
 
 ```sh
 task test:sandbox:gitlab
+```
+
+The tests that run the real `claude` CLI cost money, so `task test` leaves them out. They run on
+their own, with a model provider credential in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`
+(`claude setup-token` prints one), on a small model and a budget of a few cents:
+
+```sh
+task test:engine
 ```
 
 A new behaviour comes with its tests, a fix with the test that would have caught it. A test reads

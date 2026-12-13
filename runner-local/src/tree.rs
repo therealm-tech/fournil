@@ -1,0 +1,159 @@
+use std::fs;
+use std::io;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use domain::ports::PortError;
+use domain::repo::RepoRef;
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0} cannot name a directory")]
+pub struct UnsafeName(String);
+
+fn safe(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// `base/<forge>/<path>.git`, refusing any name that would climb out of `base`.
+pub fn repo_dir(base: &Path, repo: &RepoRef) -> Result<PathBuf, PortError> {
+    let segments: Vec<_> = std::iter::once(repo.forge.0.as_str())
+        .chain(repo.path.split('/'))
+        .collect();
+    if !segments.iter().all(|s| safe(s)) {
+        return Err(PortError::Other(Box::new(UnsafeName(repo.to_string()))));
+    }
+    let mut dir = base.to_owned();
+    dir.extend(&segments);
+    dir.set_extension("git");
+    Ok(dir)
+}
+
+/// A run id becomes a directory name.
+pub fn run_dir(base: &Path, run: &str) -> Result<PathBuf, PortError> {
+    if safe(run) {
+        Ok(base.join(run))
+    } else {
+        Err(PortError::Other(Box::new(UnsafeName(run.to_owned()))))
+    }
+}
+
+pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn set_writable(path: &Path, writable: bool) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() && !writable {
+        for entry in fs::read_dir(path)? {
+            set_writable(&entry?.path(), writable)?;
+        }
+    }
+    let mut permissions = meta.permissions();
+    let mode = permissions.mode();
+    permissions.set_mode(if writable {
+        mode | 0o200
+    } else {
+        mode & !0o222
+    });
+    fs::set_permissions(path, permissions)?;
+    if meta.is_dir() && writable {
+        for entry in fs::read_dir(path)? {
+            set_writable(&entry?.path(), writable)?;
+        }
+    }
+    Ok(())
+}
+
+/// Takes the write permission away from everything under `path`.
+pub fn make_read_only(path: &Path) -> io::Result<()> {
+    set_writable(path, false)
+}
+
+/// Removes `path` and everything under it, read-only parts included; a missing `path` is
+/// already removed.
+pub fn remove(path: &Path) -> io::Result<()> {
+    match set_writable(path, true) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    }
+    fs::remove_dir_all(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lays_a_repository_out_under_its_forge_and_path() {
+        let dir = repo_dir(
+            Path::new("/cache"),
+            &RepoRef::new("corp", "platform/libs/proto"),
+        );
+
+        assert_eq!(
+            dir.unwrap(),
+            PathBuf::from("/cache/corp/platform/libs/proto.git")
+        );
+    }
+
+    #[test]
+    fn refuses_a_repository_path_that_climbs_out() {
+        let repos = [
+            RepoRef::new("corp", "../../etc"),
+            RepoRef::new("..", "acme/shop"),
+            RepoRef::new("corp", "/abs"),
+            RepoRef::new("corp", "a//b"),
+        ];
+
+        let dirs = repos.map(|r| repo_dir(Path::new("/cache"), &r));
+
+        assert!(dirs.iter().all(Result::is_err), "{dirs:?}");
+    }
+
+    #[test]
+    fn removes_a_tree_it_made_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("sub")).unwrap();
+        fs::write(tree.join("sub/file"), "x").unwrap();
+        make_read_only(&tree).unwrap();
+
+        remove(&tree).unwrap();
+
+        assert!(!tree.exists());
+    }
+
+    #[test]
+    fn leaves_nothing_writable_in_a_read_only_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("sub")).unwrap();
+        fs::write(tree.join("sub/file"), "x").unwrap();
+
+        make_read_only(&tree).unwrap();
+
+        let write = fs::write(tree.join("sub/file"), "y");
+        let create = fs::write(tree.join("sub/new"), "y");
+        remove(&tree).unwrap();
+        assert!(write.is_err() && create.is_err());
+    }
+}

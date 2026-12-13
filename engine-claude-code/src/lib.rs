@@ -1,1 +1,344 @@
 //! Engine running Claude Code in print mode.
+
+mod prompt;
+mod stream;
+
+use std::path::PathBuf;
+
+use domain::config::ClaudeCodeConfig;
+use domain::outcome::Role;
+use domain::ports::PortResult;
+use domain::ports::engine::{Engine, EngineEvent, Invocation};
+use domain::run::{RunDirs, RunSpec};
+
+/// Each run's own Claude Code configuration: its settings, its session transcripts.
+const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
+/// Strips credentials from the environment of the commands the agent runs.
+const SUBPROCESS_ENV_SCRUB: &str = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
+
+#[derive(Debug, Clone)]
+pub struct ClaudeCode {
+    program: PathBuf,
+}
+
+impl ClaudeCode {
+    #[must_use]
+    pub fn new(config: &ClaudeCodeConfig) -> Self {
+        Self {
+            program: config.program.clone(),
+        }
+    }
+}
+
+impl Engine for ClaudeCode {
+    fn invocation(&self, spec: &RunSpec, dirs: &RunDirs) -> Invocation {
+        // The variadic options (`--tools`, `--add-dir`) take their value after `=`: given
+        // apart, they would swallow the arguments that follow them.
+        let mut args = vec![
+            "--print".to_owned(),
+            "--output-format".to_owned(),
+            "stream-json".to_owned(),
+            // `stream-json` with `--print` refuses to start without it.
+            "--verbose".to_owned(),
+            "--model".to_owned(),
+            spec.model.0.clone(),
+            "--max-budget-usd".to_owned(),
+            spec.budget.0.to_string(),
+            "--permission-mode".to_owned(),
+            "auto".to_owned(),
+            "--permission-prompts".to_owned(),
+            "none".to_owned(),
+            "--json-schema".to_owned(),
+            prompt::schema(spec.role).to_string(),
+            "--append-system-prompt".to_owned(),
+            prompt::system(spec.role).to_owned(),
+            format!("--add-dir={}", dirs.mirrors.display()),
+        ];
+        if let Some(tools) = prompt::tools(spec.role) {
+            args.push(format!("--tools={tools}"));
+        }
+        if let Some(session) = &spec.resume {
+            args.extend(["--resume".to_owned(), session.0.clone()]);
+        }
+        Invocation {
+            program: self.program.clone(),
+            args,
+            env: vec![
+                (
+                    CONFIG_DIR.to_owned(),
+                    dirs.engine_state.display().to_string(),
+                ),
+                (SUBPROCESS_ENV_SCRUB.to_owned(), "1".to_owned()),
+            ],
+            stdin: Some(prompt::message(spec, &dirs.mirrors)),
+        }
+    }
+
+    fn read_line(&self, role: Role, line: &str) -> PortResult<Option<EngineEvent>> {
+        stream::read_line(role, line)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use domain::outcome::ReviewComment;
+    use domain::repo::RepoRef;
+    use domain::run::{
+        CommitId, Feedback, GitRemote, Model, RunId, RunInput, SessionId, TargetSpec, TicketText,
+        Usd, WorkspaceSpec,
+    };
+    use domain::secret::Secret;
+    use domain::ticket::{IssueNumber, TicketId};
+
+    use super::*;
+
+    fn spec(role: Role, input: RunInput) -> RunSpec {
+        let repo = RepoRef::new("github", "acme/shop");
+        RunSpec {
+            run: RunId("r1".into()),
+            ticket: TicketId {
+                repo: repo.clone(),
+                issue: IssueNumber(7),
+            },
+            role,
+            milestone: Some("1.2.0".into()),
+            model: Model("claude-opus-5-5".into()),
+            budget: Usd(2.5),
+            resume: None,
+            workspace: WorkspaceSpec {
+                target: TargetSpec {
+                    repo,
+                    remote: GitRemote {
+                        url: "https://github.com/acme/shop.git".into(),
+                        username: "x-access-token".into(),
+                        token: Secret::new("ghs_secret"),
+                    },
+                    base: CommitId("abc123".into()),
+                    checkout: "abc123".into(),
+                },
+                mirrors: Vec::new(),
+            },
+            input,
+        }
+    }
+
+    fn ticket() -> RunInput {
+        RunInput::Ticket(TicketText {
+            title: "Add a --json flag".into(),
+            body: "The list command prints JSON with --json.".into(),
+        })
+    }
+
+    fn dirs() -> RunDirs {
+        RunDirs {
+            workspace: "/runs/r1/workspace".into(),
+            engine_state: "/artifacts/runs/r1/engine".into(),
+            mirrors: "/runs/r1/mirrors".into(),
+        }
+    }
+
+    fn engine() -> ClaudeCode {
+        ClaudeCode::new(&ClaudeCodeConfig::default())
+    }
+
+    fn option<'a>(invocation: &'a Invocation, name: &str) -> Option<&'a str> {
+        let at = invocation.args.iter().position(|a| a == name)?;
+        invocation.args.get(at + 1).map(String::as_str)
+    }
+
+    #[test]
+    fn runs_claude_in_print_mode_with_a_json_stream() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs());
+
+        assert_eq!(invocation.program, PathBuf::from("claude"));
+        assert_eq!(invocation.args[0], "--print");
+        assert_eq!(option(&invocation, "--output-format"), Some("stream-json"));
+        assert!(invocation.args.contains(&"--verbose".to_owned()));
+    }
+
+    #[test]
+    fn caps_the_run_at_its_budget_on_its_model() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs());
+
+        assert_eq!(option(&invocation, "--model"), Some("claude-opus-5-5"));
+        assert_eq!(option(&invocation, "--max-budget-usd"), Some("2.5"));
+    }
+
+    #[test]
+    fn lets_nothing_wait_on_a_person() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs());
+
+        assert_eq!(option(&invocation, "--permission-mode"), Some("auto"));
+        assert_eq!(option(&invocation, "--permission-prompts"), Some("none"));
+    }
+
+    #[test]
+    fn asks_for_the_outcome_of_the_role_through_a_json_schema() {
+        let invocation = engine().invocation(&spec(Role::Reviewer, ticket()), &dirs());
+
+        let schema: serde_json::Value =
+            serde_json::from_str(option(&invocation, "--json-schema").unwrap()).unwrap();
+        assert_eq!(
+            schema["properties"]["outcome"]["enum"],
+            serde_json::json!(["approve", "request_changes", "needs_human"])
+        );
+    }
+
+    #[test]
+    fn gives_each_run_its_own_configuration_and_scrubs_its_commands() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs());
+
+        assert_eq!(
+            invocation.env,
+            [
+                (
+                    "CLAUDE_CONFIG_DIR".to_owned(),
+                    "/artifacts/runs/r1/engine".to_owned()
+                ),
+                (
+                    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB".to_owned(),
+                    "1".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn lets_the_agent_read_the_mirrors() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs());
+
+        assert!(
+            invocation
+                .args
+                .contains(&"--add-dir=/runs/r1/mirrors".to_owned())
+        );
+        assert!(
+            invocation
+                .stdin
+                .unwrap()
+                .contains("/runs/r1/mirrors/catalogue.json")
+        );
+    }
+
+    #[test]
+    fn gives_the_spec_check_and_the_reviewer_read_only_tools_only() {
+        let roles = [Role::SpecCheck, Role::Author, Role::Reviewer];
+
+        let tools = roles.map(|role| {
+            engine()
+                .invocation(&spec(role, ticket()), &dirs())
+                .args
+                .into_iter()
+                .find(|a| a.starts_with("--tools="))
+        });
+
+        assert_eq!(
+            tools,
+            [
+                Some("--tools=Read,Grep,Glob".to_owned()),
+                None,
+                Some("--tools=Read,Grep,Glob".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn resumes_the_session_it_is_given() {
+        let mut spec = spec(
+            Role::Author,
+            RunInput::FollowUp(Feedback::Retry {
+                reason: "tests time out".into(),
+            }),
+        );
+        spec.resume = Some(SessionId("s1".into()));
+
+        let invocation = engine().invocation(&spec, &dirs());
+
+        assert_eq!(option(&invocation, "--resume"), Some("s1"));
+    }
+
+    #[test]
+    fn starts_a_new_session_without_one_to_resume() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs());
+
+        assert_eq!(option(&invocation, "--resume"), None);
+    }
+
+    #[test]
+    fn hands_the_ticket_over_on_standard_input() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs());
+
+        let stdin = invocation.stdin.unwrap();
+        assert!(stdin.starts_with("# Ticket: Add a --json flag\n\nThe list command"));
+        assert!(
+            !invocation
+                .args
+                .iter()
+                .any(|a| a.contains("Add a --json flag"))
+        );
+    }
+
+    #[test]
+    fn hands_the_reviewer_the_diff() {
+        let input = RunInput::Review {
+            ticket: TicketText {
+                title: "Add a --json flag".into(),
+                body: "…".into(),
+            },
+            diff: "+fn json() {}".into(),
+        };
+
+        let invocation = engine().invocation(&spec(Role::Reviewer, input), &dirs());
+
+        assert!(
+            invocation
+                .stdin
+                .unwrap()
+                .contains("```diff\n+fn json() {}\n```")
+        );
+    }
+
+    #[test]
+    fn hands_back_the_requested_changes_with_their_location() {
+        let input = RunInput::FollowUp(Feedback::ChangesRequested {
+            comments: vec![ReviewComment {
+                path: Some("src/cli.rs".into()),
+                line: Some(3),
+                body: "Name the flag `--format`.".into(),
+            }],
+        });
+
+        let invocation = engine().invocation(&spec(Role::Author, input), &dirs());
+
+        assert!(
+            invocation
+                .stdin
+                .unwrap()
+                .contains("- `src/cli.rs:3`: Name the flag `--format`.")
+        );
+    }
+
+    #[test]
+    fn asks_to_rebase_a_conflict_onto_the_base_commit() {
+        let input = RunInput::FollowUp(Feedback::RebaseConflict {
+            files: vec!["src/cli.rs".into()],
+        });
+
+        let invocation = engine().invocation(&spec(Role::Author, input), &dirs());
+
+        let stdin = invocation.stdin.unwrap();
+        assert!(stdin.contains("Rebase it onto `abc123`"));
+        assert!(stdin.contains("- `src/cli.rs`"));
+    }
+
+    #[test]
+    fn never_hands_the_forge_credential_to_the_engine() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs());
+
+        let everything = format!(
+            "{:?} {:?} {:?}",
+            invocation.args, invocation.env, invocation.stdin
+        );
+        assert!(!everything.contains("ghs_secret"));
+    }
+}

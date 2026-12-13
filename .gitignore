@@ -1,0 +1,16 @@
+# Editors
+.vscode/
+.idea/
+*.swp
+
+# Environment
+.env
+.env.*
+
+# mise and Task
+mise.local.toml
+mise.local.lock
+.task/
+
+# OS
+.DS_Store

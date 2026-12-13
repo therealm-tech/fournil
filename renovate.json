@@ -1,0 +1,54 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "timezone": "Europe/Paris",
+  "dependencyDashboard": {
+    "enabled": false
+  },
+  "prHourlyLimit": 0,
+  "prConcurrentLimit": 0,
+  "rangeStrategy": "pin",
+  "semanticCommits": "disabled",
+  "addLabels": [
+    "renovate"
+  ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "on monday"
+    ]
+  },
+  "pre-commit": {
+    "enabled": true
+  },
+  "packageRules": [
+    {
+      "description": "`ci: bump <dependency> to <version>` subjects",
+      "matchPackageNames": [
+        "*"
+      ],
+      "commitMessagePrefix": "ci:",
+      "commitMessageAction": "bump",
+      "commitMessageTopic": "{{depName}}",
+      "commitMessageExtra": "to {{#if newValue}}{{{newValue}}}{{else}}{{{newDigestShort}}}{{/if}}"
+    },
+    {
+      "description": "Minor and patch bumps land as one PR; each major gets its own",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "minor and patch"
+    },
+    {
+      "description": "The Renovate config validator hook stays on the release the workflow runs",
+      "matchDepNames": [
+        "ghcr.io/renovatebot/renovate",
+        "renovatebot/pre-commit-hooks"
+      ],
+      "groupName": "renovate"
+    }
+  ]
+}

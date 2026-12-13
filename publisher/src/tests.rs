@@ -48,6 +48,7 @@ fn manifest(bundle: Bundle) -> Manifest {
         run: run(),
         ticket: ticket(),
         role: Role::Author,
+        milestone: None,
         model: Model("claude-opus-5-5".into()),
         base: bundle.base.clone(),
         mirrors: Vec::new(),

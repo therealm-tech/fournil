@@ -2,6 +2,7 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use super::PortResult;
+use crate::repo::RepoRef;
 use crate::run::{Manifest, RunId};
 use crate::ticket::TicketId;
 
@@ -17,6 +18,20 @@ pub trait ArtifactStore: Send + Sync {
     fn manifests(
         &self,
         ticket: &TicketId,
+    ) -> impl Future<Output = PortResult<Vec<Manifest>>> + Send;
+
+    /// Every run started at or after `since`, whatever its ticket, oldest first: the daily cap.
+    fn manifests_since(
+        &self,
+        since: jiff::Timestamp,
+    ) -> impl Future<Output = PortResult<Vec<Manifest>>> + Send;
+
+    /// Every run of the tickets of `repo` whose manifest names `milestone`, oldest first: the
+    /// per-milestone cap.
+    fn milestone_manifests(
+        &self,
+        repo: &RepoRef,
+        milestone: &str,
     ) -> impl Future<Output = PortResult<Vec<Manifest>>> + Send;
 
     /// Stores the git bundle at `bundle` as the run's.

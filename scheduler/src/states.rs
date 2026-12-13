@@ -1,0 +1,1314 @@
+//! The next step of a ticket, state by state.
+//!
+//! A step that changes the label and starts a run sets the label first, so that a crash in
+//! between leaves a state whose own step finds what to do from the artifact store. Leaving
+//! `waiting-user` is the exception: the run starts first, since the replies it answers would
+//! no longer count once the label had moved.
+
+use domain::event::{BudgetScope, EventKind};
+use domain::lifecycle::{Allowance, Asker, Next, Requester, Trigger};
+use domain::observation::TicketObservation;
+use domain::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
+use domain::ports::PortError;
+use domain::ports::artifacts::ArtifactStore;
+use domain::ports::event_log::EventLog;
+use domain::ports::forge::{
+    ChangeRequests, CiStatus, PullRequest, PullRequestState, Repositories, Tickets,
+};
+use domain::ports::runner::Runner;
+use domain::repo::RepoRef;
+use domain::run::{
+    CommitId, Feedback, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec, SessionId,
+    TargetSpec, TicketText, WorkspaceSpec,
+};
+use domain::ticket::{Comment, TicketState};
+use tracing::{debug, info, warn};
+
+use crate::history::{History, RunStatus};
+use crate::ports::{Publication, Publisher, ReleaseCircuit, Reviewer, Update};
+use crate::{Error, NoBudget, Scheduler, Tick, comments, gates, milestone, older_than, trust};
+
+/// Where a ticket's dependencies and milestone leave it.
+enum Prerequisites {
+    Met,
+    Unmet {
+        /// A dependency's milestone that is not active in its repository.
+        waits_on: Option<(RepoRef, String)>,
+    },
+    Unsatisfiable(String),
+}
+
+/// A spec-check or author run to start.
+struct Request {
+    role: Role,
+    resume: Option<SessionId>,
+    input: RunInput,
+}
+
+impl Request {
+    fn fresh(role: Role, ticket: &TicketObservation) -> Self {
+        Self {
+            role,
+            resume: None,
+            input: RunInput::Ticket(TicketText {
+                title: ticket.issue.title.clone(),
+                body: ticket.issue.body.clone(),
+            }),
+        }
+    }
+
+    /// Continues the session of the last run of `role`; a run that recorded no session
+    /// starts over from the ticket.
+    fn resume(
+        role: Role,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        feedback: Feedback,
+    ) -> Self {
+        match history.last_of(role).and_then(|m| m.session.clone()) {
+            Some(session) => Self {
+                role,
+                resume: Some(session),
+                input: RunInput::FollowUp(feedback),
+            },
+            None => Self::fresh(role, ticket),
+        }
+    }
+}
+
+/// What sends a ticket back to its author, and how to say it to a person when nothing is left.
+struct Loop {
+    from: TicketState,
+    trigger: fn(Allowance) -> Trigger,
+    feedback: Feedback,
+    what: &'static str,
+}
+
+impl<F, R, A, L, P, V, C> Scheduler<F, R, A, L, P, V, C>
+where
+    F: Tickets + ChangeRequests + Repositories,
+    R: Runner,
+    A: ArtifactStore,
+    L: EventLog,
+    P: Publisher,
+    V: Reviewer,
+    C: ReleaseCircuit,
+{
+    pub(crate) async fn advance(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+    ) -> Result<(), Error> {
+        let manifests = self.ports.artifacts.manifests(&ticket.issue.ticket).await?;
+        if ticket.issue.state == TicketState::Ready {
+            return self.restart(tick, ticket, &manifests).await;
+        }
+        let active = tick.active.clone();
+        let history = History::new(&manifests, ticket.issue.ready_at, &active);
+        debug!(
+            ticket = %ticket.issue.ticket,
+            state = %ticket.issue.state,
+            runs = manifests.len(),
+            "advancing"
+        );
+        match ticket.issue.state {
+            TicketState::Ready | TicketState::NeedsHuman => Ok(()),
+            TicketState::SpecCheck => self.spec_check(tick, ticket, &history).await,
+            TicketState::WaitingUser => self.waiting_user(tick, ticket, &history).await,
+            TicketState::Blocked => self.blocked(tick, ticket).await,
+            TicketState::Queued => self.queued(tick, ticket, &history).await,
+            TicketState::Running => self.running(tick, ticket, &history).await,
+            TicketState::Publishing => self.publishing(tick, ticket, &history).await,
+            TicketState::Ci => self.ci(tick, ticket, &history).await,
+            TicketState::Review => self.review(tick, ticket, &history).await,
+            TicketState::Merging => self.merging(tick, ticket, &history).await,
+            TicketState::AwaitingMerge => {
+                self.pull_request(tick, ticket, &history).await?;
+                Ok(())
+            }
+        }
+    }
+
+    /// `ready` starts the ticket from scratch: a run of an earlier start is stopped.
+    async fn restart(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        manifests: &[Manifest],
+    ) -> Result<(), Error> {
+        for run in manifests.iter().filter(|m| tick.active.contains(&m.run)) {
+            info!(ticket = %ticket.issue.ticket, run = %run.run, "ready set again, stopping the earlier run");
+            self.ports.runner.cancel(&run.run).await?;
+        }
+        self.transition(
+            tick,
+            ticket,
+            TicketState::Ready,
+            Trigger::SpecCheckStarted,
+            None,
+        )
+        .await?;
+        let active = tick.active.clone();
+        let history = History::new(manifests, ticket.issue.ready_at, &active);
+        self.start_spec_check(
+            tick,
+            ticket,
+            &history,
+            Request::fresh(Role::SpecCheck, ticket),
+        )
+        .await
+    }
+
+    async fn spec_check(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<(), Error> {
+        let Some(run) = history.last_of(Role::SpecCheck) else {
+            let request = Request::fresh(Role::SpecCheck, ticket);
+            return self.start_spec_check(tick, ticket, history, request).await;
+        };
+        match history.status(run) {
+            RunStatus::Active => Ok(()),
+            RunStatus::Interrupted | RunStatus::Ended(RunEnd::Cancelled) => {
+                let request = Request::fresh(Role::SpecCheck, ticket);
+                self.start_spec_check(tick, ticket, history, request).await
+            }
+            RunStatus::Ended(RunEnd::Crashed { reason }) => {
+                if history.crashes_in_a_row(Role::SpecCheck) >= self.config.budgets.attempts.get() {
+                    warn!(ticket = %ticket.issue.ticket, %reason, "the spec check keeps crashing, set ready again to retry");
+                    return Ok(());
+                }
+                let request = Request::fresh(Role::SpecCheck, ticket);
+                self.start_spec_check(tick, ticket, history, request).await
+            }
+            RunStatus::Ended(RunEnd::BudgetSpent) => {
+                warn!(ticket = %ticket.issue.ticket, "the spec check spent the ticket's budget, set ready again to retry");
+                Ok(())
+            }
+            RunStatus::Ended(RunEnd::Finished {
+                outcome: Outcome::SpecCheck(SpecCheckOutcome::Ready),
+            }) => self.spec_passed(tick, ticket).await,
+            RunStatus::Ended(RunEnd::Finished {
+                outcome: Outcome::SpecCheck(SpecCheckOutcome::NeedsInput { questions }),
+            }) => {
+                self.ask(tick, ticket, Trigger::SpecQuestions, run, questions)
+                    .await
+            }
+            RunStatus::Ended(RunEnd::Finished { outcome }) => {
+                warn!(ticket = %ticket.issue.ticket, role = ?outcome.role(), "a spec check run ended with another role's outcome");
+                Ok(())
+            }
+        }
+    }
+
+    /// The spec check runs before the dependency check, so its questions come first.
+    async fn spec_passed(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+    ) -> Result<(), Error> {
+        match self.prerequisites(tick, ticket) {
+            Prerequisites::Unsatisfiable(reason) => {
+                self.needs_human(
+                    tick,
+                    ticket,
+                    TicketState::SpecCheck,
+                    Trigger::DependencyUnsatisfiable,
+                    &reason,
+                    None,
+                )
+                .await
+            }
+            Prerequisites::Met => {
+                let trigger = Trigger::SpecPassed {
+                    prerequisites_met: true,
+                };
+                self.transition(tick, ticket, TicketState::SpecCheck, trigger, None)
+                    .await
+            }
+            Prerequisites::Unmet { .. } => {
+                let trigger = Trigger::SpecPassed {
+                    prerequisites_met: false,
+                };
+                self.transition(tick, ticket, TicketState::SpecCheck, trigger, None)
+                    .await?;
+                self.memory
+                    .blocked_since
+                    .insert(ticket.issue.ticket.clone(), tick.now);
+                Ok(())
+            }
+        }
+    }
+
+    async fn waiting_user(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<(), Error> {
+        let Some(asker) = history.last() else {
+            warn!(ticket = %ticket.issue.ticket, "waiting for a user, but no run asked anything");
+            return Ok(());
+        };
+        let (to, questions) = match &asker.end {
+            Some(RunEnd::Finished {
+                outcome: Outcome::SpecCheck(SpecCheckOutcome::NeedsInput { questions }),
+            }) => (Asker::SpecCheck, questions),
+            Some(RunEnd::Finished {
+                outcome: Outcome::Author(AuthorOutcome::NeedsInput { questions }),
+            }) => (Asker::Author, questions),
+            _ => return self.answered_before_a_crash(tick, ticket, asker).await,
+        };
+        let Some(question) = comments::find_question(&ticket.comments, &asker.run) else {
+            let body = comments::question(&ticket.issue.author.login, questions, &asker.run);
+            self.ports
+                .forge
+                .comment(&ticket.issue.ticket, &body)
+                .await?;
+            return Ok(());
+        };
+        let replies = trust::trusted_replies(&ticket.issue, &ticket.comments, question.created_at);
+        if !replies.is_empty() {
+            return self.answer(tick, ticket, history, asker, to, replies).await;
+        }
+        if let Some(limit) = self.config.timing.close_unanswered_after
+            && older_than(tick.now, question.created_at, limit)
+        {
+            info!(ticket = %ticket.issue.ticket, "the questions stayed unanswered, closing the issue");
+            self.ports
+                .forge
+                .comment(&ticket.issue.ticket, &comments::closing())
+                .await?;
+            self.ports.forge.close(&ticket.issue.ticket).await?;
+            return self
+                .transition(
+                    tick,
+                    ticket,
+                    TicketState::WaitingUser,
+                    Trigger::IssueClosed,
+                    None,
+                )
+                .await;
+        }
+        if older_than(
+            tick.now,
+            comments::last_recall(&ticket.comments, question),
+            self.config.timing.reminder_interval,
+        ) {
+            debug!(ticket = %ticket.issue.ticket, "reminding the author of the questions");
+            let body = comments::reminder(&ticket.issue.author.login);
+            self.ports
+                .forge
+                .comment(&ticket.issue.ticket, &body)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// A run started on a reply, then fournil stopped before moving the label.
+    async fn answered_before_a_crash(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        run: &Manifest,
+    ) -> Result<(), Error> {
+        let to = match run.role {
+            Role::SpecCheck => Asker::SpecCheck,
+            Role::Author => Asker::Author,
+            Role::Reviewer => {
+                warn!(ticket = %ticket.issue.ticket, "waiting for a user after a review");
+                return Ok(());
+            }
+        };
+        self.transition(
+            tick,
+            ticket,
+            TicketState::WaitingUser,
+            Trigger::TrustedReply { to },
+            Some(&run.run),
+        )
+        .await
+    }
+
+    async fn answer(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        asker: &Manifest,
+        to: Asker,
+        replies: Vec<Comment>,
+    ) -> Result<(), Error> {
+        let from: Vec<_> = replies.iter().map(|r| r.author.login.clone()).collect();
+        let role = asker.role;
+        let request = Request::resume(role, ticket, history, Feedback::Answers { replies });
+        match self.start_run(tick, ticket, history, request).await? {
+            Ok(run) => {
+                for login in from {
+                    self.log(
+                        tick.now,
+                        &ticket.issue.ticket,
+                        Some(&run),
+                        EventKind::ReplyReceived { from: login },
+                    )
+                    .await;
+                }
+                self.transition(
+                    tick,
+                    ticket,
+                    TicketState::WaitingUser,
+                    Trigger::TrustedReply { to },
+                    Some(&run),
+                )
+                .await?;
+                if role == Role::Author {
+                    Self::occupy_slot(tick, ticket);
+                }
+                Ok(())
+            }
+            Err(NoBudget::Capped) => Ok(()),
+            Err(NoBudget::Ticket) if role == Role::Author => {
+                self.transition(
+                    tick,
+                    ticket,
+                    TicketState::WaitingUser,
+                    Trigger::TrustedReply { to },
+                    None,
+                )
+                .await?;
+                self.budget_spent(tick, ticket, history).await
+            }
+            Err(NoBudget::Ticket) => {
+                warn!(ticket = %ticket.issue.ticket, "the ticket's budget is spent, set ready again to retry");
+                Ok(())
+            }
+        }
+    }
+
+    async fn blocked(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+    ) -> Result<(), Error> {
+        match self.prerequisites(tick, ticket) {
+            Prerequisites::Met => {
+                self.transition(
+                    tick,
+                    ticket,
+                    TicketState::Blocked,
+                    Trigger::PrerequisitesMet,
+                    None,
+                )
+                .await
+            }
+            Prerequisites::Unsatisfiable(reason) => {
+                self.needs_human(
+                    tick,
+                    ticket,
+                    TicketState::Blocked,
+                    Trigger::DependencyUnsatisfiable,
+                    &reason,
+                    None,
+                )
+                .await
+            }
+            Prerequisites::Unmet { waits_on } => {
+                let id = &ticket.issue.ticket;
+                let since = *self
+                    .memory
+                    .blocked_since
+                    .entry(id.clone())
+                    .or_insert(tick.now);
+                if let Some((repo, milestone)) = waits_on
+                    && older_than(tick.now, since, self.config.timing.stuck_after)
+                    && self.memory.reported_stuck.insert(id.clone())
+                {
+                    warn!(ticket = %id, %repo, %milestone, "blocked too long on a milestone that is not active");
+                    let reason = format!("{id} has waited on it since {since}");
+                    self.log(
+                        tick.now,
+                        id,
+                        None,
+                        EventKind::MilestoneStuck {
+                            repo,
+                            milestone,
+                            reason,
+                        },
+                    )
+                    .await;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn queued(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<(), Error> {
+        match self.prerequisites(tick, ticket) {
+            Prerequisites::Unsatisfiable(reason) => {
+                return self
+                    .needs_human(
+                        tick,
+                        ticket,
+                        TicketState::Queued,
+                        Trigger::DependencyUnsatisfiable,
+                        &reason,
+                        None,
+                    )
+                    .await;
+            }
+            Prerequisites::Unmet { .. } => return Ok(()),
+            Prerequisites::Met => {}
+        }
+        let repo = &ticket.issue.ticket.repo;
+        let limit = self.repository(repo).concurrency.get();
+        let running = tick.running.get(repo).copied().unwrap_or_default();
+        if running >= limit {
+            debug!(ticket = %ticket.issue.ticket, running, limit, "no free slot");
+            return Ok(());
+        }
+        let remaining = history.remaining(&self.config.budgets);
+        let budget = self.budget(tick, ticket, remaining).await?;
+        if budget == Err(NoBudget::Capped) {
+            return Ok(());
+        }
+        self.transition(tick, ticket, TicketState::Queued, Trigger::SlotFree, None)
+            .await?;
+        Self::occupy_slot(tick, ticket);
+        self.start_author(tick, ticket, history, Request::fresh(Role::Author, ticket))
+            .await
+    }
+
+    async fn running(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<(), Error> {
+        let Some(run) = history.last_of(Role::Author) else {
+            let request = Request::fresh(Role::Author, ticket);
+            return self.start_author(tick, ticket, history, request).await;
+        };
+        match history.status(run) {
+            RunStatus::Active => Ok(()),
+            RunStatus::Interrupted | RunStatus::Ended(RunEnd::Cancelled) => {
+                info!(ticket = %ticket.issue.ticket, run = %run.run, "resuming a run that stopped with fournil");
+                let feedback = Feedback::Retry {
+                    reason: "the previous run was interrupted".into(),
+                };
+                let request = Request::resume(Role::Author, ticket, history, feedback);
+                self.start_author(tick, ticket, history, request).await
+            }
+            RunStatus::Ended(RunEnd::BudgetSpent) => self.budget_spent(tick, ticket, history).await,
+            RunStatus::Ended(RunEnd::Crashed { reason }) => {
+                self.retry(tick, ticket, history, reason.clone()).await
+            }
+            RunStatus::Ended(RunEnd::Finished {
+                outcome: Outcome::Author(outcome),
+            }) => self.authored(tick, ticket, history, run, outcome).await,
+            RunStatus::Ended(RunEnd::Finished { outcome }) => {
+                warn!(ticket = %ticket.issue.ticket, role = ?outcome.role(), "an author run ended with another role's outcome");
+                Ok(())
+            }
+        }
+    }
+
+    async fn authored(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        run: &Manifest,
+        outcome: &AuthorOutcome,
+    ) -> Result<(), Error> {
+        let from = TicketState::Running;
+        match outcome {
+            AuthorOutcome::Done { .. } => {
+                self.transition(tick, ticket, from, Trigger::AuthorDone, Some(&run.run))
+                    .await
+            }
+            AuthorOutcome::NeedsInput { questions } => {
+                self.ask(tick, ticket, Trigger::AuthorQuestions, run, questions)
+                    .await
+            }
+            AuthorOutcome::NothingToDo { reason } => {
+                let reason = format!("the author found nothing to do: {reason}");
+                self.needs_human(
+                    tick,
+                    ticket,
+                    from,
+                    Trigger::NothingToDo,
+                    &reason,
+                    Some(&run.run),
+                )
+                .await
+            }
+            AuthorOutcome::Flaky { reason } => {
+                let pull_request = self
+                    .ports
+                    .forge
+                    .pull_request(&ticket.issue.ticket)
+                    .await?
+                    .filter(|p| p.state == PullRequestState::Open);
+                let Some(pull_request) = pull_request else {
+                    return self.retry(tick, ticket, history, reason.clone()).await;
+                };
+                info!(ticket = %ticket.issue.ticket, %reason, "the failure is flaky, running CI again");
+                self.ports.forge.rerun_ci(&pull_request.id).await?;
+                self.log(
+                    tick.now,
+                    &ticket.issue.ticket,
+                    Some(&run.run),
+                    EventKind::CiRerun,
+                )
+                .await;
+                self.transition(tick, ticket, from, Trigger::AuthorFlaky, Some(&run.run))
+                    .await
+            }
+            AuthorOutcome::Failed { reason } => {
+                self.retry(tick, ticket, history, reason.clone()).await
+            }
+        }
+    }
+
+    async fn retry(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        reason: String,
+    ) -> Result<(), Error> {
+        let back = Loop {
+            from: TicketState::Running,
+            trigger: |allowance| Trigger::AuthorFailed { allowance },
+            feedback: Feedback::Retry { reason },
+            what: "the author failed",
+        };
+        self.back_to_author(tick, ticket, history, back).await
+    }
+
+    async fn publishing(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<(), Error> {
+        let Some(run) = history.last_of(Role::Author).filter(|m| m.bundle.is_some()) else {
+            warn!(ticket = %ticket.issue.ticket, "publishing, but the last author run left no commits");
+            return Ok(());
+        };
+        match self.ports.publisher.publish(&ticket.issue, run).await? {
+            Publication::Opened(pull_request) => {
+                self.log(
+                    tick.now,
+                    &ticket.issue.ticket,
+                    Some(&run.run),
+                    EventKind::PullRequestOpened {
+                        url: pull_request.url,
+                    },
+                )
+                .await;
+                self.transition(
+                    tick,
+                    ticket,
+                    TicketState::Publishing,
+                    Trigger::PullRequestOpened,
+                    Some(&run.run),
+                )
+                .await
+            }
+            Publication::Conflict { files } => {
+                let back = Loop {
+                    from: TicketState::Publishing,
+                    trigger: |allowance| Trigger::RebaseConflict { allowance },
+                    feedback: Feedback::RebaseConflict { files },
+                    what: "the change conflicts with the default branch",
+                };
+                self.back_to_author(tick, ticket, history, back).await
+            }
+        }
+    }
+
+    async fn ci(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<(), Error> {
+        let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
+            return Ok(());
+        };
+        match pull_request.ci {
+            CiStatus::Green | CiStatus::None => {
+                self.transition(tick, ticket, TicketState::Ci, Trigger::CiGreen, None)
+                    .await
+            }
+            CiStatus::Red => {
+                let failures = self.ports.forge.ci_failures(&pull_request.id).await?;
+                let back = Loop {
+                    from: TicketState::Ci,
+                    trigger: |allowance| Trigger::CiRed { allowance },
+                    feedback: Feedback::CiFailed { failures },
+                    what: "CI failed",
+                };
+                self.back_to_author(tick, ticket, history, back).await
+            }
+            CiStatus::Pending { since } => {
+                if older_than(tick.now, since, self.config.timing.ci_timeout) {
+                    let reason = "CI stayed pending past its timeout";
+                    return self
+                        .needs_human(
+                            tick,
+                            ticket,
+                            TicketState::Ci,
+                            Trigger::CiTimedOut,
+                            reason,
+                            None,
+                        )
+                        .await;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    async fn review(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<(), Error> {
+        let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
+            return Ok(());
+        };
+        let author = history.last_of(Role::Author);
+        let entered = self
+            .memory
+            .entered
+            .get(&ticket.issue.ticket)
+            .filter(|(state, _)| *state == TicketState::Review)
+            .map(|(_, at)| *at);
+        let after = author
+            .map(|m| m.ended_at.unwrap_or(m.started_at))
+            .max(entered);
+        let review = history
+            .last_of(Role::Reviewer)
+            .filter(|m| after.is_none_or(|after| m.started_at >= after));
+        let Some(run) = review else {
+            return self.start_review(tick, ticket, history, pull_request).await;
+        };
+        match history.status(run) {
+            RunStatus::Active => Ok(()),
+            RunStatus::Interrupted
+            | RunStatus::Ended(RunEnd::Crashed { .. } | RunEnd::Cancelled) => {
+                self.start_review(tick, ticket, history, pull_request).await
+            }
+            RunStatus::Ended(RunEnd::BudgetSpent) => {
+                let reason = "the ticket's budget ran out during the review";
+                self.needs_human(
+                    tick,
+                    ticket,
+                    TicketState::Review,
+                    Trigger::ReviewerNeedsHuman,
+                    reason,
+                    Some(&run.run),
+                )
+                .await
+            }
+            RunStatus::Ended(RunEnd::Finished {
+                outcome: Outcome::Reviewer(verdict),
+            }) => {
+                self.verdict(tick, ticket, history, pull_request, run, verdict)
+                    .await
+            }
+            RunStatus::Ended(RunEnd::Finished { outcome }) => {
+                warn!(ticket = %ticket.issue.ticket, role = ?outcome.role(), "a reviewer run ended with another role's outcome");
+                Ok(())
+            }
+        }
+    }
+
+    async fn start_review(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        pull_request: &PullRequest,
+    ) -> Result<(), Error> {
+        let remaining = history.remaining(&self.config.budgets);
+        let budget = match self.budget(tick, ticket, remaining).await? {
+            Ok(budget) => budget,
+            Err(NoBudget::Capped) => return Ok(()),
+            Err(NoBudget::Ticket) => {
+                self.report_ticket_budget(tick, ticket, history).await;
+                let reason = "the ticket's budget is spent before its review";
+                return self
+                    .needs_human(
+                        tick,
+                        ticket,
+                        TicketState::Review,
+                        Trigger::ReviewerNeedsHuman,
+                        reason,
+                        None,
+                    )
+                    .await;
+            }
+        };
+        let (target, mirrors) = self.workspace(tick, &ticket.issue.ticket.repo).await?;
+        let run = RunId::generate();
+        self.ports
+            .reviewer
+            .start(run.clone(), &ticket.issue, pull_request, budget, &mirrors)
+            .await?;
+        Self::reserve(tick, ticket, budget);
+        info!(ticket = %ticket.issue.ticket, %run, budget = budget.0, "review started");
+        let kind = EventKind::RunStarted {
+            role: Role::Reviewer,
+            model: self.config.roles.reviewer.model.clone(),
+            base: target.head,
+            resume: None,
+        };
+        self.log(tick.now, &ticket.issue.ticket, Some(&run), kind)
+            .await;
+        Ok(())
+    }
+
+    async fn verdict(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        pull_request: &PullRequest,
+        run: &Manifest,
+        verdict: &Verdict,
+    ) -> Result<(), Error> {
+        if !self.memory.posted_verdicts.contains(&run.run) {
+            self.ports
+                .publisher
+                .post_verdict(&pull_request.id, verdict)
+                .await?;
+            self.memory.posted_verdicts.insert(run.run.clone());
+            let kind = EventKind::VerdictPosted {
+                verdict: verdict.clone(),
+            };
+            self.log(tick.now, &ticket.issue.ticket, Some(&run.run), kind)
+                .await;
+        }
+        match verdict {
+            Verdict::Approve => {
+                self.approved(tick, ticket, history, pull_request, run)
+                    .await
+            }
+            Verdict::RequestChanges { comments } => {
+                let back = Loop {
+                    from: TicketState::Review,
+                    trigger: |allowance| Trigger::ChangesRequested {
+                        by: Requester::Reviewer,
+                        allowance,
+                    },
+                    feedback: Feedback::ChangesRequested {
+                        comments: comments.clone(),
+                    },
+                    what: "the reviewer requested changes",
+                };
+                self.back_to_author(tick, ticket, history, back).await
+            }
+            Verdict::NeedsHuman { reason } => {
+                let reason = format!("the reviewer asks for a person: {reason}");
+                self.needs_human(
+                    tick,
+                    ticket,
+                    TicketState::Review,
+                    Trigger::ReviewerNeedsHuman,
+                    &reason,
+                    Some(&run.run),
+                )
+                .await
+            }
+        }
+    }
+
+    async fn approved(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        pull_request: &PullRequest,
+        run: &Manifest,
+    ) -> Result<(), Error> {
+        let repo = &ticket.issue.ticket.repo;
+        let changes = self.ports.publisher.changes(pull_request).await?;
+        let required_check = self.ports.forge.repository(repo).await?.required_check;
+        let failing = gates::failing(&gates::Inputs {
+            repository: self.repository(repo),
+            required_check,
+            pull_request,
+            changes: &changes,
+            budget_spent: history.spent() >= self.config.budgets.per_ticket,
+        });
+        let auto_merge = failing.is_empty();
+        if auto_merge {
+            self.ports
+                .publisher
+                .enable_auto_merge(&pull_request.id)
+                .await?;
+            self.log(
+                tick.now,
+                &ticket.issue.ticket,
+                Some(&run.run),
+                EventKind::AutoMergeEnabled,
+            )
+            .await;
+        } else {
+            let gates: Vec<_> = failing.iter().map(ToString::to_string).collect();
+            info!(ticket = %ticket.issue.ticket, gates = %gates.join("; "), "approved, a person merges");
+        }
+        self.transition(
+            tick,
+            ticket,
+            TicketState::Review,
+            Trigger::Approved { auto_merge },
+            Some(&run.run),
+        )
+        .await
+    }
+
+    async fn merging(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<(), Error> {
+        let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
+            return Ok(());
+        };
+        let changes = self.ports.publisher.changes(pull_request).await?;
+        let repository = self.repository(&ticket.issue.ticket.repo);
+        let sensitive = gates::sensitive_files(repository, &changes.files)
+            .next()
+            .map(str::to_owned);
+        if let Some(file) = sensitive {
+            let reason = format!("{file}, a sensitive path, changed after the approval");
+            return self
+                .needs_human(
+                    tick,
+                    ticket,
+                    TicketState::Merging,
+                    Trigger::SensitivePathTouched,
+                    &reason,
+                    None,
+                )
+                .await;
+        }
+        match self.ports.publisher.update(pull_request).await? {
+            Update::UpToDate => Ok(()),
+            Update::Rebased => {
+                self.transition(
+                    tick,
+                    ticket,
+                    TicketState::Merging,
+                    Trigger::RebasedCleanly,
+                    None,
+                )
+                .await
+            }
+            Update::Conflict { files } => {
+                let back = Loop {
+                    from: TicketState::Merging,
+                    trigger: |allowance| Trigger::MergeConflict { allowance },
+                    feedback: Feedback::RebaseConflict { files },
+                    what: "the change conflicts with the default branch",
+                };
+                self.back_to_author(tick, ticket, history, back).await
+            }
+        }
+    }
+
+    /// What every state with a pull request checks first: a merge ends the ticket, and a
+    /// person's new change request sends it back to its author. `None` once it has moved.
+    async fn pull_request<'t>(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &'t TicketObservation,
+        history: &History<'_>,
+    ) -> Result<Option<&'t PullRequest>, Error> {
+        let state = ticket.issue.state;
+        let Some(pull_request) = &ticket.pull_request else {
+            warn!(ticket = %ticket.issue.ticket, %state, "the ticket has no pull request");
+            return Ok(None);
+        };
+        match pull_request.state {
+            PullRequestState::Open => {}
+            PullRequestState::Merged => {
+                info!(ticket = %ticket.issue.ticket, url = %pull_request.url, "merged, closing the issue");
+                self.ports.forge.close(&ticket.issue.ticket).await?;
+                self.transition(tick, ticket, state, Trigger::IssueClosed, None)
+                    .await?;
+                return Ok(None);
+            }
+            PullRequestState::Closed => {
+                warn!(ticket = %ticket.issue.ticket, url = %pull_request.url, "the pull request was closed without a merge");
+                return Ok(None);
+            }
+        }
+        let since = history.last_of(Role::Author).map(|m| m.started_at);
+        let comments: Vec<_> = pull_request
+            .change_requests
+            .iter()
+            .filter(|c| since.is_none_or(|since| c.submitted_at > since))
+            .flat_map(|c| c.comments.clone())
+            .collect();
+        let requested = pull_request
+            .change_requests
+            .iter()
+            .any(|c| since.is_none_or(|since| c.submitted_at > since));
+        if requested {
+            let back = Loop {
+                from: state,
+                trigger: |allowance| Trigger::ChangesRequested {
+                    by: Requester::Person,
+                    allowance,
+                },
+                feedback: Feedback::ChangesRequested { comments },
+                what: "a person requested changes",
+            };
+            self.back_to_author(tick, ticket, history, back).await?;
+            return Ok(None);
+        }
+        Ok(Some(pull_request))
+    }
+
+    /// Every return to the author is a new attempt, which needs an attempt and budget left.
+    async fn back_to_author(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        back: Loop,
+    ) -> Result<(), Error> {
+        let allowance = history.allowance(&self.config.budgets);
+        let trigger = (back.trigger)(allowance);
+        match allowance {
+            Allowance::Left => {
+                let remaining = history.remaining(&self.config.budgets);
+                if self.budget(tick, ticket, remaining).await? == Err(NoBudget::Capped) {
+                    return Ok(());
+                }
+                self.transition(tick, ticket, back.from, trigger, None)
+                    .await?;
+                if back.from != TicketState::Running {
+                    Self::occupy_slot(tick, ticket);
+                }
+                let request = Request::resume(Role::Author, ticket, history, back.feedback);
+                self.start_author(tick, ticket, history, request).await
+            }
+            Allowance::AttemptsSpent => {
+                let reason = format!("{}, and no attempt is left", back.what);
+                self.needs_human(tick, ticket, back.from, trigger, &reason, None)
+                    .await
+            }
+            Allowance::BudgetSpent => {
+                self.report_ticket_budget(tick, ticket, history).await;
+                let reason = format!("{}, and the ticket's budget is spent", back.what);
+                self.needs_human(tick, ticket, back.from, trigger, &reason, None)
+                    .await
+            }
+        }
+    }
+
+    async fn ask(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        trigger: Trigger,
+        run: &Manifest,
+        questions: &[String],
+    ) -> Result<(), Error> {
+        self.transition(tick, ticket, ticket.issue.state, trigger, Some(&run.run))
+            .await?;
+        let body = comments::question(&ticket.issue.author.login, questions, &run.run);
+        self.ports
+            .forge
+            .comment(&ticket.issue.ticket, &body)
+            .await?;
+        let kind = EventKind::WaitingForUser {
+            questions: questions.to_vec(),
+        };
+        self.log(tick.now, &ticket.issue.ticket, Some(&run.run), kind)
+            .await;
+        Ok(())
+    }
+
+    async fn start_spec_check(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        request: Request,
+    ) -> Result<(), Error> {
+        if self.start_run(tick, ticket, history, request).await? == Err(NoBudget::Ticket) {
+            warn!(ticket = %ticket.issue.ticket, "the ticket's budget is spent, set ready again to retry");
+        }
+        Ok(())
+    }
+
+    /// Starts an author run of a ticket in `running`.
+    async fn start_author(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        request: Request,
+    ) -> Result<(), Error> {
+        match self.start_run(tick, ticket, history, request).await? {
+            Ok(_) | Err(NoBudget::Capped) => Ok(()),
+            Err(NoBudget::Ticket) => self.budget_spent(tick, ticket, history).await,
+        }
+    }
+
+    async fn budget_spent(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<(), Error> {
+        self.report_ticket_budget(tick, ticket, history).await;
+        let reason = "the ticket's budget is spent";
+        self.needs_human(
+            tick,
+            ticket,
+            TicketState::Running,
+            Trigger::BudgetSpent,
+            reason,
+            None,
+        )
+        .await
+    }
+
+    async fn report_ticket_budget(
+        &mut self,
+        tick: &Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) {
+        let kind = EventKind::BudgetExceeded {
+            scope: BudgetScope::Ticket,
+            spent: history.spent(),
+            limit: self.config.budgets.per_ticket,
+        };
+        self.log(tick.now, &ticket.issue.ticket, None, kind).await;
+    }
+
+    /// Starts a spec-check or author run. An author continues the ticket's branch once it has
+    /// published commits; a resumed run continues from its session's base.
+    async fn start_run(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        request: Request,
+    ) -> Result<Result<RunId, NoBudget>, Error> {
+        let remaining = history.remaining(&self.config.budgets);
+        let budget = match self.budget(tick, ticket, remaining).await? {
+            Ok(budget) => budget,
+            Err(no) => return Ok(Err(no)),
+        };
+        let id = &ticket.issue.ticket;
+        let (target, mirrors) = self.workspace(tick, &id.repo).await?;
+        let continues_branch = request.role == Role::Author && history.published().is_some();
+        let previous_base = request
+            .resume
+            .as_ref()
+            .and_then(|_| history.last_of(request.role))
+            .map(|m| m.base.clone());
+        let (base, checkout) = match previous_base {
+            _ if continues_branch => (target.head.clone(), id.branch()),
+            Some(base) => (base.clone(), base.0),
+            None => (target.head.clone(), target.head.0.clone()),
+        };
+        let run = RunId::generate();
+        let model = self.config.roles.get(request.role).model.clone();
+        let spec = RunSpec {
+            run: run.clone(),
+            ticket: id.clone(),
+            role: request.role,
+            milestone: ticket.issue.milestone.as_ref().map(|m| m.title.clone()),
+            model: model.clone(),
+            budget,
+            resume: request.resume.clone(),
+            workspace: WorkspaceSpec {
+                target: TargetSpec {
+                    repo: id.repo.clone(),
+                    remote: target.remote,
+                    base: base.clone(),
+                    checkout,
+                },
+                mirrors,
+            },
+            input: request.input,
+        };
+        self.ports.runner.start(spec).await?;
+        Self::reserve(tick, ticket, budget);
+        info!(ticket = %id, %run, role = ?request.role, budget = budget.0, resumed = request.resume.is_some(), "run started");
+        let kind = EventKind::RunStarted {
+            role: request.role,
+            model,
+            base,
+            resume: request.resume,
+        };
+        self.log(tick.now, id, Some(&run), kind).await;
+        Ok(Ok(run))
+    }
+
+    /// The ticket's repository and the other repositories its project reads.
+    async fn workspace(
+        &self,
+        tick: &mut Tick<'_>,
+        repo: &RepoRef,
+    ) -> Result<(Target, Vec<MirrorSpec>), Error> {
+        let (target, mirrors): (Vec<_>, Vec<_>) = self
+            .project_repositories(tick, repo)
+            .await?
+            .into_iter()
+            .partition(|m| m.repo == *repo);
+        let target = target
+            .into_iter()
+            .next()
+            .map(|m| Target {
+                remote: m.remote,
+                head: m.head,
+            })
+            .ok_or_else(|| PortError::NotFound(repo.to_string()))?;
+        Ok((target, mirrors))
+    }
+
+    fn prerequisites(&self, tick: &Tick<'_>, ticket: &TicketObservation) -> Prerequisites {
+        let id = &ticket.issue.ticket;
+        let project = self.project(&id.repo);
+        if let Some(entry) = ticket.issue.unresolved_depends_on.first() {
+            return Prerequisites::Unsatisfiable(format!(
+                "the dependency {entry} is on no configured forge"
+            ));
+        }
+        for dependency in &ticket.dependencies {
+            if !project.manages(&dependency.ticket.repo) {
+                return Prerequisites::Unsatisfiable(format!(
+                    "the dependency {} is outside the project",
+                    dependency.ticket
+                ));
+            }
+            if dependency.status == domain::ticket::DependencyStatus::NotPlanned {
+                return Prerequisites::Unsatisfiable(format!(
+                    "the dependency {} was closed as not planned",
+                    dependency.ticket
+                ));
+            }
+        }
+        let active = |repo: &RepoRef| {
+            tick.snapshot
+                .repository(repo)
+                .and_then(|r| milestone::active(&r.milestones))
+                .map(|m| m.id)
+        };
+        let own_active = ticket
+            .issue
+            .milestone
+            .as_ref()
+            .is_some_and(|m| active(&id.repo) == Some(m.id));
+        let mut merged = true;
+        let mut waits_on = None;
+        for dependency in &ticket.dependencies {
+            if dependency.status == domain::ticket::DependencyStatus::Merged {
+                continue;
+            }
+            merged = false;
+            if let Some(milestone) = &dependency.milestone
+                && active(&dependency.ticket.repo) != Some(milestone.id)
+            {
+                waits_on = Some((dependency.ticket.repo.clone(), milestone.title.clone()));
+            }
+        }
+        debug!(ticket = %id, own_active, merged, "prerequisites");
+        if own_active && merged {
+            Prerequisites::Met
+        } else {
+            Prerequisites::Unmet { waits_on }
+        }
+    }
+
+    fn occupy_slot(tick: &mut Tick<'_>, ticket: &TicketObservation) {
+        *tick
+            .running
+            .entry(ticket.issue.ticket.repo.clone())
+            .or_default() += 1;
+    }
+
+    async fn needs_human(
+        &mut self,
+        tick: &Tick<'_>,
+        ticket: &TicketObservation,
+        from: TicketState,
+        trigger: Trigger,
+        reason: &str,
+        run: Option<&RunId>,
+    ) -> Result<(), Error> {
+        self.transition(tick, ticket, from, trigger, run).await?;
+        self.ports
+            .forge
+            .comment(&ticket.issue.ticket, &comments::needs_human(reason))
+            .await?;
+        let kind = EventKind::NeedsHuman {
+            reason: reason.to_owned(),
+        };
+        self.log(tick.now, &ticket.issue.ticket, run, kind).await;
+        Ok(())
+    }
+
+    /// Moves the ticket's label along the lifecycle, from `from` which may differ from the
+    /// state observed when one step makes two moves.
+    async fn transition(
+        &mut self,
+        tick: &Tick<'_>,
+        ticket: &TicketObservation,
+        from: TicketState,
+        trigger: Trigger,
+        run: Option<&RunId>,
+    ) -> Result<(), Error> {
+        let id = &ticket.issue.ticket;
+        let next = domain::lifecycle::next(from, trigger)?;
+        match next {
+            Next::To(to) => {
+                if to != from {
+                    self.ports.forge.set_state(id, to).await?;
+                }
+                self.memory.entered.insert(id.clone(), (to, tick.now));
+                if to != TicketState::Blocked {
+                    self.memory.blocked_since.remove(id);
+                }
+                info!(ticket = %id, %from, %to, ?trigger, "moved");
+            }
+            Next::Untracked => {
+                self.memory.entered.remove(id);
+                info!(ticket = %id, %from, ?trigger, "no longer tracked");
+            }
+        }
+        let kind = EventKind::StateChanged {
+            from,
+            trigger,
+            to: next,
+        };
+        self.log(tick.now, id, run, kind).await;
+        Ok(())
+    }
+}
+
+struct Target {
+    remote: domain::run::GitRemote,
+    head: CommitId,
+}

@@ -4,8 +4,9 @@ use serde_json::json;
 
 use super::*;
 use crate::lifecycle::{Next, Trigger};
+use crate::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
 use crate::repo::RepoRef;
-use crate::run::RunId;
+use crate::run::{CommitId, Manifest, Model, RunEnd, RunId, Usd};
 use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 fn ticket() -> TicketId {
@@ -245,4 +246,97 @@ fn only_what_a_person_must_act_on_needs_attention() {
     let attention = kinds.map(|k| k.needs_attention());
 
     assert_eq!(attention, [true, true, false, false]);
+}
+
+fn manifest(end: Option<RunEnd>) -> Manifest {
+    Manifest {
+        run: RunId("0193c1f0-0000-7000-8000-000000000000".into()),
+        ticket: ticket(),
+        role: Role::Author,
+        milestone: Some("1.2.0".into()),
+        model: Model("claude-opus-5-5".into()),
+        base: CommitId("base".into()),
+        mirrors: vec![],
+        session: None,
+        cost: Usd(1.375),
+        started_at: "2026-12-13T10:00:00Z".parse().unwrap(),
+        ended_at: end
+            .as_ref()
+            .map(|_| "2026-12-13T10:24:31Z".parse().unwrap()),
+        end,
+        bundle: None,
+    }
+}
+
+#[test]
+fn ends_a_finished_run_with_the_name_of_its_outcome_and_its_whole_cost() {
+    let run = manifest(Some(RunEnd::Finished {
+        outcome: Outcome::Author(AuthorOutcome::Done {
+            summary: "added the cart".into(),
+        }),
+    }));
+
+    let ended = RunEnded::new(&run);
+
+    let fixture: Event = serde_json::from_str(&fixture("tech.therealm.fournil.run.ended")).unwrap();
+    assert_eq!(fixture.payload, Payload::Known(ended.into()));
+}
+
+#[test]
+fn ends_a_run_left_without_an_end_as_interrupted_with_a_partial_cost() {
+    let run = manifest(None);
+
+    let ended = RunEnded::new(&run);
+
+    assert_eq!(
+        (
+            ended.end.as_str(),
+            ended.outcome,
+            ended.cost_complete,
+            ended.ended_at
+        ),
+        ("interrupted", None, false, None)
+    );
+}
+
+#[test]
+fn counts_the_cost_as_complete_only_when_the_engine_ended_the_run_itself() {
+    let ends = [
+        RunEnd::BudgetSpent,
+        RunEnd::Cancelled,
+        RunEnd::Crashed {
+            reason: "the engine exited".into(),
+        },
+    ];
+
+    let complete = ends.map(|end| {
+        let ended = RunEnded::new(&manifest(Some(end)));
+        (ended.end, ended.cost_complete)
+    });
+
+    assert_eq!(
+        complete,
+        [
+            ("budget_spent".to_owned(), true),
+            ("cancelled".to_owned(), false),
+            ("crashed".to_owned(), false),
+        ]
+    );
+}
+
+#[test]
+fn names_each_outcome_as_the_engine_returns_it() {
+    let outcomes = [
+        Outcome::SpecCheck(SpecCheckOutcome::Ready),
+        Outcome::Author(AuthorOutcome::NeedsInput { questions: vec![] }),
+        Outcome::Author(AuthorOutcome::NothingToDo { reason: "x".into() }),
+        Outcome::Reviewer(Verdict::RequestChanges { comments: vec![] }),
+    ];
+
+    let names = outcomes.each_ref().map(outcome_name);
+
+    assert_eq!(
+        names,
+        ["ready", "needs_input", "nothing_to_do", "request_changes"]
+    );
 }

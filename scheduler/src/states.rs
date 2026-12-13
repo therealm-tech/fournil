@@ -104,6 +104,9 @@ where
         ticket: &TicketObservation,
     ) -> Result<(), Error> {
         let manifests = self.ports.artifacts.manifests(&ticket.issue.ticket).await?;
+        // Every run of the ticket, not only those since `ready`: the run a new `ready` cancels
+        // started before it.
+        self.report_ends(tick, &manifests).await;
         if ticket.issue.state == TicketState::Ready {
             return self.restart(tick, ticket, &manifests).await;
         }

@@ -31,11 +31,7 @@ pub(crate) struct Link {
 impl Message {
     /// The message for an event a person must act on, `None` for any other.
     pub(crate) fn of(kind: &EventKind, forges: &ForgeDirectory) -> Option<Self> {
-        let issue = |ticket: &Ticket, label| {
-            forges
-                .issue_url(&ticket.id())
-                .map(|url| Link { label, url })
-        };
+        let issue = |ticket: &Ticket, label| issue_link(forges, ticket, label);
         let message = match kind {
             EventKind::QuestionsPosted(QuestionsPosted {
                 ticket, questions, ..
@@ -122,6 +118,7 @@ impl Message {
             EventKind::TicketObserved(_)
             | EventKind::TicketMoved(_)
             | EventKind::RunStarted(_)
+            | EventKind::RunEnded(_)
             | EventKind::ReplyReceived(_)
             | EventKind::BranchPushed(_)
             | EventKind::PullRequestOpened(_)
@@ -208,6 +205,12 @@ impl Message {
             }],
         })
     }
+}
+
+fn issue_link(forges: &ForgeDirectory, ticket: &Ticket, label: &'static str) -> Option<Link> {
+    forges
+        .issue_url(&ticket.id())
+        .map(|url| Link { label, url })
 }
 
 fn name(ticket: &Ticket) -> String {

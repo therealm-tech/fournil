@@ -2,9 +2,9 @@ use serde::{Deserialize, Serialize};
 
 use super::EventId;
 use crate::lifecycle::{Next, Requester, Trigger};
-use crate::outcome::{Role, Verdict};
+use crate::outcome::{AuthorOutcome, Outcome, ReleaserOutcome, Role, SpecCheckOutcome, Verdict};
 use crate::repo::RepoRef;
-use crate::run::RunId;
+use crate::run::{Manifest, RunEnd, RunId};
 use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 /// Declares the closed type and its one-to-one map to the CloudEvents `type`, so that a type
@@ -62,6 +62,7 @@ catalogue! {
     TicketEscalated(TicketEscalated) = "tech.therealm.fournil.ticket.escalated",
     TicketBudgetExceeded(TicketBudgetExceeded) = "tech.therealm.fournil.ticket_budget.exceeded",
     RunStarted(RunStarted) = "tech.therealm.fournil.run.started",
+    RunEnded(RunEnded) = "tech.therealm.fournil.run.ended",
     QuestionsPosted(QuestionsPosted) = "tech.therealm.fournil.questions.posted",
     ReplyReceived(ReplyReceived) = "tech.therealm.fournil.reply.received",
     BranchPushed(BranchPushed) = "tech.therealm.fournil.branch.pushed",
@@ -91,6 +92,7 @@ impl EventKind {
             | Self::TicketEscalated(TicketEscalated { ticket, .. })
             | Self::TicketBudgetExceeded(TicketBudgetExceeded { ticket, .. })
             | Self::RunStarted(RunStarted { ticket, .. })
+            | Self::RunEnded(RunEnded { ticket, .. })
             | Self::QuestionsPosted(QuestionsPosted { ticket, .. })
             | Self::ReplyReceived(ReplyReceived { ticket, .. })
             | Self::PullRequestOpened(PullRequestOpened { ticket, .. })
@@ -362,6 +364,56 @@ pub struct RunStarted {
     pub resumed_session: Option<String>,
 }
 
+/// A run is over, with what it spent: emitted for an agent run once it is no longer active.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunEnded {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub run_id: String,
+    pub role: String,
+    pub milestone: Option<String>,
+    /// `finished`, `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that
+    /// died with fournil.
+    pub end: String,
+    /// The outcome's name when `end` is `finished`.
+    pub outcome: Option<String>,
+    pub cost_usd: f64,
+    /// Whether `costUsd` is all the run spent. An engine reports a run's cost only when it
+    /// ends by itself: a cancelled or interrupted run records none, and a crash may come before
+    /// the engine reported anything.
+    pub cost_complete: bool,
+    pub started_at: jiff::Timestamp,
+    pub ended_at: Option<jiff::Timestamp>,
+}
+
+impl RunEnded {
+    /// The end of `run`, which is no longer active: a manifest with no end is then a run that
+    /// died with fournil.
+    #[must_use]
+    pub fn new(run: &Manifest) -> Self {
+        let (end, outcome) = match &run.end {
+            Some(RunEnd::Finished { outcome }) => ("finished", Some(outcome_name(outcome))),
+            Some(RunEnd::BudgetSpent) => ("budget_spent", None),
+            Some(RunEnd::Cancelled) => ("cancelled", None),
+            Some(RunEnd::Crashed { .. }) => ("crashed", None),
+            None => ("interrupted", None),
+        };
+        Self {
+            ticket: (&run.ticket).into(),
+            run_id: run.run.0.clone(),
+            role: role_name(run.role).to_owned(),
+            milestone: run.milestone.clone(),
+            end: end.to_owned(),
+            outcome: outcome.map(str::to_owned),
+            cost_usd: run.cost.0,
+            cost_complete: matches!(run.end, Some(RunEnd::Finished { .. } | RunEnd::BudgetSpent)),
+            started_at: run.started_at,
+            ended_at: run.ended_at,
+        }
+    }
+}
+
 #[must_use]
 pub fn role_name(role: Role) -> &'static str {
     match role {
@@ -431,6 +483,22 @@ pub fn verdict_name(verdict: &Verdict) -> &'static str {
         Verdict::Approve => "approve",
         Verdict::RequestChanges { .. } => "request_changes",
         Verdict::NeedsHuman { .. } => "needs_human",
+    }
+}
+
+#[must_use]
+pub fn outcome_name(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::SpecCheck(SpecCheckOutcome::Ready) => "ready",
+        Outcome::SpecCheck(SpecCheckOutcome::NeedsInput { .. })
+        | Outcome::Author(AuthorOutcome::NeedsInput { .. }) => "needs_input",
+        Outcome::Author(AuthorOutcome::Done { .. })
+        | Outcome::Releaser(ReleaserOutcome::Done { .. }) => "done",
+        Outcome::Author(AuthorOutcome::NothingToDo { .. }) => "nothing_to_do",
+        Outcome::Author(AuthorOutcome::Flaky { .. }) => "flaky",
+        Outcome::Author(AuthorOutcome::Failed { .. })
+        | Outcome::Releaser(ReleaserOutcome::Failed { .. }) => "failed",
+        Outcome::Reviewer(verdict) => verdict_name(verdict),
     }
 }
 

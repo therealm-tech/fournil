@@ -16,6 +16,15 @@ pub enum RunStatus<'a> {
     Ended(&'a RunEnd),
 }
 
+#[must_use]
+pub fn status<'a>(run: &'a Manifest, active: &BTreeSet<RunId>) -> RunStatus<'a> {
+    match &run.end {
+        Some(end) => RunStatus::Ended(end),
+        None if active.contains(&run.run) => RunStatus::Active,
+        None => RunStatus::Interrupted,
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct History<'a> {
     runs: Vec<&'a Manifest>,
@@ -40,11 +49,7 @@ impl<'a> History<'a> {
 
     #[must_use]
     pub fn status(&self, run: &'a Manifest) -> RunStatus<'a> {
-        match &run.end {
-            Some(end) => RunStatus::Ended(end),
-            None if self.active.contains(&run.run) => RunStatus::Active,
-            None => RunStatus::Interrupted,
-        }
+        status(run, self.active)
     }
 
     #[must_use]

@@ -114,6 +114,8 @@ pub(crate) struct PullRequest {
     #[serde(default)]
     pub(crate) title: String,
     #[serde(default)]
+    pub(crate) body: Option<String>,
+    #[serde(default)]
     pub(crate) labels: Vec<Label>,
 }
 

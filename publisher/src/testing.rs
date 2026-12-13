@@ -45,6 +45,10 @@ mockall::mock! {
             release: &Release,
             draft: &PullRequestDraft,
         ) -> impl Future<Output = PortResult<PullRequest>> + Send;
+        fn pull_request_body(
+            &self,
+            pull_request: &PullRequestId,
+        ) -> impl Future<Output = PortResult<String>> + Send;
         fn ci_failures(
             &self,
             pull_request: &PullRequestId,

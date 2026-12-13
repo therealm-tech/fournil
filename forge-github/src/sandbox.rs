@@ -485,6 +485,20 @@ async fn sandbox_opens_a_pull_request_waiting_on_its_required_checks() {
 
 #[tokio::test]
 #[ignore = "calls GitHub: task test:sandbox:github"]
+async fn sandbox_reads_back_the_body_of_a_pull_request() {
+    run(|s| async move {
+        let ticket = s.ticket().await;
+        let pull = s.pull_request(&ticket).await;
+
+        let body = s.forge.pull_request_body(&pull.id).await.unwrap();
+
+        assert_eq!(body, "Opened by the forge-github sandbox tests.");
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "calls GitHub: task test:sandbox:github"]
 async fn sandbox_posts_the_verdict_of_a_run_once_and_hides_its_marker() {
     run(|s| async move {
         let ticket = s.ticket().await;

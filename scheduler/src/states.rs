@@ -321,8 +321,8 @@ where
         let to = match run.role {
             Role::SpecCheck => Asker::SpecCheck,
             Role::Author => Asker::Author,
-            Role::Reviewer => {
-                warn!(ticket = %ticket.issue.ticket, "waiting for a user after a review");
+            role @ (Role::Reviewer | Role::Releaser) => {
+                warn!(ticket = %ticket.issue.ticket, ?role, "waiting for a user after a run that asks nothing");
                 return Ok(());
             }
         };

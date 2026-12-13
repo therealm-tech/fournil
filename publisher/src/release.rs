@@ -1,7 +1,9 @@
-//! The release circuit: a closed milestone becomes a release pull request that a person
-//! merges, then a tag on its merge commit and a forge release.
+//! The release circuit: a closed milestone becomes a release run, then a release pull request
+//! carrying the commit and the note, which a person merges, then a tag on its merge commit and
+//! a forge release.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use domain::config::{AutoRelease, RepositoryConfig};
@@ -11,8 +13,8 @@ use domain::event::{
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{
-    ChangeRequests, PullRequest, PullRequestDraft, PullRequestState, ReleaseDraft, Releases,
-    Repositories,
+    ChangeRequests, MergedPullRequest, PullRequest, PullRequestDraft, PullRequestState,
+    ReleaseDraft, Releases, Repositories,
 };
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
@@ -20,8 +22,9 @@ use domain::release::{
     self, Release, ReleasePullRequest, ReleaseStep, ReleaseView, Stuck, Version,
 };
 use domain::repo::RepoRef;
-use domain::run::{Bundle, CommitId, ReleaseSpec, RunId, TargetSpec};
+use domain::run::{Bundle, CommitId, Model, ReleaseRun, ReleaseSpec, RunId, TargetSpec, Usd};
 use domain::ticket::Milestone;
+use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
 use crate::{Publisher, event, notes};
@@ -37,7 +40,7 @@ where
     E: EventLog,
 {
     /// Pushes the commit of a release run to the release branch and opens the release pull
-    /// request, for a person to merge.
+    /// request with `body`, for a person to merge.
     ///
     /// # Errors
     ///
@@ -48,6 +51,7 @@ where
         release: &Release,
         run: &RunId,
         bundle: &Bundle,
+        body: String,
         cause: &Cause,
     ) -> PortResult<PullRequest> {
         let _guard = self.lock(&release.repo).await;
@@ -59,13 +63,7 @@ where
             .await?;
         let draft = PullRequestDraft {
             title: format!("release {}", release.version),
-            body: format!(
-                "Releases the milestone {version}. Merging this pull request tags `{tag}` on \
-                 its merge commit and publishes the release.\n\nfournil never merges it: a \
-                 person does.",
-                version = release.version,
-                tag = release.tag(),
-            ),
+            body,
         };
         let pull_request = self
             .forge()
@@ -86,8 +84,9 @@ where
         Ok(pull_request)
     }
 
-    /// Tags the merge commit and publishes the forge release, its notes listing the pull
-    /// requests merged since `previous`, the release pull request left out.
+    /// Tags the merge commit and publishes the forge release, with the note left between the
+    /// markers of the release pull request; once a person removed them, with the pull requests
+    /// merged since `previous`, the release pull request left out.
     ///
     /// # Errors
     ///
@@ -96,28 +95,38 @@ where
         &self,
         release: &Release,
         merge_commit: &CommitId,
+        release_pull_request: &PullRequest,
         previous: Option<&Version>,
-        release_pull_request: u64,
         cause: &Cause,
     ) -> PortResult<String> {
-        let since = previous.map(|version| {
-            Release {
-                repo: release.repo.clone(),
-                version: version.clone(),
-            }
-            .tag()
-        });
-        let merged: Vec<_> = self
+        let body = self
             .forge()
-            .merged_pull_requests(&release.repo, since)
-            .await?
-            .into_iter()
-            .filter(|pr| pr.number != release_pull_request)
-            .collect();
+            .pull_request_body(&release_pull_request.id)
+            .await?;
+        let notes = if let Some(notes) = notes::extract(&body) {
+            notes
+        } else {
+            warn!(%release, "the release pull request has lost its note markers");
+            let since = previous.map(|version| {
+                Release {
+                    repo: release.repo.clone(),
+                    version: version.clone(),
+                }
+                .tag()
+            });
+            let merged: Vec<_> = self
+                .forge()
+                .merged_pull_requests(&release.repo, since)
+                .await?
+                .into_iter()
+                .filter(|pr| pr.number != release_pull_request.id.number)
+                .collect();
+            notes::render(&merged)
+        };
         let draft = ReleaseDraft {
             tag: release.tag(),
             target: merge_commit.clone(),
-            notes: notes::render(&merged),
+            notes,
         };
         let url = self.forge().publish_release(&release.repo, &draft).await?;
         info!(%release, url, "release published");
@@ -134,22 +143,70 @@ where
     }
 }
 
+/// The body of the release pull request: what merging it does, then the note between its
+/// markers, and why it is not the releaser's when it is not.
+fn release_body(release: &Release, notes: &str, set_aside: Option<&str>) -> String {
+    let mut body = format!(
+        "Releases the milestone {version}. Merging this pull request tags `{tag}` on its merge \
+         commit and publishes the release with the note below, as it stands then: edit it here \
+         before merging.\n\nfournil never merges it: a person does.\n\n",
+        version = release.version,
+        tag = release.tag(),
+    );
+    if let Some(reason) = set_aside {
+        let _ = write!(
+            body,
+            "The releaser's note was set aside ({reason}): this one lists the pull requests by \
+             their titles.\n\n"
+        );
+    }
+    let _ = write!(body, "{}\n{notes}{}\n", notes::START, notes::END);
+    body
+}
+
+/// The releaser's model and budget.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReleaserSettings {
+    pub model: Model,
+    pub budget: Usd,
+}
+
+/// A release run that ended, kept until its pull request is open.
+#[derive(Clone)]
+struct Prepared {
+    run: RunId,
+    /// The pull requests the run was given, which its note must cover.
+    pull_requests: Vec<MergedPullRequest>,
+    result: Result<ReleaseRun, String>,
+}
+
 /// What the circuit keeps between ticks, in memory only: a restart forgets it, which only
-/// restarts a grace delay or repeats an event once.
+/// restarts a grace delay, repeats an event once or runs a release again.
 #[derive(Default)]
 struct Memory {
     complete_since: HashMap<(RepoRef, u64), jiff::Timestamp>,
     reported: HashSet<(Release, String)>,
-    /// The releases whose script failed: run again only after a restart.
+    /// The releases whose run failed: run again only after a restart.
     failed: HashSet<Release>,
+    /// The releases whose run is under way.
+    preparing: HashSet<Release>,
+    /// The release runs that ended, until their pull request is open.
+    prepared: HashMap<Release, Prepared>,
+}
+
+fn lock(memory: &Mutex<Memory>) -> MutexGuard<'_, Memory> {
+    memory.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Drives each repository's milestones to their releases, one release at a time and in
 /// version order. The forge holds the state: each tick reads it again and takes the next step.
+/// A release run goes on in the background, so that a tick never waits for it.
 pub struct ReleaseCircuit<F, A, E, R> {
     publisher: Arc<Publisher<F, A, E>>,
-    runner: R,
-    memory: Mutex<Memory>,
+    runner: Arc<R>,
+    releaser: ReleaserSettings,
+    memory: Arc<Mutex<Memory>>,
+    runs: TaskTracker,
 }
 
 impl<F, A, E, R> ReleaseCircuit<F, A, E, R>
@@ -157,18 +214,28 @@ where
     F: ChangeRequests + Repositories + Releases,
     A: ArtifactStore,
     E: EventLog,
-    R: Runner,
+    R: Runner + 'static,
 {
-    pub fn new(publisher: Arc<Publisher<F, A, E>>, runner: R) -> Self {
+    pub fn new(publisher: Arc<Publisher<F, A, E>>, runner: R, releaser: ReleaserSettings) -> Self {
         Self {
             publisher,
-            runner,
-            memory: Mutex::default(),
+            runner: Arc::new(runner),
+            releaser,
+            memory: Arc::default(),
+            runs: TaskTracker::new(),
         }
     }
 
     fn memory(&self) -> MutexGuard<'_, Memory> {
-        self.memory.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.memory)
+    }
+
+    /// Waits for the release runs under way: once the runner stops, they end with it, and
+    /// the next start runs them again.
+    pub async fn wait_runs(&self) {
+        self.runs.close();
+        self.runs.wait().await;
+        self.runs.reopen();
     }
 
     fn forge(&self) -> &F {
@@ -179,8 +246,7 @@ where
     ///
     /// # Errors
     ///
-    /// The forge's and the runner's, except a failing release script, which leaves the
-    /// release stuck with an event.
+    /// The forge's. A failed release run leaves the release stuck with an event.
     pub async fn advance(
         &self,
         config: &RepositoryConfig,
@@ -290,14 +356,17 @@ where
         debug!(%release, ?step, "release step");
         match (step, pull_request) {
             (ReleaseStep::Stuck(stuck), _) => self.stuck(&release, milestone, &stuck, cause).await,
-            (ReleaseStep::Prepare, _) => self.prepare(&release, milestone, cause).await,
+            (ReleaseStep::Prepare, _) => {
+                self.prepare(&release, milestone, released.as_ref(), cause)
+                    .await
+            }
             (ReleaseStep::Publish { merge_commit }, Some(pull_request)) => self
                 .publisher
                 .publish_release(
                     &release,
                     &merge_commit,
+                    &pull_request,
                     released.as_ref(),
-                    pull_request.id.number,
                     cause,
                 )
                 .await
@@ -324,16 +393,34 @@ where
         })
     }
 
+    /// Opens the pull request of a release run that ended, or starts one in the background.
     async fn prepare(
         &self,
         release: &Release,
         milestone: &Milestone,
+        previous: Option<&Version>,
         cause: &Cause,
     ) -> PortResult<()> {
         if self.memory().failed.contains(release) {
             return Ok(());
         }
+        let prepared = self.memory().prepared.get(release).cloned();
+        if let Some(prepared) = prepared {
+            return self.open(release, milestone, prepared, cause).await;
+        }
+        if self.memory().preparing.contains(release) {
+            debug!(%release, "release run under way");
+            return Ok(());
+        }
         let repo = &release.repo;
+        let since = previous.map(|version| {
+            Release {
+                repo: repo.clone(),
+                version: version.clone(),
+            }
+            .tag()
+        });
+        let pull_requests = self.forge().merged_pull_requests(repo, since).await?;
         let info = self.forge().repository(repo).await?;
         let spec = ReleaseSpec {
             run: RunId::generate(),
@@ -344,24 +431,82 @@ where
                 checkout: info.default_branch,
             },
             version: release.version.clone(),
+            model: self.releaser.model.clone(),
+            budget: self.releaser.budget,
+            pull_requests: pull_requests.clone(),
         };
         let run = spec.run.clone();
-        info!(%release, %run, "running scripts/release.sh");
-        match self.runner.release(spec).await {
-            Ok(bundle) => self
-                .publisher
-                .open_release_pull_request(release, &run, &bundle, cause)
-                .await
-                .map(drop),
-            Err(PortError::Other(error)) => {
-                self.memory().failed.insert(release.clone());
-                let stuck = Stuck::ScriptFailed {
-                    reason: error.to_string(),
-                };
-                self.stuck(release, milestone, &stuck, cause).await
+        info!(%release, %run, pull_requests = pull_requests.len(), "release run starting");
+        self.memory().preparing.insert(release.clone());
+        let runner = Arc::clone(&self.runner);
+        let memory = Arc::clone(&self.memory);
+        let release = release.clone();
+        self.runs.spawn(async move {
+            let result = match runner.release(spec).await {
+                Ok(run) => Ok(run),
+                Err(error @ (PortError::Transient(_) | PortError::RateLimited { .. })) => {
+                    warn!(%release, %run, %error, "release run stopped, to start again");
+                    lock(&memory).preparing.remove(&release);
+                    return;
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            let mut memory = lock(&memory);
+            memory.preparing.remove(&release);
+            memory.prepared.insert(
+                release,
+                Prepared {
+                    run,
+                    pull_requests,
+                    result,
+                },
+            );
+        });
+        Ok(())
+    }
+
+    /// Opens the release pull request with the releaser's note when it checks out, the note of
+    /// the pull requests' titles when it does not; a failed run leaves the release stuck.
+    async fn open(
+        &self,
+        release: &Release,
+        milestone: &Milestone,
+        prepared: Prepared,
+        cause: &Cause,
+    ) -> PortResult<()> {
+        let released = match prepared.result {
+            Ok(released) => released,
+            Err(reason) => {
+                {
+                    let mut memory = self.memory();
+                    memory.prepared.remove(release);
+                    memory.failed.insert(release.clone());
+                }
+                let stuck = Stuck::ReleaserFailed { reason };
+                return self.stuck(release, milestone, &stuck, cause).await;
             }
-            Err(error) => Err(error),
-        }
+        };
+        let numbers: Vec<u64> = prepared.pull_requests.iter().map(|pr| pr.number).collect();
+        let body = match released.note.check(&numbers) {
+            Ok(()) => release_body(
+                release,
+                &notes::render_note(&released.note, &prepared.pull_requests),
+                None,
+            ),
+            Err(error) => {
+                warn!(%release, %error, "the releaser's note does not check out");
+                release_body(
+                    release,
+                    &notes::render(&prepared.pull_requests),
+                    Some(&error.to_string()),
+                )
+            }
+        };
+        self.publisher
+            .open_release_pull_request(release, &prepared.run, &released.bundle, body, cause)
+            .await?;
+        self.memory().prepared.remove(release);
+        Ok(())
     }
 
     async fn stuck(

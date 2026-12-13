@@ -368,6 +368,7 @@ pub fn role_name(role: Role) -> &'static str {
         Role::SpecCheck => "spec_check",
         Role::Author => "author",
         Role::Reviewer => "reviewer",
+        Role::Releaser => "releaser",
     }
 }
 

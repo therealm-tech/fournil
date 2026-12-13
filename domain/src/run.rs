@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::outcome::{Outcome, ReviewComment, Role};
-use crate::ports::forge::CiFailure;
-use crate::release::Version;
+use crate::ports::forge::{CiFailure, MergedPullRequest};
+use crate::release::{ReleaseNote, Version};
 use crate::repo::RepoRef;
 use crate::secret::Secret;
 use crate::ticket::{Comment, TicketId};
@@ -174,17 +174,29 @@ pub struct RunSpec {
     pub broker_project: Option<String>,
 }
 
-/// A release run: `scripts/release.sh app <version>` of the target, run with no engine and no
-/// model. The workspace is on the default branch, named by `target.checkout`, at
-/// `target.base`, its `origin` a remote the script fetches with no credential and where
-/// `origin/HEAD` and the default branch both point at `target.base`; `mise install` runs first,
-/// as before an agent run. The script commits the bump and tags it; the run's bundle holds the
-/// commit, the tag left out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A release run: the releaser makes the release commit of `version` and writes its note. The
+/// workspace is on the default branch, named by `target.checkout`, at `target.base`, its
+/// `origin` a remote it fetches with no credential and where `origin/HEAD` and the default
+/// branch both point at `target.base`, the forge's tags included; `mise install` runs first, as
+/// before an agent run. The run's bundle holds the release commit, any tag left out.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReleaseSpec {
     pub run: RunId,
     pub target: TargetSpec,
     pub version: Version,
+    pub model: Model,
+    pub budget: Usd,
+    /// The pull requests merged since the previous release, which the note covers.
+    pub pull_requests: Vec<MergedPullRequest>,
+}
+
+/// What a release run produced: its commit, as a bundle in the artifact store, and its note,
+/// not yet checked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReleaseRun {
+    pub bundle: Bundle,
+    pub note: ReleaseNote,
+    pub cost: Usd,
 }
 
 /// The commits an author run produced, as a git bundle in the artifact store.

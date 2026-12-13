@@ -149,7 +149,6 @@ pub const DEFAULT_SENSITIVE_PATHS: &[&str] = &[
     "**/AGENTS.md",
     "mise.toml",
     "mise.lock",
-    "scripts/release.sh",
 ];
 
 impl RepositoryConfig {
@@ -316,6 +315,9 @@ pub struct Roles {
     pub spec_check: RoleConfig,
     pub author: RoleConfig,
     pub reviewer: RoleConfig,
+    /// The author's settings when not set.
+    #[serde(default)]
+    pub releaser: Option<RoleConfig>,
 }
 
 impl Roles {
@@ -325,6 +327,7 @@ impl Roles {
             Role::SpecCheck => &self.spec_check,
             Role::Author => &self.author,
             Role::Reviewer => &self.reviewer,
+            Role::Releaser => self.releaser.as_ref().unwrap_or(&self.author),
         }
     }
 }
@@ -380,12 +383,19 @@ fn claude_program() -> PathBuf {
 pub struct Budgets {
     /// Covers every attempt at a ticket.
     pub per_ticket: Usd,
+    /// The most one release run may spend.
+    #[serde(default = "per_release")]
+    pub per_release: Usd,
     #[serde(default = "attempts")]
     pub attempts: NonZeroU32,
     #[serde(default)]
     pub daily: Option<Usd>,
     #[serde(default)]
     pub per_milestone: Option<Usd>,
+}
+
+fn per_release() -> Usd {
+    Usd(5.0)
 }
 
 fn attempts() -> NonZeroU32 {
@@ -547,6 +557,7 @@ mod tests {
         assert_eq!(repo.allowed_authors, None);
         assert_eq!(config.projects[0].context, []);
         assert_eq!(config.budgets.attempts.get(), 3);
+        assert_eq!(config.budgets.per_release, Usd(5.0));
         assert_eq!(config.timing, Timing::default());
         assert_eq!(config.engines.claude_code.pass_env, Vec::<String>::new());
         assert_eq!(config.roles.author.engine, EngineKind::ClaudeCode);
@@ -607,7 +618,7 @@ mod tests {
         json["projects"][0]["repositories"][0]["sensitive_paths"] = serde_json::json!(["infra/**"]);
         let config: OperatorConfig = serde_json::from_value(json).unwrap();
         let files: Vec<String> = [
-            "scripts/release.sh",
+            "mise.toml",
             ".github/workflows/ci.yaml",
             "CLAUDE.md",
             "docs/CLAUDE.md",
@@ -615,7 +626,7 @@ mod tests {
             "requirements-dev.txt",
             "infra/dns/main.tf",
             "src/main.rs",
-            "scripts/release.sh.bak",
+            "mise.toml.bak",
             "infra",
             ".github/dependabot.yml",
         ]
@@ -625,6 +636,24 @@ mod tests {
         let sensitive = config.projects[0].repositories[0].sensitive_files(&files);
 
         assert_eq!(sensitive, &files[..7]);
+    }
+
+    #[test]
+    fn the_releaser_takes_the_authors_settings_unless_set() {
+        let mut json = minimal();
+        let defaulted: OperatorConfig = serde_json::from_value(json.clone()).unwrap();
+        json["roles"]["releaser"] = serde_json::json!({"model": "claude-sonnet-5-5"});
+        let set: OperatorConfig = serde_json::from_value(json).unwrap();
+
+        let models = [&defaulted, &set].map(|c| &c.roles.get(Role::Releaser).model);
+
+        assert_eq!(
+            models,
+            [
+                &Model("claude-opus-5-5".into()),
+                &Model("claude-sonnet-5-5".into())
+            ]
+        );
     }
 
     #[test]

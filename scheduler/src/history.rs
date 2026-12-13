@@ -199,6 +199,7 @@ mod tests {
     fn budgets(per_ticket: f64, attempts: u32) -> Budgets {
         Budgets {
             per_ticket: Usd(per_ticket),
+            per_release: Usd(5.0),
             attempts: NonZeroU32::new(attempts).unwrap(),
             daily: None,
             per_milestone: None,

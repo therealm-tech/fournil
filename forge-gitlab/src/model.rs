@@ -153,6 +153,8 @@ pub struct MergeRequest {
     pub iid: u64,
     pub source_project_id: Option<u64>,
     pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
     pub state: String,
     pub web_url: String,
     pub sha: Option<String>,

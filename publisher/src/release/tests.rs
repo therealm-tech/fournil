@@ -10,13 +10,17 @@ use domain::event::{
 use domain::ports::PortError;
 use domain::ports::artifacts::MockArtifactStore;
 use domain::ports::event_log::MockEventLog;
-use domain::ports::forge::{CiStatus, MergedPullRequest, PullRequestState, ReleaseDraft};
+use domain::ports::forge::{
+    CiStatus, MergedPullRequest, PullRequestDraft, PullRequestState, ReleaseDraft,
+};
 use domain::ports::runner::MockRunner;
-use domain::run::{Bundle, CommitId};
+use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
+use domain::run::{Bundle, CommitId, Model, ReleaseRun, Usd};
 use domain::ticket::Milestone;
 
-use super::ReleaseCircuit;
+use super::{ReleaseCircuit, ReleaserSettings};
 use crate::Publisher;
+use crate::notes::{END, START};
 use crate::testing::{Kept, MockForge, Origin, cause, pull_request, recorded_events, shop};
 
 type Circuit = ReleaseCircuit<MockForge, MockArtifactStore, MockEventLog, MockRunner>;
@@ -76,6 +80,26 @@ fn with_release_pull_request(forge: &mut MockForge, state: Option<PullRequestSta
         .returning(move |_| Box::pin(std::future::ready(Ok(state.map(|s| pull_request(9, s))))));
 }
 
+fn merged(number: u64, title: &str) -> MergedPullRequest {
+    MergedPullRequest {
+        number,
+        title: title.into(),
+        labels: vec!["enhancement".into()],
+        url: format!("https://github.com/acme/shop/pull/{number}"),
+    }
+}
+
+/// A forge listing #8 and #9 as merged since v1.1.0, the only tag.
+fn with_merged_since_the_previous_release(forge: &mut MockForge) {
+    forge
+        .expect_merged_pull_requests()
+        .withf(|_, since| since.as_deref() == Some("v1.1.0"))
+        .returning(|_, _| {
+            let merged = vec![merged(8, "add a cart"), merged(9, "cart totals")];
+            Box::pin(std::future::ready(Ok(merged)))
+        });
+}
+
 /// An artifact store holding the bundle at `path` for any run.
 fn artifacts_holding(path: &Path) -> MockArtifactStore {
     let mut artifacts = MockArtifactStore::new();
@@ -101,65 +125,221 @@ fn circuit(
 ) -> (Circuit, Kept<EventKind>) {
     let (log, events) = recorded_events();
     let publisher = Arc::new(Publisher::new(forge, artifacts, log, &origin.state_dir()));
-    (ReleaseCircuit::new(publisher, runner), events)
+    let releaser = ReleaserSettings {
+        model: Model("claude-sonnet-5-5".into()),
+        budget: Usd(2.0),
+    };
+    (ReleaseCircuit::new(publisher, runner, releaser), events)
 }
 
-/// A release run of 1.2.0 that ends with the bundle of one commit on the release branch.
-fn releasing(origin: &Origin) -> (MockRunner, Bundle, PathBuf) {
+fn line(text: &str, pull_requests: &[u64]) -> NoteLine {
+    NoteLine {
+        text: text.into(),
+        pull_requests: pull_requests.to_vec(),
+    }
+}
+
+/// A note covering #8 and #9.
+fn good_note() -> ReleaseNote {
+    ReleaseNote {
+        sections: vec![NoteSection {
+            section: SectionKind::Features,
+            lines: vec![line("Shoppers can fill a cart.", &[8, 9])],
+        }],
+    }
+}
+
+/// A release run of 1.2.0 that ends with the bundle of one commit on the release branch and
+/// `note`.
+fn releasing(origin: &Origin, note: ReleaseNote) -> (MockRunner, Bundle, PathBuf) {
     let head = origin.head("main").unwrap();
     let (path, bundle) = origin.bundle(&head, "fournil/release-1.2.0", "VERSION", "1.2.0\n");
     let mut runner = MockRunner::new();
-    let returned = bundle.clone();
+    let returned = ReleaseRun {
+        bundle: bundle.clone(),
+        note,
+        cost: Usd(0.5),
+    };
     runner
         .expect_release()
         .withf(move |spec| {
+            let numbers: Vec<_> = spec.pull_requests.iter().map(|pr| pr.number).collect();
             spec.version.to_string() == "1.2.0"
                 && spec.target.checkout == "main"
                 && spec.target.base == head
                 && spec.target.repo == shop()
+                && spec.model == Model("claude-sonnet-5-5".into())
+                && spec.budget == Usd(2.0)
+                && numbers == [8, 9]
         })
         .times(1)
         .returning(move |_| Box::pin(std::future::ready(Ok(returned.clone()))));
     (runner, bundle, path)
 }
 
-#[tokio::test]
-async fn opens_the_release_pull_request_of_a_closed_milestone() {
-    let origin = Origin::new();
-    let (runner, bundle, path) = releasing(&origin);
-    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
+/// A forge where the release pull request is missing, and which keeps the draft it opens.
+fn opening_release_pull_request(origin: &Origin) -> (MockForge, Kept<PullRequestDraft>) {
+    let mut forge = forge_with_tags(origin, &["v1.1.0"]);
     with_release_pull_request(&mut forge, None);
+    with_merged_since_the_previous_release(&mut forge);
+    let drafts = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&drafts);
     forge
         .expect_open_release_pull_request()
-        .withf(|release, draft| {
-            release.branch() == "fournil/release-1.2.0" && draft.title == "release 1.2.0"
-        })
+        .withf(|release, _| release.branch() == "fournil/release-1.2.0")
         .times(1)
-        .returning(|_, _| {
+        .returning(move |_, draft| {
+            kept.lock().unwrap().push(draft.clone());
             Box::pin(std::future::ready(Ok(pull_request(
                 9,
                 PullRequestState::Open,
             ))))
         });
-    let (circuit, events) = circuit(&origin, forge, artifacts_holding(&path), runner);
+    (forge, drafts)
+}
 
+async fn advance(circuit: &Circuit, milestones: &[Milestone], now: &str) {
     circuit
-        .advance(
-            &config(false),
-            &closed_after_a_release(),
-            at("2026-12-13T10:00:00Z"),
-            &cause(),
-        )
+        .advance(&config(false), milestones, at(now), &cause())
         .await
         .unwrap();
+}
+
+/// Starts the release run, lets it end, and takes the next tick.
+async fn release_run_then_tick(circuit: &Circuit) {
+    advance(circuit, &closed_after_a_release(), "2026-12-13T10:00:00Z").await;
+    circuit.wait_runs().await;
+    advance(circuit, &closed_after_a_release(), "2026-12-13T10:01:00Z").await;
+}
+
+#[tokio::test]
+async fn opens_the_release_pull_request_with_the_releasers_note() {
+    let origin = Origin::new();
+    let (runner, bundle, path) = releasing(&origin, good_note());
+    let (forge, drafts) = opening_release_pull_request(&origin);
+    let (circuit, events) = circuit(&origin, forge, artifacts_holding(&path), runner);
+
+    release_run_then_tick(&circuit).await;
 
     assert_eq!(origin.head("fournil/release-1.2.0"), Some(bundle.tip));
+    let drafts = drafts.lock().unwrap();
+    assert_eq!(drafts[0].title, "release 1.2.0");
+    assert!(
+        drafts[0].body.contains(&format!(
+            "{START}\n## Features\n\n- Shoppers can fill a cart. \
+             (https://github.com/acme/shop/pull/8, https://github.com/acme/shop/pull/9)\n{END}"
+        )),
+        "{}",
+        drafts[0].body
+    );
+    assert!(!drafts[0].body.contains("set aside"));
     assert!(matches!(
         events.lock().unwrap().last(),
         Some(EventKind::ReleasePullRequestOpened(ReleasePullRequestOpened {
             repository, version, pull_request: 9, url, ..
         })) if repository.repo() == shop() && version == "1.2.0" && url == "https://github.com/acme/shop/pull/9"
     ));
+}
+
+#[tokio::test]
+async fn falls_back_on_the_titles_when_the_releasers_note_does_not_check_out() {
+    let origin = Origin::new();
+    let invented = ReleaseNote {
+        sections: vec![NoteSection {
+            section: SectionKind::Features,
+            lines: vec![line("Carts, and a free pony.", &[8, 41])],
+        }],
+    };
+    let (runner, _, path) = releasing(&origin, invented);
+    let (forge, drafts) = opening_release_pull_request(&origin);
+    let (circuit, _) = circuit(&origin, forge, artifacts_holding(&path), runner);
+
+    release_run_then_tick(&circuit).await;
+
+    let body = &drafts.lock().unwrap()[0].body;
+    assert!(
+        body.contains("set aside (the note cites #41, which is not in the release)"),
+        "{body}"
+    );
+    assert!(body.contains(&format!(
+        "{START}\n## Features\n\n- add a cart (https://github.com/acme/shop/pull/8)\n\
+         - cart totals (https://github.com/acme/shop/pull/9)\n{END}"
+    )));
+    assert!(!body.contains("pony"));
+}
+
+#[tokio::test]
+async fn lets_a_tick_go_by_while_the_release_run_is_under_way() {
+    let origin = Origin::new();
+    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
+    with_release_pull_request(&mut forge, None);
+    with_merged_since_the_previous_release(&mut forge);
+    forge.expect_open_release_pull_request().never();
+    let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+    let finished = Arc::new(Mutex::new(Some(finished)));
+    let mut runner = MockRunner::new();
+    runner.expect_release().times(1).returning(move |_| {
+        let finished = finished.lock().unwrap().take().unwrap();
+        Box::pin(async move {
+            let _ = finished.await;
+            Err(PortError::Transient("the runner stopped".into()))
+        })
+    });
+    let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner);
+    advance(&circuit, &closed_after_a_release(), "2026-12-13T10:00:00Z").await;
+
+    advance(&circuit, &closed_after_a_release(), "2026-12-13T10:01:00Z").await;
+
+    finish.send(()).unwrap();
+    circuit.wait_runs().await;
+    assert_eq!(*events.lock().unwrap(), []);
+}
+
+#[tokio::test]
+async fn starts_again_a_release_run_the_runner_stopped() {
+    let origin = Origin::new();
+    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
+    with_release_pull_request(&mut forge, None);
+    with_merged_since_the_previous_release(&mut forge);
+    let mut runner = MockRunner::new();
+    runner.expect_release().times(2).returning(|_| {
+        Box::pin(std::future::ready(Err(PortError::Transient(
+            "the runner stopped".into(),
+        ))))
+    });
+    let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner);
+
+    release_run_then_tick(&circuit).await;
+
+    circuit.wait_runs().await;
+    assert_eq!(*events.lock().unwrap(), []);
+}
+
+#[tokio::test]
+async fn leaves_a_release_whose_run_failed_stuck_until_a_restart() {
+    let origin = Origin::new();
+    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
+    with_release_pull_request(&mut forge, None);
+    with_merged_since_the_previous_release(&mut forge);
+    let mut runner = MockRunner::new();
+    runner.expect_release().times(1).returning(|_| {
+        Box::pin(std::future::ready(Err(PortError::Other(
+            "the releaser failed: no lockfile tool".into(),
+        ))))
+    });
+    let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner);
+    release_run_then_tick(&circuit).await;
+
+    advance(&circuit, &closed_after_a_release(), "2026-12-13T10:02:00Z").await;
+
+    assert_eq!(
+        *events.lock().unwrap(),
+        [EventKind::from(MilestoneStuck {
+            repository: (&shop()).into(),
+            milestone: "1.2.0".into(),
+            reason: "the release run failed: the releaser failed: no lockfile tool".into(),
+        })]
+    );
 }
 
 #[tokio::test]
@@ -170,41 +350,23 @@ async fn waits_for_a_person_to_merge_the_release_pull_request() {
     forge.expect_publish_release().never();
     let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner_never());
 
-    circuit
-        .advance(
-            &config(false),
-            &closed_after_a_release(),
-            at("2026-12-13T10:00:00Z"),
-            &cause(),
-        )
-        .await
-        .unwrap();
+    advance(&circuit, &closed_after_a_release(), "2026-12-13T10:00:00Z").await;
 
     assert_eq!(*events.lock().unwrap(), []);
 }
 
-#[tokio::test]
-async fn tags_the_merge_commit_and_publishes_notes_since_the_previous_release() {
-    let origin = Origin::new();
-    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
+/// A forge where the release pull request #9 is merged as `m…m`, its body `body`, and which
+/// keeps the release it publishes.
+fn merged_release_pull_request(origin: &Origin, body: String) -> (MockForge, Kept<ReleaseDraft>) {
+    let mut forge = forge_with_tags(origin, &["v1.1.0"]);
     with_release_pull_request(&mut forge, Some(PullRequestState::Merged));
     forge
         .expect_merge_commit()
         .returning(|_| Box::pin(std::future::ready(Ok(Some(CommitId("m".repeat(40)))))));
     forge
-        .expect_merged_pull_requests()
-        .withf(|_, since| since.as_deref() == Some("v1.1.0"))
-        .returning(|_, _| {
-            let merged = [(8, "add a cart"), (9, "release 1.2.0")].map(|(number, title)| {
-                MergedPullRequest {
-                    number,
-                    title: title.into(),
-                    labels: vec!["enhancement".into()],
-                    url: format!("https://github.com/acme/shop/pull/{number}"),
-                }
-            });
-            Box::pin(std::future::ready(Ok(merged.to_vec())))
-        });
+        .expect_pull_request_body()
+        .withf(|id| id.number == 9)
+        .returning(move |_| Box::pin(std::future::ready(Ok(body.clone()))));
     let drafts = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&drafts);
     forge.expect_publish_release().returning(move |_, draft| {
@@ -213,24 +375,27 @@ async fn tags_the_merge_commit_and_publishes_notes_since_the_previous_release() 
             "https://github.com/acme/shop/releases/v1.2.0".into(),
         )))
     });
+    (forge, drafts)
+}
+
+#[tokio::test]
+async fn publishes_the_note_a_person_left_in_the_release_pull_request() {
+    let origin = Origin::new();
+    let body = format!(
+        "Releases 1.2.0.\r\n\r\n{START}\r\n## Features\r\n\r\n- Carts, reworded.\r\n{END}\r\n"
+    );
+    let (mut forge, drafts) = merged_release_pull_request(&origin, body);
+    forge.expect_merged_pull_requests().never();
     let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner_never());
 
-    circuit
-        .advance(
-            &config(false),
-            &closed_after_a_release(),
-            at("2026-12-13T10:00:00Z"),
-            &cause(),
-        )
-        .await
-        .unwrap();
+    advance(&circuit, &closed_after_a_release(), "2026-12-13T10:00:00Z").await;
 
     assert_eq!(
         *drafts.lock().unwrap(),
         [ReleaseDraft {
             tag: "v1.2.0".into(),
             target: CommitId("m".repeat(40)),
-            notes: "## Features\n\n- add a cart (https://github.com/acme/shop/pull/8)\n".into(),
+            notes: "## Features\n\n- Carts, reworded.\n".into(),
         }]
     );
     assert_eq!(
@@ -244,21 +409,34 @@ async fn tags_the_merge_commit_and_publishes_notes_since_the_previous_release() 
 }
 
 #[tokio::test]
+async fn publishes_the_titles_once_the_note_markers_are_gone() {
+    let origin = Origin::new();
+    let (mut forge, drafts) = merged_release_pull_request(&origin, "Releases 1.2.0.".into());
+    forge
+        .expect_merged_pull_requests()
+        .withf(|_, since| since.as_deref() == Some("v1.1.0"))
+        .returning(|_, _| {
+            let merged = vec![merged(8, "add a cart"), merged(9, "release 1.2.0")];
+            Box::pin(std::future::ready(Ok(merged)))
+        });
+    let (circuit, _) = circuit(&origin, forge, MockArtifactStore::new(), runner_never());
+
+    advance(&circuit, &closed_after_a_release(), "2026-12-13T10:00:00Z").await;
+
+    assert_eq!(
+        drafts.lock().unwrap()[0].notes,
+        "## Features\n\n- add a cart (https://github.com/acme/shop/pull/8)\n"
+    );
+}
+
+#[tokio::test]
 async fn does_nothing_once_every_closed_milestone_is_tagged() {
     let origin = Origin::new();
     let mut forge = forge_with_tags(&origin, &["v1.1.0", "v1.2.0"]);
     forge.expect_release_pull_request().never();
     let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner_never());
 
-    circuit
-        .advance(
-            &config(false),
-            &closed_after_a_release(),
-            at("2026-12-13T10:00:00Z"),
-            &cause(),
-        )
-        .await
-        .unwrap();
+    advance(&circuit, &closed_after_a_release(), "2026-12-13T10:00:00Z").await;
 
     assert_eq!(*events.lock().unwrap(), []);
 }
@@ -304,25 +482,9 @@ async fn reports_a_milestone_closed_with_open_issues_once() {
         },
     ];
     let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner_never());
-    circuit
-        .advance(
-            &config(false),
-            &milestones,
-            at("2026-12-13T10:00:00Z"),
-            &cause(),
-        )
-        .await
-        .unwrap();
+    advance(&circuit, &milestones, "2026-12-13T10:00:00Z").await;
 
-    circuit
-        .advance(
-            &config(false),
-            &milestones,
-            at("2026-12-13T10:01:00Z"),
-            &cause(),
-        )
-        .await
-        .unwrap();
+    advance(&circuit, &milestones, "2026-12-13T10:01:00Z").await;
 
     assert_eq!(
         *events.lock().unwrap(),
@@ -332,72 +494,6 @@ async fn reports_a_milestone_closed_with_open_issues_once() {
             reason: "closed with 2 open issue(s): not released".into(),
         })]
     );
-}
-
-#[tokio::test]
-async fn leaves_a_release_whose_script_failed_stuck_until_a_restart() {
-    let origin = Origin::new();
-    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
-    with_release_pull_request(&mut forge, None);
-    let mut runner = MockRunner::new();
-    runner.expect_release().times(1).returning(|_| {
-        Box::pin(std::future::ready(Err(PortError::Other(
-            "error: the working tree is not clean".into(),
-        ))))
-    });
-    let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner);
-    circuit
-        .advance(
-            &config(false),
-            &closed_after_a_release(),
-            at("2026-12-13T10:00:00Z"),
-            &cause(),
-        )
-        .await
-        .unwrap();
-
-    circuit
-        .advance(
-            &config(false),
-            &closed_after_a_release(),
-            at("2026-12-13T10:01:00Z"),
-            &cause(),
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        *events.lock().unwrap(),
-        [EventKind::from(MilestoneStuck {
-            repository: (&shop()).into(),
-            milestone: "1.2.0".into(),
-            reason: "scripts/release.sh failed: error: the working tree is not clean".into(),
-        })]
-    );
-}
-
-#[tokio::test]
-async fn passes_on_a_runner_that_could_not_be_reached() {
-    let origin = Origin::new();
-    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
-    with_release_pull_request(&mut forge, None);
-    let mut runner = MockRunner::new();
-    runner
-        .expect_release()
-        .returning(|_| Box::pin(std::future::ready(Err(PortError::Transient("busy".into())))));
-    let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner);
-
-    let advanced = circuit
-        .advance(
-            &config(false),
-            &closed_after_a_release(),
-            at("2026-12-13T10:00:00Z"),
-            &cause(),
-        )
-        .await;
-
-    assert!(matches!(advanced, Err(PortError::Transient(_))));
-    assert_eq!(*events.lock().unwrap(), []);
 }
 
 /// A forge where 1.1.0 is released and the default branch's CI is `ci`.

@@ -10,8 +10,7 @@ use super::shared::{CostResponse, Page, PageQuery, Time};
 use super::{TAG_MILESTONES, read};
 use crate::error::ApiError;
 
-/// The milestones of one title across the repositories of a project, which fournil releases
-/// each on its own.
+/// The milestones of one title across the repositories of a project.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MilestoneResponse {
@@ -30,8 +29,8 @@ pub struct MilestoneResponse {
     pub tickets_needing_a_person: u32,
     /// When the first run of one of its tickets started.
     pub started_at: Option<Time>,
-    /// When its last repository published its release.
-    pub released_at: Option<Time>,
+    /// When its last repository closed it.
+    pub closed_at: Option<Time>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -39,10 +38,8 @@ pub struct MilestoneResponse {
 pub enum MilestoneStateResponse {
     /// Open in at least one repository.
     Open,
-    /// Closed everywhere, with a release still to publish.
+    /// Closed in every repository.
     Closed,
-    /// Released in every repository.
-    Released,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -62,43 +59,12 @@ pub struct MilestoneRepositoryResponse {
     pub open: bool,
     pub open_tickets: u32,
     pub closed_tickets: u32,
-    /// While it is open: what stands between it and its release.
-    pub next_release: Option<ReleaseReadinessResponse>,
-    /// Once published.
-    pub release_url: Option<String>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseReadinessResponse {
-    /// When on, fournil closes the milestone itself once every check passes; otherwise a
-    /// person closes it.
-    pub auto_release: bool,
-    pub checks: Vec<ReleaseCheckResponse>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleaseCheckResponse {
-    pub check: ReleaseCheck,
-    pub passed: bool,
-    /// What it waits on, such as the open tickets or the time left of the grace delay.
-    pub detail: Option<String>,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ReleaseCheck {
-    ClosedTicket,
-    NoOpenTicket,
-    DefaultBranchGreen,
-    GraceElapsed,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MilestonesQuery {
-    /// Comma-separated: `open`, `closed`, `released`.
+    /// `open` or `closed`.
     pub state: Option<String>,
 }
 

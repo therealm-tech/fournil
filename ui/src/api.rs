@@ -2,7 +2,6 @@ mod costs;
 mod events;
 mod milestones;
 mod projects;
-mod releases;
 mod repositories;
 mod runs;
 mod session;
@@ -23,7 +22,6 @@ const TAG_TICKETS: &str = "Tickets";
 const TAG_RUNS: &str = "Runs";
 const TAG_EVENTS: &str = "Events";
 const TAG_COSTS: &str = "Costs";
-const TAG_RELEASES: &str = "Releases";
 const TAG_UPDATES: &str = "Updates";
 
 const SESSION_COOKIE: &str = "fournil_session";
@@ -43,7 +41,6 @@ pub fn router() -> Router {
         .merge(runs::routes())
         .merge(events::routes())
         .merge(costs::routes())
-        .merge(releases::routes())
         .merge(updates::routes());
     let api_router = ApiRouter::new()
         .nest_api_service("/api/v1", routes)
@@ -119,7 +116,6 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
         tag(TAG_RUNS, "Agent runs, their costs and transcripts."),
         tag(TAG_EVENTS, "fournil's event log: the history."),
         tag(TAG_COSTS, "What runs spent, summed."),
-        tag(TAG_RELEASES, "Releases fournil published."),
         tag(TAG_UPDATES, "What changes, as it changes."),
     ]
     .into_iter()

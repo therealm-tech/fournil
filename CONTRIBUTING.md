@@ -33,8 +33,8 @@ task lint
 ## Running the tests
 
 The code is a Cargo workspace: one crate per directory at the root, listed in
-[Cargo.toml](Cargo.toml). The tests are unit tests beside the code, and need nothing but the
-toolchain.
+[Cargo.toml](Cargo.toml). The tests are unit tests beside the code; apart from those against a
+real forge, below, they need nothing but the toolchain.
 
 The whole suite, which must be green before a pull request:
 
@@ -52,6 +52,20 @@ The coverage, with its HTML report in `target/llvm-cov/html/`:
 
 ```sh
 task coverage
+```
+
+The tests of the GitHub adapter against a real repository,
+[therealm-tech/fournil-sandbox](https://github.com/therealm-tech/fournil-sandbox), are ignored by
+default and run one at a time. They need the private key of a GitHub App installed on it, read
+from `~/.config/fournil/github-app.pem` unless `FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE` names
+another file; `FOURNIL_SANDBOX_GITHUB_APP_ID` and `FOURNIL_SANDBOX_GITHUB_REPO` point them at
+another app or repository. They create issues, labels, milestones, branches, pull requests and
+releases, and remove them, failed or not; their issues are closed as not planned, since deleting
+one takes the repository's admin. Two of them wait for a CI run on the sandbox, about ten minutes
+in all:
+
+```sh
+task test:sandbox:github
 ```
 
 A new behaviour comes with its tests, a fix with the test that would have caught it. A test reads

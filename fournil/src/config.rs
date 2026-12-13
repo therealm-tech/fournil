@@ -1,0 +1,168 @@
+//! Reads the operator's configuration file, once, at start-up.
+
+use std::path::{Path, PathBuf};
+
+use domain::config::{ConfigError, OperatorConfig};
+
+#[derive(Debug, thiserror::Error)]
+pub enum LoadError {
+    #[error("cannot read the configuration file {path}")]
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("the configuration file {path} is not valid")]
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: Box<toml::de::Error>,
+    },
+    #[error("the configuration file {path} is not consistent")]
+    Inconsistent {
+        path: PathBuf,
+        #[source]
+        source: ConfigError,
+    },
+}
+
+/// The operator's configuration, in TOML, checked for what its types alone cannot hold.
+///
+/// # Errors
+///
+/// A file that cannot be read, that is not the configuration's TOML, or that names a forge it
+/// does not define or puts a repository in two projects.
+pub fn load(path: &Path) -> Result<OperatorConfig, LoadError> {
+    let text = std::fs::read_to_string(path).map_err(|source| LoadError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let config = parse(&text).map_err(|source| LoadError::Parse {
+        path: path.to_owned(),
+        source: Box::new(source),
+    })?;
+    config
+        .validate()
+        .map_err(|source| LoadError::Inconsistent {
+            path: path.to_owned(),
+            source,
+        })?;
+    tracing::debug!(
+        path = %path.display(),
+        forges = config.forges.len(),
+        projects = config.projects.len(),
+        state_dir = %config.state_dir.display(),
+        "configuration loaded"
+    );
+    Ok(config)
+}
+
+fn parse(text: &str) -> Result<OperatorConfig, toml::de::Error> {
+    toml::from_str(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    const EXAMPLE: &str = r#"
+state_dir = "/var/lib/fournil"
+
+[forges.github]
+kind = "github"
+app_id = 1234
+private_key_file = "/run/secrets/github-app.pem"
+
+[forges.corp]
+kind = "gitlab"
+url = "https://gitlab.corp.example"
+token_file = "/run/secrets/gitlab-token"
+
+[[projects]]
+name = "shop"
+context = [{ forge = "corp", path = "platform/libs/**" }]
+
+[[projects.repositories]]
+forge = "github"
+path = "acme/shop"
+auto_merge = true
+auto_release = { enabled = true, grace = "30m" }
+
+[roles]
+spec_check = { model = "claude-haiku-5-5" }
+author = { model = "claude-opus-5-5" }
+reviewer = { model = "claude-opus-5-5" }
+
+[engines.claude_code]
+pass_env = ["CLAUDE_CODE_OAUTH_TOKEN"]
+
+[budgets]
+per_ticket = 10.0
+daily = 50.0
+
+[timing]
+poll_interval = "30s"
+
+[[webhooks]]
+kind = "slack"
+url_file = "/run/secrets/slack-webhook"
+"#;
+
+    #[test]
+    fn reads_a_configuration_written_in_toml() {
+        let text = EXAMPLE;
+
+        let config = parse(text).unwrap();
+
+        let repo = &config.projects[0].repositories[0];
+        assert!(repo.auto_merge);
+        assert_eq!(repo.auto_release.grace, Duration::from_mins(30));
+        assert_eq!(config.timing.poll_interval, Duration::from_secs(30));
+        assert_eq!(
+            config.engines.claude_code.pass_env,
+            ["CLAUDE_CODE_OAUTH_TOKEN"]
+        );
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn refuses_a_file_naming_a_forge_it_does_not_define() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fournil.toml");
+        std::fs::write(
+            &path,
+            EXAMPLE.replace("forge = \"github\"", "forge = \"gitea\""),
+        )
+        .unwrap();
+
+        let loaded = load(&path);
+
+        assert!(
+            matches!(loaded, Err(LoadError::Inconsistent { .. })),
+            "{loaded:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_an_unknown_setting() {
+        let text = format!("{EXAMPLE}\nauto_merge = true\n");
+
+        let parsed = parse(&text);
+
+        assert!(parsed.is_err());
+    }
+
+    #[test]
+    fn names_the_file_it_cannot_read() {
+        let path = Path::new("/nonexistent/fournil.toml");
+
+        let loaded = load(path);
+
+        assert!(
+            matches!(&loaded, Err(LoadError::Read { path: p, .. }) if p == path),
+            "{loaded:?}"
+        );
+    }
+}

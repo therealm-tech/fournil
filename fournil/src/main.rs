@@ -1,5 +1,12 @@
+mod config;
+mod events;
+mod forges;
+mod mcp;
 mod messages;
+mod ports;
+mod run;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -26,6 +33,15 @@ struct Cli {
 
     #[arg(long, env = "FOURNIL_LOG_FORMAT", value_enum, default_value_t = LogFormat::Text, global = true)]
     log_format: LogFormat,
+
+    /// The operator's configuration, in TOML
+    #[arg(
+        long,
+        env = "FOURNIL_CONFIG_FILE",
+        default_value_os_t = PathBuf::from("fournil.toml"),
+        global = true
+    )]
+    config_file: PathBuf,
 
     #[command(subcommand)]
     command: Command,
@@ -56,31 +72,44 @@ fn init_tracing(cli: &Cli) -> Result<(), tracing_subscriber::filter::ParseError>
     Ok(())
 }
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let cli = Cli::parse();
     if let Err(error) = init_tracing(&cli) {
         eprintln!("invalid --log-filter: {error}");
         return ExitCode::FAILURE;
     }
-    let name = match &cli.command {
-        Command::Run => "run",
-        Command::Mcp => "mcp",
+    match execute(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(error.as_ref()),
+    }
+}
+
+/// Each subcommand fails with errors of its own types, reported alike.
+async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+    match cli.command {
+        Command::Run => run::run(config::load(&cli.config_file)?, run::stop_on_signal()).await?,
+        Command::Mcp => mcp::serve(&config::load(&cli.config_file)?).await?,
         Command::Messages(args) => {
-            return match messages::run(args) {
-                Ok(text) => {
-                    print!("{text}");
-                    ExitCode::SUCCESS
-                }
-                Err(error) => {
-                    eprintln!("cannot read the event log: {error}");
-                    ExitCode::FAILURE
-                }
-            };
+            let text = messages::run(&args)
+                .map_err(|error| format!("cannot read the event log: {error}"))?;
+            print!("{text}");
         }
-        Command::Ui(_) => "ui",
-    };
-    tracing::debug!(command = name, "starting");
-    eprintln!("fournil {name} is not implemented");
+        Command::Ui(_) => Err("fournil ui is not implemented")?,
+    }
+    Ok(())
+}
+
+/// Reports why fournil stops, with every cause in the chain.
+fn fail(error: &dyn std::error::Error) -> ExitCode {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    tracing::error!(error = message, "cannot go on");
     ExitCode::FAILURE
 }
 

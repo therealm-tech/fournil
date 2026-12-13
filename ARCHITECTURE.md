@@ -760,7 +760,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   to an earlier version or work on two versions at once. Lifting this takes maintenance branches
   per version.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
-  ticket.
+  ticket. `fournil run` locks its state directory, which keeps a second instance off that
+  directory, not off another machine or another state directory.
 - **The local process runner is not a security boundary.** The agent runs as the same user as
   fournil and can read what that user can read, the other runs' broker tokens included; isolating
   it takes a runner that sandboxes.

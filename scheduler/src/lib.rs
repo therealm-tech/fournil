@@ -3,7 +3,6 @@
 mod comments;
 mod gates;
 mod history;
-mod milestone;
 pub mod ports;
 mod states;
 mod trust;

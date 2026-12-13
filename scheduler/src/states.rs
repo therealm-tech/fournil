@@ -16,6 +16,7 @@ use domain::ports::forge::{
     ChangeRequests, CiStatus, PullRequest, PullRequestState, Repositories, Tickets,
 };
 use domain::ports::runner::Runner;
+use domain::release;
 use domain::repo::RepoRef;
 use domain::run::{
     CommitId, Feedback, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec, SessionId,
@@ -26,7 +27,7 @@ use tracing::{debug, info, warn};
 
 use crate::history::{History, RunStatus};
 use crate::ports::{Publication, Publisher, ReleaseCircuit, Reviewer, Update};
-use crate::{Error, NoBudget, Scheduler, Tick, comments, gates, milestone, older_than, trust};
+use crate::{Error, NoBudget, Scheduler, Tick, comments, gates, older_than, trust};
 
 /// Where a ticket's dependencies and milestone leave it.
 enum Prerequisites {
@@ -560,14 +561,10 @@ where
                     return self.retry(tick, ticket, history, reason.clone()).await;
                 };
                 info!(ticket = %ticket.issue.ticket, %reason, "the failure is flaky, running CI again");
-                self.ports.forge.rerun_ci(&pull_request.id).await?;
-                self.log(
-                    tick.now,
-                    &ticket.issue.ticket,
-                    Some(&run.run),
-                    EventKind::CiRerun,
-                )
-                .await;
+                self.ports
+                    .publisher
+                    .rerun_ci(&ticket.issue.ticket, &pull_request.id)
+                    .await?;
                 self.transition(tick, ticket, from, Trigger::AuthorFlaky, Some(&run.run))
                     .await
             }
@@ -605,15 +602,7 @@ where
         };
         match self.ports.publisher.publish(&ticket.issue, run).await? {
             Publication::Opened(pull_request) => {
-                self.log(
-                    tick.now,
-                    &ticket.issue.ticket,
-                    Some(&run.run),
-                    EventKind::PullRequestOpened {
-                        url: pull_request.url,
-                    },
-                )
-                .await;
+                info!(ticket = %ticket.issue.ticket, url = %pull_request.url, "pull request opened");
                 self.transition(
                     tick,
                     ticket,
@@ -791,14 +780,9 @@ where
         if !self.memory.posted_verdicts.contains(&run.run) {
             self.ports
                 .publisher
-                .post_verdict(&pull_request.id, verdict)
+                .post_verdict(&ticket.issue.ticket, &pull_request.id, verdict)
                 .await?;
             self.memory.posted_verdicts.insert(run.run.clone());
-            let kind = EventKind::VerdictPosted {
-                verdict: verdict.clone(),
-            };
-            self.log(tick.now, &ticket.issue.ticket, Some(&run.run), kind)
-                .await;
         }
         match verdict {
             Verdict::Approve => {
@@ -843,7 +827,7 @@ where
         run: &Manifest,
     ) -> Result<(), Error> {
         let repo = &ticket.issue.ticket.repo;
-        let changes = self.ports.publisher.changes(pull_request).await?;
+        let changes = self.ports.publisher.changes(&ticket.issue.ticket).await?;
         let required_check = self.ports.forge.repository(repo).await?.required_check;
         let failing = gates::failing(&gates::Inputs {
             repository: self.repository(repo),
@@ -856,15 +840,8 @@ where
         if auto_merge {
             self.ports
                 .publisher
-                .enable_auto_merge(&pull_request.id)
+                .enable_auto_merge(&ticket.issue.ticket, &pull_request.id)
                 .await?;
-            self.log(
-                tick.now,
-                &ticket.issue.ticket,
-                Some(&run.run),
-                EventKind::AutoMergeEnabled,
-            )
-            .await;
         } else {
             let gates: Vec<_> = failing.iter().map(ToString::to_string).collect();
             info!(ticket = %ticket.issue.ticket, gates = %gates.join("; "), "approved, a person merges");
@@ -888,11 +865,12 @@ where
         let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
             return Ok(());
         };
-        let changes = self.ports.publisher.changes(pull_request).await?;
+        let changes = self.ports.publisher.changes(&ticket.issue.ticket).await?;
         let repository = self.repository(&ticket.issue.ticket.repo);
-        let sensitive = gates::sensitive_files(repository, &changes.files)
-            .next()
-            .map(str::to_owned);
+        let sensitive = repository
+            .sensitive_files(&changes.files)
+            .first()
+            .map(|f| (*f).to_owned());
         if let Some(file) = sensitive {
             let reason = format!("{file}, a sensitive path, changed after the approval");
             return self
@@ -906,7 +884,12 @@ where
                 )
                 .await;
         }
-        match self.ports.publisher.update(pull_request).await? {
+        match self
+            .ports
+            .publisher
+            .update(&ticket.issue.ticket, pull_request)
+            .await?
+        {
             Update::UpToDate => Ok(()),
             Update::Rebased => {
                 self.transition(
@@ -1213,8 +1196,8 @@ where
         let active = |repo: &RepoRef| {
             tick.snapshot
                 .repository(repo)
-                .and_then(|r| milestone::active(&r.milestones))
-                .map(|m| m.id)
+                .and_then(|r| release::active(&r.milestones))
+                .map(|(_, m)| m.id)
         };
         let own_active = ticket
             .issue

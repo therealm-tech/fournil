@@ -14,6 +14,7 @@ use domain::ports::forge::{
     PullRequestId, PullRequestState, Repositories, RepositoryInfo, Tickets,
 };
 use domain::ports::runner::MockRunner;
+use domain::release::Release;
 use domain::repo::{ForgeId, RepoRef};
 use domain::run::{
     Bundle, CommitId, Feedback, GitRemote, Manifest, Model, RunEnd, RunId, RunInput, RunSpec,
@@ -48,6 +49,8 @@ mockall::mock! {
         fn open_pull_request(&self, ticket: &TicketId, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
         fn ci_failures(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<Vec<CiFailure>>> + Send;
         fn rerun_ci(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
+        fn release_pull_request(&self, release: &Release) -> impl Future<Output = PortResult<Option<PullRequest>>> + Send;
+        fn open_release_pull_request(&self, release: &Release, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
         fn post_verdict(&self, pull_request: &PullRequestId, verdict: &Verdict) -> impl Future<Output = PortResult<()>> + Send;
         fn enable_auto_merge(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
     }
@@ -419,11 +422,6 @@ fn ports(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockForge, MockRunner, Mo
         let failures = failures.clone();
         Box::pin(async move { Ok(failures) })
     });
-    let c = calls.clone();
-    forge.expect_rerun_ci().returning(move |pr| {
-        c.lock().unwrap().reruns.push(pr.clone());
-        Box::pin(async { Ok(()) })
-    });
 
     let (runner, artifacts) = runs(world, calls);
     (forge, runner, artifacts)
@@ -454,7 +452,7 @@ fn components(
         Box::pin(async move { Ok(publication) })
     });
     let update = world.update.clone();
-    publisher.expect_update().returning(move |_| {
+    publisher.expect_update().returning(move |_, _| {
         let update = update.clone();
         Box::pin(async move { Ok(update) })
     });
@@ -466,13 +464,20 @@ fn components(
     let c = calls.clone();
     publisher
         .expect_post_verdict()
-        .returning(move |_, verdict| {
+        .returning(move |_, _, verdict| {
             c.lock().unwrap().verdicts.push(verdict.clone());
             Box::pin(async { Ok(()) })
         });
     let c = calls.clone();
-    publisher.expect_enable_auto_merge().returning(move |pr| {
-        c.lock().unwrap().auto_merged.push(pr.clone());
+    publisher
+        .expect_enable_auto_merge()
+        .returning(move |_, pr| {
+            c.lock().unwrap().auto_merged.push(pr.clone());
+            Box::pin(async { Ok(()) })
+        });
+    let c = calls.clone();
+    publisher.expect_rerun_ci().returning(move |_, pr| {
+        c.lock().unwrap().reruns.push(pr.clone());
         Box::pin(async { Ok(()) })
     });
 
@@ -1234,7 +1239,6 @@ mod running {
 
         assert_eq!(calls.reruns.len(), 1);
         assert_eq!(calls.label(), Some(TicketState::Ci));
-        assert!(calls.events.contains(&EventKind::CiRerun));
     }
 
     #[tokio::test]
@@ -1278,9 +1282,6 @@ mod publishing {
 
         assert_eq!(calls.published, [RunId("a1".into())]);
         assert_eq!(calls.label(), Some(TicketState::Ci));
-        assert!(calls.events.contains(&EventKind::PullRequestOpened {
-            url: "https://github.com/acme/shop/pull/100".into()
-        }));
     }
 
     #[tokio::test]

@@ -60,7 +60,10 @@ pub fn failing(inputs: &Inputs<'_>) -> Vec<Gate> {
         failing.push(Gate::CiNotGreen);
     }
     failing.extend(
-        sensitive_files(inputs.repository, &inputs.changes.files)
+        inputs
+            .repository
+            .sensitive_files(&inputs.changes.files)
+            .into_iter()
             .map(|f| Gate::SensitivePath(f.to_owned())),
     );
     if inputs.changes.lines > inputs.repository.max_diff_lines {
@@ -76,48 +79,6 @@ pub fn failing(inputs: &Inputs<'_>) -> Vec<Gate> {
         failing.push(Gate::ChangesRequested);
     }
     failing
-}
-
-/// The changed `files` under one of the repository's sensitive paths.
-pub fn sensitive_files<'a>(
-    repository: &'a RepositoryConfig,
-    files: &'a [String],
-) -> impl Iterator<Item = &'a str> {
-    files.iter().map(String::as_str).filter(|file| {
-        repository
-            .sensitive_paths()
-            .any(|glob| glob_matches(glob, file))
-    })
-}
-
-/// `**` stands for any number of directories, none included, and `*` for any part of a name.
-fn glob_matches(glob: &str, path: &str) -> bool {
-    let glob: Vec<_> = glob.split('/').collect();
-    let path: Vec<_> = path.split('/').collect();
-    segments_match(&glob, &path)
-}
-
-fn segments_match(glob: &[&str], path: &[&str]) -> bool {
-    match (glob.split_first(), path.split_first()) {
-        (None, None) => true,
-        (Some((&"**", [])), _) => !path.is_empty(),
-        (Some((&"**", rest)), _) => {
-            segments_match(rest, path) || (!path.is_empty() && segments_match(glob, &path[1..]))
-        }
-        (Some((pattern, glob_rest)), Some((name, path_rest))) => {
-            name_matches(pattern.as_bytes(), name.as_bytes())
-                && segments_match(glob_rest, path_rest)
-        }
-        _ => false,
-    }
-}
-
-fn name_matches(pattern: &[u8], name: &[u8]) -> bool {
-    match pattern.split_first() {
-        None => name.is_empty(),
-        Some((b'*', rest)) => (0..=name.len()).any(|skip| name_matches(rest, &name[skip..])),
-        Some((c, rest)) => name.first() == Some(c) && name_matches(rest, &name[1..]),
-    }
 }
 
 #[cfg(test)]
@@ -220,27 +181,5 @@ mod tests {
                 Gate::ChangesRequested,
             ]
         );
-    }
-
-    #[test]
-    fn finds_the_changed_files_on_a_default_or_configured_sensitive_path() {
-        let repository = repository();
-        let files: Vec<String> = [
-            ".github/workflows/ci.yaml",
-            "docs/CLAUDE.md",
-            "crates/core/Cargo.toml",
-            "requirements-dev.txt",
-            "infra/dns/main.tf",
-            "mise.toml",
-            "src/main.rs",
-            "infra",
-            "docs/mise.toml",
-        ]
-        .map(String::from)
-        .to_vec();
-
-        let sensitive: Vec<_> = sensitive_files(&repository, &files).collect();
-
-        assert_eq!(sensitive, &files[..6]);
     }
 }

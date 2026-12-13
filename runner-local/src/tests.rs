@@ -648,8 +648,8 @@ async fn installs_the_tools_of_the_ticket_repository_for_the_engine() {
     let log = std::fs::read_to_string(fx.dir.path().join("mise.log")).unwrap();
     let calls: Vec<_> = log.lines().map(|l| l.split(' ').next().unwrap()).collect();
     assert_eq!(calls, ["install", "env"]);
-    let trusted = log.lines().next().unwrap().split(' ').nth(1).unwrap();
-    assert!(trusted.ends_with("/runs/r1/workspace"), "{trusted}");
+    let workspace = log.lines().next().unwrap().split(' ').nth(1).unwrap();
+    assert!(workspace.ends_with("/runs/r1/workspace"), "{workspace}");
 }
 
 #[tokio::test]

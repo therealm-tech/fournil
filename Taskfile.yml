@@ -41,6 +41,11 @@ tasks:
     cmds:
       - cargo test -p forge-github --locked sandbox_ {{.CLI_ARGS}} -- --ignored --test-threads=1
 
+  test:sandbox:gitlab:
+    desc: Run the GitLab adapter against the sandbox project, with a token in GITLAB_TOKEN
+    cmds:
+      - cargo test -p forge-gitlab --test sandbox --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
+
   coverage:
     desc: Run the tests and measure their line and region coverage
     cmds:

@@ -68,6 +68,18 @@ in all:
 task test:sandbox:github
 ```
 
+The tests of the GitLab adapter against a real project,
+[gleroy/fournil-sandbox](https://gitlab.com/gleroy/fournil-sandbox), are ignored by default and
+run one at a time. They need a token with the `api` scope and the Owner role on it in
+`GITLAB_TOKEN`; `FOURNIL_SANDBOX_GITLAB_URL` and `FOURNIL_SANDBOX_GITLAB_PROJECT` point them at
+another instance or project. They create issues, labels, milestones, branches, merge requests,
+pipelines, tags and releases, and delete them, failed or not. One of them waits for a CI run on the
+sandbox, about a minute:
+
+```sh
+task test:sandbox:gitlab
+```
+
 A new behaviour comes with its tests, a fix with the test that would have caught it. A test reads
 as given, when, then, and its name states the behaviour. The ports of the `domain` crate have
 generated mocks behind its `mock` feature: a crate testing against a port adds

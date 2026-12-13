@@ -1,9 +1,9 @@
-//! Event log appended to a JSONL file: one event per line, each naming its ticket and its run.
+//! Event log appended to a JSONL file: one CloudEvents document per line.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use domain::event::Event;
+use domain::event::{EventId, NewEvent};
 use domain::ports::event_log::EventLog;
 use domain::ports::{PortError, PortResult};
 use tokio::fs::{File, OpenOptions};
@@ -75,8 +75,9 @@ async fn ends_unfinished(file: &mut File) -> io::Result<bool> {
 }
 
 impl EventLog for JsonlEventLog {
-    async fn append(&self, event: &Event) -> PortResult<()> {
-        let mut line = serde_json::to_vec(event).map_err(|e| PortError::Other(e.into()))?;
+    async fn append(&self, event: &NewEvent) -> PortResult<()> {
+        let event = event.stored(EventId::generate());
+        let mut line = serde_json::to_vec(&event).map_err(|e| PortError::Other(e.into()))?;
         line.push(b'\n');
         let mut file = self.file.lock().await;
         let written = async {
@@ -85,43 +86,49 @@ impl EventLog for JsonlEventLog {
         }
         .await;
         written.map_err(|error| {
-            tracing::warn!(path = %self.path.display(), %error, "cannot append to the event log");
+            tracing::warn!(path = %self.path.display(), event_id = %event.id, event_type = event.type_name(), %error, "cannot append to the event log");
             PortError::Transient(error.into())
         })?;
-        tracing::trace!(ticket = ?event.ticket, run = ?event.run, "event appended");
+        tracing::debug!(
+            event_id = %event.id,
+            event_type = event.type_name(),
+            subject = event.subject,
+            correlation_id = event.cause.correlation_id,
+            "event appended"
+        );
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use domain::event::{BudgetScope, EventKind};
+    use domain::event::{
+        Cause, DailyBudgetExceeded, Event, EventKind, Payload, Source, TicketEscalated,
+    };
     use domain::repo::RepoRef;
-    use domain::run::{RunId, Usd};
     use domain::ticket::{IssueNumber, TicketId};
 
     use super::*;
 
-    fn event(ticket: Option<u64>, run: Option<&str>, kind: EventKind) -> Event {
-        Event {
-            at: "2026-12-13T10:00:00Z".parse().unwrap(),
-            ticket: ticket.map(|issue| TicketId {
-                repo: RepoRef::new("github", "acme/shop"),
-                issue: IssueNumber(issue),
-            }),
-            run: run.map(|r| RunId(r.into())),
+    fn new_event(kind: impl Into<EventKind>) -> NewEvent {
+        NewEvent::new(
+            Source::Scheduler,
+            "2026-12-13T10:00:00Z".parse().unwrap(),
+            &Cause::start(),
             kind,
-        }
+        )
     }
 
-    fn needs_human(issue: u64, run: &str) -> Event {
-        event(
-            Some(issue),
-            Some(run),
-            EventKind::NeedsHuman {
-                reason: "attempts spent".into(),
-            },
-        )
+    fn escalated(issue: u64) -> NewEvent {
+        let ticket = TicketId {
+            repo: RepoRef::new("github", "acme/shop"),
+            issue: IssueNumber(issue),
+        };
+        new_event(TicketEscalated {
+            ticket: (&ticket).into(),
+            run_id: None,
+            reason: "attempts spent".into(),
+        })
     }
 
     fn lines(path: &Path) -> Vec<serde_json::Value> {
@@ -132,7 +139,19 @@ mod tests {
             .collect()
     }
 
-    async fn log_with(dir: &Path, events: &[Event]) -> JsonlEventLog {
+    fn kinds(path: &Path) -> Vec<EventKind> {
+        lines(path)
+            .into_iter()
+            .map(
+                |v| match serde_json::from_value::<Event>(v).unwrap().payload {
+                    Payload::Known(kind) => kind,
+                    unknown @ Payload::Unknown { .. } => panic!("{unknown:?}"),
+                },
+            )
+            .collect()
+    }
+
+    async fn log_with(dir: &Path, events: &[NewEvent]) -> JsonlEventLog {
         let log = JsonlEventLog::in_state_dir(dir).await.unwrap();
         for e in events {
             log.append(e).await.unwrap();
@@ -143,15 +162,25 @@ mod tests {
     #[tokio::test]
     async fn writes_one_event_per_line_in_order() {
         let dir = tempfile::tempdir().unwrap();
-        let events = [needs_human(1, "run-a"), needs_human(2, "run-b")];
+        let events = [escalated(1), escalated(2)];
 
         let log = log_with(dir.path(), &events).await;
 
-        let written: Vec<Event> = lines(log.path())
-            .into_iter()
-            .map(|v| serde_json::from_value(v).unwrap())
+        assert_eq!(kinds(log.path()), events.map(|e| e.kind).to_vec(),);
+    }
+
+    #[tokio::test]
+    async fn gives_each_event_an_id_of_its_own_in_the_order_it_stored_them() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let log = log_with(dir.path(), &[escalated(1), escalated(1)]).await;
+
+        let ids: Vec<uuid::Uuid> = lines(log.path())
+            .iter()
+            .map(|l| l["id"].as_str().unwrap().parse().unwrap())
             .collect();
-        assert_eq!(written, events);
+        assert!(ids[0] < ids[1], "{ids:?}");
+        assert_eq!(ids[0].get_version_num(), 7);
     }
 
     #[tokio::test]
@@ -168,10 +197,10 @@ mod tests {
     #[tokio::test]
     async fn keeps_what_an_earlier_instance_wrote() {
         let dir = tempfile::tempdir().unwrap();
-        drop(log_with(dir.path(), &[needs_human(1, "run-a")]).await);
+        drop(log_with(dir.path(), &[escalated(1)]).await);
         let log = JsonlEventLog::in_state_dir(dir.path()).await.unwrap();
 
-        log.append(&needs_human(2, "run-b")).await.unwrap();
+        log.append(&escalated(2)).await.unwrap();
 
         assert_eq!(lines(log.path()).len(), 2);
     }
@@ -180,59 +209,37 @@ mod tests {
     async fn ends_a_line_a_crash_left_unfinished_before_appending() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(JsonlEventLog::FILE_NAME);
-        std::fs::write(&path, "{\"at\":\"2026-12-13T09:59:59Z\",\"tick").unwrap();
+        std::fs::write(&path, "{\"specversion\":\"1.0\",\"id").unwrap();
         let log = JsonlEventLog::open(&path).await.unwrap();
 
-        log.append(&needs_human(1, "run-a")).await.unwrap();
+        log.append(&escalated(1)).await.unwrap();
 
         let content = std::fs::read_to_string(&path).unwrap();
         assert_eq!(content.lines().count(), 2);
-        assert_eq!(
-            serde_json::from_str::<Event>(content.lines().last().unwrap()).unwrap(),
-            needs_human(1, "run-a")
-        );
+        let last: Event = serde_json::from_str(content.lines().last().unwrap()).unwrap();
+        assert_eq!(last.payload, Payload::Known(escalated(1).kind));
     }
 
     #[tokio::test]
-    async fn writes_a_null_ticket_and_run_on_an_event_about_neither() {
+    async fn tells_the_story_of_one_ticket_as_a_filter_on_the_subject() {
         let dir = tempfile::tempdir().unwrap();
-        let daily = event(
-            None,
-            None,
-            EventKind::BudgetExceeded {
-                scope: BudgetScope::Daily,
-                spent: Usd(50.0),
-                limit: Usd(50.0),
-            },
-        );
-
-        let log = log_with(dir.path(), &[daily]).await;
-
-        let line = &lines(log.path())[0];
-        assert_eq!(line["ticket"], serde_json::Value::Null);
-        assert_eq!(line["run"], serde_json::Value::Null);
-    }
-
-    #[tokio::test]
-    async fn tells_the_story_of_one_ticket_as_a_filter_on_its_lines() {
-        let dir = tempfile::tempdir().unwrap();
+        let daily = new_event(DailyBudgetExceeded {
+            day: "2026-12-13".parse().unwrap(),
+            spent_usd: 50.0,
+            limit_usd: 50.0,
+        });
         let log = log_with(
             dir.path(),
-            &[
-                needs_human(1, "run-a"),
-                needs_human(2, "run-b"),
-                needs_human(1, "run-c"),
-            ],
+            &[escalated(1), daily, escalated(2), escalated(1)],
         )
         .await;
 
-        let story: Vec<_> = lines(log.path())
+        let story = lines(log.path())
             .into_iter()
-            .filter(|l| l["ticket"]["repo"]["path"] == "acme/shop" && l["ticket"]["issue"] == 1)
-            .map(|l| l["run"].clone())
-            .collect();
+            .filter(|l| l["subject"] == "ticket/github:acme/shop#1")
+            .count();
 
-        assert_eq!(story, ["run-a", "run-c"]);
+        assert_eq!(story, 2);
     }
 
     #[tokio::test]

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::event::Cause;
 use crate::ports::forge::PullRequest;
 use crate::repo::RepoRef;
 use crate::ticket::{Comment, DependencyStatus, Issue, Milestone, TicketId};
@@ -8,6 +9,8 @@ use crate::ticket::{Comment, DependencyStatus, Issue, Milestone, TicketId};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub taken_at: jiff::Timestamp,
+    /// The chain this pass starts: every event of the tick it feeds belongs to it.
+    pub cause: Cause,
     pub repositories: Vec<RepositoryObservation>,
     /// The managed repositories the puller could not read: their tickets are unseen, not gone.
     pub unreachable: Vec<RepoRef>,
@@ -112,6 +115,7 @@ mod tests {
     fn snapshot() -> Snapshot {
         Snapshot {
             taken_at: "2026-12-13T10:00:00Z".parse().unwrap(),
+            cause: Cause::start(),
             repositories: vec![RepositoryObservation {
                 repo: RepoRef::new("github", "acme/shop"),
                 milestones: vec![],

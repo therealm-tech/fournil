@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use domain::event::{Event, EventKind};
+use domain::event::{Cause, EventKind, NewEvent, Source};
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
 use domain::ports::artifacts::MockArtifactStore;
@@ -336,14 +336,26 @@ pub fn artifacts_with(run: &RunId, path: &Path) -> MockArtifactStore {
 /// What a double was given, for the test to look at.
 pub type Kept<T> = Arc<Mutex<Vec<T>>>;
 
-/// An event log that keeps what it is given.
+/// The chain the tests hand the publisher.
+pub fn cause() -> Cause {
+    Cause {
+        correlation_id: "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18".into(),
+        causation_id: "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18".into(),
+        traceparent: None,
+    }
+}
+
+/// An event log that keeps what it is given, and accepts only the publisher's events in the
+/// chain of [`cause`].
 pub fn recorded_events() -> (MockEventLog, Kept<EventKind>) {
     let events = Arc::new(Mutex::new(Vec::new()));
     let mut log = MockEventLog::new();
     let kept = Arc::clone(&events);
-    log.expect_append().returning(move |event: &Event| {
-        kept.lock().unwrap().push(event.kind.clone());
-        Box::pin(std::future::ready(Ok(())))
-    });
+    log.expect_append()
+        .withf(|event: &NewEvent| event.source == Source::Publisher && event.cause == cause())
+        .returning(move |event: &NewEvent| {
+            kept.lock().unwrap().push(event.kind.clone());
+            Box::pin(std::future::ready(Ok(())))
+        });
     (log, events)
 }

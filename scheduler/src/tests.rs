@@ -2,7 +2,11 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use domain::config::OperatorConfig;
-use domain::event::{BudgetScope, EventKind};
+use domain::event::{
+    Cause, DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, MilestoneStuck,
+    QuestionsPosted, ReplyReceived, RunStarted, Source, TicketBudgetExceeded, TicketEscalated,
+    TicketMoved, ticket_version,
+};
 use domain::lifecycle::{Next, Trigger};
 use domain::observation::{Dependency, RepositoryObservation, Snapshot, TicketObservation};
 use domain::outcome::{AuthorOutcome, Outcome, ReviewComment, Role, SpecCheckOutcome, Verdict};
@@ -81,6 +85,8 @@ struct Calls {
     reviews: Vec<(RunId, Usd, usize)>,
     cancelled: Vec<RunId>,
     events: Vec<EventKind>,
+    /// The chain of every event and of every call to the publisher or the release circuit.
+    chains: Vec<Cause>,
     published: Vec<RunId>,
     verdicts: Vec<Verdict>,
     auto_merged: Vec<PullRequestId>,
@@ -100,7 +106,7 @@ impl Calls {
 
     fn needs_human(&self) -> Option<&str> {
         self.events.iter().find_map(|e| match e {
-            EventKind::NeedsHuman { reason } => Some(reason.as_str()),
+            EventKind::TicketEscalated(TicketEscalated { reason, .. }) => Some(reason.as_str()),
             _ => None,
         })
     }
@@ -438,21 +444,28 @@ fn components(
 ) {
     let mut events = MockEventLog::new();
     let c = calls.clone();
-    events.expect_append().returning(move |event| {
-        c.lock().unwrap().events.push(event.kind.clone());
-        Box::pin(async { Ok(()) })
-    });
+    events
+        .expect_append()
+        .withf(|event| event.source == Source::Scheduler)
+        .returning(move |event| {
+            let mut calls = c.lock().unwrap();
+            calls.events.push(event.kind.clone());
+            calls.chains.push(event.cause.clone());
+            Box::pin(async { Ok(()) })
+        });
 
     let mut publisher = MockPublisher::new();
     let publication = world.publication.clone();
     let c = calls.clone();
-    publisher.expect_publish().returning(move |_, run| {
-        c.lock().unwrap().published.push(run.run.clone());
+    publisher.expect_publish().returning(move |_, run, cause| {
+        let mut calls = c.lock().unwrap();
+        calls.published.push(run.run.clone());
+        calls.chains.push(cause.clone());
         let publication = publication.clone();
         Box::pin(async move { Ok(publication) })
     });
     let update = world.update.clone();
-    publisher.expect_update().returning(move |_, _| {
+    publisher.expect_update().returning(move |_, _, _| {
         let update = update.clone();
         Box::pin(async move { Ok(update) })
     });
@@ -464,19 +477,21 @@ fn components(
     let c = calls.clone();
     publisher
         .expect_post_verdict()
-        .returning(move |_, _, verdict| {
-            c.lock().unwrap().verdicts.push(verdict.clone());
+        .returning(move |_, _, verdict, cause| {
+            let mut calls = c.lock().unwrap();
+            calls.verdicts.push(verdict.clone());
+            calls.chains.push(cause.clone());
             Box::pin(async { Ok(()) })
         });
     let c = calls.clone();
     publisher
         .expect_enable_auto_merge()
-        .returning(move |_, pr| {
+        .returning(move |_, pr, _| {
             c.lock().unwrap().auto_merged.push(pr.clone());
             Box::pin(async { Ok(()) })
         });
     let c = calls.clone();
-    publisher.expect_rerun_ci().returning(move |_, pr| {
+    publisher.expect_rerun_ci().returning(move |_, pr, _| {
         c.lock().unwrap().reruns.push(pr.clone());
         Box::pin(async { Ok(()) })
     });
@@ -494,8 +509,10 @@ fn components(
     let c = calls.clone();
     releases
         .expect_advance()
-        .returning(move |repository, _, _| {
-            c.lock().unwrap().releases.push(repository.repo());
+        .returning(move |repository, _, _, cause| {
+            let mut calls = c.lock().unwrap();
+            calls.releases.push(repository.repo());
+            calls.chains.push(cause.clone());
             Box::pin(async { Ok(()) })
         });
     (events, publisher, reviewer, releases)
@@ -513,6 +530,7 @@ impl World {
             config: config(),
             snapshot: Snapshot {
                 taken_at: now(),
+                cause: Cause::start(),
                 repositories: vec![repository(shop()), repository(auth())],
                 unreachable: vec![],
             },
@@ -624,6 +642,36 @@ mod ready {
     }
 
     #[tokio::test]
+    async fn records_the_move_then_the_run_it_started() {
+        let world = World::new().with(observed(1, TicketState::Ready));
+
+        let calls = world.tick().await;
+
+        let run = calls.started_one().run.clone();
+        assert_eq!(
+            calls.events,
+            [
+                EventKind::from(TicketMoved::new(
+                    &ticket(1),
+                    None,
+                    ticket_version(now(), 1),
+                    TicketState::Ready,
+                    Trigger::SpecCheckStarted,
+                    Next::To(TicketState::SpecCheck),
+                )),
+                EventKind::from(RunStarted {
+                    ticket: (&ticket(1)).into(),
+                    run_id: run.0,
+                    role: "spec_check".into(),
+                    model: "haiku".into(),
+                    base: "main-head".into(),
+                    resumed_session: None,
+                }),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn mirrors_the_other_repositories_of_the_project_only() {
         let world = World::new().with(observed(1, TicketState::Ready));
 
@@ -722,11 +770,11 @@ mod spec_check {
                 comments::question("ada", &questions, &RunId("spec".into()))
             )]
         );
-        assert!(
-            calls
-                .events
-                .contains(&EventKind::WaitingForUser { questions })
-        );
+        assert!(calls.events.contains(&EventKind::from(QuestionsPosted {
+            ticket: (&ticket(1)).into(),
+            run_id: "spec".into(),
+            questions,
+        })));
     }
 
     #[tokio::test]
@@ -833,11 +881,10 @@ mod waiting_user {
                 replies: vec![reply]
             })
         );
-        assert!(
-            calls
-                .events
-                .contains(&EventKind::ReplyReceived { from: "ada".into() })
-        );
+        assert!(calls.events.iter().any(|e| matches!(
+            e,
+            EventKind::ReplyReceived(ReplyReceived { from, .. }) if from == "ada"
+        )));
     }
 
     #[tokio::test]
@@ -897,11 +944,11 @@ mod waiting_user {
         let calls = world.tick().await;
 
         assert_eq!(calls.closed, [ticket(1)]);
-        assert!(calls.events.contains(&EventKind::StateChanged {
-            from: TicketState::WaitingUser,
-            trigger: Trigger::IssueClosed,
-            to: Next::Untracked,
-        }));
+        assert!(calls.events.iter().any(|e| matches!(
+            e,
+            EventKind::TicketMoved(TicketMoved { from, trigger, to: None, .. })
+                if from == "waiting-user" && trigger == "issue_closed"
+        )));
     }
 
     #[tokio::test]
@@ -988,8 +1035,8 @@ mod blocked {
 
         assert!(calls.events.iter().any(|e| matches!(
             e,
-            EventKind::MilestoneStuck { repo, milestone, .. }
-                if *repo == auth() && milestone == "1.3.0"
+            EventKind::MilestoneStuck(MilestoneStuck { repository, milestone, .. })
+                if repository.repo() == auth() && milestone == "1.3.0"
         )));
     }
 
@@ -1004,7 +1051,7 @@ mod blocked {
             !calls
                 .events
                 .iter()
-                .any(|e| matches!(e, EventKind::MilestoneStuck { .. }))
+                .any(|e| matches!(e, EventKind::MilestoneStuck(_)))
         );
     }
 }
@@ -1067,13 +1114,7 @@ mod queued {
             .events
             .iter()
             .filter(|e| {
-                matches!(
-                    e,
-                    EventKind::BudgetExceeded {
-                        scope: BudgetScope::Daily,
-                        ..
-                    }
-                )
+                matches!(e, EventKind::DailyBudgetExceeded(DailyBudgetExceeded { day, .. }) if day.to_string() == "2026-12-13")
             })
             .count();
         assert_eq!(reports, 1);
@@ -1091,10 +1132,8 @@ mod queued {
         assert_eq!(calls.started.len(), 0);
         assert!(calls.events.iter().any(|e| matches!(
             e,
-            EventKind::BudgetExceeded {
-                scope: BudgetScope::Milestone,
-                ..
-            }
+            EventKind::MilestoneBudgetExceeded(MilestoneBudgetExceeded { repository, milestone, .. })
+                if repository.repo() == shop() && milestone == "1.2.0"
         )));
     }
 
@@ -1199,10 +1238,8 @@ mod running {
         assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
         assert!(calls.events.iter().any(|e| matches!(
             e,
-            EventKind::BudgetExceeded {
-                scope: BudgetScope::Ticket,
-                ..
-            }
+            EventKind::TicketBudgetExceeded(TicketBudgetExceeded { ticket: exceeded, .. })
+                if exceeded.id() == ticket(1)
         )));
     }
 
@@ -1283,6 +1320,19 @@ mod running {
 
 mod publishing {
     use super::*;
+
+    #[tokio::test]
+    async fn records_every_step_of_a_tick_in_the_chain_its_snapshot_started() {
+        let world = World::new()
+            .with(observed(1, TicketState::Publishing))
+            .runs([done_run("a1", 1)]);
+        let started = world.snapshot.cause.clone();
+
+        let calls = world.tick().await;
+
+        let published_moved_and_two_releases = vec![started; 4];
+        assert_eq!(calls.chains, published_moved_and_two_releases);
+    }
 
     #[tokio::test]
     async fn opens_the_pull_request_of_the_authors_commits() {

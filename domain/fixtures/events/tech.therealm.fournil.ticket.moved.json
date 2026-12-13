@@ -1,0 +1,12 @@
+{
+  "specversion": "1.0",
+  "id": "0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60",
+  "source": "/fournil/scheduler",
+  "type": "tech.therealm.fournil.ticket.moved",
+  "subject": "ticket/github:acme/shop#42",
+  "time": "2026-12-13T10:00:00Z",
+  "correlationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "causationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "datacontenttype": "application/json",
+  "data": {"forge": "github", "repository": "acme/shop", "issue": 42, "runId": "0193c1f0-0000-7000-8000-000000000000", "version": 1797156000000001, "from": "review", "trigger": "approved", "to": "merging"}
+}

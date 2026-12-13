@@ -1,0 +1,506 @@
+use serde::{Deserialize, Serialize};
+
+use crate::lifecycle::{Next, Requester, Trigger};
+use crate::outcome::{Role, Verdict};
+use crate::repo::RepoRef;
+use crate::run::RunId;
+use crate::ticket::{IssueNumber, TicketId, TicketState};
+
+/// Declares the closed type and its one-to-one map to the CloudEvents `type`, so that a type
+/// name is written once.
+macro_rules! catalogue {
+    ($($variant:ident($data:ident) = $type_name:literal,)+) => {
+        /// Every event fournil records: a new one is a new variant, and every `match` on it
+        /// fails to compile until it handles it.
+        #[derive(Debug, Clone, PartialEq)]
+        pub enum EventKind {
+            $($variant($data),)+
+        }
+
+        impl EventKind {
+            /// Every type name, one per variant.
+            pub const TYPES: &[&str] = &[$($type_name,)+];
+
+            /// The CloudEvents `type`: `tech.therealm.fournil.<entity>.<verb>`.
+            #[must_use]
+            pub fn type_name(&self) -> &'static str {
+                match self {
+                    $(Self::$variant(_) => $type_name,)+
+                }
+            }
+
+            pub(super) fn encode(&self) -> serde_json::Result<serde_json::Value> {
+                match self {
+                    $(Self::$variant(data) => serde_json::to_value(data),)+
+                }
+            }
+
+            /// `None` for a type this version of fournil does not know.
+            pub(super) fn decode(
+                type_name: &str,
+                data: serde_json::Value,
+            ) -> Option<serde_json::Result<Self>> {
+                match type_name {
+                    $($type_name => Some(serde_json::from_value(data).map(Self::$variant)),)+
+                    _ => None,
+                }
+            }
+        }
+
+        $(impl From<$data> for EventKind {
+            fn from(data: $data) -> Self {
+                Self::$variant(data)
+            }
+        })+
+    };
+}
+
+catalogue! {
+    TicketObserved(TicketObserved) = "tech.therealm.fournil.ticket.observed",
+    TicketMoved(TicketMoved) = "tech.therealm.fournil.ticket.moved",
+    TicketEscalated(TicketEscalated) = "tech.therealm.fournil.ticket.escalated",
+    TicketBudgetExceeded(TicketBudgetExceeded) = "tech.therealm.fournil.ticket_budget.exceeded",
+    RunStarted(RunStarted) = "tech.therealm.fournil.run.started",
+    QuestionsPosted(QuestionsPosted) = "tech.therealm.fournil.questions.posted",
+    ReplyReceived(ReplyReceived) = "tech.therealm.fournil.reply.received",
+    BranchPushed(BranchPushed) = "tech.therealm.fournil.branch.pushed",
+    PullRequestOpened(PullRequestOpened) = "tech.therealm.fournil.pull_request.opened",
+    VerdictPosted(VerdictPosted) = "tech.therealm.fournil.verdict.posted",
+    AutoMergeEnabled(AutoMergeEnabled) = "tech.therealm.fournil.auto_merge.enabled",
+    CiRestarted(CiRestarted) = "tech.therealm.fournil.ci.restarted",
+    DailyBudgetExceeded(DailyBudgetExceeded) = "tech.therealm.fournil.daily_budget.exceeded",
+    MilestoneBudgetExceeded(MilestoneBudgetExceeded) = "tech.therealm.fournil.milestone_budget.exceeded",
+    MilestoneClosed(MilestoneClosed) = "tech.therealm.fournil.milestone.closed",
+    MilestoneStuck(MilestoneStuck) = "tech.therealm.fournil.milestone.stuck",
+    ReleasePullRequestOpened(ReleasePullRequestOpened) = "tech.therealm.fournil.release_pull_request.opened",
+    ReleasePublished(ReleasePublished) = "tech.therealm.fournil.release.published",
+}
+
+impl EventKind {
+    /// The CloudEvents `subject`: the ticket for every event about one ticket, so that its
+    /// story is a filter on the subject; otherwise the milestone, the release, the day or the
+    /// branch.
+    #[must_use]
+    pub fn subject(&self) -> String {
+        match self {
+            Self::TicketObserved(TicketObserved { ticket, .. })
+            | Self::TicketMoved(TicketMoved { ticket, .. })
+            | Self::TicketEscalated(TicketEscalated { ticket, .. })
+            | Self::TicketBudgetExceeded(TicketBudgetExceeded { ticket, .. })
+            | Self::RunStarted(RunStarted { ticket, .. })
+            | Self::QuestionsPosted(QuestionsPosted { ticket, .. })
+            | Self::ReplyReceived(ReplyReceived { ticket, .. })
+            | Self::PullRequestOpened(PullRequestOpened { ticket, .. })
+            | Self::VerdictPosted(VerdictPosted { ticket, .. })
+            | Self::AutoMergeEnabled(AutoMergeEnabled { ticket, .. })
+            | Self::CiRestarted(CiRestarted { ticket, .. }) => ticket.subject(),
+            Self::BranchPushed(pushed) => pushed.issue.map_or_else(
+                || format!("branch/{}@{}", pushed.repository.name(), pushed.branch),
+                |issue| pushed.repository.ticket(issue).subject(),
+            ),
+            Self::DailyBudgetExceeded(DailyBudgetExceeded { day, .. }) => {
+                format!("budget/daily/{day}")
+            }
+            Self::MilestoneBudgetExceeded(MilestoneBudgetExceeded {
+                repository,
+                milestone,
+                ..
+            })
+            | Self::MilestoneClosed(MilestoneClosed {
+                repository,
+                milestone,
+                ..
+            })
+            | Self::MilestoneStuck(MilestoneStuck {
+                repository,
+                milestone,
+                ..
+            }) => format!("milestone/{}@{milestone}", repository.name()),
+            Self::ReleasePullRequestOpened(ReleasePullRequestOpened {
+                repository,
+                version,
+                ..
+            })
+            | Self::ReleasePublished(ReleasePublished {
+                repository,
+                version,
+                ..
+            }) => format!("release/{}@{version}", repository.name()),
+        }
+    }
+
+    /// Whether a person must act on it: what the notifier sends.
+    #[must_use]
+    pub fn needs_attention(&self) -> bool {
+        matches!(
+            self,
+            Self::QuestionsPosted(_)
+                | Self::TicketEscalated(_)
+                | Self::TicketBudgetExceeded(_)
+                | Self::DailyBudgetExceeded(_)
+                | Self::MilestoneBudgetExceeded(_)
+                | Self::MilestoneStuck(_)
+                | Self::ReleasePullRequestOpened(_)
+                | Self::ReleasePublished(_)
+        )
+    }
+}
+
+/// A repository, as the top-level `forge` and `repository` fields of an event's data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repository {
+    pub forge: String,
+    pub repository: String,
+}
+
+impl Repository {
+    /// `<forge>:<path>`, as fournil names a repository everywhere else.
+    #[must_use]
+    pub fn name(&self) -> String {
+        format!("{}:{}", self.forge, self.repository)
+    }
+
+    #[must_use]
+    pub fn repo(&self) -> RepoRef {
+        RepoRef::new(&self.forge, &self.repository)
+    }
+
+    fn ticket(&self, issue: u64) -> Ticket {
+        Ticket {
+            forge: self.forge.clone(),
+            repository: self.repository.clone(),
+            issue,
+        }
+    }
+}
+
+impl From<&RepoRef> for Repository {
+    fn from(repo: &RepoRef) -> Self {
+        Self {
+            forge: repo.forge.0.clone(),
+            repository: repo.path.clone(),
+        }
+    }
+}
+
+/// A ticket, as the top-level `forge`, `repository` and `issue` fields of an event's data.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ticket {
+    pub forge: String,
+    pub repository: String,
+    pub issue: u64,
+}
+
+impl Ticket {
+    #[must_use]
+    pub fn subject(&self) -> String {
+        format!("ticket/{}", self.id())
+    }
+
+    #[must_use]
+    pub fn id(&self) -> TicketId {
+        TicketId {
+            repo: RepoRef::new(&self.forge, &self.repository),
+            issue: IssueNumber(self.issue),
+        }
+    }
+}
+
+impl From<&TicketId> for Ticket {
+    fn from(ticket: &TicketId) -> Self {
+        Self {
+            forge: ticket.repo.forge.0.clone(),
+            repository: ticket.repo.path.clone(),
+            issue: ticket.issue.0,
+        }
+    }
+}
+
+/// The version of a ticket's state: the time of the snapshot it was observed or changed in, in
+/// microseconds, plus one for each move the scheduler made to it in that tick. Ticks are
+/// further apart than a ticket makes moves, so it grows with every change, with no counter
+/// kept anywhere.
+#[must_use]
+pub fn ticket_version(snapshot_taken_at: jiff::Timestamp, moves: i64) -> i64 {
+    snapshot_taken_at.as_microsecond() + moves
+}
+
+/// The puller found the ticket in a state it had not seen it in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketObserved {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub version: i64,
+    pub state: String,
+}
+
+impl TicketObserved {
+    #[must_use]
+    pub fn new(ticket: &TicketId, version: i64, state: TicketState) -> Self {
+        Self {
+            ticket: ticket.into(),
+            version,
+            state: state.as_str().to_owned(),
+        }
+    }
+}
+
+/// The scheduler moved the ticket's label, or let the ticket go when `to` is `None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketMoved {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub run_id: Option<String>,
+    pub version: i64,
+    pub from: String,
+    pub trigger: String,
+    pub to: Option<String>,
+}
+
+impl TicketMoved {
+    #[must_use]
+    pub fn new(
+        ticket: &TicketId,
+        run: Option<&RunId>,
+        version: i64,
+        from: TicketState,
+        trigger: Trigger,
+        to: Next,
+    ) -> Self {
+        Self {
+            ticket: ticket.into(),
+            run_id: run.map(|r| r.0.clone()),
+            version,
+            from: from.as_str().to_owned(),
+            trigger: trigger_name(trigger).to_owned(),
+            to: match to {
+                Next::To(state) => Some(state.as_str().to_owned()),
+                Next::Untracked => None,
+            },
+        }
+    }
+}
+
+/// What made a ticket move. The details a trigger carries show in where the ticket went.
+fn trigger_name(trigger: Trigger) -> &'static str {
+    match trigger {
+        Trigger::MarkedReady => "marked_ready",
+        Trigger::Unlabelled => "unlabelled",
+        Trigger::IssueClosed => "issue_closed",
+        Trigger::SpecCheckStarted => "spec_check_started",
+        Trigger::SpecQuestions => "spec_questions",
+        Trigger::SpecPassed { .. } => "spec_passed",
+        Trigger::PrerequisitesMet => "prerequisites_met",
+        Trigger::DependencyUnsatisfiable => "dependency_unsatisfiable",
+        Trigger::SlotFree => "slot_free",
+        Trigger::TrustedReply { .. } => "trusted_reply",
+        Trigger::AuthorQuestions => "author_questions",
+        Trigger::AuthorDone => "author_done",
+        Trigger::NothingToDo => "nothing_to_do",
+        Trigger::AuthorFlaky => "author_flaky",
+        Trigger::AuthorFailed { .. } => "author_failed",
+        Trigger::BudgetSpent => "budget_spent",
+        Trigger::PullRequestOpened => "pull_request_opened",
+        Trigger::RebaseConflict { .. } => "rebase_conflict",
+        Trigger::CiGreen => "ci_green",
+        Trigger::CiRed { .. } => "ci_red",
+        Trigger::CiTimedOut => "ci_timed_out",
+        Trigger::ChangesRequested {
+            by: Requester::Reviewer,
+            ..
+        } => "changes_requested_by_reviewer",
+        Trigger::ChangesRequested {
+            by: Requester::Person,
+            ..
+        } => "changes_requested_by_person",
+        Trigger::Approved { .. } => "approved",
+        Trigger::ReviewerNeedsHuman => "reviewer_needs_human",
+        Trigger::RebasedCleanly => "rebased_cleanly",
+        Trigger::MergeConflict { .. } => "merge_conflict",
+        Trigger::SensitivePathTouched => "sensitive_path_touched",
+    }
+}
+
+/// The ticket was handed to a person, who alone can set it `ready` again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketEscalated {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub run_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketBudgetExceeded {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub spent_usd: f64,
+    pub limit_usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunStarted {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub run_id: String,
+    pub role: String,
+    pub model: String,
+    /// The commit the run started from, which holds the skills it loads.
+    pub base: String,
+    pub resumed_session: Option<String>,
+}
+
+#[must_use]
+pub fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::SpecCheck => "spec_check",
+        Role::Author => "author",
+        Role::Reviewer => "reviewer",
+    }
+}
+
+/// An agent's questions were posted on the issue, for its author to answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuestionsPosted {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub run_id: String,
+    pub questions: Vec<String>,
+}
+
+/// A trusted reply to the questions, which resumed the run `run_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyReceived {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub run_id: String,
+    /// The login of the reply's author.
+    pub from: String,
+}
+
+/// The publisher pushed a ticket's branch, `issue` set, or a release's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchPushed {
+    #[serde(flatten)]
+    pub repository: Repository,
+    pub issue: Option<u64>,
+    pub run_id: Option<String>,
+    pub branch: String,
+    pub tip: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullRequestOpened {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub run_id: String,
+    pub pull_request: u64,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerdictPosted {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub pull_request: u64,
+    /// `approve`, `request_changes` or `needs_human`.
+    pub verdict: String,
+}
+
+#[must_use]
+pub fn verdict_name(verdict: &Verdict) -> &'static str {
+    match verdict {
+        Verdict::Approve => "approve",
+        Verdict::RequestChanges { .. } => "request_changes",
+        Verdict::NeedsHuman { .. } => "needs_human",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoMergeEnabled {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub pull_request: u64,
+}
+
+/// The pull request's CI was run again as it is, the author having found the failure was not
+/// the change's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CiRestarted {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub pull_request: u64,
+}
+
+/// The day's runs, in UTC, spent the daily cap: no run starts until midnight.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailyBudgetExceeded {
+    pub day: jiff::civil::Date,
+    pub spent_usd: f64,
+    pub limit_usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MilestoneBudgetExceeded {
+    #[serde(flatten)]
+    pub repository: Repository,
+    pub milestone: String,
+    pub spent_usd: f64,
+    pub limit_usd: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MilestoneClosed {
+    #[serde(flatten)]
+    pub repository: Repository,
+    pub milestone: String,
+}
+
+/// A milestone closed with open issues, which is not released, a release that cannot go on,
+/// or a milestone that another repository's tickets have waited on too long.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MilestoneStuck {
+    #[serde(flatten)]
+    pub repository: Repository,
+    pub milestone: String,
+    pub reason: String,
+}
+
+/// The release pull request is open, for a person to merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleasePullRequestOpened {
+    #[serde(flatten)]
+    pub repository: Repository,
+    pub version: String,
+    pub run_id: String,
+    pub pull_request: u64,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleasePublished {
+    #[serde(flatten)]
+    pub repository: Repository,
+    pub version: String,
+    pub url: String,
+}

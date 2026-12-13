@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use domain::config::{OperatorConfig, RepositoryConfig};
-use domain::event::{Event, EventKind};
+use domain::event::{Cause, NewEvent, Source, TicketObserved, ticket_version};
 use domain::observation::{Dependency, RepositoryObservation, Snapshot, TicketObservation};
 use domain::ports::PortError;
 use domain::ports::event_log::EventLog;
@@ -82,6 +82,7 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
 
         let snapshot = Snapshot {
             taken_at: now,
+            cause: Cause::start(),
             repositories,
             unreachable,
         };
@@ -190,12 +191,13 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
                 continue;
             }
             self.last_seen.insert(issue.ticket.clone(), issue.state);
-            let event = Event {
-                at: snapshot.taken_at,
-                ticket: Some(issue.ticket.clone()),
-                run: None,
-                kind: EventKind::TicketObserved { state: issue.state },
-            };
+            let version = ticket_version(snapshot.taken_at, 0);
+            let event = NewEvent::new(
+                Source::Puller,
+                snapshot.taken_at,
+                &snapshot.cause,
+                TicketObserved::new(&issue.ticket, version, issue.state),
+            );
             if let Err(error) = self.events.append(&event).await {
                 warn!(ticket = %issue.ticket, %error, "cannot append to the event log");
             }
@@ -218,6 +220,7 @@ fn has_pull_request(state: TicketState) -> bool {
 mod tests {
     use std::future::Future;
 
+    use domain::event::EventKind;
     use domain::outcome::Verdict;
     use domain::ports::PortResult;
     use domain::ports::event_log::MockEventLog;
@@ -593,10 +596,13 @@ mod tests {
         events
             .expect_append()
             .withf(|e| {
-                e.kind
-                    == EventKind::TicketObserved {
-                        state: TicketState::Ready,
-                    }
+                e.source == Source::Puller
+                    && e.kind
+                        == EventKind::from(TicketObserved::new(
+                            &ticket(shop(), 1),
+                            ticket_version(now(), 0),
+                            TicketState::Ready,
+                        ))
             })
             .times(1)
             .returning(|_| Box::pin(async { Ok(()) }));

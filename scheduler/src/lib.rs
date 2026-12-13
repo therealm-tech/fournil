@@ -15,7 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
-use domain::event::{BudgetScope, Event, EventKind};
+use domain::event::{
+    DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, NewEvent, Source, TicketMoved,
+    ticket_version,
+};
 use domain::lifecycle::{InvalidTransition, Next, Trigger};
 use domain::observation::{Snapshot, TicketObservation};
 use domain::ports::artifacts::ArtifactStore;
@@ -58,10 +61,12 @@ struct Memory {
     blocked_since: BTreeMap<TicketId, jiff::Timestamp>,
     reported_stuck: BTreeSet<TicketId>,
     reported_ineligible: BTreeSet<TicketId>,
-    /// The caps already reported, by day or by milestone, so each is reported once.
+    /// The caps already reported, by the subject of their event, so each is reported once.
     reported_caps: BTreeSet<String>,
     /// The reviewer runs whose verdict is on the pull request already.
     posted_verdicts: BTreeSet<RunId>,
+    /// How many times each ticket moved in the current tick, which its version counts.
+    moves: BTreeMap<TicketId, i64>,
 }
 
 /// What one tick knows beyond the snapshot, and what it has already spent.
@@ -117,6 +122,7 @@ where
     /// resumes where the last instance stopped: a run still alive is waited on, a run that
     /// died with it is resumed, and a publication is done again.
     pub async fn tick(&mut self, snapshot: &Snapshot) {
+        self.memory.moves.clear();
         let active = match self.ports.runner.list_active().await {
             Ok(active) => active.into_iter().collect(),
             Err(error) => {
@@ -226,17 +232,16 @@ where
                 continue;
             }
             if let Some((from, _)) = self.memory.entered.remove(ticket) {
-                self.log(
-                    tick.now,
+                let version = self.version(tick, ticket);
+                let moved = TicketMoved::new(
                     ticket,
                     Some(run),
-                    EventKind::StateChanged {
-                        from,
-                        trigger: Trigger::Unlabelled,
-                        to: Next::Untracked,
-                    },
-                )
-                .await;
+                    version,
+                    from,
+                    Trigger::Unlabelled,
+                    Next::Untracked,
+                );
+                self.log(tick, moved).await;
             }
         }
     }
@@ -249,7 +254,12 @@ where
             if let Err(error) = self
                 .ports
                 .releases
-                .advance(repository, &observed.milestones, snapshot.taken_at)
+                .advance(
+                    repository,
+                    &observed.milestones,
+                    snapshot.taken_at,
+                    &snapshot.cause,
+                )
                 .await
             {
                 warn!(repo = %observed.repo, %error, "cannot advance the repository's releases");
@@ -307,14 +317,12 @@ where
         if let (Some(limit), Some(left)) = (self.config.budgets.daily, tick.daily_left) {
             if left <= Usd(0.0) {
                 let day = tick.now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
-                self.report_cap(
-                    tick.now,
-                    BudgetScope::Daily,
-                    day.to_string(),
-                    limit - left,
-                    limit,
-                )
-                .await;
+                let exceeded = DailyBudgetExceeded {
+                    day,
+                    spent_usd: (limit - left).0,
+                    limit_usd: limit.0,
+                };
+                self.report_cap(tick, exceeded.into()).await;
                 return Ok(Err(NoBudget::Capped));
             }
             budget = min(budget, left);
@@ -338,9 +346,13 @@ where
                 limit - spent
             };
             if left <= Usd(0.0) {
-                let name = format!("{} {}", key.0, key.1);
-                self.report_cap(tick.now, BudgetScope::Milestone, name, limit - left, limit)
-                    .await;
+                let exceeded = MilestoneBudgetExceeded {
+                    repository: (&key.0).into(),
+                    milestone: key.1.clone(),
+                    spent_usd: (limit - left).0,
+                    limit_usd: limit.0,
+                };
+                self.report_cap(tick, exceeded.into()).await;
                 return Ok(Err(NoBudget::Capped));
             }
             budget = min(budget, left);
@@ -361,54 +373,29 @@ where
         }
     }
 
-    async fn report_cap(
-        &mut self,
-        now: jiff::Timestamp,
-        scope: BudgetScope,
-        name: String,
-        spent: Usd,
-        limit: Usd,
-    ) {
-        if !self
-            .memory
-            .reported_caps
-            .insert(format!("{scope:?} {name}"))
-        {
+    /// Reports a spending cap once per day or per milestone, which the event's subject names.
+    async fn report_cap(&mut self, tick: &Tick<'_>, exceeded: EventKind) {
+        if !self.memory.reported_caps.insert(exceeded.subject()) {
             return;
         }
-        warn!(?scope, %name, spent = spent.0, limit = limit.0, "spending cap reached, no run starts");
-        self.append(Event {
-            at: now,
-            ticket: None,
-            run: None,
-            kind: EventKind::BudgetExceeded {
-                scope,
-                spent,
-                limit,
-            },
-        })
-        .await;
+        warn!(
+            subject = exceeded.subject(),
+            "spending cap reached, no run starts"
+        );
+        self.log(tick, exceeded).await;
     }
 
-    async fn log(
-        &self,
-        at: jiff::Timestamp,
-        ticket: &TicketId,
-        run: Option<&RunId>,
-        kind: EventKind,
-    ) {
-        self.append(Event {
-            at,
-            ticket: Some(ticket.clone()),
-            run: run.cloned(),
-            kind,
-        })
-        .await;
+    /// The ticket's version once it moves again in this tick.
+    fn version(&mut self, tick: &Tick<'_>, ticket: &TicketId) -> i64 {
+        let moves = self.memory.moves.entry(ticket.clone()).or_default();
+        *moves += 1;
+        ticket_version(tick.snapshot.taken_at, *moves)
     }
 
-    async fn append(&self, event: Event) {
+    async fn log(&self, tick: &Tick<'_>, kind: impl Into<EventKind>) {
+        let event = NewEvent::new(Source::Scheduler, tick.now, &tick.snapshot.cause, kind);
         if let Err(error) = self.ports.events.append(&event).await {
-            warn!(%error, "cannot append to the event log");
+            warn!(event_type = event.kind.type_name(), subject = event.kind.subject(), correlation_id = event.cause.correlation_id, %error, "cannot append to the event log");
         }
     }
 }

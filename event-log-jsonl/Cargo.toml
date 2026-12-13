@@ -12,8 +12,8 @@ tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-jiff.workspace = true
 tempfile.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

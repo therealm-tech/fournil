@@ -176,14 +176,18 @@ the author's, with read-only tools, in a workspace at the head of the base branc
 as input. It runs once CI is green; the scheduler reads its verdict in the run's manifest, and
 the publisher posts it.
 
-**Notifier.** Subscribes to the events a person must act on (`WaitingForUser`, `NeedsHuman`,
-`BudgetExceeded`, `MilestoneStuck`, `ReleasePullRequestOpened`, `ReleasePublished`) and posts them
-to chat webhooks: a text message to Slack and Discord, an Adaptive Card to a Teams Workflows
-webhook, each with a link to the issue, the release pull request or the release. It only sends: answers come back through the issue. A webhook URL is a
+**Notifier.** Subscribes to the events a person must act on (an agent's questions, a ticket
+handed to a human, a spent budget, a stuck milestone, a release pull request to merge, a
+published release) and posts them to chat webhooks: a text message to Slack and Discord, an
+Adaptive Card to a Teams Workflows webhook, each with a link to the issue, the release pull
+request or the release. It only sends: answers come back through the issue. A webhook URL is a
 credential, read from a file, `https` only, never logged; the notifier follows no redirect.
 Questions and reasons come from agents, so they are escaped for each platform, and Discord
-messages allow no mention. Every webhook gets the message even when another fails, and a failed
-post is not retried: the event stays in the log and the state on the issue.
+messages allow no mention. An event of a type it does not know is skipped.
+
+The notifier is best-effort. Every webhook gets the message even when another fails, and a
+failed post is not retried; chat webhooks take no idempotency key, so an event delivered twice
+is posted twice. The event stays in the log and the state on the issue.
 
 **MCP server (`fournil mcp`).** Exposes ticket creation to the user's own agent, with an
 accompanying skill that enforces the ticket format: testable acceptance criteria, a milestone, and
@@ -421,7 +425,7 @@ question moves its label on.
 | Store | Owner | Holds | Truth for |
 | --- | --- | --- | --- |
 | forges | each forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
-| event log | fournil | `events.jsonl` in the state directory, one event per line, appended only | the history |
+| event log | fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role | what fournil may do |
@@ -433,11 +437,40 @@ The daily and per-milestone caps add up the cost of the runs in the artifact sto
 midnight UTC for the daily cap and across the milestone's tickets for the other, each manifest
 recording the milestone of its ticket.
 
-Every event names the ticket and the run it belongs to, so the full story of one ticket, or one
-run, is a filter on the log: each line is a flat JSON object whose `ticket` and `run` keys are
-always present, `null` for an event about neither. A line a crash left unfinished is ended before
-the next event is appended, so it never corrupts the lines after it. The log is never replayed to
-rebuild state: a person editing a label on the forge changes the state, and fournil follows.
+Each line of the log is one event in the [CloudEvents](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md)
+envelope, in structured JSON mode:
+
+- `id` is a UUIDv7 the log mints when it stores the event.
+- `type` is `tech.therealm.fournil.<entity>.<verb>`, a fact in the past tense. Each type is one
+  variant of the closed type in [domain/src/event/catalogue.rs](domain/src/event/catalogue.rs),
+  which is the catalogue of events.
+- `source` is the component that emitted it: `/fournil/puller`, `/fournil/scheduler` or
+  `/fournil/publisher`.
+- `subject` is `ticket/<forge>:<path>#<issue>` for every event about one ticket, so the story of
+  a ticket is a filter on `subject`; otherwise it names the milestone, the release, the day of a
+  daily budget or the branch. The story of a run is a filter on `data.runId`.
+- `correlationid` and `causationid` name the puller's pass that started the tick, from the
+  [correlation extension](https://github.com/cloudevents/spec/blob/main/cloudevents/extensions/correlation.md):
+  every event of one tick carries them, the publisher's and the release circuit's included, so
+  what one tick did is a filter too.
+- `traceparent` is the W3C trace context the event was created in, copied as is, and written only
+  when there is one: fournil exports no traces.
+- `data` is camelCase, with the ids of the entities involved as top-level fields. An event that
+  carries a ticket's state carries its `version`: the time of the snapshot it was observed or
+  changed in, in microseconds, plus one for each move the scheduler made to the ticket in that
+  tick. A later state always has a higher version, with no counter kept anywhere.
+
+An event is appended once the forge has confirmed what it records, and only as history: the next
+tick reads the state back from the forge, so no outbox is needed. A line a crash left unfinished
+is ended before the next event is appended, so it never corrupts the lines after it. The log is
+never replayed to rebuild state: a person editing a label on the forge changes the state, and
+fournil follows.
+
+An event type changes only by addition. A reader ignores the attributes and the fields it does
+not know, and reads a type it does not know as unknown, which a consumer skips. Renaming or
+removing a field, or changing its type or its meaning, makes a new type suffixed `.v2`. Each type
+has a sample in [domain/fixtures/events](domain/fixtures/events) that a test reads with the
+current code. The events stay within this repository, so no JSON Schema is published for them.
 
 Settings that widen what fournil may do live only on the operator side, out of reach of any
 repository and so of any agent. The repository holds how the work is done, never whether it may

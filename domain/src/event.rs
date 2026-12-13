@@ -1,215 +1,218 @@
-use serde::{Deserialize, Serialize};
+//! The events fournil records, in the CloudEvents envelope: what a producer hands the log,
+//! and what a consumer reads back.
 
-use crate::lifecycle::{Next, Trigger};
-use crate::outcome::{Role, Verdict};
-use crate::ports::engine::EngineEvent;
-use crate::repo::RepoRef;
-use crate::run::{CommitId, Model, RunEnd, RunId, SessionId, Usd};
-use crate::ticket::{TicketId, TicketState};
+mod catalogue;
 
-/// One line of the event log. The ticket and the run it belongs to make the story of either a
-/// filter on the log.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Event {
-    pub at: jiff::Timestamp,
-    /// `None` for an event about a milestone.
-    pub ticket: Option<TicketId>,
-    pub run: Option<RunId>,
-    #[serde(flatten)]
+use std::fmt;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
+
+pub use catalogue::*;
+
+/// The CloudEvents version of the envelope.
+pub const SPEC_VERSION: &str = "1.0";
+const DATA_CONTENT_TYPE: &str = "application/json";
+
+/// A UUIDv7 the log mints when it stores the event, and the key consumers deduplicate on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct EventId(pub uuid::Uuid);
+
+impl EventId {
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(uuid::Uuid::now_v7())
+    }
+}
+
+impl fmt::Display for EventId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// The component that emits an event: its CloudEvents `source`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Puller,
+    Scheduler,
+    Publisher,
+}
+
+impl Source {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Puller => "/fournil/puller",
+            Self::Scheduler => "/fournil/scheduler",
+            Self::Publisher => "/fournil/publisher",
+        }
+    }
+}
+
+/// The chain an event belongs to. `correlation_id` is the id of what started it, copied onto
+/// every event published in reaction; `causation_id` the id of what directly caused this one;
+/// `traceparent` the W3C trace context when the event was created, copied as is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cause {
+    pub correlation_id: String,
+    pub causation_id: String,
+    pub traceparent: Option<String>,
+}
+
+impl Cause {
+    /// A new chain, started by something that is not an event, such as a pass of the puller.
+    #[must_use]
+    pub fn start() -> Self {
+        let id = uuid::Uuid::now_v7().to_string();
+        Self {
+            correlation_id: id.clone(),
+            causation_id: id,
+            traceparent: None,
+        }
+    }
+}
+
+/// An event as a producer hands it to the log, which gives it its id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewEvent {
+    pub source: Source,
+    /// When it happened, set by the producer.
+    pub time: jiff::Timestamp,
+    pub cause: Cause,
     pub kind: EventKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BudgetScope {
-    Ticket,
-    Daily,
-    Milestone,
+impl NewEvent {
+    #[must_use]
+    pub fn new(
+        source: Source,
+        time: jiff::Timestamp,
+        cause: &Cause,
+        kind: impl Into<EventKind>,
+    ) -> Self {
+        Self {
+            source,
+            time,
+            cause: cause.clone(),
+            kind: kind.into(),
+        }
+    }
+
+    /// The event as the log stores it, under the id the log minted.
+    #[must_use]
+    pub fn stored(&self, id: EventId) -> Event {
+        Event {
+            id,
+            source: self.source.as_str().to_owned(),
+            subject: self.kind.subject(),
+            time: self.time,
+            cause: self.cause.clone(),
+            payload: Payload::Known(self.kind.clone()),
+        }
+    }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum EventKind {
-    TicketObserved {
-        state: TicketState,
-    },
-    StateChanged {
-        from: TicketState,
-        trigger: Trigger,
-        to: Next,
-    },
-    RunStarted {
-        role: Role,
-        model: Model,
-        /// The commit the run started from, which holds the skills it loads.
-        base: CommitId,
-        resume: Option<SessionId>,
-    },
-    Engine {
-        report: EngineEvent,
-    },
-    RunEnded {
-        end: RunEnd,
-        cost: Usd,
-    },
-    WaitingForUser {
-        questions: Vec<String>,
-    },
-    ReplyReceived {
-        from: String,
-    },
-    BranchPushed {
-        branch: String,
-        tip: CommitId,
-    },
-    PullRequestOpened {
-        url: String,
-    },
-    CiRerun,
-    VerdictPosted {
-        verdict: Verdict,
-    },
-    AutoMergeEnabled,
-    NeedsHuman {
-        reason: String,
-    },
-    BudgetExceeded {
-        scope: BudgetScope,
-        spent: Usd,
-        limit: Usd,
-    },
-    MilestoneClosed {
-        repo: RepoRef,
-        milestone: String,
-    },
-    /// A milestone closed with open issues, which is not released, or a milestone that
-    /// another repository's tickets have waited on too long.
-    MilestoneStuck {
-        repo: RepoRef,
-        milestone: String,
-        reason: String,
-    },
-    /// The release pull request is open, for a person to merge.
-    ReleasePullRequestOpened {
-        repo: RepoRef,
-        version: String,
-        url: String,
-    },
-    ReleasePublished {
-        repo: RepoRef,
-        version: String,
-        url: String,
+/// A stored event, serialised as one CloudEvents document in structured JSON mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub id: EventId,
+    pub source: String,
+    pub subject: String,
+    pub time: jiff::Timestamp,
+    pub cause: Cause,
+    pub payload: Payload,
+}
+
+/// What an event carries: a type this version of fournil knows, or one a newer version added,
+/// which a consumer skips.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Payload {
+    Known(EventKind),
+    Unknown {
+        type_name: String,
+        data: serde_json::Value,
     },
 }
 
 impl Event {
-    /// Whether a person must act on it: what the notifier sends.
     #[must_use]
-    pub fn needs_attention(&self) -> bool {
-        matches!(
-            self.kind,
-            EventKind::WaitingForUser { .. }
-                | EventKind::NeedsHuman { .. }
-                | EventKind::BudgetExceeded { .. }
-                | EventKind::MilestoneStuck { .. }
-                | EventKind::ReleasePullRequestOpened { .. }
-                | EventKind::ReleasePublished { .. }
-        )
+    pub fn type_name(&self) -> &str {
+        match &self.payload {
+            Payload::Known(kind) => kind.type_name(),
+            Payload::Unknown { type_name, .. } => type_name,
+        }
+    }
+}
+
+/// The CloudEvents attributes, as they are written. Unknown attributes are ignored, so an
+/// extension added later reads with an older fournil.
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    specversion: String,
+    id: EventId,
+    source: String,
+    #[serde(rename = "type")]
+    type_name: String,
+    subject: String,
+    time: jiff::Timestamp,
+    correlationid: String,
+    causationid: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    traceparent: Option<String>,
+    datacontenttype: Option<String>,
+    data: serde_json::Value,
+}
+
+impl Serialize for Event {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let data = match &self.payload {
+            Payload::Known(kind) => kind.encode().map_err(ser::Error::custom)?,
+            Payload::Unknown { data, .. } => data.clone(),
+        };
+        Envelope {
+            specversion: SPEC_VERSION.to_owned(),
+            id: self.id,
+            source: self.source.clone(),
+            type_name: self.type_name().to_owned(),
+            subject: self.subject.clone(),
+            time: self.time,
+            correlationid: self.cause.correlation_id.clone(),
+            causationid: self.cause.causation_id.clone(),
+            traceparent: self.cause.traceparent.clone(),
+            datacontenttype: Some(DATA_CONTENT_TYPE.to_owned()),
+            data,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Event {
+    /// A type fournil does not know reads as [`Payload::Unknown`]; the data of a type it knows
+    /// that does not match that type is an error.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let envelope = Envelope::deserialize(deserializer)?;
+        let payload = match EventKind::decode(&envelope.type_name, envelope.data.clone()) {
+            Some(kind) => Payload::Known(kind.map_err(de::Error::custom)?),
+            None => Payload::Unknown {
+                type_name: envelope.type_name,
+                data: envelope.data,
+            },
+        };
+        Ok(Self {
+            id: envelope.id,
+            source: envelope.source,
+            subject: envelope.subject,
+            time: envelope.time,
+            cause: Cause {
+                correlation_id: envelope.correlationid,
+                causation_id: envelope.causationid,
+                traceparent: envelope.traceparent,
+            },
+            payload,
+        })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ticket::IssueNumber;
-
-    fn event(kind: EventKind) -> Event {
-        Event {
-            at: "2026-12-13T10:00:00Z".parse().unwrap(),
-            ticket: Some(TicketId {
-                repo: RepoRef::new("github", "acme/shop"),
-                issue: IssueNumber(42),
-            }),
-            run: Some(RunId("0193c1f0-0000-7000-8000-000000000000".into())),
-            kind,
-        }
-    }
-
-    #[test]
-    fn serializes_as_one_flat_json_object_naming_its_ticket_and_run() {
-        let event = event(EventKind::NeedsHuman {
-            reason: "attempts spent".into(),
-        });
-
-        let json = serde_json::to_value(&event).unwrap();
-
-        assert_eq!(
-            json,
-            serde_json::json!({
-                "at": "2026-12-13T10:00:00Z",
-                "ticket": {"repo": {"forge": "github", "path": "acme/shop"}, "issue": 42},
-                "run": "0193c1f0-0000-7000-8000-000000000000",
-                "event": "needs_human",
-                "reason": "attempts spent",
-            })
-        );
-    }
-
-    #[test]
-    fn reads_back_what_it_wrote() {
-        let line = serde_json::to_string(&event(EventKind::StateChanged {
-            from: TicketState::Review,
-            trigger: Trigger::Approved { auto_merge: true },
-            to: Next::To(TicketState::Merging),
-        }))
-        .unwrap();
-
-        let back: Event = serde_json::from_str(&line).unwrap();
-
-        assert_eq!(
-            back,
-            event(EventKind::StateChanged {
-                from: TicketState::Review,
-                trigger: Trigger::Approved { auto_merge: true },
-                to: Next::To(TicketState::Merging),
-            })
-        );
-    }
-
-    #[test]
-    fn only_what_a_person_must_act_on_needs_attention() {
-        let events = [
-            event(EventKind::WaitingForUser { questions: vec![] }),
-            event(EventKind::NeedsHuman { reason: "x".into() }),
-            event(EventKind::BudgetExceeded {
-                scope: BudgetScope::Daily,
-                spent: Usd(10.0),
-                limit: Usd(10.0),
-            }),
-            event(EventKind::MilestoneStuck {
-                repo: RepoRef::new("github", "acme/shop"),
-                milestone: "1.2.0".into(),
-                reason: "open issues".into(),
-            }),
-            event(EventKind::ReleasePublished {
-                repo: RepoRef::new("github", "acme/shop"),
-                version: "1.2.0".into(),
-                url: "https://example.com".into(),
-            }),
-            event(EventKind::ReleasePullRequestOpened {
-                repo: RepoRef::new("github", "acme/shop"),
-                version: "1.2.0".into(),
-                url: "https://example.com".into(),
-            }),
-            event(EventKind::AutoMergeEnabled),
-            event(EventKind::CiRerun),
-        ];
-
-        let attention = events.map(|e| e.needs_attention());
-
-        assert_eq!(
-            attention,
-            [true, true, true, true, true, true, false, false]
-        );
-    }
-}
+mod tests;

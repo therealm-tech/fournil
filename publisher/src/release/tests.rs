@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use domain::config::{AutoRelease, RepositoryConfig};
-use domain::event::EventKind;
+use domain::event::{
+    EventKind, MilestoneClosed, MilestoneStuck, ReleasePublished, ReleasePullRequestOpened,
+};
 use domain::ports::PortError;
 use domain::ports::artifacts::MockArtifactStore;
 use domain::ports::event_log::MockEventLog;
@@ -15,7 +17,7 @@ use domain::ticket::Milestone;
 
 use super::ReleaseCircuit;
 use crate::Publisher;
-use crate::testing::{Kept, MockForge, Origin, pull_request, recorded_events, shop};
+use crate::testing::{Kept, MockForge, Origin, cause, pull_request, recorded_events, shop};
 
 type Circuit = ReleaseCircuit<MockForge, MockArtifactStore, MockEventLog, MockRunner>;
 
@@ -146,19 +148,18 @@ async fn opens_the_release_pull_request_of_a_closed_milestone() {
             &config(false),
             &closed_after_a_release(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
 
     assert_eq!(origin.head("fournil/release-1.2.0"), Some(bundle.tip));
-    assert_eq!(
+    assert!(matches!(
         events.lock().unwrap().last(),
-        Some(&EventKind::ReleasePullRequestOpened {
-            repo: shop(),
-            version: "1.2.0".into(),
-            url: "https://github.com/acme/shop/pull/9".into(),
-        })
-    );
+        Some(EventKind::ReleasePullRequestOpened(ReleasePullRequestOpened {
+            repository, version, pull_request: 9, url, ..
+        })) if repository.repo() == shop() && version == "1.2.0" && url == "https://github.com/acme/shop/pull/9"
+    ));
 }
 
 #[tokio::test]
@@ -174,6 +175,7 @@ async fn waits_for_a_person_to_merge_the_release_pull_request() {
             &config(false),
             &closed_after_a_release(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
@@ -218,6 +220,7 @@ async fn tags_the_merge_commit_and_publishes_notes_since_the_previous_release() 
             &config(false),
             &closed_after_a_release(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
@@ -232,11 +235,11 @@ async fn tags_the_merge_commit_and_publishes_notes_since_the_previous_release() 
     );
     assert_eq!(
         *events.lock().unwrap(),
-        [EventKind::ReleasePublished {
-            repo: shop(),
+        [EventKind::from(ReleasePublished {
+            repository: (&shop()).into(),
             version: "1.2.0".into(),
             url: "https://github.com/acme/shop/releases/v1.2.0".into(),
-        }]
+        })]
     );
 }
 
@@ -252,6 +255,7 @@ async fn does_nothing_once_every_closed_milestone_is_tagged() {
             &config(false),
             &closed_after_a_release(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
@@ -280,6 +284,7 @@ async fn releases_the_lowest_pending_version_first() {
             &config(false),
             &closed_after_a_release(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await;
 
@@ -300,22 +305,32 @@ async fn reports_a_milestone_closed_with_open_issues_once() {
     ];
     let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner_never());
     circuit
-        .advance(&config(false), &milestones, at("2026-12-13T10:00:00Z"))
+        .advance(
+            &config(false),
+            &milestones,
+            at("2026-12-13T10:00:00Z"),
+            &cause(),
+        )
         .await
         .unwrap();
 
     circuit
-        .advance(&config(false), &milestones, at("2026-12-13T10:01:00Z"))
+        .advance(
+            &config(false),
+            &milestones,
+            at("2026-12-13T10:01:00Z"),
+            &cause(),
+        )
         .await
         .unwrap();
 
     assert_eq!(
         *events.lock().unwrap(),
-        [EventKind::MilestoneStuck {
-            repo: shop(),
+        [EventKind::from(MilestoneStuck {
+            repository: (&shop()).into(),
             milestone: "1.2.0".into(),
             reason: "closed with 2 open issue(s): not released".into(),
-        }]
+        })]
     );
 }
 
@@ -336,6 +351,7 @@ async fn leaves_a_release_whose_script_failed_stuck_until_a_restart() {
             &config(false),
             &closed_after_a_release(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
@@ -345,17 +361,18 @@ async fn leaves_a_release_whose_script_failed_stuck_until_a_restart() {
             &config(false),
             &closed_after_a_release(),
             at("2026-12-13T10:01:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
 
     assert_eq!(
         *events.lock().unwrap(),
-        [EventKind::MilestoneStuck {
-            repo: shop(),
+        [EventKind::from(MilestoneStuck {
+            repository: (&shop()).into(),
             milestone: "1.2.0".into(),
             reason: "scripts/release.sh failed: error: the working tree is not clean".into(),
-        }]
+        })]
     );
 }
 
@@ -375,6 +392,7 @@ async fn passes_on_a_runner_that_could_not_be_reached() {
             &config(false),
             &closed_after_a_release(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await;
 
@@ -415,6 +433,7 @@ async fn auto_release_closes_a_complete_milestone_after_its_grace_delay() {
             &config(true),
             &active_complete(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
@@ -424,16 +443,17 @@ async fn auto_release_closes_a_complete_milestone_after_its_grace_delay() {
             &config(true),
             &active_complete(),
             at("2026-12-13T11:00:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
 
     assert_eq!(
         *events.lock().unwrap(),
-        [EventKind::MilestoneClosed {
-            repo: shop(),
+        [EventKind::from(MilestoneClosed {
+            repository: (&shop()).into(),
             milestone: "1.2.0".into(),
-        }]
+        })]
     );
 }
 
@@ -448,6 +468,7 @@ async fn auto_release_waits_for_the_default_branch_to_turn_green() {
             &config(true),
             &active_complete(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
@@ -457,6 +478,7 @@ async fn auto_release_waits_for_the_default_branch_to_turn_green() {
             &config(true),
             &active_complete(),
             at("2026-12-13T12:00:00Z"),
+            &cause(),
         )
         .await;
 
@@ -481,7 +503,7 @@ async fn auto_release_restarts_the_grace_delay_when_work_comes_back() {
         (reopened, "2026-12-13T10:30:00Z"),
     ] {
         circuit
-            .advance(&config(true), &milestones, at(now))
+            .advance(&config(true), &milestones, at(now), &cause())
             .await
             .unwrap();
     }
@@ -491,6 +513,7 @@ async fn auto_release_restarts_the_grace_delay_when_work_comes_back() {
             &config(true),
             &active_complete(),
             at("2026-12-13T11:00:00Z"),
+            &cause(),
         )
         .await;
 
@@ -508,6 +531,7 @@ async fn without_auto_release_a_complete_milestone_waits_for_a_person() {
             &config(false),
             &active_complete(),
             at("2026-12-13T10:00:00Z"),
+            &cause(),
         )
         .await
         .unwrap();
@@ -517,6 +541,7 @@ async fn without_auto_release_a_complete_milestone_waits_for_a_person() {
             &config(false),
             &active_complete(),
             at("2026-12-14T10:00:00Z"),
+            &cause(),
         )
         .await;
 

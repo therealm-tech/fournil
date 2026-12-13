@@ -1,2 +1,34 @@
+<p align="center">
+  <img src="assets/logo.svg" alt="fournil logo" width="200">
+</p>
+
 # fournil
-Headless software factory: coding agents work through your tickets, a closed milestone ships a release
+
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/therealm-tech/fournil/badge)](https://scorecard.dev/viewer/?uri=github.com/therealm-tech/fournil)
+
+A headless software factory: coding agents work through your tickets, and a closed milestone ships a
+release.
+
+## Description
+
+You discuss a change with an AI, which turns it into tickets attached to a milestone. fournil watches
+the tickets and takes them one by one: a coding agent implements each one, the change is reviewed,
+then merged. When a milestone has no open ticket left, fournil publishes a release.
+
+It has no user interface: it is driven from the command line and through the tickets themselves.
+
+## The need
+
+A coding agent handles one task at a time, when someone starts it. Getting a whole milestone done
+means picking each ticket, launching an agent, sending its work to review, merging, and remembering to
+cut the release once the last ticket closes.
+
+fournil runs that loop. The human work is deciding what to build.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+Apache-2.0: see [LICENSE](LICENSE).

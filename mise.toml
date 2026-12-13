@@ -1,0 +1,15 @@
+min_version = "2026.12.3"
+
+[tools]
+pre-commit = "4.7.0"
+# No Python code here: pre-commit builds its hook environments with it.
+python = "3.15.3"
+task = "3.55.0"
+zizmor = "1.33.1"
+
+[settings]
+lockfile = true
+disable_backends = ["asdf", "vfox"]
+
+[hooks]
+enter = "task setup"

@@ -22,7 +22,7 @@ use tracing::debug;
 pub use crate::api::GitlabError;
 use crate::api::{Api, encode};
 use crate::model::{Member, User, access};
-use crate::transport::{HttpTransport, Transport};
+use crate::transport::{HttpTransport, Transport, TransportError};
 
 /// One GitLab instance behind fournil's forge port.
 pub struct GitlabForge<T = HttpTransport> {
@@ -38,13 +38,13 @@ impl GitlabForge<HttpTransport> {
     ///
     /// # Errors
     ///
-    /// The TLS backend fails to initialise.
+    /// `web_url` is not an `https://` URL, or the TLS backend fails to initialise.
     pub fn new(
         forge: ForgeId,
         web_url: &str,
         token: Secret,
         directory: ForgeDirectory,
-    ) -> Result<Self, reqwest::Error> {
+    ) -> Result<Self, TransportError> {
         let transport = HttpTransport::new(web_url, token.clone())?;
         Ok(Self::with_transport(forge, token, directory, transport))
     }

@@ -72,12 +72,26 @@ pub struct HttpTransport {
     token: Secret,
 }
 
+/// Why the transport to a GitLab instance cannot be built.
+#[derive(Debug, thiserror::Error)]
+pub enum TransportError {
+    /// The token would travel in cleartext.
+    #[error("{0} is not an https:// URL")]
+    NotHttps(String),
+    #[error(transparent)]
+    Client(#[from] reqwest::Error),
+}
+
 impl HttpTransport {
     /// # Errors
     ///
-    /// The TLS backend fails to initialise.
-    pub fn new(web_url: &str, token: Secret) -> Result<Self, reqwest::Error> {
+    /// `web_url` is not an `https://` URL, or the TLS backend fails to initialise.
+    pub fn new(web_url: &str, token: Secret) -> Result<Self, TransportError> {
+        if !web_url.starts_with("https://") {
+            return Err(TransportError::NotHttps(web_url.to_owned()));
+        }
         let client = reqwest::Client::builder()
+            .https_only(true)
             .user_agent(concat!("fournil/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_mins(1))
@@ -131,5 +145,19 @@ impl Transport for HttpTransport {
             retry_after,
             body,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_an_instance_that_would_receive_the_token_in_cleartext() {
+        let url = "http://gitlab.corp.example";
+
+        let transport = HttpTransport::new(url, Secret::new("glpat-test"));
+
+        assert!(matches!(transport, Err(TransportError::NotHttps(u)) if u == url));
     }
 }

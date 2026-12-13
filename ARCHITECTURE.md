@@ -58,6 +58,19 @@ adapter authenticates as a GitHub App; the GitLab adapter as a bot account with 
 access token. The operator names each forge; every repository is a forge and a path, and the
 binary routes each call to the adapter of its forge.
 
+The GitHub adapter, [forge-github](forge-github/), signs a short-lived JWT with the app's key,
+finds the app's installation on each repository owner, and mints an installation token it renews
+five minutes before it expires. Every read carries the `ETag` of its last answer, and GitHub does
+not count a `304 Not Modified` against the rate limit. GitHub has no scoped labels, so the adapter
+keeps a ticket's `fournil::*` label single: it adds the new one before removing the old, since an
+issue left with none in between reads as cancelled, and an issue carrying several, such as `ready`
+added by a person over `needs-human`, is in the state labelled last according to its timeline.
+Bots, fournil's own app included, never count as maintainers. A commit whose branch requires a
+check that has not reported yet is pending, not without CI: GitHub registers the workflows of a
+push a moment after it. Enabling auto-merge on a pull request with nothing left to wait for
+merges it directly, since GitHub refuses auto-merge then. The verdict comment carries the head
+commit in a hidden marker, so posting it again for the same head posts nothing.
+
 **Puller.** Lists the open issues carrying a `fournil::*` label, their milestones, dependencies,
 comments and pull requests, and turns them into observations. It uses conditional requests, so an
 unchanged forge costs next to nothing in API quota. It never decides anything.

@@ -32,6 +32,15 @@ tasks:
     cmds:
       - cargo test --workspace --all-features --locked {{.CLI_ARGS}}
 
+  test:sandbox:github:
+    desc: Run the GitHub adapter against the sandbox repository, which the tests clean up after
+    env:
+      FOURNIL_SANDBOX_GITHUB_REPO: '{{.FOURNIL_SANDBOX_GITHUB_REPO | default "therealm-tech/fournil-sandbox"}}'
+      FOURNIL_SANDBOX_GITHUB_APP_ID: '{{.FOURNIL_SANDBOX_GITHUB_APP_ID | default "6196204"}}'
+      FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE: '{{.FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE | default (print .HOME "/.config/fournil/github-app.pem")}}'
+    cmds:
+      - cargo test -p forge-github --locked sandbox_ {{.CLI_ARGS}} -- --ignored --test-threads=1
+
   coverage:
     desc: Run the tests and measure their line and region coverage
     cmds:

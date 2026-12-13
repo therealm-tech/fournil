@@ -16,6 +16,12 @@ use crate::transport::{Method, Transport};
 /// A child pipeline's status already counts in its parent's.
 const CHILD_PIPELINE: &str = "parent_pipeline";
 
+/// Where the pipelines of merge requests run, beside the branch pipelines.
+const MERGE_REQUEST_REFS: &str = "refs/merge-requests/";
+
+/// The order of a commit's pipelines, newest first.
+const NEWEST_FIRST: [(&str, &str); 2] = [("order_by", "id"), ("sort", "desc")];
+
 /// The commit a merged merge request left on its target branch.
 fn landed(mr: &MergeRequest) -> Option<&str> {
     mr.merge_commit_sha
@@ -27,17 +33,27 @@ fn landed(mr: &MergeRequest) -> Option<&str> {
 impl<T: Transport> Releases for GitlabForge<T> {
     async fn commit_ci(&self, repo: &RepoRef, commit: &CommitId) -> PortResult<CiStatus> {
         let project = self.project(repo)?;
+        let path = format!("{project}/pipelines");
+        let sha = ("sha", commit.0.as_str());
         let pipelines: Vec<Pipeline> = self
             .api
+            .get(&path, &[sha, NEWEST_FIRST[0], NEWEST_FIRST[1]])
+            .await?;
+        let on_branches: Vec<Pipeline> = self
+            .api
             .get(
-                &format!("{project}/pipelines"),
-                &[("sha", &commit.0), ("order_by", "id"), ("sort", "desc")],
+                &path,
+                &[sha, ("scope", "branches"), NEWEST_FIRST[0], NEWEST_FIRST[1]],
             )
             .await?;
-        if let Some(pipeline) = pipelines
-            .iter()
-            .find(|p| p.source.as_deref() != Some(CHILD_PIPELINE))
-        {
+        // A tag on the commit runs a pipeline of its own, which says nothing of the branch.
+        if let Some(pipeline) = pipelines.iter().find(|p| {
+            p.source.as_deref() != Some(CHILD_PIPELINE)
+                && (on_branches.iter().any(|b| b.id == p.id)
+                    || p.git_ref
+                        .as_deref()
+                        .is_some_and(|r| r.starts_with(MERGE_REQUEST_REFS)))
+        }) {
             return Ok(ci::status(pipeline));
         }
         let info = self.project_info(repo).await?;
@@ -206,14 +222,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reports_the_ci_of_a_commits_latest_pipeline_not_a_child() {
-        let forge = forge(vec![route(
-            &format!("GET {PROJECT}/pipelines?sha=abc&order_by=id&sort=desc"),
-            json!([
-                {"id": 3, "sha": "abc", "status": "failed", "source": "parent_pipeline", "created_at": "2026-12-01T10:00:00Z"},
-                {"id": 2, "sha": "abc", "status": "success", "source": "push", "created_at": "2026-12-01T10:00:00Z"},
-            ]),
-        )]);
+    async fn reports_the_ci_of_a_commits_latest_branch_pipeline_neither_a_child_nor_a_tags() {
+        let pipeline = |id: u64, git_ref: &str, status: &str, source: &str| json!({"id": id, "sha": "abc", "ref": git_ref, "status": status, "source": source, "created_at": "2026-12-01T10:00:00Z"});
+        let forge = forge(vec![
+            route(
+                &format!("GET {PROJECT}/pipelines?sha=abc&order_by=id&sort=desc"),
+                json!([
+                    pipeline(4, "v1.2.0", "running", "push"),
+                    pipeline(3, "main", "failed", "parent_pipeline"),
+                    pipeline(2, "main", "success", "push"),
+                ]),
+            ),
+            route(
+                &format!("GET {PROJECT}/pipelines?sha=abc&scope=branches&order_by=id&sort=desc"),
+                json!([
+                    pipeline(3, "main", "failed", "parent_pipeline"),
+                    pipeline(2, "main", "success", "push")
+                ]),
+            ),
+        ]);
 
         let status = forge
             .commit_ci(&shop(), &CommitId("abc".into()))
@@ -228,6 +255,10 @@ mod tests {
         let forge = forge(vec![
             route(
                 &format!("GET {PROJECT}/pipelines?sha=abc&order_by=id&sort=desc"),
+                json!([]),
+            ),
+            route(
+                &format!("GET {PROJECT}/pipelines?sha=abc&scope=branches&order_by=id&sort=desc"),
                 json!([]),
             ),
             project(),

@@ -180,6 +180,8 @@ pub struct Pipeline {
     pub id: u64,
     pub project_id: Option<u64>,
     pub sha: String,
+    #[serde(default, rename = "ref")]
+    pub git_ref: Option<String>,
     pub status: String,
     #[serde(default)]
     pub source: Option<String>,

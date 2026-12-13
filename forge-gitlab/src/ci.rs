@@ -66,6 +66,7 @@ mod tests {
             id: 1,
             project_id: None,
             sha: "abc".into(),
+            git_ref: None,
             status: status.into(),
             source: None,
             created_at: "2026-12-01T10:00:00Z".parse().unwrap(),

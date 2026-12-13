@@ -24,6 +24,9 @@ const FORGE: &str = "gitlab";
 const CI_DEADLINE: Duration = Duration::from_mins(15);
 const CI_POLL: Duration = Duration::from_secs(20);
 
+/// gitlab.com's free plan resets its request budget every minute.
+const RATE_LIMIT_WAIT: Duration = Duration::from_secs(30);
+
 struct Sandbox {
     url: String,
     project: String,
@@ -73,14 +76,22 @@ impl Sandbox {
     async fn call(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Value {
         let project = self.project.replace('/', "%2F");
         let url = format!("{}/api/v4/projects/{project}/{path}", self.url);
-        let mut request = self
-            .http
-            .request(method.clone(), url)
-            .header("PRIVATE-TOKEN", self.token.expose());
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let response = request.send().await.unwrap();
+        let mut attempts = 0;
+        let response = loop {
+            let mut request = self
+                .http
+                .request(method.clone(), &url)
+                .header("PRIVATE-TOKEN", self.token.expose());
+            if let Some(body) = &body {
+                request = request.json(body);
+            }
+            let response = request.send().await.unwrap();
+            attempts += 1;
+            if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS || attempts == 5 {
+                break response;
+            }
+            tokio::time::sleep(RATE_LIMIT_WAIT).await;
+        };
         let status = response.status();
         let text = response.text().await.unwrap();
         assert!(
@@ -313,11 +324,15 @@ async fn follows_a_merge_request_to_its_red_ci_and_its_failing_logs() {
         if let Some(number) = opened {
             sandbox.delete(&format!("merge_requests/{number}")).await;
         }
+        let encoded = branch.replace('/', "%2F");
+        let pipelines = sandbox.get(&format!("pipelines?ref={encoded}")).await;
+        for pipeline in pipelines.as_array().into_iter().flatten() {
+            sandbox
+                .delete(&format!("pipelines/{}", pipeline["id"]))
+                .await;
+        }
         sandbox
-            .delete(&format!(
-                "repository/branches/{}",
-                branch.replace('/', "%2F")
-            ))
+            .delete(&format!("repository/branches/{encoded}"))
             .await;
         sandbox.delete(&format!("issues/{iid}")).await;
     };
@@ -358,6 +373,12 @@ async fn tags_and_publishes_a_release_once() {
 
     let cleanup = async {
         let encoded = tag.replace('/', "%2F");
+        let pipelines = sandbox.get(&format!("pipelines?ref={encoded}")).await;
+        for pipeline in pipelines.as_array().into_iter().flatten() {
+            sandbox
+                .delete(&format!("pipelines/{}", pipeline["id"]))
+                .await;
+        }
         sandbox.delete(&format!("releases/{encoded}")).await;
         sandbox.delete(&format!("repository/tags/{encoded}")).await;
     };

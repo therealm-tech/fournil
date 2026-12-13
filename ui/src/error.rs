@@ -1,0 +1,86 @@
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+/// Every failure of the API, answered as `application/problem+json` (RFC 9457).
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("not implemented")]
+    NotImplemented,
+    #[error("{0}")]
+    BadRequest(String),
+    #[error("{0}")]
+    Invalid(#[from] validator::ValidationErrors),
+    #[error("log in on a forge first")]
+    Unauthenticated,
+    /// Also what a resource the caller may not read answers, so that its existence stays
+    /// hidden.
+    #[error("{0} not found")]
+    NotFound(String),
+    #[error("the forge did not answer")]
+    Forge,
+}
+
+/// The body of every error.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemResponse {
+    /// A stable code naming the kind of failure.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub title: String,
+    pub status: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+impl ApiError {
+    fn status(&self) -> StatusCode {
+        match self {
+            Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
+            Self::BadRequest(_) => StatusCode::BAD_REQUEST,
+            Self::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Unauthenticated => StatusCode::UNAUTHORIZED,
+            Self::NotFound(_) => StatusCode::NOT_FOUND,
+            Self::Forge => StatusCode::BAD_GATEWAY,
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::NotImplemented => "not-implemented",
+            Self::BadRequest(_) => "bad-request",
+            Self::Invalid(_) => "invalid",
+            Self::Unauthenticated => "unauthenticated",
+            Self::NotFound(_) => "not-found",
+            Self::Forge => "forge-unavailable",
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = self.status();
+        let detail = match &self {
+            Self::Invalid(errors) => Some(errors.to_string()),
+            _ => None,
+        };
+        let body = ProblemResponse {
+            kind: self.kind(),
+            title: self.to_string(),
+            status: status.as_u16(),
+            detail,
+        };
+        let mut response = (status, axum::Json(body)).into_response();
+        response.headers_mut().insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/problem+json"),
+        );
+        response
+    }
+}
+
+impl aide::OperationOutput for ApiError {
+    type Inner = ();
+}

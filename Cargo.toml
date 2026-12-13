@@ -16,6 +16,7 @@ members = [
   "reviewer",
   "runner-local",
   "scheduler",
+  "ui",
 ]
 
 [workspace.package]

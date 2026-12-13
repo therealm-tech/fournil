@@ -1,0 +1,130 @@
+mod costs;
+mod events;
+mod milestones;
+mod projects;
+mod releases;
+mod repositories;
+mod runs;
+mod session;
+mod shared;
+mod tickets;
+mod updates;
+
+use aide::axum::ApiRouter;
+use aide::openapi::{OpenApi, SecurityScheme, Tag};
+use aide::transform::{TransformOpenApi, TransformOperation};
+use axum::Router;
+
+const TAG_SESSION: &str = "Session";
+const TAG_PROJECTS: &str = "Projects";
+const TAG_REPOSITORIES: &str = "Repositories";
+const TAG_MILESTONES: &str = "Milestones";
+const TAG_TICKETS: &str = "Tickets";
+const TAG_RUNS: &str = "Runs";
+const TAG_EVENTS: &str = "Events";
+const TAG_COSTS: &str = "Costs";
+const TAG_RELEASES: &str = "Releases";
+const TAG_UPDATES: &str = "Updates";
+
+const SESSION_COOKIE: &str = "fournil_session";
+const SCHEME_SESSION: &str = "session";
+const SCHEME_FORGE_TOKEN: &str = "forgeToken";
+
+/// The UI's whole HTTP surface: the API under `/api/v1`, its reference, and the login flow.
+pub fn router() -> Router {
+    aide::generate::extract_schemas(true);
+    let mut api = OpenApi::default();
+    let routes = ApiRouter::new()
+        .merge(session::routes())
+        .merge(projects::routes())
+        .merge(repositories::routes())
+        .merge(milestones::routes())
+        .merge(tickets::routes())
+        .merge(runs::routes())
+        .merge(events::routes())
+        .merge(costs::routes())
+        .merge(releases::routes())
+        .merge(updates::routes());
+    let api_router = ApiRouter::new()
+        .nest_api_service("/api/v1", routes)
+        .finish_api_with(&mut api, describe);
+    api_router
+        .merge(crate::docs::routes(&api))
+        .merge(crate::auth::routes())
+}
+
+/// A read of data scoped to the repositories the caller can read on their forges.
+fn read(op: TransformOperation<'_>) -> TransformOperation<'_> {
+    op.security_requirement(SCHEME_SESSION)
+        .security_requirement(SCHEME_FORGE_TOKEN)
+        .response_with::<401, axum::Json<crate::error::ProblemResponse>, _>(|r| {
+            r.description("Neither a session nor a forge token.")
+        })
+}
+
+#[allow(
+    clippy::default_trait_access,
+    reason = "the extensions' map type belongs to aide, which does not re-export it"
+)]
+fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
+    let tag = |name: &str, description: &str| Tag {
+        name: name.into(),
+        description: Some(description.into()),
+        ..Tag::default()
+    };
+    let api = api
+        .title("fournil")
+        .version("1")
+        .description(
+            "What fournil observed and did, read-only. Every collection answers only with the \
+             repositories the caller can read on their forge, and a resource the caller cannot \
+             read answers 404. Clients ignore fields they do not know: the API changes by \
+             addition within `v1`. Costs are the engines' estimates at API prices.",
+        )
+        .security_scheme(
+            SCHEME_SESSION,
+            SecurityScheme::ApiKey {
+                location: aide::openapi::ApiKeyLocation::Cookie,
+                name: SESSION_COOKIE.into(),
+                description: Some(
+                    "Set by the login flow at `/auth/{forgeId}/login`, one identity per forge."
+                        .into(),
+                ),
+                extensions: Default::default(),
+            },
+        )
+        .security_scheme(
+            SCHEME_FORGE_TOKEN,
+            SecurityScheme::Http {
+                scheme: "bearer".into(),
+                bearer_format: None,
+                description: Some(
+                    "A token of the caller's own on a forge, with the forge's id in the \
+                     `Fournil-Forge` header. fournil reads only who it belongs to and keeps \
+                     nothing of it."
+                        .into(),
+                ),
+                extensions: Default::default(),
+            },
+        );
+    [
+        tag(TAG_SESSION, "Who the caller is, and where to log in."),
+        tag(TAG_PROJECTS, "The repositories fournil manages together."),
+        tag(TAG_REPOSITORIES, "The repositories of every project."),
+        tag(TAG_MILESTONES, "Milestones, each releasing a version."),
+        tag(
+            TAG_TICKETS,
+            "Issues fournil works on, and their pull requests.",
+        ),
+        tag(TAG_RUNS, "Agent runs, their costs and transcripts."),
+        tag(TAG_EVENTS, "fournil's event log: the history."),
+        tag(TAG_COSTS, "What runs spent, summed."),
+        tag(TAG_RELEASES, "Releases fournil published."),
+        tag(TAG_UPDATES, "What changes, as it changes."),
+    ]
+    .into_iter()
+    .fold(api, TransformOpenApi::tag)
+}
+
+#[cfg(test)]
+mod tests;

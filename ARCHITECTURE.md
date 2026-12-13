@@ -45,6 +45,11 @@ flowchart LR
   reviewer -->|"review run"| runner
   notifier -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
   core -->|"append"| events[("event log")]
+
+  browser["browser or API client"] -->|"HTTPS"| ui["fournil ui<br/>read-only"]
+  events -->|"index, follow"| ui
+  artifacts -->|"transcripts"| ui
+  ui -->|"identity, read access, ticket state"| forge
 ```
 
 ## Components
@@ -240,6 +245,27 @@ closed without a merge. It opens the issue with no `fournil::*` label, and creat
 The skill is [skills/fournil-tickets/SKILL.md](skills/fournil-tickets/SKILL.md), compiled into
 the binary and sent as the server's instructions to every client, so an agent gets the format
 without installing anything; the README says how to install it as a skill as well.
+
+**Web UI (`fournil ui`).** A separate process that shows what fournil observed and did, and
+changes nothing: every action it offers is a link to the issue or the pull request on the forge.
+It serves a public JSON API under `/api/v1`, its OpenAPI document at `/openapi.json` and its
+reference at `/docs`, and a React single-page app, embedded in the binary, that reads only that
+API. Its sources are the event log, which it indexes in memory at start-up and then follows as it
+grows, for the history, the runs, their costs and the agents' messages; the artifact store, for
+the transcripts; and the forge ports, for the current state of the tickets. It keeps no store of
+its own. The API pushes what changes as server-sent events, so a page follows a running
+transcript or the board without polling.
+
+People log in on their forge: GitHub through the user authorization flow of fournil's own App,
+GitLab through an OAuth application of the instance, both with `state` and PKCE. The login only
+says who the person is: the person's token is dropped once read, and fournil checks with its own
+credential which repositories that account can read, keeping the answer a few minutes. Reading a
+repository shows its tickets, runs and transcripts; a repository on a forge the person has not
+logged in to stays hidden. The session is a short-lived signed cookie holding one identity per
+forge. Another client calls the API with a token of its own forge account and the forge's id in
+the `Fournil-Forge` header, read the same way and kept only as long as the request. Browsers on
+other origins may call it only from the origins the operator allows. `--auth none` shows
+everything to anyone, and is refused unless the UI listens on a loopback address.
 
 ## Ticket lifecycle
 
@@ -466,7 +492,7 @@ question moves its label on.
 | event log | fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
-| operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role | what fournil may do |
+| operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's OAuth clients | what fournil may do |
 | repository | the project | conventions, test commands, skills, `mise.toml`, `scripts/release.sh` | how the work is done |
 
 The scheduler's memory holds only what it has already done once: a stuck milestone, a spent
@@ -522,6 +548,21 @@ be merged.
 outside, on-premises included. The broker listens on the loopback only, for the runs fournil
 started. Conditional requests keep polling cheap. Webhooks would need an
 inbound endpoint and would still need polling to recover what was missed while fournil was down.
+Only `fournil ui` listens, as a process of its own, and only browsers and API clients call it:
+`fournil run` stays closed, and stopping the UI changes nothing to the work.
+
+**The UI reads, the forge decides.** Everything the UI shows stays possible without it, and it
+holds no state of its own: an answer, a label or a merge happens on the forge, where the people
+working on the issue see it and where fournil reads it back. A button in the UI would be a second
+way to change a ticket that the forge's permissions and history do not cover.
+
+**The API first, the UI its first client.** The single-page app reads only the public API, so
+anything it shows, another UI or a script can show too, and the API cannot fall behind it.
+
+**The forge says who you are and what you may read.** fournil has no users and no roles. The
+forge already knows who may read each repository, and a person's own token is the one credential
+fournil must not keep: it reads who the token belongs to, drops it, and asks the forge with its
+own credential. A repository readable on the forge is readable in the UI, and nothing more.
 
 **The forge holds the state, the event log holds the history.** Labels are visible to the people
 working on the issues and survive any crash of fournil. Event sourcing would give fournil a second
@@ -606,8 +647,8 @@ model: they are published to the outside and must not invent anything.
 **Skills live in the repository.** fournil fetches nothing: the instructions an agent follows are
 files at a commit, and the commit is recorded in the run's events.
 
-**Rust, one static binary.** The CLI, the reconciler and the MCP server ship as one binary,
-deployable on-premises without a runtime.
+**Rust, one static binary.** The CLI, the reconciler, the MCP server and the UI ship as one
+binary, deployable on-premises without a runtime: the UI's built assets are embedded in it.
 
 ## Invariants and constraints
 

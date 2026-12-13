@@ -60,6 +60,36 @@ fournil messages --state-dir /var/lib/fournil --project shop
 `--repository`, `--issue`, `--run` and `--milestone` narrow it down, and `--format json` prints
 the events themselves, one per line.
 
+### Watching from a browser
+
+`fournil ui` serves a read-only web UI: the board of a milestone, what waits on a person, the
+runs with their transcripts and costs, the history and the releases. Its API is public: the
+reference is at `/docs` on the UI's own address. It reads the same configuration file as
+`fournil run`, on the same machine, since it follows its event log and artifact store.
+
+People log in on their forge. Give each forge an OAuth client in the configuration file: on
+GitHub, the client of fournil's own App, with `<public URL>/auth/<forge>/callback` as its
+callback URL; on GitLab, an OAuth application of the instance with the `read_user` scope and the
+same callback.
+
+```toml
+[ui.oauth.github]
+client_id = "Iv23li..."
+client_secret_file = "/run/secrets/github-oauth"
+```
+
+```sh
+fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
+```
+
+| Flag | Variable | Default | |
+| --- | --- | --- | --- |
+| `--listen` | `FOURNIL_UI_LISTEN` | `127.0.0.1:8080` | The address it listens on |
+| `--public-url` | `FOURNIL_UI_PUBLIC_URL` | | The URL people reach it at; required with `--auth forge` |
+| `--auth` | `FOURNIL_UI_AUTH` | `forge` | `none` shows everything to anyone, on a loopback address only |
+| `--session-key-file` | `FOURNIL_UI_SESSION_KEY_FILE` | a key drawn at start-up | The key signing session cookies, at least 32 random bytes |
+| `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins whose pages may call the API from a browser |
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

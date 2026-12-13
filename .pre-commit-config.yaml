@@ -14,6 +14,7 @@ repos:
       - id: check-toml
       - id: check-json
       - id: check-added-large-files
+        exclude: ^Cargo\.lock$
       - id: check-merge-conflict
       - id: detect-private-key
 
@@ -47,6 +48,19 @@ repos:
           - --ignore-case
         stages:
           - commit-msg
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all -- --check
+        language: system
+        types:
+          - rust
+        pass_filenames: false
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        language: system
+        files: (\.rs|(^|/)Cargo\.(toml|lock))$
+        pass_filenames: false
       - id: mise-fmt
         name: mise fmt
         entry: mise fmt

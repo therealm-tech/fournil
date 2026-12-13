@@ -1,0 +1,10 @@
+//! Tickets, their lifecycle, run outcomes, events, ports and operator configuration.
+
+pub mod config;
+pub mod event;
+pub mod lifecycle;
+pub mod outcome;
+pub mod ports;
+pub mod run;
+pub mod secret;
+pub mod ticket;

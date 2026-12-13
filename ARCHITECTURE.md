@@ -58,7 +58,9 @@ Exactly one scheduler is active at a time.
 
 **Runner.** Where an agent runs: it prepares a workspace at the ticket's base commit, starts the
 engine in it, and reports the runs still alive (`list_active`) so a restarted scheduler reattaches
-to them instead of starting them again. The local process runner runs the engine as a child
+to them instead of starting them again. When the engine ends, the runner writes the run's manifest
+to the artifact store, with the bundle of the commits on top of the base commit after a `done`:
+the scheduler reads a run's result there. The local process runner runs the engine as a child
 process with an emptied environment, and stops its children when fournil stops.
 
 **Engine.** Which agent runs: it receives a role (spec check, author, reviewer), the ticket, the
@@ -68,15 +70,16 @@ events and one structured outcome:
 | Role | Outcomes |
 | --- | --- |
 | spec check | `ready`, `needs_input{questions}` |
-| author | `done{bundle}`, `needs_input{questions}`, `nothing_to_do{reason}`, `flaky{reason}`, `failed{reason}` |
+| author | `done{summary}`, `needs_input{questions}`, `nothing_to_do{reason}`, `flaky{reason}`, `failed{reason}` |
 | reviewer | `approve`, `request_changes{comments}`, `needs_human{reason}` |
 
-The Claude Code engine runs `claude -p` with `--output-format stream-json`, takes the outcome
-through `--json-schema`, the cap through `--max-budget-usd`, continues a session with `--resume`,
-and runs with `--permission-mode auto --permission-prompts none`, so nothing waits on a person.
-Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, which is where its transcript
-lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the agent's shell
-commands. The engine and the model are set per role.
+An engine builds the command the runner starts and reads the lines it prints; it runs nothing
+itself. The Claude Code engine runs `claude -p` with `--output-format stream-json`, takes the
+outcome through `--json-schema`, the cap through `--max-budget-usd`, continues a session with
+`--resume`, and runs with `--permission-mode auto --permission-prompts none`, so nothing waits on
+a person. Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, which is where its
+transcript lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the
+agent's shell commands. The engine and the model are set per role.
 
 **Artifact store.** Holds, per run, the git bundle of the agent's commits, the manifest (base
 commit, session, cost, outcome) and the session transcript. The local store is a directory.
@@ -126,14 +129,18 @@ stateDiagram-v2
   waitingUser --> specCheck : trusted reply to a spec question
   waitingUser --> running : trusted reply to an author question
   blocked --> queued : re-evaluated every tick
+  blocked --> needsHuman : dependency closed as not planned
+  queued --> needsHuman : dependency closed as not planned
   queued --> running : slot free
   running --> waitingUser : needs_input
   running --> publishing : done
   running --> needsHuman : nothing_to_do, attempts or budget spent
+  running --> running : failed
+  running --> ci : flaky, CI rerun
   publishing --> ci : pull request opened
   publishing --> running : rebase conflict
   ci --> review : green or no CI
-  ci --> running : red, or flaky and CI rerun
+  ci --> running : red
   ci --> needsHuman : CI pending past its timeout
   review --> running : request_changes
   review --> merging : approve, auto-merge on
@@ -143,6 +150,7 @@ stateDiagram-v2
   merging --> running : conflict
   merging --> needsHuman : sensitive path touched
   merging --> [*] : merged, issue closed
+  awaitingMerge --> running : a person requests changes
   awaitingMerge --> [*] : a person merges
   needsHuman --> ready : a maintainer labels it ready again
 ```
@@ -154,6 +162,11 @@ The person stays in control through the labels:
 - **Removing the `fournil::*` label cancels the ticket**: the run is stopped and its slot freed.
 - **`needs-human` is final for fournil.** Nothing but a person setting `ready` again moves the
   ticket out of it.
+
+A person's change request on the pull request sends the ticket back to `running` from `ci`,
+`review`, `merging` or `awaiting-merge`, like the reviewer's. Every return to `running` after a
+`failed`, a red CI, a change request or a conflict is a new attempt: with no attempt or budget
+left, the ticket goes to `needs-human` instead.
 
 The spec check runs before the dependency check, so its questions reach the author while the
 ticket waits for its dependencies rather than after.

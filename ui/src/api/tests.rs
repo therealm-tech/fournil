@@ -40,6 +40,7 @@ async fn documents_every_resource_under_the_versioned_prefix() {
         [
             "/api/v1/costs",
             "/api/v1/events",
+            "/api/v1/messages",
             "/api/v1/projects",
             "/api/v1/projects/{projectName}",
             "/api/v1/projects/{projectName}/milestones",

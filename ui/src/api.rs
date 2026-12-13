@@ -1,5 +1,6 @@
 mod costs;
 mod events;
+mod messages;
 mod milestones;
 mod projects;
 mod releases;
@@ -21,6 +22,7 @@ const TAG_REPOSITORIES: &str = "Repositories";
 const TAG_MILESTONES: &str = "Milestones";
 const TAG_TICKETS: &str = "Tickets";
 const TAG_RUNS: &str = "Runs";
+const TAG_MESSAGES: &str = "Messages";
 const TAG_EVENTS: &str = "Events";
 const TAG_COSTS: &str = "Costs";
 const TAG_RELEASES: &str = "Releases";
@@ -41,6 +43,7 @@ pub fn router() -> Router {
         .merge(milestones::routes())
         .merge(tickets::routes())
         .merge(runs::routes())
+        .merge(messages::routes())
         .merge(events::routes())
         .merge(costs::routes())
         .merge(releases::routes())
@@ -117,6 +120,10 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
             "Issues fournil works on, and their pull requests.",
         ),
         tag(TAG_RUNS, "Agent runs, their costs and transcripts."),
+        tag(
+            TAG_MESSAGES,
+            "What agents shared through the broker, and who read it.",
+        ),
         tag(TAG_EVENTS, "fournil's event log: the history."),
         tag(TAG_COSTS, "What runs spent, summed."),
         tag(

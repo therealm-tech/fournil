@@ -251,7 +251,7 @@ changes nothing: every action it offers is a link to the issue or the pull reque
 It serves a public JSON API under `/api/v1`, its OpenAPI document at `/openapi.json` and its
 reference at `/docs`, and a React single-page app, embedded in the binary, that reads only that
 API. Its sources are the event log, which it indexes in memory at start-up and then follows as it
-grows, for the history, the runs, their costs and the agents' messages; the artifact store, for
+grows, for the history, the runs, their costs and the broker's messages; the artifact store, for
 the transcripts; and the forge ports, for the current state of the tickets. It keeps no store of
 its own. The API pushes what changes as server-sent events, so a page follows a running
 transcript or the board without polling.
@@ -548,8 +548,9 @@ be merged.
 outside, on-premises included. The broker listens on the loopback only, for the runs fournil
 started. Conditional requests keep polling cheap. Webhooks would need an
 inbound endpoint and would still need polling to recover what was missed while fournil was down.
-Only `fournil ui` listens, as a process of its own, and only browsers and API clients call it:
-`fournil run` stays closed, and stopping the UI changes nothing to the work.
+`fournil ui` is the one endpoint reachable from outside, as a process of its own that only
+browsers and API clients call: `fournil run` stays closed, and stopping the UI changes nothing to
+the work.
 
 **The UI reads, the forge decides.** Everything the UI shows stays possible without it, and it
 holds no state of its own: an answer, a label or a merge happens on the forge, where the people

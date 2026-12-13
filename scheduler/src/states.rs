@@ -185,8 +185,8 @@ where
                 self.start_spec_check(tick, ticket, history, request).await
             }
             RunStatus::Ended(RunEnd::BudgetSpent) => {
-                warn!(ticket = %ticket.issue.ticket, "the spec check spent the ticket's budget, set ready again to retry");
-                Ok(())
+                self.budget_spent(tick, ticket, history, TicketState::SpecCheck)
+                    .await
             }
             RunStatus::Ended(RunEnd::Finished {
                 outcome: Outcome::SpecCheck(SpecCheckOutcome::Ready),
@@ -370,7 +370,7 @@ where
                 Ok(())
             }
             Err(NoBudget::Capped) => Ok(()),
-            Err(NoBudget::Ticket) if role == Role::Author => {
+            Err(NoBudget::Ticket) => {
                 self.transition(
                     tick,
                     ticket,
@@ -379,11 +379,11 @@ where
                     None,
                 )
                 .await?;
-                self.budget_spent(tick, ticket, history).await
-            }
-            Err(NoBudget::Ticket) => {
-                warn!(ticket = %ticket.issue.ticket, "the ticket's budget is spent, set ready again to retry");
-                Ok(())
+                let state = match to {
+                    Asker::SpecCheck => TicketState::SpecCheck,
+                    Asker::Author => TicketState::Running,
+                };
+                self.budget_spent(tick, ticket, history, state).await
             }
         }
     }
@@ -506,7 +506,10 @@ where
                 let request = Request::resume(Role::Author, ticket, history, feedback);
                 self.start_author(tick, ticket, history, request).await
             }
-            RunStatus::Ended(RunEnd::BudgetSpent) => self.budget_spent(tick, ticket, history).await,
+            RunStatus::Ended(RunEnd::BudgetSpent) => {
+                self.budget_spent(tick, ticket, history, TicketState::Running)
+                    .await
+            }
             RunStatus::Ended(RunEnd::Crashed { reason }) => {
                 self.retry(tick, ticket, history, reason.clone()).await
             }
@@ -1035,10 +1038,13 @@ where
         history: &History<'_>,
         request: Request,
     ) -> Result<(), Error> {
-        if self.start_run(tick, ticket, history, request).await? == Err(NoBudget::Ticket) {
-            warn!(ticket = %ticket.issue.ticket, "the ticket's budget is spent, set ready again to retry");
+        match self.start_run(tick, ticket, history, request).await? {
+            Ok(_) | Err(NoBudget::Capped) => Ok(()),
+            Err(NoBudget::Ticket) => {
+                self.budget_spent(tick, ticket, history, TicketState::SpecCheck)
+                    .await
+            }
         }
-        Ok(())
     }
 
     /// Starts an author run of a ticket in `running`.
@@ -1051,27 +1057,25 @@ where
     ) -> Result<(), Error> {
         match self.start_run(tick, ticket, history, request).await? {
             Ok(_) | Err(NoBudget::Capped) => Ok(()),
-            Err(NoBudget::Ticket) => self.budget_spent(tick, ticket, history).await,
+            Err(NoBudget::Ticket) => {
+                self.budget_spent(tick, ticket, history, TicketState::Running)
+                    .await
+            }
         }
     }
 
+    /// Sends a ticket in `spec-check` or `running` to `needs-human`.
     async fn budget_spent(
         &mut self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
         history: &History<'_>,
+        from: TicketState,
     ) -> Result<(), Error> {
         self.report_ticket_budget(tick, ticket, history).await;
         let reason = "the ticket's budget is spent";
-        self.needs_human(
-            tick,
-            ticket,
-            TicketState::Running,
-            Trigger::BudgetSpent,
-            reason,
-            None,
-        )
-        .await
+        self.needs_human(tick, ticket, from, Trigger::BudgetSpent, reason, None)
+            .await
     }
 
     async fn report_ticket_budget(

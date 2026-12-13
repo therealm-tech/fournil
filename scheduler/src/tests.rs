@@ -692,6 +692,18 @@ mod spec_check {
     }
 
     #[tokio::test]
+    async fn needs_a_human_when_the_spec_check_spends_the_budget() {
+        let world = World::new()
+            .with(observed(1, TicketState::SpecCheck))
+            .runs([run("spec", Role::SpecCheck, 1, RunEnd::BudgetSpent)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(calls.needs_human(), Some("the ticket's budget is spent"));
+    }
+
+    #[tokio::test]
     async fn asks_the_author_its_questions_and_waits_for_them() {
         let questions = vec!["Which currency?".to_owned()];
         let world = World::new()

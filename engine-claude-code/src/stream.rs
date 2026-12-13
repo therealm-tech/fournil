@@ -48,6 +48,26 @@ struct ResultLine {
     #[serde(default)]
     errors: Vec<String>,
     structured_output: Option<Value>,
+    /// What this process spent, per model. `total_cost_usd` covers the whole session, the
+    /// runs it resumed included.
+    model_usage_since_last_result: Option<std::collections::BTreeMap<String, ModelUsage>>,
+}
+
+#[derive(Deserialize)]
+struct ModelUsage {
+    #[serde(default, rename = "costUSD")]
+    cost_usd: f64,
+}
+
+impl ResultLine {
+    fn cost(&self) -> Usd {
+        Usd(self
+            .model_usage_since_last_result
+            .as_ref()
+            .map_or(self.total_cost_usd, |usage| {
+                usage.values().map(|u| u.cost_usd).sum()
+            }))
+    }
 }
 
 #[derive(Deserialize)]
@@ -134,8 +154,8 @@ fn truncate(text: &str) -> String {
 
 fn finished(role: Role, value: Value) -> PortResult<EngineEvent> {
     let result: ResultLine = serde_json::from_value(value).map_err(StreamError::Result)?;
+    let cost = result.cost();
     let session = result.session_id.map(SessionId);
-    let cost = Usd(result.total_cost_usd);
     if result.subtype == BUDGET_SPENT {
         return Ok(EngineEvent::Stopped {
             reason: StopReason::BudgetSpent,
@@ -278,6 +298,25 @@ mod tests {
                 cost: Usd(0.25),
             })
         );
+    }
+
+    #[test]
+    fn counts_only_what_this_run_spent_of_a_resumed_session() {
+        let line = result(&json!({
+            "total_cost_usd": 1.5,
+            "model_usage_since_last_result": {
+                "claude-opus-5-5": {"costUSD": 0.25},
+                "claude-haiku-5-5": {"costUSD": 0.125},
+            },
+            "structured_output": {"outcome": "failed", "reason": "no network"},
+        }));
+
+        let event = read_line(Role::Author, &line).unwrap();
+
+        assert!(matches!(
+            event,
+            Some(EngineEvent::Finished { cost, .. }) if cost == Usd(0.375)
+        ));
     }
 
     #[test]

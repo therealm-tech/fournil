@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use crate::lifecycle::{Next, Trigger};
 use crate::outcome::{Role, Verdict};
 use crate::ports::engine::EngineEvent;
+use crate::repo::RepoRef;
 use crate::run::{CommitId, Model, RunEnd, RunId, SessionId, Usd};
-use crate::ticket::{RepoPath, TicketId, TicketState};
+use crate::ticket::{TicketId, TicketState};
 
 /// One line of the event log. The ticket and the run it belongs to make the story of either a
 /// filter on the log.
@@ -78,17 +79,18 @@ pub enum EventKind {
         limit: Usd,
     },
     MilestoneClosed {
-        repo: RepoPath,
+        repo: RepoRef,
         milestone: String,
     },
-    /// A milestone closed with open issues: it is not released.
+    /// A milestone closed with open issues, which is not released, or a milestone that
+    /// another repository's tickets have waited on too long.
     MilestoneStuck {
-        repo: RepoPath,
+        repo: RepoRef,
         milestone: String,
         reason: String,
     },
     ReleasePublished {
-        repo: RepoPath,
+        repo: RepoRef,
         version: String,
         url: String,
     },
@@ -118,7 +120,7 @@ mod tests {
         Event {
             at: "2026-12-13T10:00:00Z".parse().unwrap(),
             ticket: Some(TicketId {
-                repo: RepoPath("acme/shop".into()),
+                repo: RepoRef::new("github", "acme/shop"),
                 issue: IssueNumber(42),
             }),
             run: Some(RunId("0193c1f0-0000-7000-8000-000000000000".into())),
@@ -138,7 +140,7 @@ mod tests {
             json,
             serde_json::json!({
                 "at": "2026-12-13T10:00:00Z",
-                "ticket": {"repo": "acme/shop", "issue": 42},
+                "ticket": {"repo": {"forge": "github", "path": "acme/shop"}, "issue": 42},
                 "run": "0193c1f0-0000-7000-8000-000000000000",
                 "event": "needs_human",
                 "reason": "attempts spent",
@@ -178,12 +180,12 @@ mod tests {
                 limit: Usd(10.0),
             }),
             event(EventKind::MilestoneStuck {
-                repo: RepoPath("acme/shop".into()),
+                repo: RepoRef::new("github", "acme/shop"),
                 milestone: "1.2.0".into(),
                 reason: "open issues".into(),
             }),
             event(EventKind::ReleasePublished {
-                repo: RepoPath("acme/shop".into()),
+                repo: RepoRef::new("github", "acme/shop"),
                 version: "1.2.0".into(),
                 url: "https://example.com".into(),
             }),

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::outcome::{Outcome, ReviewComment, Role};
 use crate::ports::forge::CiFailure;
+use crate::repo::RepoRef;
 use crate::secret::Secret;
 use crate::ticket::{Comment, TicketId};
 
@@ -80,14 +81,35 @@ pub struct GitRemote {
     pub token: Secret,
 }
 
-/// The workspace a run starts in.
+/// The ticket's repository, which the run works in and whose commits it bundles.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WorkspaceSpec {
+pub struct TargetSpec {
+    pub repo: RepoRef,
     pub remote: GitRemote,
     /// The commit the change builds on; the run's bundle holds the commits on top of it.
     pub base: CommitId,
     /// What to check out: the base commit for a first run, `fournil/<issue>` to continue one.
     pub checkout: String,
+}
+
+/// A repository the agent may read: another managed repository of the project, or its
+/// context. The runner updates its mirror to `head` before the run and lists it in the
+/// workspace's catalogue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorSpec {
+    pub repo: RepoRef,
+    pub remote: GitRemote,
+    pub head: CommitId,
+    pub default_branch: String,
+    pub description: Option<String>,
+}
+
+/// The workspace a run starts in. Its skills, `CLAUDE.md` and `mise.toml` come from the
+/// target alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceSpec {
+    pub target: TargetSpec,
+    pub mirrors: Vec<MirrorSpec>,
 }
 
 /// What a ticket says, as the agent reads it.
@@ -177,6 +199,8 @@ pub struct Manifest {
     pub role: Role,
     pub model: Model,
     pub base: CommitId,
+    /// The commit of each mirror the run could read.
+    pub mirrors: Vec<MirrorHead>,
     pub session: Option<SessionId>,
     pub cost: Usd,
     pub started_at: jiff::Timestamp,
@@ -187,6 +211,12 @@ pub struct Manifest {
     pub bundle: Option<Bundle>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorHead {
+    pub repo: RepoRef,
+    pub head: CommitId,
+}
+
 /// The local directories of a run, as the runner lays them out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunDirs {
@@ -194,6 +224,8 @@ pub struct RunDirs {
     pub workspace: PathBuf,
     /// The engine's own state, its session transcript included, inside the artifact store.
     pub engine_state: PathBuf,
+    /// The mirrors, read-only, with the catalogue of the repositories they hold.
+    pub mirrors: PathBuf,
 }
 
 #[cfg(test)]

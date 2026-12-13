@@ -46,8 +46,8 @@ pub enum Trigger {
         prerequisites_met: bool,
     },
     PrerequisitesMet,
-    /// A dependency was closed as not planned.
-    DependencyNotPlanned,
+    /// A dependency was closed as not planned, or points outside the ticket's project.
+    DependencyUnsatisfiable,
     SlotFree,
     TrustedReply {
         to: Asker,
@@ -147,7 +147,7 @@ pub fn next(state: TicketState, trigger: Trigger) -> Result<Next, InvalidTransit
             Next::To(S::Running)
         }
         (S::Blocked, T::PrerequisitesMet) => Next::To(S::Queued),
-        (S::Blocked | S::Queued, T::DependencyNotPlanned)
+        (S::SpecCheck | S::Blocked | S::Queued, T::DependencyUnsatisfiable)
         | (S::Running, T::NothingToDo | T::BudgetSpent)
         | (S::Ci, T::CiTimedOut)
         | (S::Review, T::ReviewerNeedsHuman)
@@ -208,7 +208,7 @@ mod tests {
             prerequisites_met: false,
         },
         T::PrerequisitesMet,
-        T::DependencyNotPlanned,
+        T::DependencyUnsatisfiable,
         T::SlotFree,
         T::TrustedReply {
             to: Asker::SpecCheck,
@@ -242,7 +242,7 @@ mod tests {
     ];
 
     /// Every arrow of the ticket lifecycle in ARCHITECTURE.md, with an allowance left.
-    const ARROWS: [(TicketState, Trigger, TicketState); 32] = [
+    const ARROWS: [(TicketState, Trigger, TicketState); 33] = [
         (S::Ready, T::SpecCheckStarted, S::SpecCheck),
         (S::SpecCheck, T::SpecQuestions, S::WaitingUser),
         (
@@ -272,8 +272,9 @@ mod tests {
             S::Running,
         ),
         (S::Blocked, T::PrerequisitesMet, S::Queued),
-        (S::Blocked, T::DependencyNotPlanned, S::NeedsHuman),
-        (S::Queued, T::DependencyNotPlanned, S::NeedsHuman),
+        (S::SpecCheck, T::DependencyUnsatisfiable, S::NeedsHuman),
+        (S::Blocked, T::DependencyUnsatisfiable, S::NeedsHuman),
+        (S::Queued, T::DependencyUnsatisfiable, S::NeedsHuman),
         (S::Queued, T::SlotFree, S::Running),
         (S::Running, T::AuthorQuestions, S::WaitingUser),
         (S::Running, T::AuthorDone, S::Publishing),

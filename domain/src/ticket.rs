@@ -3,16 +3,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// A repository on the forge: `owner/name` on GitHub, `group/subgroup/project` on GitLab.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct RepoPath(pub String);
-
-impl fmt::Display for RepoPath {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+use crate::repo::{ForgeDirectory, RepoRef};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -24,10 +15,10 @@ impl fmt::Display for IssueNumber {
     }
 }
 
-/// A ticket is an issue of a repository.
+/// A ticket is an issue of one repository, and its change one pull request there.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TicketId {
-    pub repo: RepoPath,
+    pub repo: RepoRef,
     pub issue: IssueNumber,
 }
 
@@ -183,8 +174,10 @@ pub struct Issue {
     /// When `fournil::ready` was last applied: runs before it belong to an earlier start.
     pub ready_at: Option<jiff::Timestamp>,
     pub milestone: Option<Milestone>,
-    /// The `Depends-on:` line of the body, merged with the forge's own dependency links.
-    pub depends_on: Vec<IssueNumber>,
+    /// The `Depends-on:` entries of the body, merged with the forge's own dependency links.
+    pub depends_on: Vec<TicketId>,
+    /// The `Depends-on:` entries that name no issue of a configured forge, as written.
+    pub unresolved_depends_on: Vec<String>,
 }
 
 /// Where a dependency stands. Only `Merged` satisfies it.
@@ -207,33 +200,16 @@ pub struct Comment {
     pub created_at: jiff::Timestamp,
 }
 
-const DEPENDS_ON: &str = "Depends-on:";
-
-/// The issues listed on the `Depends-on:` lines of an issue body, as `#12, #13`.
-#[must_use]
-pub fn parse_depends_on(body: &str) -> Vec<IssueNumber> {
-    let mut issues: Vec<IssueNumber> = body
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix(DEPENDS_ON))
-        .flat_map(|list| list.split([',', ' ']))
-        .filter_map(|item| item.trim().strip_prefix('#')?.parse().ok())
-        .map(IssueNumber)
-        .collect();
-    issues.sort_unstable();
-    issues.dedup();
-    issues
-}
-
 /// A ticket as the user's agent drafts it through `fournil mcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketDraft {
-    pub repo: RepoPath,
+    pub repo: RepoRef,
     pub title: String,
     pub description: String,
     pub acceptance_criteria: Vec<String>,
     /// The milestone's title, its version.
     pub milestone: String,
-    pub depends_on: Vec<IssueNumber>,
+    pub depends_on: Vec<TicketId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -244,6 +220,8 @@ pub enum DraftError {
     NoAcceptanceCriteria,
     #[error("the ticket has no milestone")]
     NoMilestone,
+    #[error("the dependency {0} is on no configured forge")]
+    UnknownForge(TicketId),
 }
 
 impl TicketDraft {
@@ -266,9 +244,12 @@ impl TicketDraft {
     }
 
     /// The issue body: the description, the acceptance criteria as a checklist, then the
-    /// `Depends-on:` line that [`parse_depends_on`] reads back.
-    #[must_use]
-    pub fn body(&self) -> String {
+    /// `Depends-on:` line that [`crate::repo::parse_depends_on`] reads back.
+    ///
+    /// # Errors
+    ///
+    /// A dependency on a forge `forges` does not hold.
+    pub fn body(&self, forges: &ForgeDirectory) -> Result<String, DraftError> {
         let mut body = format!("{}\n\n## Acceptance criteria\n\n", self.description.trim());
         for criterion in self
             .acceptance_criteria
@@ -279,31 +260,56 @@ impl TicketDraft {
             body.push_str(criterion.trim());
             body.push('\n');
         }
-        if !self.depends_on.is_empty() {
-            let list: Vec<String> = self.depends_on.iter().map(|i| format!("#{i}")).collect();
+        if let Some(line) = forges
+            .depends_on_line(&self.depends_on, &self.repo)
+            .map_err(DraftError::UnknownForge)?
+        {
             body.push('\n');
-            body.push_str(DEPENDS_ON);
-            body.push(' ');
-            body.push_str(&list.join(", "));
+            body.push_str(&line);
             body.push('\n');
         }
-        body
+        Ok(body)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::repo::{ForgeId, ForgeKind, parse_depends_on};
+
+    fn ticket(forge: &str, path: &str, issue: u64) -> TicketId {
+        TicketId {
+            repo: RepoRef::new(forge, path),
+            issue: IssueNumber(issue),
+        }
+    }
 
     fn draft() -> TicketDraft {
         TicketDraft {
-            repo: RepoPath("acme/shop".into()),
+            repo: RepoRef::new("github", "acme/shop"),
             title: "Add a cart".into(),
             description: "Users keep items for later.".into(),
             acceptance_criteria: vec!["an item added stays in the cart".into()],
             milestone: "1.2.0".into(),
-            depends_on: vec![IssueNumber(12), IssueNumber(7)],
+            depends_on: vec![
+                ticket("github", "acme/shop", 12),
+                ticket("corp", "platform/auth", 3),
+            ],
         }
+    }
+
+    fn forges() -> ForgeDirectory {
+        ForgeDirectory::default()
+            .with(
+                &ForgeId("github".into()),
+                ForgeKind::Github,
+                "https://github.com",
+            )
+            .with(
+                &ForgeId("corp".into()),
+                ForgeKind::Gitlab,
+                "https://gitlab.corp.example",
+            )
     }
 
     #[test]
@@ -362,10 +368,7 @@ mod tests {
 
     #[test]
     fn a_tickets_branch_is_fournil_slash_issue() {
-        let ticket = TicketId {
-            repo: RepoPath("acme/shop".into()),
-            issue: IssueNumber(42),
-        };
+        let ticket = ticket("github", "acme/shop", 42);
 
         let branch = ticket.branch();
 
@@ -373,21 +376,12 @@ mod tests {
     }
 
     #[test]
-    fn lists_each_dependency_once_in_order() {
-        let body = "Some text #99\n\nDepends-on: #12, #7\n  Depends-on: #12 #3\nnot Depends-on: #5";
+    fn a_ticket_displays_its_forge_repository_and_issue() {
+        let ticket = ticket("corp", "platform/auth", 3);
 
-        let issues = parse_depends_on(body);
+        let shown = ticket.to_string();
 
-        assert_eq!(issues, [IssueNumber(3), IssueNumber(7), IssueNumber(12)]);
-    }
-
-    #[test]
-    fn ignores_issue_mentions_outside_depends_on() {
-        let body = "Fixes #4 and mentions #5.";
-
-        let issues = parse_depends_on(body);
-
-        assert_eq!(issues, []);
+        assert_eq!(shown, "corp:platform/auth#3");
     }
 
     #[test]
@@ -431,12 +425,31 @@ mod tests {
     }
 
     #[test]
-    fn a_rendered_draft_lists_its_criteria_and_dependencies() {
+    fn a_rendered_draft_lists_its_criteria_and_dependencies_across_forges() {
         let draft = draft();
 
-        let body = draft.body();
+        let body = draft.body(&forges()).unwrap();
 
         assert!(body.contains("- [ ] an item added stays in the cart\n"));
-        assert_eq!(parse_depends_on(&body), [IssueNumber(7), IssueNumber(12)]);
+        let targets: Vec<_> = parse_depends_on(&body)
+            .iter()
+            .filter_map(|d| forges().resolve(d, &draft.repo))
+            .collect();
+        assert_eq!(targets, draft.depends_on);
+    }
+
+    #[test]
+    fn refuses_to_render_a_dependency_on_an_unknown_forge() {
+        let draft = TicketDraft {
+            depends_on: vec![ticket("elsewhere", "x/y", 1)],
+            ..draft()
+        };
+
+        let body = draft.body(&forges());
+
+        assert_eq!(
+            body,
+            Err(DraftError::UnknownForge(ticket("elsewhere", "x/y", 1)))
+        );
     }
 }

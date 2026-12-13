@@ -4,15 +4,15 @@ use serde::{Deserialize, Serialize};
 
 use super::PortResult;
 use crate::outcome::{ReviewComment, Verdict};
+use crate::repo::{ForgeId, RepoRef};
 use crate::run::{CommitId, GitRemote};
 use crate::ticket::{
-    Account, Comment, DependencyStatus, Issue, IssueNumber, Milestone, RepoPath, TicketDraft,
-    TicketId, TicketState,
+    Account, Comment, DependencyStatus, Issue, Milestone, TicketDraft, TicketId, TicketState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PullRequestId {
-    pub repo: RepoPath,
+    pub repo: RepoRef,
     pub number: u64,
 }
 
@@ -72,6 +72,8 @@ pub struct PullRequestDraft {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryInfo {
+    pub repo: RepoRef,
+    pub description: Option<String>,
     pub default_branch: String,
     pub default_head: CommitId,
     /// Whether the default branch requires a CI check to merge, which auto-merge needs.
@@ -98,15 +100,12 @@ pub struct ReleaseDraft {
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Tickets: Send + Sync {
     /// The open issues carrying a `fournil::*` label. Conditional requests keep it cheap.
-    fn tracked_issues(
-        &self,
-        repo: &RepoPath,
-    ) -> impl Future<Output = PortResult<Vec<Issue>>> + Send;
+    fn tracked_issues(&self, repo: &RepoRef)
+    -> impl Future<Output = PortResult<Vec<Issue>>> + Send;
 
     fn dependency(
         &self,
-        repo: &RepoPath,
-        issue: IssueNumber,
+        target: &TicketId,
     ) -> impl Future<Output = PortResult<DependencyStatus>> + Send;
 
     /// Replaces the ticket's `fournil::*` label, so it carries exactly one.
@@ -134,22 +133,15 @@ pub trait Tickets: Send + Sync {
     /// Opens the issue with no `fournil::*` label: setting `ready` is a maintainer's call.
     fn create(&self, draft: &TicketDraft) -> impl Future<Output = PortResult<TicketId>> + Send;
 
-    fn milestones(
-        &self,
-        repo: &RepoPath,
-    ) -> impl Future<Output = PortResult<Vec<Milestone>>> + Send;
+    fn milestones(&self, repo: &RepoRef)
+    -> impl Future<Output = PortResult<Vec<Milestone>>> + Send;
 }
 
 /// The pull requests, all written by the publisher.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait ChangeRequests: Send + Sync {
     /// How the publisher's own clone fetches and pushes.
-    fn remote(&self, repo: &RepoPath) -> impl Future<Output = PortResult<GitRemote>> + Send;
-
-    fn repository(
-        &self,
-        repo: &RepoPath,
-    ) -> impl Future<Output = PortResult<RepositoryInfo>> + Send;
+    fn remote(&self, repo: &RepoRef) -> impl Future<Output = PortResult<GitRemote>> + Send;
 
     /// The pull request whose head is the ticket's branch, whatever its state.
     fn pull_request(
@@ -186,44 +178,60 @@ pub trait ChangeRequests: Send + Sync {
     ) -> impl Future<Output = PortResult<()>> + Send;
 }
 
+/// The repositories themselves: the managed ones and those the agents read as context.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait Repositories: Send + Sync {
+    fn repository(&self, repo: &RepoRef)
+    -> impl Future<Output = PortResult<RepositoryInfo>> + Send;
+
+    /// The repositories of `forge` the operator's credential sees under `namespace`, at any
+    /// depth: an owner on GitHub, a group on GitLab.
+    fn repositories(
+        &self,
+        forge: &ForgeId,
+        namespace: &str,
+    ) -> impl Future<Output = PortResult<Vec<RepositoryInfo>>> + Send;
+}
+
 /// Milestones closing into releases.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Releases: Send + Sync {
     fn commit_ci(
         &self,
-        repo: &RepoPath,
+        repo: &RepoRef,
         commit: &CommitId,
     ) -> impl Future<Output = PortResult<CiStatus>> + Send;
 
     fn close_milestone(
         &self,
-        repo: &RepoPath,
+        repo: &RepoRef,
         milestone: u64,
     ) -> impl Future<Output = PortResult<()>> + Send;
 
     /// The commit a tag points to, or `None` when there is no such tag.
     fn tag(
         &self,
-        repo: &RepoPath,
+        repo: &RepoRef,
         name: &str,
     ) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
 
     /// The pull requests merged on the default branch after `since_tag`, or ever.
     fn merged_pull_requests(
         &self,
-        repo: &RepoPath,
+        repo: &RepoRef,
         since_tag: Option<String>,
     ) -> impl Future<Output = PortResult<Vec<MergedPullRequest>>> + Send;
 
     /// Tags the target and publishes the release; an existing release is left as it is.
     fn publish_release(
         &self,
-        repo: &RepoPath,
+        repo: &RepoRef,
         draft: &ReleaseDraft,
     ) -> impl Future<Output = PortResult<String>> + Send;
 }
 
-/// One forge, behind the verbs fournil needs; each forge adapter implements all three.
-pub trait Forge: Tickets + ChangeRequests + Releases {}
+/// A forge behind the verbs fournil needs. Every argument names its forge in a [`RepoRef`]:
+/// one adapter serves one forge, and the binary routes each call to the adapter of its forge.
+pub trait Forge: Tickets + ChangeRequests + Repositories + Releases {}
 
-impl<T: Tickets + ChangeRequests + Releases> Forge for T {}
+impl<T: Tickets + ChangeRequests + Repositories + Releases> Forge for T {}

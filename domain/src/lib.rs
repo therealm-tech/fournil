@@ -5,6 +5,7 @@ pub mod event;
 pub mod lifecycle;
 pub mod outcome;
 pub mod ports;
+pub mod repo;
 pub mod run;
 pub mod secret;
 pub mod ticket;

@@ -1,0 +1,252 @@
+use std::fmt;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::outcome::{Outcome, ReviewComment, Role};
+use crate::ports::forge::CiFailure;
+use crate::repo::RepoRef;
+use crate::secret::Secret;
+use crate::ticket::{Comment, TicketId};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct RunId(pub String);
+
+impl RunId {
+    /// A new, time-ordered run id.
+    #[must_use]
+    pub fn generate() -> Self {
+        Self(uuid::Uuid::now_v7().to_string())
+    }
+}
+
+impl fmt::Display for RunId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An engine's conversation, which a later run of the same ticket resumes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SessionId(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Model(pub String);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CommitId(pub String);
+
+impl fmt::Display for CommitId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// An amount in US dollars, as the engines estimate it.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Usd(pub f64);
+
+impl std::ops::Add for Usd {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self(self.0 + other.0)
+    }
+}
+
+impl std::ops::Sub for Usd {
+    type Output = Self;
+
+    fn sub(self, other: Self) -> Self {
+        Self(self.0 - other.0)
+    }
+}
+
+impl std::iter::Sum for Usd {
+    fn sum<I: Iterator<Item = Self>>(iter: I) -> Self {
+        iter.fold(Self::default(), |a, b| a + b)
+    }
+}
+
+/// How to reach a repository with git, on the operator side only: it never enters a sandbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitRemote {
+    pub url: String,
+    pub username: String,
+    pub token: Secret,
+}
+
+/// The ticket's repository, which the run works in and whose commits it bundles.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetSpec {
+    pub repo: RepoRef,
+    pub remote: GitRemote,
+    /// The commit the change builds on; the run's bundle holds the commits on top of it.
+    pub base: CommitId,
+    /// What to check out: the base commit for a first run, `fournil/<issue>` to continue one.
+    pub checkout: String,
+}
+
+/// A repository the agent may read: another managed repository of the project, or its
+/// context. The runner updates its mirror to `head` before the run and lists it in the
+/// workspace's catalogue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MirrorSpec {
+    pub repo: RepoRef,
+    pub remote: GitRemote,
+    pub head: CommitId,
+    pub default_branch: String,
+    pub description: Option<String>,
+}
+
+/// The workspace a run starts in. Its skills, `CLAUDE.md` and `mise.toml` come from the
+/// target alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceSpec {
+    pub target: TargetSpec,
+    pub mirrors: Vec<MirrorSpec>,
+}
+
+/// What a ticket says, as the agent reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TicketText {
+    pub title: String,
+    pub body: String,
+}
+
+/// Why the author's session is resumed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "feedback", rename_all = "snake_case")]
+pub enum Feedback {
+    /// Trusted replies to the questions the session asked.
+    Answers {
+        replies: Vec<Comment>,
+    },
+    CiFailed {
+        failures: Vec<CiFailure>,
+    },
+    /// From the reviewer or from a person on the pull request.
+    ChangesRequested {
+        comments: Vec<ReviewComment>,
+    },
+    RebaseConflict {
+        files: Vec<String>,
+    },
+    /// The previous attempt ended with `failed`.
+    Retry {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "input", rename_all = "snake_case")]
+pub enum RunInput {
+    /// A spec check or a first author run.
+    Ticket(TicketText),
+    /// A session resumed, for the spec check or the author.
+    FollowUp(Feedback),
+    /// A reviewer run, on the base commit.
+    Review { ticket: TicketText, diff: String },
+}
+
+/// Everything a runner needs to start a run.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunSpec {
+    pub run: RunId,
+    pub ticket: TicketId,
+    pub role: Role,
+    pub model: Model,
+    /// The most this run may spend: what is left of the ticket's budget.
+    pub budget: Usd,
+    pub resume: Option<SessionId>,
+    pub workspace: WorkspaceSpec,
+    pub input: RunInput,
+}
+
+/// The commits an author run produced, as a git bundle in the artifact store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bundle {
+    pub base: CommitId,
+    pub tip: CommitId,
+}
+
+/// How a run ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "end", rename_all = "snake_case")]
+pub enum RunEnd {
+    Finished {
+        outcome: Outcome,
+    },
+    /// The run's budget was spent before the engine gave an outcome.
+    BudgetSpent,
+    Cancelled,
+    /// The engine stopped with no outcome.
+    Crashed {
+        reason: String,
+    },
+}
+
+/// The record of a run in the artifact store, written when it starts and when it ends.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub run: RunId,
+    pub ticket: TicketId,
+    pub role: Role,
+    pub model: Model,
+    pub base: CommitId,
+    /// The commit of each mirror the run could read.
+    pub mirrors: Vec<MirrorHead>,
+    pub session: Option<SessionId>,
+    pub cost: Usd,
+    pub started_at: jiff::Timestamp,
+    pub ended_at: Option<jiff::Timestamp>,
+    /// `None` while the run is going, or when it died with fournil.
+    pub end: Option<RunEnd>,
+    /// Set once an author run ended with `done`.
+    pub bundle: Option<Bundle>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MirrorHead {
+    pub repo: RepoRef,
+    pub head: CommitId,
+}
+
+/// The local directories of a run, as the runner lays them out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunDirs {
+    /// The repository checkout the engine works in.
+    pub workspace: PathBuf,
+    /// The engine's own state, its session transcript included, inside the artifact store.
+    pub engine_state: PathBuf,
+    /// The mirrors, read-only, with the catalogue of the repositories they hold.
+    pub mirrors: PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_run_ids_sort_in_creation_order() {
+        let first = RunId::generate();
+
+        let second = RunId::generate();
+
+        assert!(first < second);
+    }
+
+    #[test]
+    fn costs_add_up() {
+        let costs = [Usd(0.5), Usd(1.25), Usd(0.25)];
+
+        let total: Usd = costs.into_iter().sum();
+
+        assert!((total.0 - 2.0).abs() < f64::EPSILON);
+    }
+}

@@ -21,3 +21,24 @@ tasks:
     desc: Run every pre-commit hook on the whole repository
     cmds:
       - pre-commit run --all-files {{.CLI_ARGS}}
+
+  build:
+    desc: Build every crate of the workspace
+    cmds:
+      - cargo build --workspace --locked {{.CLI_ARGS}}
+
+  test:
+    desc: Run the test suite
+    cmds:
+      - cargo test --workspace --all-features --locked {{.CLI_ARGS}}
+
+  coverage:
+    desc: Run the tests and measure their line and region coverage
+    cmds:
+      - cargo llvm-cov --workspace --all-targets --all-features --locked {{.CLI_ARGS}}
+      - cargo llvm-cov report --html
+
+  coverage:summary:
+    desc: Print the summary of the last coverage run
+    cmds:
+      - cargo llvm-cov report

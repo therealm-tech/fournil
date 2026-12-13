@@ -1,0 +1,9 @@
+[package]
+name = "event-log-jsonl"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true

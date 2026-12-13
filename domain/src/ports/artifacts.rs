@@ -1,0 +1,35 @@
+use std::future::Future;
+use std::path::{Path, PathBuf};
+
+use super::PortResult;
+use crate::run::{Manifest, RunId};
+use crate::ticket::TicketId;
+
+/// Per run: the bundle of the agent's commits, the manifest and the engine's state, its
+/// session transcript included.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait ArtifactStore: Send + Sync {
+    fn save_manifest(&self, manifest: &Manifest) -> impl Future<Output = PortResult<()>> + Send;
+
+    fn manifest(&self, run: &RunId) -> impl Future<Output = PortResult<Option<Manifest>>> + Send;
+
+    /// Every run of a ticket, oldest first: its spend and its attempts.
+    fn manifests(
+        &self,
+        ticket: &TicketId,
+    ) -> impl Future<Output = PortResult<Vec<Manifest>>> + Send;
+
+    /// Stores the git bundle at `bundle` as the run's.
+    fn save_bundle(
+        &self,
+        run: &RunId,
+        bundle: &Path,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// Copies the run's bundle to `into`.
+    fn fetch_bundle(&self, run: &RunId, into: &Path)
+    -> impl Future<Output = PortResult<()>> + Send;
+
+    /// The directory the engine keeps its state in for this run, created if missing.
+    fn engine_state_dir(&self, run: &RunId) -> impl Future<Output = PortResult<PathBuf>> + Send;
+}

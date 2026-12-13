@@ -1,0 +1,15 @@
+[package]
+name = "fournil"
+description = "A headless software factory: coding agents work through your tickets, and a closed milestone ships a release"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

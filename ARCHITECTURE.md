@@ -4,16 +4,22 @@ How fournil is built and why. What it does and how to run it are in the [README]
 
 ## Overview
 
-fournil is a reconciler. On every tick it reads the issues, milestones and pull requests of a
-forge, decides the next step of each ticket, and takes it. The forge is the source of truth for
-the state of the work; fournil keeps no database of its own. A coding agent writes the code in a
+fournil is a reconciler. On every tick it reads the issues, milestones and pull requests of the
+repositories it manages, on one or more GitHub and GitLab forges, decides the next step of each
+ticket, and takes it. The forges are the source of truth for the state of the work; fournil keeps
+no database of its own. A coding agent writes the code in a
 sandbox that holds no forge credential; fournil publishes what the agent wrote, has another agent
 review it, merges it when the gates pass, and ships a release when a milestone closes.
+
+The operator groups repositories into projects, micro-services sharing a context for instance. A
+ticket is one issue of one repository and ends in one pull request there; a change that spans
+repositories is several tickets linked by `Depends-on:`. An agent reads every repository of its
+project, and the project's context repositories, through local read-only mirrors.
 
 ```mermaid
 flowchart LR
   user["user's own agent"] -->|"MCP, stdio"| mcp["fournil mcp"]
-  mcp -->|"create issues"| forge["forge<br/>GitHub / GitLab"]
+  mcp -->|"create issues"| forge["forges<br/>GitHub / GitLab"]
 
   subgraph core["fournil run: operator side, holds forge credentials"]
     puller["puller"] -->|"observations"| scheduler["scheduler"]
@@ -29,6 +35,8 @@ flowchart LR
 
   forge -->|"poll, conditional requests"| puller
   runner -->|"spawn, workspace at base commit"| engine
+  runner -->|"fetch before each run"| mirrors[("mirrors")]
+  mirrors -->|"read-only, catalogue"| engine
   engine -->|"bundle, manifest, transcript"| artifacts[("artifact store")]
   artifacts -->|"bundle"| publisher
   publisher -->|"push, PR, verdict, merge, release"| forge
@@ -43,10 +51,12 @@ The code is a Cargo workspace: one crate for the domain (events, ticket lifecycl
 below), and one crate per component and per adapter. Components talk to each other only through
 events and ports, so any of them can move to its own process without touching the others.
 
-**Forge adapter.** Speaks to GitHub or GitLab behind one port shaped by what fournil does, not by
-either API: list ready issues, set a ticket's state, open a change request, read its CI and review
-status, merge, read a milestone, publish a release. The GitHub adapter authenticates as a GitHub
-App; the GitLab adapter as a bot account with a project or group access token.
+**Forge adapter.** Speaks to one GitHub or GitLab instance behind one port shaped by what fournil
+does, not by either API: list ready issues, set a ticket's state, open a change request, read its
+CI and review status, merge, list repositories, read a milestone, publish a release. The GitHub
+adapter authenticates as a GitHub App; the GitLab adapter as a bot account with a project or group
+access token. The operator names each forge; every repository is a forge and a path, and the
+binary routes each call to the adapter of its forge.
 
 **Puller.** Lists the open issues carrying a `fournil::*` label, their milestones, dependencies,
 comments and pull requests, and turns them into observations. It uses conditional requests, so an
@@ -58,8 +68,17 @@ Exactly one scheduler is active at a time.
 
 **Runner.** Where an agent runs: it prepares a workspace at the ticket's base commit, starts the
 engine in it, and reports the runs still alive (`list_active`) so a restarted scheduler reattaches
-to them instead of starting them again. The local process runner runs the engine as a child
+to them instead of starting them again. When the engine ends, the runner writes the run's manifest
+to the artifact store, with the bundle of the commits on top of the base commit after a `done`:
+the scheduler reads a run's result there. The local process runner runs the engine as a child
 process with an emptied environment, and stops its children when fournil stops.
+
+The runner also keeps a local mirror of every repository the run's project reads: its managed
+repositories and its context, the context's patterns resolved against what the operator's
+credential sees. It fetches them before each run, records their heads in the manifest, and hands
+the workspace the mirrors directory, read-only, with a catalogue of each repository's name,
+description and default branch. The agent clones from there what it needs; only the ticket's
+repository goes into the bundle.
 
 **Engine.** Which agent runs: it receives a role (spec check, author, reviewer), the ticket, the
 model, a budget and, to continue a conversation, a session to resume. It returns a stream of
@@ -68,15 +87,16 @@ events and one structured outcome:
 | Role | Outcomes |
 | --- | --- |
 | spec check | `ready`, `needs_input{questions}` |
-| author | `done{bundle}`, `needs_input{questions}`, `nothing_to_do{reason}`, `flaky{reason}`, `failed{reason}` |
+| author | `done{summary}`, `needs_input{questions}`, `nothing_to_do{reason}`, `flaky{reason}`, `failed{reason}` |
 | reviewer | `approve`, `request_changes{comments}`, `needs_human{reason}` |
 
-The Claude Code engine runs `claude -p` with `--output-format stream-json`, takes the outcome
-through `--json-schema`, the cap through `--max-budget-usd`, continues a session with `--resume`,
-and runs with `--permission-mode auto --permission-prompts none`, so nothing waits on a person.
-Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, which is where its transcript
-lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the agent's shell
-commands. The engine and the model are set per role.
+An engine builds the command the runner starts and reads the lines it prints; it runs nothing
+itself. The Claude Code engine runs `claude -p` with `--output-format stream-json`, takes the
+outcome through `--json-schema`, the cap through `--max-budget-usd`, continues a session with
+`--resume`, and runs with `--permission-mode auto --permission-prompts none`, so nothing waits on
+a person. Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, which is where its
+transcript lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the
+agent's shell commands. The engine and the model are set per role.
 
 **Artifact store.** Holds, per run, the git bundle of the agent's commits, the manifest (base
 commit, session, cost, outcome) and the session transcript. The local store is a directory.
@@ -96,7 +116,8 @@ sends: answers come back through the issue.
 
 **MCP server (`fournil mcp`).** Exposes ticket creation to the user's own agent, with an
 accompanying skill that enforces the ticket format: testable acceptance criteria, a milestone, and
-a `Depends-on:` line when the ticket needs another one merged first.
+a `Depends-on:` line when the ticket needs another one merged first. The skill splits a change
+spanning repositories into one ticket per repository.
 
 ## Ticket lifecycle
 
@@ -126,14 +147,19 @@ stateDiagram-v2
   waitingUser --> specCheck : trusted reply to a spec question
   waitingUser --> running : trusted reply to an author question
   blocked --> queued : re-evaluated every tick
+  specCheck --> needsHuman : dependency outside the project
+  blocked --> needsHuman : dependency not planned or outside the project
+  queued --> needsHuman : dependency not planned or outside the project
   queued --> running : slot free
   running --> waitingUser : needs_input
   running --> publishing : done
   running --> needsHuman : nothing_to_do, attempts or budget spent
+  running --> running : failed
+  running --> ci : flaky, CI rerun
   publishing --> ci : pull request opened
   publishing --> running : rebase conflict
   ci --> review : green or no CI
-  ci --> running : red, or flaky and CI rerun
+  ci --> running : red
   ci --> needsHuman : CI pending past its timeout
   review --> running : request_changes
   review --> merging : approve, auto-merge on
@@ -143,6 +169,7 @@ stateDiagram-v2
   merging --> running : conflict
   merging --> needsHuman : sensitive path touched
   merging --> [*] : merged, issue closed
+  awaitingMerge --> running : a person requests changes
   awaitingMerge --> [*] : a person merges
   needsHuman --> ready : a maintainer labels it ready again
 ```
@@ -154,6 +181,11 @@ The person stays in control through the labels:
 - **Removing the `fournil::*` label cancels the ticket**: the run is stopped and its slot freed.
 - **`needs-human` is final for fournil.** Nothing but a person setting `ready` again moves the
   ticket out of it.
+
+A person's change request on the pull request sends the ticket back to `running` from `ci`,
+`review`, `merging` or `awaiting-merge`, like the reviewer's. Every return to `running` after a
+`failed`, a red CI, a change request or a conflict is a new attempt: with no attempt or budget
+left, the ticket goes to `needs-human` instead.
 
 The spec check runs before the dependency check, so its questions reach the author while the
 ticket waits for its dependencies rather than after.
@@ -188,16 +220,28 @@ sequenceDiagram
   F-->>S: merged, issue closed
 ```
 
-The workspace is prepared before the engine starts: the repository at the base commit, then
-`mise install` from the repository's own `mise.toml`, with the same privileges as the agent. The
-skills the engine loads are the ones committed in the repository: the author reads them from its
-working branch, the reviewer from the base branch.
+The workspace is prepared before the engine starts: the ticket's repository at the base commit,
+the mirrors updated, then `mise install` from the ticket repository's own `mise.toml`, with the
+same privileges as the agent. The skills and the `CLAUDE.md` the engine loads are the ones
+committed in the ticket's repository: the author reads them from its working branch, the reviewer
+from the base branch. Nothing in a mirror is loaded or installed.
 
 Every loop goes back to the author's session with `--resume`: a red CI with the failing logs, a
 `request_changes` with the reviewer's comments, a rebase conflict with the conflicting files, a
 person's change request on the pull request. Each one counts as an attempt, and every attempt
 spends from the same ticket budget. A clean rebase is mechanical: it reruns CI and consumes no
 attempt.
+
+### Depending on another ticket
+
+A `Depends-on:` line lists the tickets to merge first: `#12` in the same repository,
+`owner/repo#12` on the same forge, or the issue's full URL on another forge. A dependency must
+belong to the ticket's project; one outside it sends the ticket to `needs-human`. It is satisfied
+when its issue is merged, whatever the repository.
+
+Each repository works on its own lowest open milestone. A ticket whose dependency sits in a
+milestone that is not active yet stays `blocked`; once it has waited longer than the operator's
+delay, fournil sends `MilestoneStuck`.
 
 ### Asking the user
 
@@ -209,6 +253,7 @@ of days is an option, off by default.
 
 ### Releasing a milestone
 
+Milestones and versions belong to each repository: a release never waits on another repository.
 A release is triggered by a milestone being closed, and nothing else:
 
 - with `auto_release` on, fournil closes the milestone itself once it has at least one closed
@@ -235,10 +280,11 @@ At start, every ticket in `running` or `publishing` belongs to an instance that 
 
 | Store | Owner | Holds | Truth for |
 | --- | --- | --- | --- |
-| forge | the forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
+| forges | each forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
 | event log | fournil | an append-only JSONL record of what fournil observed and did | the history |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
-| operator configuration | the operator | forge credentials, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role | what fournil may do |
+| mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
+| operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role | what fournil may do |
 | repository | the project | conventions, test commands, skills, `mise.toml` | how the work is done |
 
 Every event names the ticket and the run it belongs to, so the full story of one ticket, or one
@@ -262,7 +308,18 @@ truth to reconcile with the forge each time a person changes a label by hand.
 **One port per forge, shaped by fournil's verbs.** GitHub and GitLab differ on scoped labels,
 checks versus pipelines, dependency links and group milestones. A port mirroring either API would
 make the other adapter a translation layer; a port listing what fournil needs keeps both adapters
-honest.
+honest. Several forges at once are several adapters behind the same port.
+
+**A ticket is one repository.** A ticket ends in one pull request, which one forge merges on its
+own gates. A ticket spanning repositories would need a merge atomic across them, which no forge
+offers; several tickets linked by `Depends-on:` merge in order instead, each through its own
+gates.
+
+**Context is mirrored, not lent.** Agents read other repositories through mirrors that the runner
+fetches with the operator's credential, outside the sandbox. A credential inside it, even a
+read-only one, could be exfiltrated and would reach everything it sees. Which repositories a
+project reads is the operator's setting: a repository declaring its own context would let a pull
+request widen what the next agent reads.
 
 **Runner, engine and model are three separate choices.** The runner decides where an agent runs,
 the engine which agent, the model which model inside it. Any runner works with any engine, and
@@ -312,11 +369,14 @@ deployable on-premises without a runtime.
   Issue templates can apply labels for anyone, so the label alone is not enough. The operator can
   also restrict tickets to an allowlist of authors.
 - **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
-  and merges.
+  and merges. The mirrors are fetched outside it and reach the agent read-only.
+- **Only the operator's configuration sets what a project reads.** A context declared in a
+  repository is refused.
 - **The reviewer never loads instructions from the branch it reviews**: no skill, no `CLAUDE.md`,
   no `AGENTS.md`, no `.claude/` settings or hooks from the pull request.
 - **Preparing a workspace runs with the agent's privileges, never more.** Trusting the
   repository's `mise.toml` is safe only because it grants nothing the agent does not already have.
+  Instructions and `mise.toml` come from the ticket's repository alone, never from a mirror.
 - **A ticket's budget covers all its attempts**, and the ticket stops at whichever of the budget
   or the attempt limit is reached first. Daily and per-milestone caps apply across tickets.
 - **Auto-merge requires a required CI check on the repository** and every gate passing: green CI,
@@ -327,18 +387,27 @@ deployable on-premises without a runtime.
   definitions, `CODEOWNERS`, dependency manifests, `.claude/`, `CLAUDE.md`, `AGENTS.md`,
   `mise.toml`, `pollen.yaml`, and any fournil settings in the repository.
 - **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
-  dependency closed as not planned sends the dependent ticket to `needs-human`.
+  dependency closed as not planned, or outside the ticket's project, sends the dependent ticket to
+  `needs-human`.
 - **fournil never handles a model provider login.** The engine takes its credentials from the
   environment the runner gives it.
 
 ## Limitations
 
-- **One milestone at a time.** fournil works only on the open milestone with the lowest version,
-  and releases by tagging the default branch, so it cannot backport a fix to an earlier version
-  or work on two versions at once. Lifting this takes maintenance branches per version.
+- **One milestone at a time per repository.** fournil works only on a repository's open milestone
+  with the lowest version, and releases by tagging the default branch, so it cannot backport a fix
+  to an earlier version or work on two versions at once. Lifting this takes maintenance branches
+  per version.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
   ticket.
 - **The local process runner is not a security boundary.** The agent runs as the same user as
   fournil and can read what that user can read; isolating it takes a runner that sandboxes.
-- **Dependencies stay within one repository**, and GitLab group milestones are not handled.
+- **No atomic change across repositories.** Linked tickets merge one at a time, in dependency
+  order.
+- **No coordinated release of a project.** Each repository releases on its own milestones and
+  versions.
+- **Context repositories are read, not built.** Nothing is installed and no test runs in them.
+- **No dependency outside the project**, and GitLab group milestones are not handled.
+- **A wide context costs fetches and disk**: every repository it matches is mirrored and fetched
+  before each run.
 - **Costs are the engines' own estimates** and can differ from the provider's bill.

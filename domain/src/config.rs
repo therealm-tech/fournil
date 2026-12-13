@@ -1,0 +1,636 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::outcome::Role;
+use crate::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoPattern, RepoRef};
+use crate::run::{Model, Usd};
+
+/// What fournil may do, set by the operator and out of reach of any repository. Credentials
+/// are files, never values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorConfig {
+    pub forges: BTreeMap<ForgeId, ForgeConfig>,
+    pub projects: Vec<ProjectConfig>,
+    pub roles: Roles,
+    #[serde(default)]
+    pub engines: Engines,
+    pub budgets: Budgets,
+    #[serde(default)]
+    pub timing: Timing,
+    #[serde(default)]
+    pub webhooks: Vec<Webhook>,
+    /// Holds the artifact store, the event log and the workspaces.
+    pub state_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ForgeConfig {
+    Github {
+        #[serde(default = "github_url")]
+        url: String,
+        #[serde(default = "github_api_url")]
+        api_url: String,
+        app_id: u64,
+        private_key_file: PathBuf,
+    },
+    Gitlab {
+        url: String,
+        token_file: PathBuf,
+    },
+}
+
+fn github_url() -> String {
+    "https://github.com".to_owned()
+}
+
+fn github_api_url() -> String {
+    "https://api.github.com".to_owned()
+}
+
+impl ForgeConfig {
+    #[must_use]
+    pub fn kind(&self) -> ForgeKind {
+        match self {
+            Self::Github { .. } => ForgeKind::Github,
+            Self::Gitlab { .. } => ForgeKind::Gitlab,
+        }
+    }
+
+    /// Where the forge serves its web pages, issue URLs included.
+    #[must_use]
+    pub fn web_url(&self) -> &str {
+        match self {
+            Self::Github { url, .. } | Self::Gitlab { url, .. } => url,
+        }
+    }
+}
+
+/// Repositories fournil manages together, and the repositories their agents may read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfig {
+    pub name: String,
+    pub repositories: Vec<RepositoryConfig>,
+    /// Repositories mirrored read-only for the agents, never worked on: listed, or by pattern
+    /// over what the operator's credential sees.
+    #[serde(default)]
+    pub context: Vec<RepoPattern>,
+}
+
+impl ProjectConfig {
+    /// Whether fournil works on `repo` in this project: the only place a dependency may point.
+    #[must_use]
+    pub fn manages(&self, repo: &RepoRef) -> bool {
+        self.repositories.iter().any(|r| r.repo() == *repo)
+    }
+
+    /// Whether an agent of this project reads `repo`: a managed repository or its context.
+    #[must_use]
+    pub fn reads(&self, repo: &RepoRef) -> bool {
+        self.manages(repo) || self.context.iter().any(|p| p.matches(repo))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RepositoryConfig {
+    pub forge: ForgeId,
+    pub path: String,
+    /// How many tickets of the repository run at once.
+    #[serde(default = "one")]
+    pub concurrency: NonZeroU32,
+    #[serde(default)]
+    pub auto_merge: bool,
+    #[serde(default)]
+    pub auto_release: AutoRelease,
+    /// When set, only the issues of these accounts become tickets.
+    #[serde(default)]
+    pub allowed_authors: Option<Vec<String>>,
+    /// Globs on top of [`DEFAULT_SENSITIVE_PATHS`].
+    #[serde(default)]
+    pub sensitive_paths: Vec<String>,
+    /// Above this many changed lines, auto-merge is off for the pull request.
+    #[serde(default = "max_diff_lines")]
+    pub max_diff_lines: u32,
+}
+
+/// The paths through which an agent could widen its own power or get around the gates.
+/// Touching one turns auto-merge off for the pull request.
+pub const DEFAULT_SENSITIVE_PATHS: &[&str] = &[
+    ".github/workflows/**",
+    ".github/actions/**",
+    ".gitlab-ci.yml",
+    ".gitlab/ci/**",
+    "**/CODEOWNERS",
+    "**/Cargo.toml",
+    "**/Cargo.lock",
+    "**/package.json",
+    "**/package-lock.json",
+    "**/pnpm-lock.yaml",
+    "**/yarn.lock",
+    "**/pyproject.toml",
+    "**/uv.lock",
+    "**/requirements*.txt",
+    "**/go.mod",
+    "**/go.sum",
+    "**/.claude/**",
+    "**/CLAUDE.md",
+    "**/AGENTS.md",
+    "mise.toml",
+    "mise.lock",
+    "pollen.yaml",
+];
+
+impl RepositoryConfig {
+    #[must_use]
+    pub fn repo(&self) -> RepoRef {
+        RepoRef {
+            forge: self.forge.clone(),
+            path: self.path.clone(),
+        }
+    }
+
+    pub fn sensitive_paths(&self) -> impl Iterator<Item = &str> {
+        DEFAULT_SENSITIVE_PATHS
+            .iter()
+            .copied()
+            .chain(self.sensitive_paths.iter().map(String::as_str))
+    }
+}
+
+fn one() -> NonZeroU32 {
+    NonZeroU32::MIN
+}
+
+fn max_diff_lines() -> u32 {
+    1000
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ConfigError {
+    #[error("{0} names the forge `{1}`, which `forges` does not define")]
+    UnknownForge(String, ForgeId),
+    #[error("the project `{0}` is defined twice")]
+    DuplicateProject(String),
+    #[error("the project `{0}` has no repository")]
+    EmptyProject(String),
+    #[error("{0} belongs to more than one project")]
+    SharedRepository(RepoRef),
+}
+
+impl OperatorConfig {
+    /// Checks what serde cannot: every forge named exists, and every repository belongs to
+    /// one project only.
+    ///
+    /// # Errors
+    ///
+    /// The first inconsistency found.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let mut names = BTreeSet::new();
+        let mut repos = BTreeSet::new();
+        for project in &self.projects {
+            if !names.insert(project.name.as_str()) {
+                return Err(ConfigError::DuplicateProject(project.name.clone()));
+            }
+            if project.repositories.is_empty() {
+                return Err(ConfigError::EmptyProject(project.name.clone()));
+            }
+            for repo in &project.repositories {
+                self.check_forge(&repo.forge, || repo.repo().to_string())?;
+                if !repos.insert(repo.repo()) {
+                    return Err(ConfigError::SharedRepository(repo.repo()));
+                }
+            }
+            for pattern in &project.context {
+                self.check_forge(&pattern.forge, || {
+                    format!("the context of `{}`", project.name)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn check_forge(&self, forge: &ForgeId, what: impl Fn() -> String) -> Result<(), ConfigError> {
+        if self.forges.contains_key(forge) {
+            Ok(())
+        } else {
+            Err(ConfigError::UnknownForge(what(), forge.clone()))
+        }
+    }
+
+    /// The project that manages `repo`.
+    #[must_use]
+    pub fn project_of(&self, repo: &RepoRef) -> Option<&ProjectConfig> {
+        self.projects.iter().find(|p| p.manages(repo))
+    }
+
+    #[must_use]
+    pub fn repository(&self, repo: &RepoRef) -> Option<&RepositoryConfig> {
+        self.projects
+            .iter()
+            .flat_map(|p| &p.repositories)
+            .find(|r| r.repo() == *repo)
+    }
+
+    #[must_use]
+    pub fn forge_directory(&self) -> ForgeDirectory {
+        self.forges
+            .iter()
+            .fold(ForgeDirectory::default(), |directory, (id, forge)| {
+                directory.with(id, forge.kind(), forge.web_url())
+            })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AutoRelease {
+    #[serde(default)]
+    pub enabled: bool,
+    /// How long a milestone stays complete before fournil closes it.
+    #[serde(default = "release_grace", with = "humantime_serde")]
+    pub grace: Duration,
+}
+
+fn release_grace() -> Duration {
+    Duration::from_hours(1)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Roles {
+    pub spec_check: RoleConfig,
+    pub author: RoleConfig,
+    pub reviewer: RoleConfig,
+}
+
+impl Roles {
+    #[must_use]
+    pub fn get(&self, role: Role) -> &RoleConfig {
+        match role {
+            Role::SpecCheck => &self.spec_check,
+            Role::Author => &self.author,
+            Role::Reviewer => &self.reviewer,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoleConfig {
+    #[serde(default)]
+    pub engine: EngineKind,
+    pub model: Model,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EngineKind {
+    #[default]
+    ClaudeCode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Engines {
+    #[serde(default)]
+    pub claude_code: ClaudeCodeConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClaudeCodeConfig {
+    #[serde(default = "claude_program")]
+    pub program: PathBuf,
+    /// The variables of fournil's environment the engine receives, its model provider's
+    /// credentials among them. It gets no other.
+    #[serde(default)]
+    pub pass_env: Vec<String>,
+}
+
+impl Default for ClaudeCodeConfig {
+    fn default() -> Self {
+        Self {
+            program: claude_program(),
+            pass_env: Vec::new(),
+        }
+    }
+}
+
+fn claude_program() -> PathBuf {
+    PathBuf::from("claude")
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Budgets {
+    /// Covers every attempt at a ticket.
+    pub per_ticket: Usd,
+    #[serde(default = "attempts")]
+    pub attempts: NonZeroU32,
+    #[serde(default)]
+    pub daily: Option<Usd>,
+    #[serde(default)]
+    pub per_milestone: Option<Usd>,
+}
+
+fn attempts() -> NonZeroU32 {
+    NonZeroU32::new(3).unwrap_or(NonZeroU32::MIN)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Timing {
+    #[serde(default = "poll_interval", with = "humantime_serde")]
+    pub poll_interval: Duration,
+    /// How long CI may stay pending before the ticket needs a human.
+    #[serde(default = "ci_timeout", with = "humantime_serde")]
+    pub ci_timeout: Duration,
+    /// How often an unanswered question is recalled.
+    #[serde(default = "reminder_interval", with = "humantime_serde")]
+    pub reminder_interval: Duration,
+    /// Closes an issue whose question stays unanswered this long; never when unset.
+    #[serde(default, with = "humantime_serde")]
+    pub close_unanswered_after: Option<Duration>,
+    /// How long a ticket stays blocked on another repository's milestone that is not active
+    /// yet before `MilestoneStuck` is sent.
+    #[serde(default = "stuck_after", with = "humantime_serde")]
+    pub stuck_after: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            poll_interval: poll_interval(),
+            ci_timeout: ci_timeout(),
+            reminder_interval: reminder_interval(),
+            close_unanswered_after: None,
+            stuck_after: stuck_after(),
+        }
+    }
+}
+
+fn poll_interval() -> Duration {
+    Duration::from_mins(1)
+}
+
+fn ci_timeout() -> Duration {
+    Duration::from_hours(1)
+}
+
+fn reminder_interval() -> Duration {
+    Duration::from_hours(24)
+}
+
+fn stuck_after() -> Duration {
+    Duration::from_hours(7 * 24)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatKind {
+    Slack,
+    Discord,
+    Teams,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Webhook {
+    pub kind: ChatKind,
+    /// A webhook URL grants posting: it is read from a file like any credential.
+    pub url_file: PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::repo::DependencyRef;
+    use crate::ticket::{IssueNumber, TicketId};
+
+    fn minimal() -> serde_json::Value {
+        serde_json::json!({
+            "forges": {
+                "github": {"kind": "github", "app_id": 1234, "private_key_file": "/run/secrets/app.pem"},
+            },
+            "projects": [{"name": "shop", "repositories": [{"forge": "github", "path": "acme/shop"}]}],
+            "roles": {
+                "spec_check": {"model": "claude-haiku-5-5"},
+                "author": {"model": "claude-opus-5-5"},
+                "reviewer": {"model": "claude-opus-5-5"},
+            },
+            "budgets": {"per_ticket": 10.0},
+            "state_dir": "/var/lib/fournil",
+        })
+    }
+
+    fn two_forges() -> OperatorConfig {
+        let mut json = minimal();
+        json["forges"]["corp"] = serde_json::json!(
+            {"kind": "gitlab", "url": "https://gitlab.corp.example", "token_file": "/run/secrets/gitlab"}
+        );
+        json["projects"] = serde_json::json!([
+            {
+                "name": "shop",
+                "repositories": [
+                    {"forge": "github", "path": "acme/shop"},
+                    {"forge": "corp", "path": "platform/auth"},
+                ],
+                "context": [{"forge": "corp", "path": "platform/libs/**"}],
+            },
+            {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},
+        ]);
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn fills_every_optional_setting_with_its_safe_default() {
+        let json = minimal();
+
+        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+
+        let repo = &config.projects[0].repositories[0];
+        assert_eq!(repo.concurrency, NonZeroU32::MIN);
+        assert!(!repo.auto_merge);
+        assert!(!repo.auto_release.enabled);
+        assert_eq!(repo.allowed_authors, None);
+        assert_eq!(config.projects[0].context, []);
+        assert_eq!(config.budgets.attempts.get(), 3);
+        assert_eq!(config.timing, Timing::default());
+        assert_eq!(config.engines.claude_code.pass_env, Vec::<String>::new());
+        assert_eq!(config.roles.author.engine, EngineKind::ClaudeCode);
+        assert_eq!(
+            config.forges[&ForgeId("github".into())],
+            ForgeConfig::Github {
+                url: "https://github.com".into(),
+                api_url: "https://api.github.com".into(),
+                app_id: 1234,
+                private_key_file: "/run/secrets/app.pem".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn reads_durations_written_for_humans() {
+        let mut json = minimal();
+        json["timing"] =
+            serde_json::json!({"ci_timeout": "90m", "close_unanswered_after": "14days"});
+
+        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+
+        assert_eq!(config.timing.ci_timeout, Duration::from_mins(90));
+        assert_eq!(
+            config.timing.close_unanswered_after,
+            Some(Duration::from_hours(14 * 24))
+        );
+    }
+
+    #[test]
+    fn rejects_an_unknown_setting() {
+        let mut json = minimal();
+        json["auto_merge"] = serde_json::json!(true);
+
+        let config = serde_json::from_value::<OperatorConfig>(json);
+
+        assert!(config.is_err());
+    }
+
+    #[test]
+    fn adds_the_repositorys_sensitive_paths_to_the_defaults() {
+        let mut json = minimal();
+        json["projects"][0]["repositories"][0]["sensitive_paths"] = serde_json::json!(["infra/**"]);
+        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+
+        let paths: Vec<_> = config.projects[0].repositories[0]
+            .sensitive_paths()
+            .collect();
+
+        assert_eq!(paths.len(), DEFAULT_SENSITIVE_PATHS.len() + 1);
+        assert!(paths.contains(&"infra/**"));
+        assert!(paths.contains(&"**/CLAUDE.md"));
+    }
+
+    #[test]
+    fn picks_the_settings_of_a_role() {
+        let config: OperatorConfig = serde_json::from_value(minimal()).unwrap();
+
+        let model = &config.roles.get(Role::SpecCheck).model;
+
+        assert_eq!(model, &Model("claude-haiku-5-5".into()));
+    }
+
+    #[test]
+    fn accepts_projects_spread_over_several_forges() {
+        let config = two_forges();
+
+        let result = config.validate();
+
+        assert_eq!(result, Ok(()));
+    }
+
+    #[test]
+    fn refuses_a_repository_or_a_context_on_an_undefined_forge() {
+        let mut on_repo = two_forges();
+        on_repo.projects[1].repositories[0].forge = ForgeId("gitea".into());
+        let mut on_context = two_forges();
+        on_context.projects[0].context[0].forge = ForgeId("gitea".into());
+
+        let results = [on_repo.validate(), on_context.validate()];
+
+        assert_eq!(
+            results,
+            [
+                Err(ConfigError::UnknownForge(
+                    "gitea:acme/blog".into(),
+                    ForgeId("gitea".into())
+                )),
+                Err(ConfigError::UnknownForge(
+                    "the context of `shop`".into(),
+                    ForgeId("gitea".into())
+                )),
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_a_repository_in_two_projects() {
+        let mut config = two_forges();
+        config.projects[1].repositories[0].path = "acme/shop".into();
+
+        let result = config.validate();
+
+        assert_eq!(
+            result,
+            Err(ConfigError::SharedRepository(RepoRef::new(
+                "github",
+                "acme/shop"
+            )))
+        );
+    }
+
+    #[test]
+    fn refuses_a_duplicate_or_empty_project() {
+        let mut duplicate = two_forges();
+        duplicate.projects[1].name = "shop".into();
+        let mut empty = two_forges();
+        empty.projects[1].repositories.clear();
+
+        let results = [duplicate.validate(), empty.validate()];
+
+        assert_eq!(
+            results,
+            [
+                Err(ConfigError::DuplicateProject("shop".into())),
+                Err(ConfigError::EmptyProject("blog".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn finds_the_project_managing_a_repository_on_any_forge() {
+        let config = two_forges();
+
+        let project = config.project_of(&RepoRef::new("corp", "platform/auth"));
+
+        assert_eq!(project.map(|p| p.name.as_str()), Some("shop"));
+    }
+
+    #[test]
+    fn lets_a_project_read_its_context_but_manage_only_its_repositories() {
+        let config = two_forges();
+        let project = &config.projects[0];
+        let repos = [
+            RepoRef::new("github", "acme/shop"),
+            RepoRef::new("corp", "platform/libs/proto"),
+            RepoRef::new("github", "acme/blog"),
+        ];
+
+        let access = repos.map(|r| (project.manages(&r), project.reads(&r)));
+
+        assert_eq!(access, [(true, true), (false, true), (false, false)]);
+    }
+
+    #[test]
+    fn resolves_issue_urls_on_every_configured_forge() {
+        let config = two_forges();
+
+        let target = config.forge_directory().resolve(
+            &DependencyRef::Url("https://gitlab.corp.example/platform/auth/-/issues/3".into()),
+            &RepoRef::new("github", "acme/shop"),
+        );
+
+        assert_eq!(
+            target,
+            Some(TicketId {
+                repo: RepoRef::new("corp", "platform/auth"),
+                issue: IssueNumber(3),
+            })
+        );
+    }
+}

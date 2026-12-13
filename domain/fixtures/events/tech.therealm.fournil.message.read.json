@@ -1,0 +1,12 @@
+{
+  "specversion": "1.0",
+  "id": "0193c1f1-1d3e-7c40-9a1b-6f2e8d4c0a91",
+  "source": "/fournil/broker",
+  "type": "tech.therealm.fournil.message.read",
+  "subject": "ticket/github:acme/billing#7",
+  "time": "2026-12-13T10:00:00Z",
+  "correlationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "causationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "datacontenttype": "application/json",
+  "data": {"forge": "github", "repository": "acme/billing", "issue": 7, "project": "shop", "runId": "0193c1f1-0000-7000-8000-000000000000", "role": "author", "messageIds": ["0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60"]}
+}

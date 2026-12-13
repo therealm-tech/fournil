@@ -118,7 +118,7 @@ where
     }
 
     pub(crate) async fn record(&self, event: NewEvent) -> PortResult<()> {
-        self.events.append(&event).await
+        self.events.append(&event).await.map(|_| ())
     }
 
     pub(crate) async fn lock(&self, repo: &RepoRef) -> tokio::sync::OwnedMutexGuard<()> {

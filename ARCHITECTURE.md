@@ -27,6 +27,7 @@ flowchart LR
     publisher["publisher"]
     reviewer["reviewer"]
     notifier["notifier"]
+    broker["broker"]
   end
 
   subgraph sandbox["sandbox: no forge credential"]
@@ -37,6 +38,7 @@ flowchart LR
   runner -->|"spawn, workspace at base commit"| engine
   runner -->|"fetch before each run"| mirrors[("mirrors")]
   mirrors -->|"read-only, catalogue"| engine
+  engine -->|"MCP over HTTP, loopback, run token"| broker
   engine -->|"bundle, manifest, transcript"| artifacts[("artifact store")]
   artifacts -->|"bundle"| publisher
   publisher -->|"push, PR, verdict, merge, release"| forge
@@ -157,6 +159,11 @@ cost of all its runs: the engine records what the run itself spent. With a confi
 own, Claude Code reads no login of the operator's account: its credential comes through the
 variables the operator passes through. The engine and the model are set per role.
 
+Claude Code runs with `--strict-mcp-config`, so an `.mcp.json` committed in the repository starts
+no server. An author run of a project with a broker gets that one server through `--mcp-config`,
+its endpoint and the run's token, with its two tools allowed through `--allowedTools`; the system
+prompt says when to use them, and the message ends with the messages the ticket has not read.
+
 **Artifact store.** Holds, per run, the git bundle of the agent's commits, the manifest (base
 commit, session, cost, outcome) and the session transcript. The local store is a directory:
 `runs/<run>/` holds `manifest.json`, the `bundle`, and the engine's state in `engine/`, where the
@@ -188,6 +195,37 @@ messages allow no mention. An event of a type it does not know is skipped.
 The notifier is best-effort. Every webhook gets the message even when another fails, and a
 failed post is not retried; chat webhooks take no idempotency key, so an event delivered twice
 is posted twice. The event stays in the log and the state on the issue.
+
+**Broker.** Lets the author runs of a project share facts while their tickets advance in
+parallel, such as "`POST /orders` now requires `currency`". The operator turns it on per project.
+Each author run of such a project reaches it as an MCP server over HTTP, on a port of the
+loopback, with two tools: `broadcast(message)` posts a fact to the other tickets of the project,
+and `read_messages()` returns those the ticket has not read yet. A message is a fact, never a
+request: nothing waits for an answer, and `Depends-on:` stays the only thing that orders tickets.
+
+When the runner starts an author run whose spec names a project, the broker admits it with a
+grant (project, ticket, run, role, milestone) and a token of 256 bits from the operating system's
+generator; the token goes in the run's MCP configuration and is revoked when the run ends. Every
+request must carry an admitted token, compared in constant time, and the tools act under its
+grant: the agent never says who it is, so it can neither speak for another ticket nor reach
+another project. The broker refuses a reviewer outright, whatever the spec says.
+
+A ticket receives the messages that the other tickets of its project posted while they were open,
+among the project's 20 latest, oldest first, each once. A ticket let go, merged or cancelled,
+takes its messages with it: once merged, what they said is on the default branch the mirrors
+show. The unread messages are handed over when a run starts or resumes, in its first message, and
+whenever the agent calls `read_messages`. A message is 2 KiB at most, and a run posts 10 at most;
+past either, the tool refuses with the reason. Every message comes framed as untrusted data
+written by another agent: in the tool's description and result, and in a fence longer than any
+run of backticks it holds when it goes into the prompt.
+
+Each message is a `message.posted` event, and each delivery a `message.read` event naming the
+messages it handed over, so who read what is a filter on the log. The broker learns everything
+from the log: it reads it back when fournil starts, and the other components append through it,
+which is how it sees a ticket let go. `fournil messages` prints the messages of the log, filtered
+by project, repository, issue, run or milestone, with who read each, the text escaped so that it
+cannot drive the terminal; the filter is that of the
+[event-log-jsonl](event-log-jsonl/src/read.rs) crate, for any tool reading the log.
 
 **MCP server (`fournil mcp`).** Exposes ticket creation to the user's own agent, with an
 accompanying skill that enforces the ticket format: testable acceptance criteria, a milestone, and
@@ -425,7 +463,7 @@ question moves its label on.
 | Store | Owner | Holds | Truth for |
 | --- | --- | --- | --- |
 | forges | each forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
-| event log | fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history |
+| event log | fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role | what fournil may do |
@@ -444,15 +482,15 @@ envelope, in structured JSON mode:
 - `type` is `tech.therealm.fournil.<entity>.<verb>`, a fact in the past tense. Each type is one
   variant of the closed type in [domain/src/event/catalogue.rs](domain/src/event/catalogue.rs),
   which is the catalogue of events.
-- `source` is the component that emitted it: `/fournil/puller`, `/fournil/scheduler` or
-  `/fournil/publisher`.
+- `source` is the component that emitted it: `/fournil/puller`, `/fournil/scheduler`,
+  `/fournil/publisher` or `/fournil/broker`.
 - `subject` is `ticket/<forge>:<path>#<issue>` for every event about one ticket, so the story of
   a ticket is a filter on `subject`; otherwise it names the milestone, the release, the day of a
   daily budget or the branch. The story of a run is a filter on `data.runId`.
 - `correlationid` and `causationid` name the puller's pass that started the tick, from the
   [correlation extension](https://github.com/cloudevents/spec/blob/main/cloudevents/extensions/correlation.md):
   every event of one tick carries them, the publisher's and the release circuit's included, so
-  what one tick did is a filter too.
+  what one tick did is a filter too. A call to the broker starts a chain of its own.
 - `traceparent` is the W3C trace context the event was created in, copied as is, and written only
   when there is one: fournil exports no traces.
 - `data` is camelCase, with the ids of the entities involved as top-level fields. An event that
@@ -464,7 +502,8 @@ An event is appended once the forge has confirmed what it records, and only as h
 tick reads the state back from the forge, so no outbox is needed. A line a crash left unfinished
 is ended before the next event is appended, so it never corrupts the lines after it. The log is
 never replayed to rebuild state: a person editing a label on the forge changes the state, and
-fournil follows.
+fournil follows. The broker's messages are history, not the state of a ticket: the broker reads
+them back from the log, which is their only record.
 
 An event type changes only by addition. A reader ignores the attributes and the fields it does
 not know, and reads a type it does not know as unknown, which a consumer skips. Renaming or
@@ -479,7 +518,8 @@ be merged.
 ## Design decisions
 
 **Pull, not push.** fournil polls the forge and exposes no endpoint: nothing reaches it from the
-outside, on-premises included. Conditional requests keep polling cheap. Webhooks would need an
+outside, on-premises included. The broker listens on the loopback only, for the runs fournil
+started. Conditional requests keep polling cheap. Webhooks would need an
 inbound endpoint and would still need polling to recover what was missed while fournil was down.
 
 **The forge holds the state, the event log holds the history.** Labels are visible to the people
@@ -516,6 +556,22 @@ credential an agent can reach, an injected prompt can exfiltrate. The agent's on
 bundle. A bundle carries commits and nothing else, no hooks and no git configuration, so fetching
 it into the publisher's own clone runs nothing the agent wrote. The publisher can also sign what it
 pushes, which the agent cannot.
+
+**Agents share facts through the broker, not requests.** Tickets of one project often meet at
+a contract, an API one repository serves and another calls, while they run in parallel. A fact
+posted once and kept in the log costs nothing to the agents it does not concern and survives any
+restart; a request would make one agent wait on another, which `Depends-on:` already expresses
+and the forge enforces. A message stays within its project, like the mirrors: projects share no
+context.
+
+**The broker is the sandbox's only way out, and it is an MCP server.** An engine already speaks
+MCP, so the broker needs nothing engine-specific beyond mounting a server. It carries text and
+acts on nothing: no forge call, no other project's data, nothing a run could use to widen its
+power. A token per run, revoked when the run ends, makes it safe to reach from a runner that
+isolates the agent, whatever else that runner exposes. A message travels from one agent to every
+other of the project, so it is the one way an injected prompt could spread: every message is
+framed as untrusted data, the reviewer never sees one, and only the author, whose change the
+reviewer and the CI still check, can post one.
 
 **The reviewer comments, it does not approve.** On both forges the author of a pull request
 cannot approve it, and the publisher opens it. An AI approval must not satisfy a human review
@@ -582,6 +638,12 @@ deployable on-premises without a runtime.
   `needs-human`.
 - **A repository fournil releases has a `scripts/release.sh` that accepts `app <version>`**, runs
   without a terminal, commits the bump on the default branch and pushes nothing.
+- **The reviewer never reaches the broker**: its run gets no token, and the broker refuses its
+  role. It loads nothing but its base branch.
+- **A broker message is data, never an instruction**, wherever it is shown: to an agent framed as
+  untrusted, to a person escaped.
+- **No broker message crosses two projects**, and the sender of a message is the run its token was
+  given to.
 - **fournil never handles a model provider login.** The engine takes its credentials from the
   environment the runner gives it.
 
@@ -594,7 +656,11 @@ deployable on-premises without a runtime.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
   ticket.
 - **The local process runner is not a security boundary.** The agent runs as the same user as
-  fournil and can read what that user can read; isolating it takes a runner that sandboxes.
+  fournil and can read what that user can read, the other runs' broker tokens included; isolating
+  it takes a runner that sandboxes.
+- **A message reaches an agent when it reads.** The unread messages come with each start and
+  resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
+  with `done`; nothing interrupts it mid-run.
 - **No atomic change across repositories.** Linked tickets merge one at a time, in dependency
   order.
 - **No coordinated release of a project.** Each repository releases on its own milestones and

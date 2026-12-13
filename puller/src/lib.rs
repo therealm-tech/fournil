@@ -220,7 +220,7 @@ fn has_pull_request(state: TicketState) -> bool {
 mod tests {
     use std::future::Future;
 
-    use domain::event::EventKind;
+    use domain::event::{EventId, EventKind};
     use domain::outcome::Verdict;
     use domain::ports::PortResult;
     use domain::ports::event_log::MockEventLog;
@@ -377,7 +377,7 @@ mod tests {
         let mut events = MockEventLog::new();
         events
             .expect_append()
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(|_| Box::pin(async { Ok(EventId::generate()) }));
         events
     }
 
@@ -605,7 +605,7 @@ mod tests {
                         ))
             })
             .times(1)
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(|_| Box::pin(async { Ok(EventId::generate()) }));
         let forge = forge_with(vec![issue(shop(), 1, TicketState::Ready)]);
         let mut puller = Puller::new(forge, events, &config());
         puller.pull(now()).await;

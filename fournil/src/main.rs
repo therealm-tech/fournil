@@ -1,3 +1,5 @@
+mod messages;
+
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -35,6 +37,8 @@ enum Command {
     Run,
     /// Serve ticket creation to your own agent over MCP, on stdio
     Mcp,
+    /// Print what agents shared through the broker, and who read it, from the event log
+    Messages(messages::Args),
 }
 
 fn init_tracing(cli: &Cli) -> Result<(), tracing_subscriber::filter::ParseError> {
@@ -56,9 +60,21 @@ fn main() -> ExitCode {
         eprintln!("invalid --log-filter: {error}");
         return ExitCode::FAILURE;
     }
-    let name = match cli.command {
+    let name = match &cli.command {
         Command::Run => "run",
         Command::Mcp => "mcp",
+        Command::Messages(args) => {
+            return match messages::run(args) {
+                Ok(text) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("cannot read the event log: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
     };
     tracing::debug!(command = name, "starting");
     eprintln!("fournil {name} is not implemented");
@@ -74,6 +90,24 @@ mod tests {
         let command = <Cli as clap::CommandFactory>::command();
 
         command.debug_assert();
+    }
+
+    #[test]
+    fn parses_the_messages_subcommand_with_its_filters() {
+        let args = [
+            "fournil",
+            "messages",
+            "--state-dir",
+            "/var/lib/fournil",
+            "--repository",
+            "acme/shop",
+            "--format",
+            "json",
+        ];
+
+        let cli = Cli::try_parse_from(args).unwrap();
+
+        assert!(matches!(cli.command, Command::Messages(_)));
     }
 
     #[test]

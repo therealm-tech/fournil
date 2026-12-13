@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
+use domain::ports::broker::{Broker, BrokerAccess, Grant};
 use domain::ports::engine::{Engine, EngineEvent, StopReason};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
@@ -138,10 +139,11 @@ impl From<RunError> for PortError {
     }
 }
 
-struct Inner<E, A> {
+struct Inner<E, A, B> {
     shared: Shared,
     engine: E,
     artifacts: A,
+    broker: B,
     active: Mutex<HashMap<RunId, Active>>,
     tasks: TaskTracker,
     stopping: AtomicBool,
@@ -149,11 +151,11 @@ struct Inner<E, A> {
 
 /// A runner starting each engine as a child process of fournil, in a directory of its own
 /// under the configured root. It is not a sandbox: the agent runs as fournil's user.
-pub struct LocalRunner<E, A> {
-    inner: Arc<Inner<E, A>>,
+pub struct LocalRunner<E, A, B> {
+    inner: Arc<Inner<E, A, B>>,
 }
 
-impl<E, A> Clone for LocalRunner<E, A> {
+impl<E, A, B> Clone for LocalRunner<E, A, B> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -169,12 +171,14 @@ struct Launched {
     workspace: PathBuf,
 }
 
-impl<E, A> LocalRunner<E, A>
+impl<E, A, B> LocalRunner<E, A, B>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
+    B: Broker + 'static,
 {
-    pub fn new(config: LocalRunnerConfig, engine: E, artifacts: A) -> Self {
+    /// A runner whose author runs reach `broker` when their spec names a project.
+    pub fn new(config: LocalRunnerConfig, engine: E, artifacts: A, broker: B) -> Self {
         let base_env = BaseEnv::new(config.identity.clone());
         Self {
             inner: Arc::new(Inner {
@@ -186,6 +190,7 @@ where
                 },
                 engine,
                 artifacts,
+                broker,
                 active: Mutex::default(),
                 tasks: TaskTracker::new(),
                 stopping: AtomicBool::new(false),
@@ -206,10 +211,11 @@ where
     }
 }
 
-impl<E, A> Inner<E, A>
+impl<E, A, B> Inner<E, A, B>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
+    B: Broker + 'static,
 {
     fn lock_active(&self) -> std::sync::MutexGuard<'_, HashMap<RunId, Active>> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
@@ -236,6 +242,7 @@ where
     }
 
     fn unregister(&self, run: &RunId, done: &watch::Sender<bool>) {
+        self.broker.close(run);
         self.lock_active().remove(run);
         done.send_replace(true);
     }
@@ -261,6 +268,21 @@ where
         Ok(())
     }
 
+    /// The run's access to its project's broker, when its spec names one.
+    async fn open_broker(&self, spec: &RunSpec) -> PortResult<Option<BrokerAccess>> {
+        let Some(project) = &spec.broker_project else {
+            return Ok(None);
+        };
+        let grant = Grant {
+            project: project.clone(),
+            ticket: spec.ticket.clone(),
+            run: spec.run.clone(),
+            role: spec.role,
+            milestone: spec.milestone.clone(),
+        };
+        self.broker.open(grant).await.map(Some)
+    }
+
     async fn launch(&self, spec: &RunSpec, run_dir: &Path) -> PortResult<Launched> {
         let engine_state = self.artifacts.engine_state_dir(&spec.run).await?;
         if let Some(session) = &spec.resume {
@@ -279,7 +301,8 @@ where
             engine_state: engine_state.clone(),
             mirrors,
         };
-        let invocation = self.engine.invocation(spec, &dirs);
+        let broker = self.open_broker(spec).await?;
+        let invocation = self.engine.invocation(spec, &dirs, broker.as_ref());
         let mut manifest = Manifest {
             run: spec.run.clone(),
             ticket: spec.ticket.clone(),
@@ -509,10 +532,11 @@ where
     }
 }
 
-impl<E, A> Runner for LocalRunner<E, A>
+impl<E, A, B> Runner for LocalRunner<E, A, B>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
+    B: Broker + 'static,
 {
     async fn start(&self, spec: RunSpec) -> PortResult<()> {
         let inner = &self.inner;

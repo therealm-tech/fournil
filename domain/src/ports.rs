@@ -2,6 +2,7 @@
 //! The `mock` feature generates a `Mock<Port>` for each, for the tests of their users.
 
 pub mod artifacts;
+pub mod broker;
 pub mod engine;
 pub mod event_log;
 pub mod forge;

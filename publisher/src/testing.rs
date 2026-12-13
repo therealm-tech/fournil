@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
-use domain::event::{Cause, EventKind, NewEvent, Source};
+use domain::event::{Cause, EventId, EventKind, NewEvent, Source};
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
 use domain::ports::artifacts::MockArtifactStore;
@@ -355,7 +355,7 @@ pub fn recorded_events() -> (MockEventLog, Kept<EventKind>) {
         .withf(|event: &NewEvent| event.source == Source::Publisher && event.cause == cause())
         .returning(move |event: &NewEvent| {
             kept.lock().unwrap().push(event.kind.clone());
-            Box::pin(std::future::ready(Ok(())))
+            Box::pin(std::future::ready(Ok(EventId::generate())))
         });
     (log, events)
 }

@@ -169,6 +169,9 @@ pub struct RunSpec {
     pub resume: Option<SessionId>,
     pub workspace: WorkspaceSpec,
     pub input: RunInput,
+    /// The project whose broker the run may use: set for an author run of a project that has
+    /// one.
+    pub broker_project: Option<String>,
 }
 
 /// A release run: `scripts/release.sh app <version>` of the target, run with no engine and no

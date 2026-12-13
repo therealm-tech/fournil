@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use domain::config::OperatorConfig;
 use domain::event::{
-    Cause, DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, MilestoneStuck,
+    Cause, DailyBudgetExceeded, EventId, EventKind, MilestoneBudgetExceeded, MilestoneStuck,
     QuestionsPosted, ReplyReceived, RunStarted, Source, TicketBudgetExceeded, TicketEscalated,
     TicketMoved, ticket_version,
 };
@@ -451,7 +451,7 @@ fn components(
             let mut calls = c.lock().unwrap();
             calls.events.push(event.kind.clone());
             calls.chains.push(event.cause.clone());
-            Box::pin(async { Ok(()) })
+            Box::pin(async { Ok(EventId::generate()) })
         });
 
     let mut publisher = MockPublisher::new();
@@ -623,6 +623,16 @@ mod trust {
 
 mod ready {
     use super::*;
+
+    #[tokio::test]
+    async fn keeps_the_spec_check_off_the_broker() {
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world.config.projects[0].broker = true;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().broker_project, None);
+    }
 
     #[tokio::test]
     async fn starts_a_spec_check_from_the_ticket_on_the_default_branch() {
@@ -1058,6 +1068,25 @@ mod blocked {
 
 mod queued {
     use super::*;
+
+    #[tokio::test]
+    async fn lets_the_author_reach_the_broker_of_a_project_that_has_one() {
+        let mut world = World::new().with(observed(1, TicketState::Queued));
+        world.config.projects[0].broker = true;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().broker_project.as_deref(), Some("shop"));
+    }
+
+    #[tokio::test]
+    async fn keeps_the_author_off_the_broker_of_a_project_without_one() {
+        let world = World::new().with(observed(1, TicketState::Queued));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().broker_project, None);
+    }
 
     #[tokio::test]
     async fn starts_the_author_from_the_ticket_when_a_slot_is_free() {

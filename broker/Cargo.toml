@@ -1,0 +1,28 @@
+[package]
+name = "broker"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+axum.workspace = true
+domain = { path = "../domain" }
+jiff.workspace = true
+rand.workspace = true
+rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
+schemars.workspace = true
+serde.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+domain = { path = "../domain", features = ["mock"] }
+rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

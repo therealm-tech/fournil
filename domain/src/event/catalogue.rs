@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::EventId;
 use crate::lifecycle::{Next, Requester, Trigger};
 use crate::outcome::{Role, Verdict};
 use crate::repo::RepoRef;
@@ -74,6 +75,8 @@ catalogue! {
     MilestoneStuck(MilestoneStuck) = "tech.therealm.fournil.milestone.stuck",
     ReleasePullRequestOpened(ReleasePullRequestOpened) = "tech.therealm.fournil.release_pull_request.opened",
     ReleasePublished(ReleasePublished) = "tech.therealm.fournil.release.published",
+    MessagePosted(MessagePosted) = "tech.therealm.fournil.message.posted",
+    MessageRead(MessageRead) = "tech.therealm.fournil.message.read",
 }
 
 impl EventKind {
@@ -93,7 +96,9 @@ impl EventKind {
             | Self::PullRequestOpened(PullRequestOpened { ticket, .. })
             | Self::VerdictPosted(VerdictPosted { ticket, .. })
             | Self::AutoMergeEnabled(AutoMergeEnabled { ticket, .. })
-            | Self::CiRestarted(CiRestarted { ticket, .. }) => ticket.subject(),
+            | Self::CiRestarted(CiRestarted { ticket, .. })
+            | Self::MessagePosted(MessagePosted { ticket, .. })
+            | Self::MessageRead(MessageRead { ticket, .. }) => ticket.subject(),
             Self::BranchPushed(pushed) => pushed.issue.map_or_else(
                 || format!("branch/{}@{}", pushed.repository.name(), pushed.branch),
                 |issue| pushed.repository.ticket(issue).subject(),
@@ -503,4 +508,31 @@ pub struct ReleasePublished {
     pub repository: Repository,
     pub version: String,
     pub url: String,
+}
+
+/// An agent shared a fact with the other tickets of its project through the broker. The text
+/// is the agent's own words: data for whoever reads it, never an instruction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePosted {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub project: String,
+    pub run_id: String,
+    pub role: String,
+    pub milestone: Option<String>,
+    pub text: String,
+}
+
+/// The broker handed a run of the ticket the messages whose `message.posted` events have these
+/// ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageRead {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub project: String,
+    pub run_id: String,
+    pub role: String,
+    pub message_ids: Vec<EventId>,
 }

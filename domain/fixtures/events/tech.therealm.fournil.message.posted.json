@@ -1,0 +1,12 @@
+{
+  "specversion": "1.0",
+  "id": "0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60",
+  "source": "/fournil/broker",
+  "type": "tech.therealm.fournil.message.posted",
+  "subject": "ticket/github:acme/shop#42",
+  "time": "2026-12-13T10:00:00Z",
+  "correlationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "causationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "datacontenttype": "application/json",
+  "data": {"forge": "github", "repository": "acme/shop", "issue": 42, "project": "shop", "runId": "0193c1f0-0000-7000-8000-000000000000", "role": "author", "milestone": "1.2.0", "text": "POST /orders: currency becomes required"}
+}

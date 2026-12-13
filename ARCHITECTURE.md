@@ -1,0 +1,344 @@
+# Architecture
+
+How fournil is built and why. What it does and how to run it are in the [README](README.md).
+
+## Overview
+
+fournil is a reconciler. On every tick it reads the issues, milestones and pull requests of a
+forge, decides the next step of each ticket, and takes it. The forge is the source of truth for
+the state of the work; fournil keeps no database of its own. A coding agent writes the code in a
+sandbox that holds no forge credential; fournil publishes what the agent wrote, has another agent
+review it, merges it when the gates pass, and ships a release when a milestone closes.
+
+```mermaid
+flowchart LR
+  user["user's own agent"] -->|"MCP, stdio"| mcp["fournil mcp"]
+  mcp -->|"create issues"| forge["forge<br/>GitHub / GitLab"]
+
+  subgraph core["fournil run: operator side, holds forge credentials"]
+    puller["puller"] -->|"observations"| scheduler["scheduler"]
+    scheduler -->|"start, resume, cancel"| runner["runner"]
+    publisher["publisher"]
+    reviewer["reviewer"]
+    notifier["notifier"]
+  end
+
+  subgraph sandbox["sandbox: no forge credential"]
+    engine["engine<br/>Claude Code"]
+  end
+
+  forge -->|"poll, conditional requests"| puller
+  runner -->|"spawn, workspace at base commit"| engine
+  engine -->|"bundle, manifest, transcript"| artifacts[("artifact store")]
+  artifacts -->|"bundle"| publisher
+  publisher -->|"push, PR, verdict, merge, release"| forge
+  reviewer -->|"review run"| runner
+  notifier -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
+  core -->|"append"| events[("event log")]
+```
+
+## Components
+
+The code is a Cargo workspace: one crate for the domain (events, ticket lifecycle, the ports
+below), and one crate per component and per adapter. Components talk to each other only through
+events and ports, so any of them can move to its own process without touching the others.
+
+**Forge adapter.** Speaks to GitHub or GitLab behind one port shaped by what fournil does, not by
+either API: list ready issues, set a ticket's state, open a change request, read its CI and review
+status, merge, read a milestone, publish a release. The GitHub adapter authenticates as a GitHub
+App; the GitLab adapter as a bot account with a project or group access token.
+
+**Puller.** Lists the open issues carrying a `fournil::*` label, their milestones, dependencies,
+comments and pull requests, and turns them into observations. It uses conditional requests, so an
+unchanged forge costs next to nothing in API quota. It never decides anything.
+
+**Scheduler.** Owns the ticket lifecycle below. From the observations it computes the next
+transition of each ticket and performs it, within the concurrency limit of each repository.
+Exactly one scheduler is active at a time.
+
+**Runner.** Where an agent runs: it prepares a workspace at the ticket's base commit, starts the
+engine in it, and reports the runs still alive (`list_active`) so a restarted scheduler reattaches
+to them instead of starting them again. The local process runner runs the engine as a child
+process with an emptied environment, and stops its children when fournil stops.
+
+**Engine.** Which agent runs: it receives a role (spec check, author, reviewer), the ticket, the
+model, a budget and, to continue a conversation, a session to resume. It returns a stream of
+events and one structured outcome:
+
+| Role | Outcomes |
+| --- | --- |
+| spec check | `ready`, `needs_input{questions}` |
+| author | `done{bundle}`, `needs_input{questions}`, `nothing_to_do{reason}`, `flaky{reason}`, `failed{reason}` |
+| reviewer | `approve`, `request_changes{comments}`, `needs_human{reason}` |
+
+The Claude Code engine runs `claude -p` with `--output-format stream-json`, takes the outcome
+through `--json-schema`, the cap through `--max-budget-usd`, continues a session with `--resume`,
+and runs with `--permission-mode auto --permission-prompts none`, so nothing waits on a person.
+Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, which is where its transcript
+lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the agent's shell
+commands. The engine and the model are set per role.
+
+**Artifact store.** Holds, per run, the git bundle of the agent's commits, the manifest (base
+commit, session, cost, outcome) and the session transcript. The local store is a directory.
+
+**Publisher.** The only component that writes code to the forge: it fetches the bundle into its
+own clone, checks it, pushes the branch `fournil/<issue>`, opens or updates the pull request,
+posts the reviewer's verdict, rebases, merges and publishes releases. Every one of these steps is
+idempotent.
+
+**Reviewer.** Runs the reviewer role through the runner, in a fresh session sharing nothing with
+the author's, with read-only tools, on the base branch with the diff as input. It runs once CI is
+green, and hands its verdict to the publisher.
+
+**Notifier.** Subscribes to the events a person must act on (`WaitingForUser`, `NeedsHuman`,
+`BudgetExceeded`, `MilestoneStuck`, `ReleasePublished`) and posts them to chat webhooks. It only
+sends: answers come back through the issue.
+
+**MCP server (`fournil mcp`).** Exposes ticket creation to the user's own agent, with an
+accompanying skill that enforces the ticket format: testable acceptance criteria, a milestone, and
+a `Depends-on:` line when the ticket needs another one merged first.
+
+## Ticket lifecycle
+
+A ticket's state is a single `fournil::<state>` label on its issue. GitLab's scoped labels make
+them mutually exclusive by construction; the GitHub adapter enforces the same.
+
+```mermaid
+stateDiagram-v2
+  state "ready" as ready
+  state "spec-check" as specCheck
+  state "waiting-user" as waitingUser
+  state "blocked" as blocked
+  state "queued" as queued
+  state "running" as running
+  state "publishing" as publishing
+  state "ci" as ci
+  state "review" as review
+  state "merging" as merging
+  state "awaiting-merge" as awaitingMerge
+  state "needs-human" as needsHuman
+
+  [*] --> ready : a maintainer labels the issue
+  ready --> specCheck
+  specCheck --> waitingUser : questions
+  specCheck --> blocked : dependency or milestone not ready
+  specCheck --> queued
+  waitingUser --> specCheck : trusted reply to a spec question
+  waitingUser --> running : trusted reply to an author question
+  blocked --> queued : re-evaluated every tick
+  queued --> running : slot free
+  running --> waitingUser : needs_input
+  running --> publishing : done
+  running --> needsHuman : nothing_to_do, attempts or budget spent
+  publishing --> ci : pull request opened
+  publishing --> running : rebase conflict
+  ci --> review : green or no CI
+  ci --> running : red, or flaky and CI rerun
+  ci --> needsHuman : CI pending past its timeout
+  review --> running : request_changes
+  review --> merging : approve, auto-merge on
+  review --> awaitingMerge : approve, auto-merge off
+  review --> needsHuman : needs_human
+  merging --> ci : clean rebase
+  merging --> running : conflict
+  merging --> needsHuman : sensitive path touched
+  merging --> [*] : merged, issue closed
+  awaitingMerge --> [*] : a person merges
+  needsHuman --> ready : a maintainer labels it ready again
+```
+
+The person stays in control through the labels:
+
+- **`ready` is the only step a person must take**, and it starts the ticket from scratch, with a
+  new session, including when set again on a ticket in `needs-human`.
+- **Removing the `fournil::*` label cancels the ticket**: the run is stopped and its slot freed.
+- **`needs-human` is final for fournil.** Nothing but a person setting `ready` again moves the
+  ticket out of it.
+
+The spec check runs before the dependency check, so its questions reach the author while the
+ticket waits for its dependencies rather than after.
+
+## Data flow
+
+### Implementing a ticket
+
+```mermaid
+sequenceDiagram
+  participant F as forge
+  participant S as scheduler
+  participant R as runner + engine
+  participant A as artifact store
+  participant P as publisher
+  participant V as reviewer
+
+  S->>F: label running
+  S->>R: start author run at base commit
+  R->>R: mise install, then the engine
+  R->>A: bundle, manifest, transcript
+  R-->>S: done
+  S->>P: publish
+  P->>A: fetch bundle
+  P->>F: push branch fournil/N, open pull request
+  F-->>S: CI green
+  S->>V: review
+  V->>R: reviewer run on the base branch, diff as input
+  R-->>V: approve
+  V-->>P: verdict
+  P->>F: review comment, enable native auto-merge
+  F-->>S: merged, issue closed
+```
+
+The workspace is prepared before the engine starts: the repository at the base commit, then
+`mise install` from the repository's own `mise.toml`, with the same privileges as the agent. The
+skills the engine loads are the ones committed in the repository: the author reads them from its
+working branch, the reviewer from the base branch.
+
+Every loop goes back to the author's session with `--resume`: a red CI with the failing logs, a
+`request_changes` with the reviewer's comments, a rebase conflict with the conflicting files, a
+person's change request on the pull request. Each one counts as an attempt, and every attempt
+spends from the same ticket budget. A clean rebase is mechanical: it reruns CI and consumes no
+attempt.
+
+### Asking the user
+
+An agent that lacks information ends its run with `needs_input`. fournil posts the questions as an
+issue comment mentioning the author, sets `waiting-user`, and keeps the transcript. A reply counts
+when it comes after the question from the issue's author or a maintainer; fournil then resumes the
+same session with it. Reminders go out at a set interval, and closing the issue after a set number
+of days is an option, off by default.
+
+### Releasing a milestone
+
+A release is triggered by a milestone being closed, and nothing else:
+
+- with `auto_release` on, fournil closes the milestone itself once it has at least one closed
+  issue, no open one, every linked pull request merged, CI green on the default branch, and a grace
+  delay has passed;
+- with `auto_release` off, a person closes it.
+
+The milestone's title is the version, and must be valid semver. The publisher tags the default
+branch, then publishes a forge release whose notes list the pull requests merged since the
+previous tag, from their titles and labels. A closed milestone whose tag already exists triggers
+nothing, which makes the release resumable after a crash. A milestone closed with open issues is
+not released: fournil emits an event and leaves the milestone as the person left it.
+
+### Recovering from a crash
+
+At start, every ticket in `running` or `publishing` belongs to an instance that is gone:
+
+- a run the runner still reports alive is reattached;
+- a `running` ticket with no live run resumes its session from the transcript in the artifact
+  store;
+- a `publishing` ticket whose bundle is complete is published again, which is idempotent.
+
+## State and persistence
+
+| Store | Owner | Holds | Truth for |
+| --- | --- | --- | --- |
+| forge | the forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
+| event log | fournil | an append-only JSONL record of what fournil observed and did | the history |
+| artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
+| operator configuration | the operator | forge credentials, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role | what fournil may do |
+| repository | the project | conventions, test commands, skills, `mise.toml` | how the work is done |
+
+Every event names the ticket and the run it belongs to, so the full story of one ticket, or one
+run, is a filter on the log. The log is never replayed to rebuild state: a person editing a label
+on the forge changes the state, and fournil follows.
+
+Settings that widen what fournil may do live only on the operator side, out of reach of any
+repository and so of any agent. The repository holds how the work is done, never whether it may
+be merged.
+
+## Design decisions
+
+**Pull, not push.** fournil polls the forge and exposes no endpoint: nothing reaches it from the
+outside, on-premises included. Conditional requests keep polling cheap. Webhooks would need an
+inbound endpoint and would still need polling to recover what was missed while fournil was down.
+
+**The forge holds the state, the event log holds the history.** Labels are visible to the people
+working on the issues and survive any crash of fournil. Event sourcing would give fournil a second
+truth to reconcile with the forge each time a person changes a label by hand.
+
+**One port per forge, shaped by fournil's verbs.** GitHub and GitLab differ on scoped labels,
+checks versus pipelines, dependency links and group milestones. A port mirroring either API would
+make the other adapter a translation layer; a port listing what fournil needs keeps both adapters
+honest.
+
+**Runner, engine and model are three separate choices.** The runner decides where an agent runs,
+the engine which agent, the model which model inside it. Any runner works with any engine, and
+anyone can add an engine without touching how runs are scheduled or sandboxed. Being agnostic at
+the model level instead would mean writing an agent loop of fournil's own; engines bring theirs.
+
+**Engines are CLIs run as subprocesses.** A process per run contains its crashes, and the CLI's
+JSON stream carries the session, the cost and the outcome. Embedding a language-specific agent SDK
+would tie fournil to that language and to one vendor.
+
+**The agent writes, fournil publishes.** The sandbox never holds a forge credential: any
+credential an agent can reach, an injected prompt can exfiltrate. The agent's only output is a git
+bundle. A bundle carries commits and nothing else, no hooks and no git configuration, so fetching
+it into the publisher's own clone runs nothing the agent wrote. The publisher can also sign what it
+pushes, which the agent cannot.
+
+**The reviewer comments, it does not approve.** On both forges the author of a pull request
+cannot approve it, and the publisher opens it. An AI approval must not satisfy a human review
+requirement either.
+
+**Auto-merge is the forge's.** When fournil's gates pass it enables the forge's native
+auto-merge (GitHub auto-merge, GitLab merge when pipeline succeeds or merge trains) instead of
+calling merge itself. The forge evaluates branch protection at the moment of the merge, not
+seconds before, and a repository that requires a human approval gets "merged as soon as a person
+approves" without fournil knowing its rules.
+
+**A closed milestone triggers the release.** One path covers both modes: `auto_release` only
+decides who closes the milestone. A person closing it is an explicit decision, which removes the
+race with a ticket added at the last moment and the case of a freshly created, still empty
+milestone.
+
+**Release notes come from git, not from the milestone.** The tag contains everything merged on
+the default branch; notes built from the milestone's issues would leave out whatever landed
+outside it. They are assembled from pull request titles and labels rather than written by a
+model: they are published to the outside and must not invent anything.
+
+**Skills live in the repository.** fournil fetches nothing: the instructions an agent follows are
+files at a commit, and the commit is recorded in the run's events.
+
+**Rust, one static binary.** The CLI, the reconciler and the MCP server ship as one binary,
+deployable on-premises without a runtime.
+
+## Invariants and constraints
+
+- **An issue is worked on only when it carries `fournil::ready` applied by an account with
+  triage or write access**, as the forge's issue timeline reports it, and when it has a milestone.
+  Issue templates can apply labels for anyone, so the label alone is not enough. The operator can
+  also restrict tickets to an allowlist of authors.
+- **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
+  and merges.
+- **The reviewer never loads instructions from the branch it reviews**: no skill, no `CLAUDE.md`,
+  no `AGENTS.md`, no `.claude/` settings or hooks from the pull request.
+- **Preparing a workspace runs with the agent's privileges, never more.** Trusting the
+  repository's `mise.toml` is safe only because it grants nothing the agent does not already have.
+- **A ticket's budget covers all its attempts**, and the ticket stops at whichever of the budget
+  or the attempt limit is reached first. Daily and per-milestone caps apply across tickets.
+- **Auto-merge requires a required CI check on the repository** and every gate passing: green CI,
+  the reviewer's `approve`, no sensitive path touched, a diff within the size limit, the budget
+  not exceeded, and no pending change request from a person.
+- **Sensitive paths turn auto-merge off for the pull request**, they do not forbid the change.
+  They are the paths through which an agent could widen its own power or get around the gates: CI
+  definitions, `CODEOWNERS`, dependency manifests, `.claude/`, `CLAUDE.md`, `AGENTS.md`,
+  `mise.toml`, `pollen.yaml`, and any fournil settings in the repository.
+- **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
+  dependency closed as not planned sends the dependent ticket to `needs-human`.
+- **fournil never handles a model provider login.** The engine takes its credentials from the
+  environment the runner gives it.
+
+## Limitations
+
+- **One milestone at a time.** fournil works only on the open milestone with the lowest version,
+  and releases by tagging the default branch, so it cannot backport a fix to an earlier version
+  or work on two versions at once. Lifting this takes maintenance branches per version.
+- **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
+  ticket.
+- **The local process runner is not a security boundary.** The agent runs as the same user as
+  fournil and can read what that user can read; isolating it takes a runner that sandboxes.
+- **Dependencies stay within one repository**, and GitLab group milestones are not handled.
+- **Costs are the engines' own estimates** and can differ from the provider's bill.

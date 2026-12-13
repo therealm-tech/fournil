@@ -68,8 +68,7 @@ added by a person over `needs-human`, is in the state labelled last according to
 Bots, fournil's own app included, never count as maintainers. A commit whose branch requires a
 check that has not reported yet is pending, not without CI: GitHub registers the workflows of a
 push a moment after it. Enabling auto-merge on a pull request with nothing left to wait for
-merges it directly, since GitHub refuses auto-merge then. The verdict comment carries the head
-commit in a hidden marker, so posting it again for the same head posts nothing.
+merges it directly, since GitHub refuses auto-merge then.
 
 The GitLab adapter, [forge-gitlab](forge-gitlab/), sends its access token on every request and
 refuses an instance not served over HTTPS. Every read carries the `ETag` of its last answer and
@@ -169,7 +168,8 @@ rebases a branch that fell behind its default branch, enables native auto-merge 
 scheduler finds every gate passing, and runs the release circuit. It measures each pull request
 (files and lines changed) for the scheduler's gates. Every one of these steps is idempotent: a
 rebase replays the commits with their author dates as committer dates, so publishing the same
-run onto the same base pushes the same commits.
+run onto the same base pushes the same commits, and a verdict comment carries the id of its
+review run in a hidden marker, so posting that run's verdict again posts nothing.
 
 **Reviewer.** Runs the reviewer role through the runner, in a fresh session sharing nothing with
 the author's, with read-only tools, in a workspace at the head of the base branch, with the diff
@@ -431,8 +431,9 @@ question moves its label on.
 | operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role | what fournil may do |
 | repository | the project | conventions, test commands, skills, `mise.toml`, `scripts/release.sh` | how the work is done |
 
-The scheduler's memory holds only what it has already reported: a stuck milestone, a spent
-cap, an ineligible issue, a posted verdict. After a restart, such a report can go out again.
+The scheduler's memory holds only what it has already done once: a stuck milestone, a spent
+cap or an ineligible issue reported, a verdict posted. After a restart, such a report can go
+out again; a verdict cannot, the forge holding its marker.
 The daily and per-milestone caps add up the cost of the runs in the artifact store, since
 midnight UTC for the daily cap and across the milestone's tickets for the other, each manifest
 recording the milestone of its ticket.

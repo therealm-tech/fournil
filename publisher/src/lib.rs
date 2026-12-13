@@ -348,8 +348,8 @@ where
         })
     }
 
-    /// Posts the reviewer's verdict on the pull request, as a comment and never as an
-    /// approval.
+    /// Posts the verdict of the review run `run` on the pull request, as a comment and never
+    /// as an approval.
     ///
     /// # Errors
     ///
@@ -358,10 +358,11 @@ where
         &self,
         ticket: &TicketId,
         pull_request: &PullRequestId,
+        run: &RunId,
         verdict: &Verdict,
         cause: &Cause,
     ) -> PortResult<()> {
-        self.forge.post_verdict(pull_request, verdict).await?;
+        self.forge.post_verdict(pull_request, run, verdict).await?;
         self.record(event(
             cause,
             VerdictPosted {

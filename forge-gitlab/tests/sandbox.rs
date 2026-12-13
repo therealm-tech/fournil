@@ -12,7 +12,7 @@ use domain::ports::forge::{
     Releases, Repositories, Tickets,
 };
 use domain::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoRef};
-use domain::run::CommitId;
+use domain::run::{CommitId, RunId};
 use domain::secret::Secret;
 use domain::ticket::{Access, DependencyStatus, IssueNumber, TicketDraft, TicketId, TicketState};
 use forge_gitlab::GitlabForge;
@@ -99,6 +99,24 @@ impl Sandbox {
             "{method} {path}: {status} {text}"
         );
         serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    /// The HTML GitLab renders a comment of the project into.
+    async fn render(&self, markdown: &str) -> String {
+        let response = self
+            .http
+            .post(format!("{}/api/v4/markdown", self.url))
+            .header("PRIVATE-TOKEN", self.token.expose())
+            .json(&json!({"text": markdown, "gfm": true, "project": self.project}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        response.json::<Value>().await.unwrap()["html"]
+            .as_str()
+            .unwrap()
+            .to_owned()
     }
 
     async fn post(&self, path: &str, body: Value) -> Value {
@@ -228,6 +246,43 @@ async fn walks_an_issue_through_its_labels_comments_and_milestone() {
     with_cleanup(body, cleanup).await;
 }
 
+/// Two review runs, the first one publishing twice: one comment each, its marker unseen.
+async fn assert_posts_each_verdict_once(sandbox: &Sandbox, merge_request: &PullRequestId) {
+    let forge = sandbox.forge();
+    let first = RunId::generate();
+    for run in [&first, &first, &RunId::generate()] {
+        forge
+            .post_verdict(merge_request, run, &Verdict::Approve)
+            .await
+            .unwrap();
+    }
+
+    let notes = sandbox
+        .get(&format!("merge_requests/{}/notes", merge_request.number))
+        .await;
+    let verdicts: Vec<&str> = notes
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n["body"].as_str())
+        .filter(|body| body.contains("fournil:verdict"))
+        .collect();
+    assert_eq!(verdicts.len(), 2);
+    let shown = without_html_comments(&sandbox.render(verdicts[0]).await);
+    assert!(shown.contains("approved"), "{shown}");
+    assert!(!shown.contains("fournil:verdict"), "{shown}");
+}
+
+/// What a browser displays of `html`: GitLab's renderer keeps the comments in it.
+fn without_html_comments(html: &str) -> String {
+    let mut parts = html.split("<!--");
+    let mut shown = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        shown.push_str(part.split_once("-->").map_or("", |(_, after)| after));
+    }
+    shown
+}
+
 #[tokio::test]
 #[ignore = "calls a real GitLab: task test:sandbox:gitlab"]
 async fn follows_a_merge_request_to_its_red_ci_and_its_failing_logs() {
@@ -278,24 +333,7 @@ async fn follows_a_merge_request_to_its_red_ci_and_its_failing_logs() {
         let again = forge.open_pull_request(&ticket, &draft).await.unwrap();
         assert_eq!(again.id, pull_request.id);
 
-        forge
-            .post_verdict(&pull_request.id, &Verdict::Approve)
-            .await
-            .unwrap();
-        forge
-            .post_verdict(&pull_request.id, &Verdict::Approve)
-            .await
-            .unwrap();
-        let notes = sandbox
-            .get(&format!("merge_requests/{}/notes", pull_request.id.number))
-            .await;
-        let verdicts = notes
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|n| n["body"].as_str().unwrap_or("").contains("fournil:verdict"))
-            .count();
-        assert_eq!(verdicts, 1);
+        assert_posts_each_verdict_once(&sandbox, &pull_request.id).await;
 
         forge.enable_auto_merge(&pull_request.id).await.unwrap();
         let armed = forge.pull_request(&ticket).await.unwrap().unwrap();

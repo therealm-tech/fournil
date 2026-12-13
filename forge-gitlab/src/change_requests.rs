@@ -8,7 +8,7 @@ use domain::ports::forge::{
 };
 use domain::release::Release;
 use domain::repo::RepoRef;
-use domain::run::{CommitId, GitRemote};
+use domain::run::{CommitId, GitRemote, RunId};
 use domain::ticket::TicketId;
 use serde_json::json;
 use tracing::{debug, info};
@@ -309,12 +309,12 @@ fn head_pipeline(mr: &MergeRequest) -> Option<&Pipeline> {
         .filter(|p| mr.sha.as_deref() == Some(p.sha.as_str()))
 }
 
-/// Hidden in the rendered comment: the head it reviews, so a verdict is posted once per head.
-fn verdict_marker(head: &str) -> String {
-    format!("<!-- fournil:verdict:{head} -->")
+/// Hidden in the rendered comment: the review run, so its verdict is posted once.
+fn verdict_marker(run: &RunId) -> String {
+    format!("<!-- fournil:verdict run={run} -->")
 }
 
-fn render_verdict(verdict: &Verdict, head: &str) -> String {
+fn render_verdict(verdict: &Verdict, run: &RunId) -> String {
     let mut body = match verdict {
         Verdict::Approve => "**fournil review: approved.**\n".to_owned(),
         Verdict::RequestChanges { comments } => {
@@ -337,7 +337,7 @@ fn render_verdict(verdict: &Verdict, head: &str) -> String {
         }
     };
     body.push('\n');
-    body.push_str(&verdict_marker(head));
+    body.push_str(&verdict_marker(run));
     body
 }
 
@@ -419,25 +419,24 @@ impl<T: Transport> ChangeRequests for GitlabForge<T> {
     async fn post_verdict(
         &self,
         pull_request: &PullRequestId,
+        run: &RunId,
         verdict: &Verdict,
     ) -> PortResult<()> {
         let path = self.merge_request_path(pull_request)?;
-        let mr: MergeRequest = self.api.get(&path, &[]).await?;
-        let head = mr.sha.unwrap_or_default();
-        let marker = verdict_marker(&head);
+        let marker = verdict_marker(run);
         let notes: Vec<Note> = self.api.get_all(&format!("{path}/notes"), &[]).await?;
         if notes.iter().any(|n| !n.system && n.body.contains(&marker)) {
-            debug!(repo = %pull_request.repo, merge_request = pull_request.number, %head, "the verdict is already posted");
+            debug!(repo = %pull_request.repo, merge_request = pull_request.number, %run, "the verdict is already posted");
             return Ok(());
         }
         self.api
             .write(
                 Method::Post,
                 &format!("{path}/notes"),
-                json!({"body": render_verdict(verdict, &head)}),
+                json!({"body": render_verdict(verdict, run)}),
             )
             .await?;
-        info!(repo = %pull_request.repo, merge_request = pull_request.number, %head, "posted the verdict");
+        info!(repo = %pull_request.repo, merge_request = pull_request.number, %run, "posted the verdict");
         Ok(())
     }
 
@@ -888,8 +887,20 @@ mod tests {
         assert!(result.is_ok(), "{result:?}");
     }
 
+    fn run(id: &str) -> RunId {
+        RunId(id.into())
+    }
+
+    /// The notes of a merge request already carrying the verdict of the run `r1`.
+    fn verdict_of_r1() -> Route {
+        route(
+            &format!("GET {PROJECT}/merge_requests/9/notes?per_page=100"),
+            json!([{"id": 1, "body": "ok\n<!-- fournil:verdict run=r1 -->", "author": user(1, "fournil"), "created_at": "2026-12-01T10:00:00Z", "system": false}]),
+        )
+    }
+
     #[tokio::test]
-    async fn posts_a_verdict_as_a_comment_naming_the_reviewed_head() {
+    async fn posts_a_verdict_as_a_comment_marked_with_its_run() {
         let verdict = Verdict::RequestChanges {
             comments: vec![ReviewComment {
                 path: Some("src/cart.rs".into()),
@@ -898,32 +909,40 @@ mod tests {
             }],
         };
         let forge = forge(vec![
-            route(&format!("GET {PROJECT}/merge_requests/9"), merge_request(9, &json!({}))),
             route(&format!("GET {PROJECT}/merge_requests/9/notes?per_page=100"), json!([])),
             route(&format!("POST {PROJECT}/merge_requests/9/notes"), json!({})).expecting(json!({
-                "body": "**fournil review: changes requested.**\n\n- `src/cart.rs:3`: Handle the empty cart.\n\n<!-- fournil:verdict:head1 -->"
+                "body": "**fournil review: changes requested.**\n\n- `src/cart.rs:3`: Handle the empty cart.\n\n<!-- fournil:verdict run=r1 -->"
             })),
         ]);
 
-        let result = forge.post_verdict(&pr(9), &verdict).await;
+        let result = forge.post_verdict(&pr(9), &run("r1"), &verdict).await;
 
         assert!(result.is_ok(), "{result:?}");
     }
 
     #[tokio::test]
-    async fn posts_a_verdict_once_per_head() {
+    async fn does_not_repost_the_verdict_of_a_run() {
+        let forge = forge(vec![verdict_of_r1()]);
+
+        let result = forge
+            .post_verdict(&pr(9), &run("r1"), &Verdict::Approve)
+            .await;
+
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn posts_the_verdict_of_another_run() {
         let forge = forge(vec![
-            route(
-                &format!("GET {PROJECT}/merge_requests/9"),
-                merge_request(9, &json!({})),
-            ),
-            route(
-                &format!("GET {PROJECT}/merge_requests/9/notes?per_page=100"),
-                json!([{"id": 1, "body": "ok\n<!-- fournil:verdict:head1 -->", "author": user(1, "fournil"), "created_at": "2026-12-01T10:00:00Z", "system": false}]),
-            ),
+            verdict_of_r1(),
+            route(&format!("POST {PROJECT}/merge_requests/9/notes"), json!({})).expecting(json!({
+                "body": "**fournil review: approved.**\n\n<!-- fournil:verdict run=r2 -->"
+            })),
         ]);
 
-        let result = forge.post_verdict(&pr(9), &Verdict::Approve).await;
+        let result = forge
+            .post_verdict(&pr(9), &run("r2"), &Verdict::Approve)
+            .await;
 
         assert!(result.is_ok(), "{result:?}");
     }

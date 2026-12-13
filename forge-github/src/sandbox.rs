@@ -13,7 +13,7 @@ use domain::ports::forge::{
     Tickets,
 };
 use domain::repo::{ForgeId, RepoRef};
-use domain::run::CommitId;
+use domain::run::{CommitId, RunId};
 use domain::secret::Secret;
 use domain::ticket::{Access, DependencyStatus, TicketDraft, TicketId, TicketState};
 use jiff::Timestamp;
@@ -198,6 +198,24 @@ impl Sandbox {
             .unwrap();
         self.record(Created::Pull(pull.id.number));
         pull
+    }
+
+    /// The HTML GitHub renders a comment of the repository into.
+    async fn render(&self, markdown: &str) -> String {
+        let token = self.forge.api.token(&self.at.owner).await.unwrap();
+        reqwest::Client::new()
+            .post("https://api.github.com/markdown")
+            .bearer_auth(token.expose())
+            .header("User-Agent", "fournil-sandbox-tests")
+            .json(&json!({ "text": markdown, "mode": "gfm", "context": self.repo.path }))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     async fn wait_for_ci(
@@ -467,19 +485,18 @@ async fn sandbox_opens_a_pull_request_waiting_on_its_required_checks() {
 
 #[tokio::test]
 #[ignore = "calls GitHub: task test:sandbox:github"]
-async fn sandbox_posts_a_verdict_once_per_head() {
+async fn sandbox_posts_the_verdict_of_a_run_once_and_hides_its_marker() {
     run(|s| async move {
         let ticket = s.ticket().await;
         let pull = s.pull_request(&ticket).await;
-        s.forge
-            .post_verdict(&pull.id, &Verdict::Approve)
-            .await
-            .unwrap();
+        let first = RunId::generate();
 
-        s.forge
-            .post_verdict(&pull.id, &Verdict::Approve)
-            .await
-            .unwrap();
+        for run in [&first, &first, &RunId::generate()] {
+            s.forge
+                .post_verdict(&pull.id, run, &Verdict::Approve)
+                .await
+                .unwrap();
+        }
 
         let comments: Vec<Comment> = s
             .forge
@@ -490,7 +507,10 @@ async fn sandbox_posts_a_verdict_once_per_head() {
             )
             .await
             .unwrap();
-        assert_eq!(comments.len(), 1);
+        assert_eq!(comments.len(), 2);
+        let rendered = s.render(comments[0].body.as_deref().unwrap()).await;
+        assert!(rendered.contains("approved"), "{rendered}");
+        assert!(!rendered.contains("fournil:verdict"), "{rendered}");
     })
     .await;
 }

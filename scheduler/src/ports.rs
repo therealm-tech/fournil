@@ -60,11 +60,13 @@ pub trait Publisher: Send + Sync {
     /// What the ticket's pull request changes, from where its branch leaves the base branch.
     fn changes(&self, ticket: &TicketId) -> impl Future<Output = PortResult<Changes>> + Send;
 
-    /// Posts the reviewer's verdict as a comment, never as an approval.
+    /// Posts the verdict of the review run `run` as a comment, never as an approval, and only
+    /// once however often it is asked to.
     fn post_verdict(
         &self,
         ticket: &TicketId,
         pull_request: &PullRequestId,
+        run: &RunId,
         verdict: &Verdict,
         cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;

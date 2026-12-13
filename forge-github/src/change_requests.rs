@@ -9,7 +9,7 @@ use domain::ports::forge::{
 };
 use domain::release::Release;
 use domain::repo::RepoRef;
-use domain::run::{CommitId, GitRemote};
+use domain::run::{CommitId, GitRemote, RunId};
 use domain::ticket::TicketId;
 use reqwest::Method;
 use serde_json::json;
@@ -246,7 +246,7 @@ impl GithubForge {
         }
     }
 
-    fn verdict_body(verdict: &Verdict, head: &str) -> String {
+    fn verdict_body(verdict: &Verdict, run: &RunId) -> String {
         let body = match verdict {
             Verdict::Approve => "**fournil review: approved**\n".to_owned(),
             Verdict::RequestChanges { comments } => {
@@ -266,13 +266,13 @@ impl GithubForge {
                 format!("**fournil review: needs a human**\n\n{}\n", reason.trim())
             }
         };
-        format!("{body}\n{}\n", verdict_marker(head))
+        format!("{body}\n{}\n", verdict_marker(run))
     }
 }
 
-/// Marks the verdict on a head commit, so posting it again after a crash posts nothing.
-fn verdict_marker(head: &str) -> String {
-    format!("<!-- fournil:verdict {head} -->")
+/// Hidden in the rendered comment: the review run, so its verdict is posted once.
+fn verdict_marker(run: &RunId) -> String {
+    format!("<!-- fournil:verdict run={run} -->")
 }
 
 impl ChangeRequests for GithubForge {
@@ -383,20 +383,20 @@ impl ChangeRequests for GithubForge {
     async fn post_verdict(
         &self,
         pull_request: &PullRequestId,
+        run: &RunId,
         verdict: &Verdict,
     ) -> PortResult<()> {
         let at = self.locate(&pull_request.repo)?;
-        let head = self.pull(&at, pull_request.number).await?.head.sha;
         let path = format!("{}/issues/{}/comments", at.base, pull_request.number);
         let comments: Vec<model::Comment> = self.api.list(&at.owner, &path).await?;
-        let marker = verdict_marker(&head);
+        let marker = verdict_marker(run);
         if comments
             .iter()
             .any(|c| c.body.as_deref().is_some_and(|b| b.contains(&marker)))
         {
             debug!(
                 pull_request = pull_request.number,
-                head, "the verdict is already posted"
+                %run, "the verdict is already posted"
             );
             return Ok(());
         }
@@ -405,12 +405,12 @@ impl ChangeRequests for GithubForge {
                 &at.owner,
                 Method::POST,
                 &path,
-                Some(&json!({ "body": Self::verdict_body(verdict, &head) })),
+                Some(&json!({ "body": Self::verdict_body(verdict, run) })),
             )
             .await?;
         info!(
             pull_request = pull_request.number,
-            head, "posted the reviewer's verdict"
+            %run, "posted the reviewer's verdict"
         );
         Ok(())
     }
@@ -498,6 +498,10 @@ mod tests {
             "title": "Add a cart",
             "labels": [],
         })
+    }
+
+    fn run() -> RunId {
+        RunId("r1".into())
     }
 
     fn pr() -> PullRequestId {
@@ -886,12 +890,12 @@ mod tests {
             }],
         };
 
-        forge.post_verdict(&pr(), &verdict).await.unwrap();
+        forge.post_verdict(&pr(), &run(), &verdict).await.unwrap();
 
         let sent = body(&received(&server, "POST", &format!("{BASE}/issues/20/comments")).await[0]);
         assert_eq!(
             sent["body"],
-            "**fournil review: changes requested**\n\n- `src/cart.rs:3`: Handle the empty cart.\n\n<!-- fournil:verdict head1 -->\n"
+            "**fournil review: changes requested**\n\n- `src/cart.rs:3`: Handle the empty cart.\n\n<!-- fournil:verdict run=r1 -->\n"
         );
         assert!(
             received(&server, "POST", &format!("{BASE}/pulls/20/reviews"))
@@ -900,33 +904,58 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn posts_a_verdict_on_a_head_only_once() {
+    /// A pull request already carrying the verdict of the run `r1`.
+    async fn verdict_of_r1_posted() -> (MockServer, GithubForge) {
         let (server, forge) = forge().await;
-        respond(
-            &server,
-            "GET",
-            &format!("{BASE}/pulls/20"),
-            200,
-            pull(20, "open", false, false),
-        )
-        .await;
         respond(
             &server,
             "GET",
             &format!("{BASE}/issues/20/comments"),
             200,
             json!([{ "id": 1, "user": user("fournil[bot]"), "created_at": "2026-12-01T00:00:00Z",
-                     "body": "**fournil review: approved**\n\n<!-- fournil:verdict head1 -->\n" }]),
+                     "body": "**fournil review: approved**\n\n<!-- fournil:verdict run=r1 -->\n" }]),
         )
         .await;
+        respond(
+            &server,
+            "POST",
+            &format!("{BASE}/issues/20/comments"),
+            201,
+            json!({}),
+        )
+        .await;
+        (server, forge)
+    }
 
-        forge.post_verdict(&pr(), &Verdict::Approve).await.unwrap();
+    #[tokio::test]
+    async fn does_not_repost_the_verdict_of_a_run() {
+        let (server, forge) = verdict_of_r1_posted().await;
+
+        forge
+            .post_verdict(&pr(), &run(), &Verdict::Approve)
+            .await
+            .unwrap();
 
         assert!(
             received(&server, "POST", &format!("{BASE}/issues/20/comments"))
                 .await
                 .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn posts_the_verdict_of_another_run() {
+        let (server, forge) = verdict_of_r1_posted().await;
+
+        forge
+            .post_verdict(&pr(), &RunId("r2".into()), &Verdict::Approve)
+            .await
+            .unwrap();
+
+        let sent = received(&server, "POST", &format!("{BASE}/issues/20/comments")).await;
+        assert_eq!(
+            body(&sent[0])["body"],
+            "**fournil review: approved**\n\n<!-- fournil:verdict run=r2 -->\n"
         );
     }
 

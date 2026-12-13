@@ -5,5 +5,18 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+domain = { path = "../domain" }
+reqwest.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+jiff.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+wiremock.workspace = true
+
 [lints]
 workspace = true

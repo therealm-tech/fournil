@@ -25,6 +25,26 @@ cut the release once the last ticket closes.
 
 fournil runs that loop. The human work is deciding what to build.
 
+## Getting started
+
+### Writing tickets from your agent
+
+`fournil mcp` serves ticket creation to your own coding agent over MCP, on stdio. The ticket format
+it expects is the [fournil-tickets](skills/fournil-tickets/SKILL.md) skill, which the server sends
+to every client as its instructions.
+
+To have it as a skill in Claude Code too, for all your projects:
+
+```sh
+mkdir -p ~/.claude/skills/fournil-tickets
+```
+
+```sh
+curl -fsSL -o ~/.claude/skills/fournil-tickets/SKILL.md https://raw.githubusercontent.com/therealm-tech/fournil/main/skills/fournil-tickets/SKILL.md
+```
+
+For one project only, put it in that project's `.claude/skills/fournil-tickets/` instead.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

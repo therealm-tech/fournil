@@ -632,7 +632,7 @@ deployable on-premises without a runtime.
 - **Sensitive paths turn auto-merge off for the pull request**, they do not forbid the change.
   They are the paths through which an agent could widen its own power or get around the gates: CI
   definitions, `CODEOWNERS`, dependency manifests, `.claude/`, `CLAUDE.md`, `AGENTS.md`,
-  `mise.toml`, `pollen.yaml`, `scripts/release.sh`, and any fournil settings in the
+  `mise.toml`, `scripts/release.sh`, and any fournil settings in the
   repository.
 - **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
   dependency closed as not planned, or outside the ticket's project, sends the dependent ticket to

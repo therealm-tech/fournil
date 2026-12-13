@@ -69,6 +69,14 @@ impl Message {
                 details: vec![reason.clone()],
                 link: None,
             },
+            EventKind::ReleasePullRequestOpened { repo, version, url } => Self {
+                headline: format!("{} {version} is ready to merge", repo.path),
+                details: Vec::new(),
+                link: Some(Link {
+                    label: "Review the pull request",
+                    url: url.clone(),
+                }),
+            },
             EventKind::ReleasePublished { repo, version, url } => Self {
                 headline: format!("{} {version} is released", repo.path),
                 details: Vec::new(),
@@ -343,6 +351,29 @@ mod tests {
                 link: Some(Link {
                     label: "Release notes",
                     url: "https://github.com/acme/shop/releases/tag/1.2.0".into(),
+                }),
+            }
+        );
+    }
+
+    #[test]
+    fn links_a_release_pull_request_for_a_person_to_merge() {
+        let kind = EventKind::ReleasePullRequestOpened {
+            repo: RepoRef::new("github", "acme/shop"),
+            version: "1.2.0".into(),
+            url: "https://github.com/acme/shop/pull/9".into(),
+        };
+
+        let message = message(kind);
+
+        assert_eq!(
+            message,
+            Message {
+                headline: "acme/shop 1.2.0 is ready to merge".into(),
+                details: vec![],
+                link: Some(Link {
+                    label: "Review the pull request",
+                    url: "https://github.com/acme/shop/pull/9".into(),
                 }),
             }
         );

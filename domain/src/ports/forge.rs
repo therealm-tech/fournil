@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::PortResult;
 use crate::outcome::{ReviewComment, Verdict};
+use crate::release::Release;
 use crate::repo::{ForgeId, RepoRef};
 use crate::run::{CommitId, GitRemote};
 use crate::ticket::{
@@ -90,7 +91,7 @@ pub struct MergedPullRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseDraft {
-    /// The milestone's title.
+    /// `v` and the milestone's title, as [`Release::tag`] writes it.
     pub tag: String,
     pub target: CommitId,
     pub notes: String,
@@ -164,6 +165,20 @@ pub trait ChangeRequests: Send + Sync {
     fn rerun_ci(&self, pull_request: &PullRequestId)
     -> impl Future<Output = PortResult<()>> + Send;
 
+    /// The pull request of the release branch [`Release::branch`], whatever its state.
+    fn release_pull_request(
+        &self,
+        release: &Release,
+    ) -> impl Future<Output = PortResult<Option<PullRequest>>> + Send;
+
+    /// Opens the pull request of the pushed release branch, or updates the open one. fournil
+    /// never enables auto-merge on it: a person merges a release.
+    fn open_release_pull_request(
+        &self,
+        release: &Release,
+        draft: &PullRequestDraft,
+    ) -> impl Future<Output = PortResult<PullRequest>> + Send;
+
     /// Posts the reviewer's verdict as a comment, never as an approval.
     fn post_verdict(
         &self,
@@ -222,7 +237,15 @@ pub trait Releases: Send + Sync {
         since_tag: Option<String>,
     ) -> impl Future<Output = PortResult<Vec<MergedPullRequest>>> + Send;
 
-    /// Tags the target and publishes the release; an existing release is left as it is.
+    /// The commit a merged pull request landed as on its base branch, `None` while it is not
+    /// merged: the merge commit, or the squashed or rebased commit.
+    fn merge_commit(
+        &self,
+        pull_request: &PullRequestId,
+    ) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
+
+    /// Creates the tag on the target and publishes the release in one forge call, so the tag
+    /// never exists without its release; an existing release is left as it is.
     fn publish_release(
         &self,
         repo: &RepoRef,

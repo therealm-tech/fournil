@@ -1,0 +1,135 @@
+use std::fmt;
+use std::future::Future;
+use std::time::Duration;
+
+use domain::ports::BoxError;
+use domain::secret::Secret;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+    Put,
+    Delete,
+}
+
+impl fmt::Display for Method {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+            Self::Put => "PUT",
+            Self::Delete => "DELETE",
+        })
+    }
+}
+
+/// One call to the REST API, its path relative to `/api/v4` and already percent-encoded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Request {
+    pub method: Method,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub body: Option<serde_json::Value>,
+    pub if_none_match: Option<String>,
+}
+
+impl Request {
+    /// The method, path and query, as they identify the request in logs and in the cache.
+    #[must_use]
+    pub fn target(&self) -> String {
+        let mut target = format!("{} {}", self.method, self.path);
+        for (i, (key, value)) in self.query.iter().enumerate() {
+            target.push(if i == 0 { '?' } else { '&' });
+            target.push_str(key);
+            target.push('=');
+            target.push_str(value);
+        }
+        target
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Response {
+    pub status: u16,
+    pub etag: Option<String>,
+    /// GitLab's `x-next-page` header, absent or empty on the last page.
+    pub next_page: Option<String>,
+    pub retry_after: Option<Duration>,
+    pub body: String,
+}
+
+/// What carries a request to GitLab: HTTPS in production, a mock in the tests.
+#[cfg_attr(test, mockall::automock)]
+pub trait Transport: Send + Sync {
+    fn send(&self, request: Request) -> impl Future<Output = Result<Response, BoxError>> + Send;
+}
+
+/// The REST API of one GitLab instance, authenticated with an access token.
+pub struct HttpTransport {
+    client: reqwest::Client,
+    api_url: String,
+    token: Secret,
+}
+
+impl HttpTransport {
+    /// # Errors
+    ///
+    /// The TLS backend fails to initialise.
+    pub fn new(web_url: &str, token: Secret) -> Result<Self, reqwest::Error> {
+        let client = reqwest::Client::builder()
+            .user_agent(concat!("fournil/", env!("CARGO_PKG_VERSION")))
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_mins(1))
+            .build()?;
+        Ok(Self {
+            client,
+            api_url: format!("{}/api/v4", web_url.trim_end_matches('/')),
+            token,
+        })
+    }
+}
+
+impl Transport for HttpTransport {
+    async fn send(&self, request: Request) -> Result<Response, BoxError> {
+        let method = match request.method {
+            Method::Get => reqwest::Method::GET,
+            Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
+            Method::Delete => reqwest::Method::DELETE,
+        };
+        let mut builder = self
+            .client
+            .request(method, format!("{}/{}", self.api_url, request.path))
+            .header("PRIVATE-TOKEN", self.token.expose())
+            .query(&request.query);
+        if let Some(etag) = &request.if_none_match {
+            builder = builder.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        if let Some(body) = &request.body {
+            builder = builder.json(body);
+        }
+        let response = builder.send().await?;
+        let header = |name: &str| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let etag = header("etag");
+        let next_page = header("x-next-page").filter(|p| !p.is_empty());
+        let retry_after = header("retry-after")
+            .and_then(|s| s.parse().ok())
+            .map(Duration::from_secs);
+        let status = response.status().as_u16();
+        let body = response.text().await?;
+        Ok(Response {
+            status,
+            etag,
+            next_page,
+            retry_after,
+            body,
+        })
+    }
+}

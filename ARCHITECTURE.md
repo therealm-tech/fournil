@@ -71,6 +71,18 @@ push a moment after it. Enabling auto-merge on a pull request with nothing left 
 merges it directly, since GitHub refuses auto-merge then. The verdict comment carries the head
 commit in a hidden marker, so posting it again for the same head posts nothing.
 
+The GitLab adapter, [forge-gitlab](forge-gitlab/), sends its access token on every request and
+refuses an instance not served over HTTPS. Every read carries the `ETag` of its last answer and
+reuses that answer on a `304 Not Modified`. Scoped labels exist only on GitLab's paid tiers, so
+setting a state removes the other `fournil::*` labels in the same call. A reporter counts as a
+triager and a developer as a writer, and who applied `fournil::ready` comes from the issue's label
+events. The required check is "Pipelines must succeed". A commit's CI is its latest branch or merge
+request pipeline, never a tag's, and a merge request whose head has no pipeline yet is pending as
+long as the repository defines a CI. An "is blocked by" link counts as a `Depends-on:` entry.
+GitLab issues have no "not planned" close reason: an issue closed as a duplicate or moved to
+another project stands for it. Auto-merge is merge when the pipeline succeeds, or the merge train
+on a project that has one. A merge request from a fork reusing a `fournil/*` branch name is ignored.
+
 **Puller.** Lists the open issues carrying a `fournil::*` label, their milestones, dependencies,
 comments and pull requests, and turns them into observations. It uses conditional requests, so an
 unchanged forge costs next to nothing in API quota. It never decides anything. A repository it
@@ -164,8 +176,9 @@ without installing anything; the README says how to install it as a skill as wel
 
 ## Ticket lifecycle
 
-A ticket's state is a single `fournil::<state>` label on its issue. GitLab's scoped labels make
-them mutually exclusive by construction; the GitHub adapter enforces the same.
+A ticket's state is a single `fournil::<state>` label on its issue. Each adapter keeps it single
+when it sets a state, as GitLab's scoped labels also do on the tiers that offer them, and an issue
+a person leaves with several is in the state labelled last.
 
 ```mermaid
 stateDiagram-v2

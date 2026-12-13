@@ -187,14 +187,20 @@ impl ForgeDirectory {
         if target.repo.forge == from.forge {
             return Some(format!("{}#{}", target.repo.path, target.issue));
         }
-        let (kind, web_url) = self.forges.get(&target.repo.forge)?;
+        self.issue_url(target)
+    }
+
+    /// The web page of the ticket's issue, or `None` on a forge the directory does not hold.
+    #[must_use]
+    pub fn issue_url(&self, ticket: &TicketId) -> Option<String> {
+        let (kind, web_url) = self.forges.get(&ticket.repo.forge)?;
         let separator = match kind {
             ForgeKind::Github => "issues",
             ForgeKind::Gitlab => "-/issues",
         };
         Some(format!(
             "{web_url}/{}/{separator}/{}",
-            target.repo.path, target.issue
+            ticket.repo.path, ticket.issue
         ))
     }
 
@@ -348,6 +354,26 @@ mod tests {
                 "Depends-on: #12, acme/billing#7, https://gitlab.corp.example/platform/auth/-/issues/3"
                     .into()
             ))
+        );
+    }
+
+    #[test]
+    fn links_an_issue_on_each_kind_of_forge() {
+        let tickets = [
+            ticket("github", "acme/shop", 12),
+            ticket("corp", "platform/auth", 3),
+            ticket("elsewhere", "x/y", 1),
+        ];
+
+        let urls = tickets.map(|t| directory().issue_url(&t));
+
+        assert_eq!(
+            urls,
+            [
+                Some("https://github.com/acme/shop/issues/12".into()),
+                Some("https://gitlab.corp.example/platform/auth/-/issues/3".into()),
+                None,
+            ]
         );
     }
 

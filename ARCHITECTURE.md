@@ -111,13 +111,27 @@ the author's, with read-only tools, on the base branch with the diff as input. I
 green, and hands its verdict to the publisher.
 
 **Notifier.** Subscribes to the events a person must act on (`WaitingForUser`, `NeedsHuman`,
-`BudgetExceeded`, `MilestoneStuck`, `ReleasePublished`) and posts them to chat webhooks. It only
-sends: answers come back through the issue.
+`BudgetExceeded`, `MilestoneStuck`, `ReleasePublished`) and posts them to chat webhooks: a text
+message to Slack and Discord, an Adaptive Card to a Teams Workflows webhook, each with a link to
+the issue or the release. It only sends: answers come back through the issue. A webhook URL is a
+credential, read from a file, `https` only, never logged; the notifier follows no redirect.
+Questions and reasons come from agents, so they are escaped for each platform, and Discord
+messages allow no mention. Every webhook gets the message even when another fails, and a failed
+post is not retried: the event stays in the log and the state on the issue.
 
 **MCP server (`fournil mcp`).** Exposes ticket creation to the user's own agent, with an
 accompanying skill that enforces the ticket format: testable acceptance criteria, a milestone, and
 a `Depends-on:` line when the ticket needs another one merged first. The skill splits a change
 spanning repositories into one ticket per repository.
+
+Its tools are `list_projects`, `list_milestones` and `create_ticket`. The skill guides what a
+machine cannot judge, such as whether a criterion is testable; the server refuses what it can
+check: a repository outside every project, a ticket with no acceptance criterion, a milestone that
+is not open in the ticket's repository, a dependency outside the ticket's project, missing, or
+closed without a merge. It opens the issue with no `fournil::*` label, and creates no milestone.
+The skill is [skills/fournil-tickets/SKILL.md](skills/fournil-tickets/SKILL.md), compiled into
+the binary and sent as the server's instructions to every client, so an agent gets the format
+without installing anything; the README says how to install it as a skill as well.
 
 ## Ticket lifecycle
 
@@ -281,15 +295,17 @@ At start, every ticket in `running` or `publishing` belongs to an instance that 
 | Store | Owner | Holds | Truth for |
 | --- | --- | --- | --- |
 | forges | each forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
-| event log | fournil | an append-only JSONL record of what fournil observed and did | the history |
+| event log | fournil | `events.jsonl` in the state directory, one event per line, appended only | the history |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role | what fournil may do |
 | repository | the project | conventions, test commands, skills, `mise.toml` | how the work is done |
 
 Every event names the ticket and the run it belongs to, so the full story of one ticket, or one
-run, is a filter on the log. The log is never replayed to rebuild state: a person editing a label
-on the forge changes the state, and fournil follows.
+run, is a filter on the log: each line is a flat JSON object whose `ticket` and `run` keys are
+always present, `null` for an event about neither. A line a crash left unfinished is ended before
+the next event is appended, so it never corrupts the lines after it. The log is never replayed to
+rebuild state: a person editing a label on the forge changes the state, and fournil follows.
 
 Settings that widen what fournil may do live only on the operator side, out of reach of any
 repository and so of any agent. The repository holds how the work is done, never whether it may

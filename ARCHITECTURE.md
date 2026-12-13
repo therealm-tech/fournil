@@ -102,15 +102,37 @@ notifier reads from.
 engine in it, and reports the runs still alive (`list_active`) so a restarted scheduler reattaches
 to them instead of starting them again. When the engine ends, the runner writes the run's manifest
 to the artifact store, with the bundle of the commits on top of the base commit after a `done`:
-the scheduler reads a run's result there. The local process runner runs the engine as a child
-process with an emptied environment, and stops its children when fournil stops.
+the scheduler reads a run's result there. The manifest is written before `start` returns and
+names the run's session as soon as the engine reports it; a run stays in `list_active` until its
+final manifest is written. Only the author works on a branch, `fournil/<issue>`; the spec check
+and the reviewer get their commit detached. A run that resumes a session starts from a copy of
+the engine state of the run that held it, its transcript included.
+
+The local process runner runs the engine as a child process in a process group of its own, with
+an emptied environment: `PATH`, `HOME`, the locale, what `mise` sets for the repository's tools,
+the variables the operator passes through, and the engine's own. Stopping a run stops the whole
+group, and so whatever the agent started. When fournil stops, it stops its children and leaves
+their manifests without an end: the next scheduler resumes their sessions. It keeps a bare cache
+of every repository it fetches; each run gets its own copy, from which the workspace is cloned,
+and its directory is removed once the manifest is written. The fetch reads the operator's
+credential from its own environment, through a credential helper given on its command line, so
+the token is written to no git configuration and no command line. Git runs without the
+configuration of fournil's account, which keeps its credential helpers, signing keys and hooks
+away from the agent, and commits under the runner's own identity.
+
+The runner also runs a release: the repository's `scripts/release.sh app <version>`, with no
+engine, no model and no terminal, in a workspace on the default branch at the release's base
+commit, whose `origin` holds that branch at the same commit and the forge's tags. It saves the
+bundle of the commit the script makes, under the branch `fournil/release-<version>`, the tag left
+out.
 
 The runner also keeps a local mirror of every repository the run's project reads: its managed
 repositories and its context, the context's patterns resolved against what the operator's
 credential sees. It fetches them before each run, records their heads in the manifest, and hands
 the workspace the mirrors directory, read-only, with a catalogue of each repository's name,
-description and default branch. The agent clones from there what it needs; only the ticket's
-repository goes into the bundle.
+description, default branch and head, `catalogue.json`. Each mirror is a bare repository whose
+default branch sits at the head the scheduler gave. The agent clones from there what it needs;
+only the ticket's repository goes into the bundle.
 
 A release run starts no engine: the runner runs the repository's own `scripts/release.sh app
 <version>` in a sandbox workspace on the default branch, whose `origin` is a local clone, and
@@ -132,10 +154,17 @@ outcome through `--json-schema`, the cap through `--max-budget-usd`, continues a
 `--resume`, and runs with `--permission-mode auto --permission-prompts none`, so nothing waits on
 a person. Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, which is where its
 transcript lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the
-agent's shell commands. The engine and the model are set per role.
+agent's shell commands. The message goes on standard input; the role's instructions go through
+`--append-system-prompt`, which Claude Code keeps for the whole session. The spec check and the
+reviewer get the read-only tools only: `Read`, `Grep` and `Glob`. A resumed session reports the
+cost of all its runs: the engine records what the run itself spent. With a configuration of its
+own, Claude Code reads no login of the operator's account: its credential comes through the
+variables the operator passes through. The engine and the model are set per role.
 
 **Artifact store.** Holds, per run, the git bundle of the agent's commits, the manifest (base
-commit, session, cost, outcome) and the session transcript. The local store is a directory.
+commit, session, cost, outcome) and the session transcript. The local store is a directory:
+`runs/<run>/` holds `manifest.json`, the `bundle`, and the engine's state in `engine/`, where the
+runner also copies the engine's standard output and error.
 
 **Publisher.** The only component that writes code to the forge: it fetches the bundle into its
 own clone, checks it against the run's manifest, rebases it on the default branch, pushes the
@@ -286,7 +315,9 @@ sequenceDiagram
 
 The workspace is prepared before the engine starts: the ticket's repository at the base commit,
 the mirrors updated, then `mise install` from the ticket repository's own `mise.toml`, with the
-same privileges as the agent. The skills and the `CLAUDE.md` the engine loads are the ones
+same privileges as the agent: the runner trusts that file for the install alone, through
+`MISE_TRUSTED_CONFIG_PATHS`, and `mise` gets none of the variables passed through to the engine.
+The skills and the `CLAUDE.md` the engine loads are the ones
 committed in the ticket's repository: the author reads them from its working branch, the reviewer
 from the base branch. Nothing in a mirror is loaded or installed.
 

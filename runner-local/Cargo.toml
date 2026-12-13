@@ -5,5 +5,21 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[dependencies]
+domain = { path = "../domain" }
+jiff.workspace = true
+nix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "process", "sync", "time"] }
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+artifact-store-local = { path = "../artifact-store-local" }
+domain = { path = "../domain", features = ["mock"] }
+tempfile.workspace = true
+
 [lints]
 workspace = true

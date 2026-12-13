@@ -1,0 +1,792 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use artifact_store_local::LocalArtifactStore;
+use domain::outcome::{AuthorOutcome, Outcome};
+use domain::ports::engine::{EngineEvent, Invocation, MockEngine, StopReason};
+use domain::repo::RepoRef;
+use domain::run::{
+    CommitId, GitRemote, MirrorSpec, Model, RunInput, TargetSpec, TicketText, Usd, WorkspaceSpec,
+};
+use domain::secret::Secret;
+use domain::ticket::IssueNumber;
+
+use super::*;
+
+/// Runs git in a test repository, away from the configuration of whoever runs the tests.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// A repository on the fake forge, with one commit per file given.
+fn forge_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> (PathBuf, Vec<CommitId>) {
+    let dir = root.join("forge").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    let commits = files
+        .iter()
+        .map(|(path, content)| {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, content).unwrap();
+            if Path::new(path).extension() == Some("sh".as_ref()) {
+                let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+                std::fs::set_permissions(&file, executable).unwrap();
+            }
+            git(&dir, &["add", "."]);
+            git(&dir, &["commit", "--quiet", "--message", path]);
+            CommitId(git(&dir, &["rev-parse", "HEAD"]))
+        })
+        .collect();
+    (dir, commits)
+}
+
+fn remote(dir: &Path) -> GitRemote {
+    GitRemote {
+        url: dir.display().to_string(),
+        username: "x-access-token".into(),
+        token: Secret::new("forge-token"),
+    }
+}
+
+/// The fake engine's output: one word per line.
+fn read_fake_line(line: &str) -> PortResult<Option<EngineEvent>> {
+    let session = || SessionId("s1".into());
+    Ok(match line {
+        "session" => Some(EngineEvent::SessionStarted { session: session() }),
+        "done" => Some(EngineEvent::Finished {
+            outcome: Outcome::Author(AuthorOutcome::Done {
+                summary: "Adds a file.".into(),
+            }),
+            session: session(),
+            cost: Usd(0.5),
+        }),
+        "needs_input" => Some(EngineEvent::Finished {
+            outcome: Outcome::Author(AuthorOutcome::NeedsInput {
+                questions: vec!["Which file?".into()],
+            }),
+            session: session(),
+            cost: Usd(0.25),
+        }),
+        "budget" => Some(EngineEvent::Stopped {
+            reason: StopReason::BudgetSpent,
+            session: Some(session()),
+            cost: Usd(1.0),
+        }),
+        "garbage" => return Err(PortError::Other("unreadable outcome".into())),
+        _ => None,
+    })
+}
+
+/// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories.
+fn engine(script: &str) -> MockEngine {
+    let script = script.to_owned();
+    let mut engine = MockEngine::new();
+    engine
+        .expect_invocation()
+        .returning(move |_, dirs| Invocation {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.clone()],
+            env: vec![
+                ("STATE".into(), dirs.engine_state.display().to_string()),
+                ("MIRRORS".into(), dirs.mirrors.display().to_string()),
+            ],
+            stdin: Some("the ticket".into()),
+        });
+    engine
+        .expect_read_line()
+        .returning(|_, line| read_fake_line(line));
+    engine
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    target: PathBuf,
+    base: CommitId,
+    artifacts: LocalArtifactStore,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        Self::with_files(&[("README.md", "shop\n")])
+    }
+
+    fn with_files(files: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (target, commits) = forge_repo(dir.path(), "shop", files);
+        let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
+        Self {
+            base: commits.last().unwrap().clone(),
+            target,
+            artifacts,
+            dir,
+        }
+    }
+
+    fn config(&self) -> LocalRunnerConfig {
+        let mut config = LocalRunnerConfig::new(self.dir.path().join("runner"));
+        config.stop_grace = Duration::from_millis(200);
+        config
+    }
+
+    fn runner(&self, script: &str) -> LocalRunner<MockEngine, LocalArtifactStore> {
+        self.runner_with(self.config(), script)
+    }
+
+    fn runner_with(
+        &self,
+        config: LocalRunnerConfig,
+        script: &str,
+    ) -> LocalRunner<MockEngine, LocalArtifactStore> {
+        LocalRunner::new(config, engine(script), self.artifacts.clone())
+    }
+
+    fn target(&self) -> TargetSpec {
+        TargetSpec {
+            repo: RepoRef::new("github", "acme/shop"),
+            remote: remote(&self.target),
+            base: self.base.clone(),
+            checkout: self.base.0.clone(),
+        }
+    }
+
+    fn spec(&self, run: &str) -> RunSpec {
+        RunSpec {
+            run: RunId(run.into()),
+            ticket: TicketId {
+                repo: RepoRef::new("github", "acme/shop"),
+                issue: IssueNumber(7),
+            },
+            role: Role::Author,
+            milestone: Some("1.2.0".into()),
+            model: Model("claude-opus-5-5".into()),
+            budget: Usd(5.0),
+            resume: None,
+            workspace: WorkspaceSpec {
+                target: self.target(),
+                mirrors: Vec::new(),
+            },
+            input: RunInput::Ticket(TicketText {
+                title: "Add a file".into(),
+                body: "Add f.txt.".into(),
+            }),
+        }
+    }
+
+    async fn state(&self, run: &str) -> PathBuf {
+        self.artifacts
+            .engine_state_dir(&RunId(run.into()))
+            .await
+            .unwrap()
+    }
+
+    async fn read_state(&self, run: &str, file: &str) -> String {
+        std::fs::read_to_string(self.state(run).await.join(file))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    }
+}
+
+/// Starts `spec` and waits for its run to end.
+async fn run_to_end(
+    runner: &LocalRunner<MockEngine, LocalArtifactStore>,
+    artifacts: &LocalArtifactStore,
+    spec: RunSpec,
+) -> Manifest {
+    let run = spec.run.clone();
+    runner.start(spec).await.unwrap();
+    wait_inactive(runner, &run).await;
+    artifacts.manifest(&run).await.unwrap().unwrap()
+}
+
+async fn wait_inactive(runner: &LocalRunner<MockEngine, LocalArtifactStore>, run: &RunId) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while runner.list_active().await.unwrap().contains(run) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the run never ended");
+}
+
+async fn wait_for_file(path: &Path) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !path.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the engine never got there");
+}
+
+const COMMIT: &str = "echo session; echo change > f.txt; git add f.txt; \
+                      git commit --quiet --message change; echo done";
+const LONG: &str = "echo session; touch \"$STATE/started\"; sleep 30 & wait";
+
+#[tokio::test]
+async fn bundles_the_commits_of_an_author_who_is_done() {
+    let fx = Fixture::new();
+    let runner = fx.runner(COMMIT);
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(
+        manifest.end,
+        Some(RunEnd::Finished {
+            outcome: Outcome::Author(AuthorOutcome::Done {
+                summary: "Adds a file.".into()
+            })
+        })
+    );
+    let bundle = manifest.bundle.unwrap();
+    assert_eq!(bundle.base, fx.base);
+    let fetched = fx.dir.path().join("fetched.bundle");
+    fx.artifacts
+        .fetch_bundle(&RunId("r1".into()), &fetched)
+        .await
+        .unwrap();
+    let heads = git(
+        fx.dir.path(),
+        &["bundle", "list-heads", &fetched.display().to_string()],
+    );
+    assert_eq!(heads, format!("{} refs/heads/fournil/7", bundle.tip));
+}
+
+#[tokio::test]
+async fn records_the_session_cost_and_milestone_of_a_run() {
+    let fx = Fixture::new();
+    let runner = fx.runner(COMMIT);
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(manifest.session, Some(SessionId("s1".into())));
+    assert_eq!(manifest.cost, Usd(0.5));
+    assert_eq!(manifest.milestone, Some("1.2.0".into()));
+    assert_eq!(manifest.base, fx.base);
+    assert!(manifest.ended_at.is_some());
+}
+
+#[tokio::test]
+async fn keeps_no_bundle_for_an_author_with_questions() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; echo needs_input");
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert!(matches!(
+        manifest.end,
+        Some(RunEnd::Finished {
+            outcome: Outcome::Author(AuthorOutcome::NeedsInput { .. })
+        })
+    ));
+    assert_eq!(manifest.bundle, None);
+}
+
+#[tokio::test]
+async fn counts_a_done_without_a_commit_as_a_crash() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; echo done");
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert!(matches!(
+        manifest.end,
+        Some(RunEnd::Crashed { reason }) if reason.contains("committed nothing")
+    ));
+}
+
+#[tokio::test]
+async fn records_a_spent_budget() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; echo budget");
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(manifest.end, Some(RunEnd::BudgetSpent));
+    assert_eq!(manifest.cost, Usd(1.0));
+}
+
+#[tokio::test]
+async fn reports_an_engine_that_exits_without_an_outcome_with_its_error_output() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; echo 'model unreachable' >&2; exit 3");
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert!(matches!(
+        manifest.end,
+        Some(RunEnd::Crashed { reason }) if reason.contains("model unreachable")
+    ));
+}
+
+#[tokio::test]
+async fn reports_an_outcome_the_engine_cannot_read() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; echo garbage");
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert!(matches!(
+        manifest.end,
+        Some(RunEnd::Crashed { reason }) if reason.contains("unreadable outcome")
+    ));
+}
+
+#[tokio::test]
+async fn writes_the_manifest_before_start_returns() {
+    let fx = Fixture::new();
+    let runner = fx.runner(LONG);
+
+    runner.start(fx.spec("r1")).await.unwrap();
+
+    let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
+    runner.shutdown().await;
+    assert!(matches!(manifest, Some(Manifest { end: None, .. })));
+}
+
+#[tokio::test]
+async fn lists_a_run_as_active_while_its_engine_runs() {
+    let fx = Fixture::new();
+    let runner = fx.runner(LONG);
+    runner.start(fx.spec("r1")).await.unwrap();
+
+    let active = runner.list_active().await.unwrap();
+
+    runner.shutdown().await;
+    assert_eq!(active, [RunId("r1".into())]);
+}
+
+#[tokio::test]
+async fn refuses_to_start_a_run_already_active() {
+    let fx = Fixture::new();
+    let runner = fx.runner(LONG);
+    runner.start(fx.spec("r1")).await.unwrap();
+
+    let second = runner.start(fx.spec("r1")).await;
+
+    runner.shutdown().await;
+    assert!(second.is_err());
+}
+
+#[tokio::test]
+async fn stops_a_cancelled_run_and_everything_it_started() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; sleep 30 & echo $! > \"$STATE/child\"; wait");
+    runner.start(fx.spec("r1")).await.unwrap();
+    wait_for_file(&fx.state("r1").await.join("child")).await;
+
+    runner.cancel(&RunId("r1".into())).await.unwrap();
+
+    let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
+    assert_eq!(manifest.unwrap().end, Some(RunEnd::Cancelled));
+    assert_eq!(runner.list_active().await.unwrap(), []);
+    let child = fx.read_state("r1", "child").await;
+    let alive = Command::new("kill").args(["-0", &child]).status().unwrap();
+    assert!(!alive.success(), "the agent's child {child} still runs");
+}
+
+#[tokio::test]
+async fn cancels_a_run_it_does_not_know_without_error() {
+    let fx = Fixture::new();
+    let runner = fx.runner(LONG);
+
+    let result = runner.cancel(&RunId("r1".into())).await;
+
+    assert!(result.is_ok());
+}
+
+#[tokio::test]
+async fn stops_its_engines_when_fournil_stops_and_leaves_them_to_resume() {
+    let fx = Fixture::new();
+    let runner = fx.runner(LONG);
+    runner.start(fx.spec("r1")).await.unwrap();
+    wait_for_file(&fx.state("r1").await.join("started")).await;
+
+    runner.shutdown().await;
+
+    let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
+    let manifest = manifest.unwrap();
+    assert_eq!(manifest.end, None);
+    assert_eq!(manifest.session, Some(SessionId("s1".into())));
+    assert_eq!(runner.list_active().await.unwrap(), []);
+}
+
+#[tokio::test]
+async fn refuses_new_runs_once_stopping() {
+    let fx = Fixture::new();
+    let runner = fx.runner(COMMIT);
+    runner.shutdown().await;
+
+    let result = runner.start(fx.spec("r1")).await;
+
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn gives_the_engine_only_the_environment_it_needs() {
+    let fx = Fixture::new();
+    let mut config = fx.config();
+    // Cargo sets both for the tests it runs: one is passed through, the other is not.
+    config.pass_env = vec!["CARGO_PKG_NAME".into()];
+    let runner = fx.runner_with(config, "env > \"$STATE/env\"; echo needs_input");
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    let env = fx.read_state("r1", "env").await;
+    assert!(env.contains("CARGO_PKG_NAME=runner-local"), "{env}");
+    assert!(!env.contains("CARGO_MANIFEST_DIR"), "{env}");
+    assert!(env.contains("GIT_CONFIG_GLOBAL=/dev/null"), "{env}");
+    assert!(env.contains("GIT_AUTHOR_NAME=fournil"), "{env}");
+    assert!(env.lines().any(|l| l.starts_with("PATH=")), "{env}");
+    assert!(!env.contains("forge-token"), "{env}");
+}
+
+#[tokio::test]
+async fn hands_the_engine_its_input_on_standard_input() {
+    let fx = Fixture::new();
+    let runner = fx.runner("cat > \"$STATE/stdin\"; echo needs_input");
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(fx.read_state("r1", "stdin").await, "the ticket");
+}
+
+#[tokio::test]
+async fn keeps_the_forge_credential_out_of_the_workspace() {
+    let fx = Fixture::new();
+    let runner = fx.runner("cat .git/config > \"$STATE/config\"; echo needs_input");
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    let config = fx.read_state("r1", "config").await;
+    assert!(config.contains("[remote \"origin\"]"), "{config}");
+    assert!(!config.contains("forge-token"), "{config}");
+}
+
+#[tokio::test]
+async fn continues_a_ticket_from_its_branch_on_the_forge() {
+    let fx = Fixture::new();
+    git(&fx.target, &["checkout", "--quiet", "-b", "fournil/7"]);
+    std::fs::write(fx.target.join("wip.txt"), "wip").unwrap();
+    git(&fx.target, &["add", "wip.txt"]);
+    git(&fx.target, &["commit", "--quiet", "--message", "wip"]);
+    let tip = git(&fx.target, &["rev-parse", "HEAD"]);
+    git(&fx.target, &["checkout", "--quiet", "main"]);
+    let runner = fx.runner(
+        "git rev-parse HEAD > \"$STATE/head\"; git branch --show-current > \"$STATE/branch\"; \
+         echo needs_input",
+    );
+    let mut spec = fx.spec("r1");
+    spec.workspace.target.checkout = "fournil/7".into();
+
+    run_to_end(&runner, &fx.artifacts, spec).await;
+
+    assert_eq!(fx.read_state("r1", "head").await, tip);
+    assert_eq!(fx.read_state("r1", "branch").await, "fournil/7");
+}
+
+#[tokio::test]
+async fn checks_the_base_commit_out_detached_for_a_reviewer() {
+    let fx = Fixture::new();
+    let runner = fx.runner(
+        "git rev-parse HEAD > \"$STATE/head\"; git branch --show-current > \"$STATE/branch\"; \
+         echo needs_input",
+    );
+    let mut spec = fx.spec("r1");
+    spec.role = Role::Reviewer;
+
+    run_to_end(&runner, &fx.artifacts, spec).await;
+
+    assert_eq!(fx.read_state("r1", "head").await, fx.base.0);
+    assert_eq!(fx.read_state("r1", "branch").await, "");
+}
+
+#[tokio::test]
+async fn hands_the_engine_read_only_mirrors_at_their_heads_with_a_catalogue() {
+    let fx = Fixture::new();
+    let (lib, commits) = forge_repo(fx.dir.path(), "lib", &[("a", "1"), ("b", "2")]);
+    let runner = fx.runner(
+        "cp \"$MIRRORS/catalogue.json\" \"$STATE/catalogue.json\"; \
+         git -C \"$MIRRORS/github/acme/lib.git\" rev-parse main > \"$STATE/head\"; \
+         touch \"$MIRRORS/github/new\" 2>/dev/null && echo yes > \"$STATE/writable\"; \
+         echo needs_input",
+    );
+    let mut spec = fx.spec("r1");
+    spec.workspace.mirrors = vec![MirrorSpec {
+        repo: RepoRef::new("github", "acme/lib"),
+        remote: remote(&lib),
+        head: commits[0].clone(),
+        default_branch: "main".into(),
+        description: Some("Shared code".into()),
+    }];
+
+    let manifest = run_to_end(&runner, &fx.artifacts, spec).await;
+
+    assert_eq!(fx.read_state("r1", "head").await, commits[0].0);
+    assert_eq!(fx.read_state("r1", "writable").await, "");
+    let catalogue: serde_json::Value =
+        serde_json::from_str(&fx.read_state("r1", "catalogue.json").await).unwrap();
+    assert_eq!(
+        catalogue,
+        serde_json::json!([{
+            "repository": "github:acme/lib",
+            "path": "github/acme/lib.git",
+            "default_branch": "main",
+            "head": commits[0].0,
+            "description": "Shared code",
+        }])
+    );
+    assert_eq!(
+        manifest.mirrors,
+        [MirrorHead {
+            repo: RepoRef::new("github", "acme/lib"),
+            head: commits[0].clone()
+        }]
+    );
+}
+
+#[tokio::test]
+async fn resumes_a_session_with_the_engine_state_of_the_run_that_held_it() {
+    let fx = Fixture::new();
+    let first =
+        fx.runner("echo session; echo transcript > \"$STATE/transcript\"; echo needs_input");
+    run_to_end(&first, &fx.artifacts, fx.spec("r1")).await;
+    let second = fx.runner("cp \"$STATE/transcript\" \"$STATE/seen\"; echo needs_input");
+    let mut spec = fx.spec("r2");
+    spec.resume = Some(SessionId("s1".into()));
+
+    run_to_end(&second, &fx.artifacts, spec).await;
+
+    assert_eq!(fx.read_state("r2", "seen").await, "transcript");
+}
+
+#[tokio::test]
+async fn refuses_to_resume_a_session_no_run_holds() {
+    let fx = Fixture::new();
+    let runner = fx.runner(COMMIT);
+    let mut spec = fx.spec("r1");
+    spec.resume = Some(SessionId("s0".into()));
+
+    let result = runner.start(spec).await;
+
+    assert!(matches!(result, Err(PortError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn refuses_a_run_whose_repository_cannot_be_fetched() {
+    let fx = Fixture::new();
+    let runner = fx.runner(COMMIT);
+    let mut spec = fx.spec("r1");
+    spec.workspace.target.remote = remote(&fx.dir.path().join("nowhere"));
+
+    let result = runner.start(spec).await;
+
+    assert!(matches!(result, Err(PortError::Transient(_))));
+    assert_eq!(runner.list_active().await.unwrap(), []);
+    assert_eq!(
+        fx.artifacts.manifest(&RunId("r1".into())).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn removes_the_run_directory_once_the_run_ends() {
+    let fx = Fixture::new();
+    let runner = fx.runner(COMMIT);
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert!(!fx.dir.path().join("runner/runs/r1").exists());
+}
+
+/// A mise that records how it was called, and gives the tools' environment.
+fn fake_mise(dir: &Path) -> PathBuf {
+    let mise = dir.join("fake-mise");
+    let log = dir.join("mise.log");
+    std::fs::write(
+        &mise,
+        format!(
+            "#!/bin/sh\n\
+             echo \"$1 $MISE_TRUSTED_CONFIG_PATHS\" >> '{log}'\n\
+             [ \"$1\" = env ] && echo '{{\"FROM_MISE\": \"yes\"}}'\n\
+             exit 0\n",
+            log = log.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&mise, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    mise
+}
+
+#[tokio::test]
+async fn installs_the_tools_of_the_ticket_repository_for_the_engine() {
+    let fx = Fixture::with_files(&[("mise.toml", "[tools]\n")]);
+    let mut config = fx.config();
+    config.mise = fake_mise(fx.dir.path());
+    let runner = fx.runner_with(
+        config,
+        "echo \"$FROM_MISE\" > \"$STATE/mise\"; echo needs_input",
+    );
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(fx.read_state("r1", "mise").await, "yes");
+    let log = std::fs::read_to_string(fx.dir.path().join("mise.log")).unwrap();
+    let calls: Vec<_> = log.lines().map(|l| l.split(' ').next().unwrap()).collect();
+    assert_eq!(calls, ["install", "env"]);
+    let trusted = log.lines().next().unwrap().split(' ').nth(1).unwrap();
+    assert!(trusted.ends_with("/runs/r1/workspace"), "{trusted}");
+}
+
+#[tokio::test]
+async fn skips_mise_for_a_repository_without_its_configuration() {
+    let fx = Fixture::new();
+    let mut config = fx.config();
+    config.mise = fake_mise(fx.dir.path());
+    let runner = fx.runner_with(config, "echo needs_input");
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert!(!fx.dir.path().join("mise.log").exists());
+}
+
+/// What `scripts/release.sh` demands of its workspace, as the managed repositories write it.
+const RELEASE_SCRIPT: &str = r#"#!/bin/sh
+set -eu
+[ "$1" = app ] || exit 2
+version="$2"
+branch="$(git symbolic-ref --short HEAD)"
+git fetch --quiet --tags origin
+default="$(git symbolic-ref --short refs/remotes/origin/HEAD)"
+[ "$branch" = "${default#origin/}" ] || { echo "switch to ${default#origin/} first" >&2; exit 1; }
+[ "$(git rev-list --count "HEAD..origin/$branch")" -eq 0 ] || { echo "behind origin" >&2; exit 1; }
+if git rev-parse --quiet --verify "refs/tags/v$version" >/dev/null; then
+    echo "tag v$version already exists" >&2; exit 1
+fi
+echo "$version" > VERSION
+git add VERSION
+git commit --quiet --message "release $version"
+git tag --annotate "v$version" --message "v$version"
+if [ -t 0 ]; then git push --atomic origin "$branch" "v$version"; fi
+echo "not pushed"
+"#;
+
+/// A repository whose default branch moved on after the commit to release.
+fn release_fixture() -> (Fixture, CommitId) {
+    let fx = Fixture::with_files(&[
+        ("scripts/release.sh", RELEASE_SCRIPT),
+        ("VERSION", "1.1.0\n"),
+    ]);
+    let base = fx.base.clone();
+    std::fs::write(fx.target.join("later.txt"), "after the milestone").unwrap();
+    git(&fx.target, &["add", "later.txt"]);
+    git(&fx.target, &["commit", "--quiet", "--message", "later"]);
+    (fx, base)
+}
+
+fn release_spec(fx: &Fixture, version: &str) -> ReleaseSpec {
+    ReleaseSpec {
+        run: RunId("rel1".into()),
+        target: TargetSpec {
+            checkout: "main".into(),
+            ..fx.target()
+        },
+        version: version.parse().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn bundles_the_commit_of_the_release_script_on_the_base_commit() {
+    let (fx, base) = release_fixture();
+    let runner = fx.runner(COMMIT);
+
+    let bundle = runner.release(release_spec(&fx, "1.2.0")).await.unwrap();
+
+    assert_eq!(bundle.base, base);
+    let fetched = fx.dir.path().join("fetched.bundle");
+    fx.artifacts
+        .fetch_bundle(&RunId("rel1".into()), &fetched)
+        .await
+        .unwrap();
+    let bundle_path = fetched.display().to_string();
+    let heads = git(fx.dir.path(), &["bundle", "list-heads", &bundle_path]);
+    assert_eq!(
+        heads,
+        format!("{} refs/heads/fournil/release-1.2.0", bundle.tip)
+    );
+    let clone = fx.dir.path().join("check");
+    git(
+        fx.dir.path(),
+        &[
+            "clone",
+            "--quiet",
+            &fx.target.display().to_string(),
+            "check",
+        ],
+    );
+    git(
+        &clone,
+        &[
+            "fetch",
+            "--quiet",
+            &bundle_path,
+            "refs/heads/fournil/release-1.2.0",
+        ],
+    );
+    assert_eq!(git(&clone, &["show", "FETCH_HEAD:VERSION"]), "1.2.0");
+    assert_eq!(git(&clone, &["rev-parse", "FETCH_HEAD^"]), base.0);
+}
+
+#[tokio::test]
+async fn reports_a_failing_release_script_with_its_output() {
+    let (fx, _) = release_fixture();
+    git(&fx.target, &["tag", "v1.2.0"]);
+    let runner = fx.runner(COMMIT);
+
+    let result = runner.release(release_spec(&fx, "1.2.0")).await;
+
+    let Err(PortError::Other(error)) = result else {
+        panic!("the release did not fail: {result:?}");
+    };
+    assert!(
+        error.to_string().contains("tag v1.2.0 already exists"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_release_script_that_commits_nothing() {
+    let fx = Fixture::with_files(&[("scripts/release.sh", "#!/bin/sh\necho nothing to do\n")]);
+    let runner = fx.runner(COMMIT);
+
+    let result = runner.release(release_spec(&fx, "1.2.0")).await;
+
+    let Err(PortError::Other(error)) = result else {
+        panic!("the release did not fail: {result:?}");
+    };
+    assert!(error.to_string().contains("committed nothing"), "{error}");
+}
+
+#[tokio::test]
+async fn removes_the_release_workspace_once_done() {
+    let (fx, _) = release_fixture();
+    let runner = fx.runner(COMMIT);
+
+    runner.release(release_spec(&fx, "1.2.0")).await.unwrap();
+
+    assert!(!fx.dir.path().join("runner/runs/rel1").exists());
+}

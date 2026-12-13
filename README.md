@@ -13,7 +13,9 @@ release.
 
 You discuss a change with an AI, which turns it into tickets attached to a milestone. fournil watches
 the tickets and takes them one by one: a coding agent implements each one, the change is reviewed,
-then merged. When a milestone has no open ticket left, fournil publishes a release.
+then merged. When a milestone closes, fournil prepares its release with the repository's own
+`scripts/release.sh` and opens the release pull request; once a person merges it, fournil tags it and
+publishes the release.
 
 It has no user interface: it is driven from the command line and through the tickets themselves.
 

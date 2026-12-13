@@ -5,7 +5,10 @@
 //! `waiting-user` is the exception: the run starts first, since the replies it answers would
 //! no longer count once the label had moved.
 
-use domain::event::{BudgetScope, EventKind};
+use domain::event::{
+    MilestoneStuck, QuestionsPosted, ReplyReceived, RunStarted, TicketBudgetExceeded,
+    TicketEscalated, TicketMoved, role_name,
+};
 use domain::lifecycle::{Allowance, Asker, Next, Requester, Trigger};
 use domain::observation::TicketObservation;
 use domain::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
@@ -348,13 +351,12 @@ where
         match self.start_run(tick, ticket, history, request).await? {
             Ok(run) => {
                 for login in from {
-                    self.log(
-                        tick.now,
-                        &ticket.issue.ticket,
-                        Some(&run),
-                        EventKind::ReplyReceived { from: login },
-                    )
-                    .await;
+                    let reply = ReplyReceived {
+                        ticket: (&ticket.issue.ticket).into(),
+                        run_id: run.0.clone(),
+                        from: login,
+                    };
+                    self.log(tick, reply).await;
                 }
                 self.transition(
                     tick,
@@ -428,17 +430,12 @@ where
                 {
                     warn!(ticket = %id, %repo, %milestone, "blocked too long on a milestone that is not active");
                     let reason = format!("{id} has waited on it since {since}");
-                    self.log(
-                        tick.now,
-                        id,
-                        None,
-                        EventKind::MilestoneStuck {
-                            repo,
-                            milestone,
-                            reason,
-                        },
-                    )
-                    .await;
+                    let stuck = MilestoneStuck {
+                        repository: (&repo).into(),
+                        milestone,
+                        reason,
+                    };
+                    self.log(tick, stuck).await;
                 }
                 Ok(())
             }
@@ -566,7 +563,7 @@ where
                 info!(ticket = %ticket.issue.ticket, %reason, "the failure is flaky, running CI again");
                 self.ports
                     .publisher
-                    .rerun_ci(&ticket.issue.ticket, &pull_request.id)
+                    .rerun_ci(&ticket.issue.ticket, &pull_request.id, &tick.snapshot.cause)
                     .await?;
                 self.transition(tick, ticket, from, Trigger::AuthorFlaky, Some(&run.run))
                     .await
@@ -603,7 +600,12 @@ where
             warn!(ticket = %ticket.issue.ticket, "publishing, but the last author run left no commits");
             return Ok(());
         };
-        match self.ports.publisher.publish(&ticket.issue, run).await? {
+        match self
+            .ports
+            .publisher
+            .publish(&ticket.issue, run, &tick.snapshot.cause)
+            .await?
+        {
             Publication::Opened(pull_request) => {
                 info!(ticket = %ticket.issue.ticket, url = %pull_request.url, "pull request opened");
                 self.transition(
@@ -760,14 +762,15 @@ where
             .await?;
         Self::reserve(tick, ticket, budget);
         info!(ticket = %ticket.issue.ticket, %run, budget = budget.0, "review started");
-        let kind = EventKind::RunStarted {
-            role: Role::Reviewer,
-            model: self.config.roles.reviewer.model.clone(),
-            base: target.head,
-            resume: None,
+        let started = RunStarted {
+            ticket: (&ticket.issue.ticket).into(),
+            run_id: run.0.clone(),
+            role: role_name(Role::Reviewer).to_owned(),
+            model: self.config.roles.reviewer.model.0.clone(),
+            base: target.head.0,
+            resumed_session: None,
         };
-        self.log(tick.now, &ticket.issue.ticket, Some(&run), kind)
-            .await;
+        self.log(tick, started).await;
         Ok(())
     }
 
@@ -783,7 +786,12 @@ where
         if !self.memory.posted_verdicts.contains(&run.run) {
             self.ports
                 .publisher
-                .post_verdict(&ticket.issue.ticket, &pull_request.id, verdict)
+                .post_verdict(
+                    &ticket.issue.ticket,
+                    &pull_request.id,
+                    verdict,
+                    &tick.snapshot.cause,
+                )
                 .await?;
             self.memory.posted_verdicts.insert(run.run.clone());
         }
@@ -843,7 +851,7 @@ where
         if auto_merge {
             self.ports
                 .publisher
-                .enable_auto_merge(&ticket.issue.ticket, &pull_request.id)
+                .enable_auto_merge(&ticket.issue.ticket, &pull_request.id, &tick.snapshot.cause)
                 .await?;
         } else {
             let gates: Vec<_> = failing.iter().map(ToString::to_string).collect();
@@ -890,7 +898,7 @@ where
         match self
             .ports
             .publisher
-            .update(&ticket.issue.ticket, pull_request)
+            .update(&ticket.issue.ticket, pull_request, &tick.snapshot.cause)
             .await?
         {
             Update::UpToDate => Ok(()),
@@ -1023,11 +1031,12 @@ where
             .forge
             .comment(&ticket.issue.ticket, &body)
             .await?;
-        let kind = EventKind::WaitingForUser {
+        let posted = QuestionsPosted {
+            ticket: (&ticket.issue.ticket).into(),
+            run_id: run.run.0.clone(),
             questions: questions.to_vec(),
         };
-        self.log(tick.now, &ticket.issue.ticket, Some(&run.run), kind)
-            .await;
+        self.log(tick, posted).await;
         Ok(())
     }
 
@@ -1084,12 +1093,12 @@ where
         ticket: &TicketObservation,
         history: &History<'_>,
     ) {
-        let kind = EventKind::BudgetExceeded {
-            scope: BudgetScope::Ticket,
-            spent: history.spent(),
-            limit: self.config.budgets.per_ticket,
+        let exceeded = TicketBudgetExceeded {
+            ticket: (&ticket.issue.ticket).into(),
+            spent_usd: history.spent().0,
+            limit_usd: self.config.budgets.per_ticket.0,
         };
-        self.log(tick.now, &ticket.issue.ticket, None, kind).await;
+        self.log(tick, exceeded).await;
     }
 
     /// Starts a spec-check or author run. An author continues the ticket's branch once it has
@@ -1143,13 +1152,15 @@ where
         self.ports.runner.start(spec).await?;
         Self::reserve(tick, ticket, budget);
         info!(ticket = %id, %run, role = ?request.role, budget = budget.0, resumed = request.resume.is_some(), "run started");
-        let kind = EventKind::RunStarted {
-            role: request.role,
-            model,
-            base,
-            resume: request.resume,
+        let started = RunStarted {
+            ticket: id.into(),
+            run_id: run.0.clone(),
+            role: role_name(request.role).to_owned(),
+            model: model.0,
+            base: base.0,
+            resumed_session: request.resume.map(|s| s.0),
         };
-        self.log(tick.now, id, Some(&run), kind).await;
+        self.log(tick, started).await;
         Ok(Ok(run))
     }
 
@@ -1250,10 +1261,12 @@ where
             .forge
             .comment(&ticket.issue.ticket, &comments::needs_human(reason))
             .await?;
-        let kind = EventKind::NeedsHuman {
+        let escalated = TicketEscalated {
+            ticket: (&ticket.issue.ticket).into(),
+            run_id: run.map(|r| r.0.clone()),
             reason: reason.to_owned(),
         };
-        self.log(tick.now, &ticket.issue.ticket, run, kind).await;
+        self.log(tick, escalated).await;
         Ok(())
     }
 
@@ -1285,12 +1298,9 @@ where
                 info!(ticket = %id, %from, ?trigger, "no longer tracked");
             }
         }
-        let kind = EventKind::StateChanged {
-            from,
-            trigger,
-            to: next,
-        };
-        self.log(tick.now, id, run, kind).await;
+        let version = self.version(tick, id);
+        let moved = TicketMoved::new(id, run, version, from, trigger, next);
+        self.log(tick, moved).await;
         Ok(())
     }
 }

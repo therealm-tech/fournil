@@ -1,10 +1,11 @@
 use std::fmt::Write;
 
 use domain::config::ChatKind;
-use domain::event::{BudgetScope, Event, EventKind};
+use domain::event::{
+    DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, MilestoneStuck, QuestionsPosted,
+    ReleasePublished, ReleasePullRequestOpened, Ticket, TicketBudgetExceeded, TicketEscalated,
+};
 use domain::repo::ForgeDirectory;
-use domain::run::Usd;
-use domain::ticket::TicketId;
 use serde_json::{Value, json};
 
 /// Above this, a question or a reason is cut: the full text is on the issue.
@@ -29,56 +30,87 @@ pub(crate) struct Link {
 
 impl Message {
     /// The message for an event a person must act on, `None` for any other.
-    pub(crate) fn of(event: &Event, forges: &ForgeDirectory) -> Option<Self> {
-        let ticket = event.ticket.as_ref();
-        let issue = |label| {
-            ticket
-                .and_then(|t| forges.issue_url(t))
+    pub(crate) fn of(kind: &EventKind, forges: &ForgeDirectory) -> Option<Self> {
+        let issue = |ticket: &Ticket, label| {
+            forges
+                .issue_url(&ticket.id())
                 .map(|url| Link { label, url })
         };
-        let message = match &event.kind {
-            EventKind::WaitingForUser { questions } => Self {
+        let message = match kind {
+            EventKind::QuestionsPosted(QuestionsPosted {
+                ticket, questions, ..
+            }) => Self {
                 headline: format!("{} is waiting for an answer", name(ticket)),
                 details: questions.clone(),
-                link: issue("Answer on the issue"),
+                link: issue(ticket, "Answer on the issue"),
             },
-            EventKind::NeedsHuman { reason } => Self {
+            EventKind::TicketEscalated(TicketEscalated { ticket, reason, .. }) => Self {
                 headline: format!("{} needs a human", name(ticket)),
                 details: vec![reason.clone()],
-                link: issue("Open the issue"),
+                link: issue(ticket, "Open the issue"),
             },
-            EventKind::BudgetExceeded {
-                scope,
-                spent,
-                limit,
-            } => Self {
-                headline: match scope {
-                    BudgetScope::Ticket => format!("{} spent its budget", name(ticket)),
-                    BudgetScope::Daily => "The daily budget is spent".to_owned(),
-                    BudgetScope::Milestone => "A milestone's budget is spent".to_owned(),
-                },
-                details: vec![format!("{} spent of {}", dollars(*spent), dollars(*limit))],
-                link: issue("Open the issue"),
+            EventKind::TicketBudgetExceeded(TicketBudgetExceeded {
+                ticket,
+                spent_usd,
+                limit_usd,
+            }) => Self {
+                headline: format!("{} spent its budget", name(ticket)),
+                details: vec![spending(*spent_usd, *limit_usd)],
+                link: issue(ticket, "Open the issue"),
             },
-            EventKind::MilestoneStuck {
-                repo,
+            EventKind::DailyBudgetExceeded(DailyBudgetExceeded {
+                spent_usd,
+                limit_usd,
+                ..
+            }) => Self {
+                headline: "The daily budget is spent".to_owned(),
+                details: vec![spending(*spent_usd, *limit_usd)],
+                link: None,
+            },
+            EventKind::MilestoneBudgetExceeded(MilestoneBudgetExceeded {
+                repository,
+                milestone,
+                spent_usd,
+                limit_usd,
+            }) => Self {
+                headline: format!(
+                    "Milestone {milestone} of {} spent its budget",
+                    repository.repository
+                ),
+                details: vec![spending(*spent_usd, *limit_usd)],
+                link: None,
+            },
+            EventKind::MilestoneStuck(MilestoneStuck {
+                repository,
                 milestone,
                 reason,
-            } => Self {
-                headline: format!("Milestone {milestone} of {} is stuck", repo.path),
+            }) => Self {
+                headline: format!(
+                    "Milestone {milestone} of {} is stuck",
+                    repository.repository
+                ),
                 details: vec![reason.clone()],
                 link: None,
             },
-            EventKind::ReleasePullRequestOpened { repo, version, url } => Self {
-                headline: format!("{} {version} is ready to merge", repo.path),
+            EventKind::ReleasePullRequestOpened(ReleasePullRequestOpened {
+                repository,
+                version,
+                url,
+                ..
+            }) => Self {
+                headline: format!("{} {version} is ready to merge", repository.repository),
                 details: Vec::new(),
                 link: Some(Link {
                     label: "Review the pull request",
                     url: url.clone(),
                 }),
             },
-            EventKind::ReleasePublished { repo, version, url } => Self {
-                headline: format!("{} {version} is released", repo.path),
+            EventKind::ReleasePublished(ReleasePublished {
+                repository,
+                version,
+                url,
+            }) => Self {
+                headline: format!("{} {version} is released", repository.repository),
                 details: Vec::new(),
                 link: Some(Link {
                     label: "Release notes",
@@ -87,18 +119,16 @@ impl Message {
             },
             // Listed rather than matched with `_`, so a new event a person must act on cannot
             // go unannounced: it fails to compile here until it has a message.
-            EventKind::TicketObserved { .. }
-            | EventKind::StateChanged { .. }
-            | EventKind::RunStarted { .. }
-            | EventKind::Engine { .. }
-            | EventKind::RunEnded { .. }
-            | EventKind::ReplyReceived { .. }
-            | EventKind::BranchPushed { .. }
-            | EventKind::PullRequestOpened { .. }
-            | EventKind::CiRerun
-            | EventKind::VerdictPosted { .. }
-            | EventKind::AutoMergeEnabled
-            | EventKind::MilestoneClosed { .. } => return None,
+            EventKind::TicketObserved(_)
+            | EventKind::TicketMoved(_)
+            | EventKind::RunStarted(_)
+            | EventKind::ReplyReceived(_)
+            | EventKind::BranchPushed(_)
+            | EventKind::PullRequestOpened(_)
+            | EventKind::VerdictPosted(_)
+            | EventKind::AutoMergeEnabled(_)
+            | EventKind::CiRestarted(_)
+            | EventKind::MilestoneClosed(_) => return None,
         };
         Some(message.cut_details())
     }
@@ -178,15 +208,12 @@ impl Message {
     }
 }
 
-fn name(ticket: Option<&TicketId>) -> String {
-    ticket.map_or_else(
-        || "A ticket".to_owned(),
-        |t| format!("{}#{}", t.repo.path, t.issue),
-    )
+fn name(ticket: &Ticket) -> String {
+    format!("{}#{}", ticket.repository, ticket.issue)
 }
 
-fn dollars(amount: Usd) -> String {
-    format!("${:.2}", amount.0)
+fn spending(spent: f64, limit: f64) -> String {
+    format!("${spent:.2} spent of ${limit:.2}")
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -220,9 +247,8 @@ fn discord_escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use domain::repo::{ForgeId, ForgeKind, RepoRef};
-    use domain::run::RunId;
-    use domain::ticket::IssueNumber;
+    use domain::event::{AutoMergeEnabled, Repository};
+    use domain::repo::{ForgeId, ForgeKind};
 
     use super::*;
 
@@ -234,20 +260,32 @@ mod tests {
         )
     }
 
-    fn event(kind: EventKind) -> Event {
-        Event {
-            at: "2026-12-13T10:00:00Z".parse().unwrap(),
-            ticket: Some(TicketId {
-                repo: RepoRef::new("github", "acme/shop"),
-                issue: IssueNumber(42),
-            }),
-            run: Some(RunId("run-a".into())),
-            kind,
+    fn ticket() -> Ticket {
+        Ticket {
+            forge: "github".into(),
+            repository: "acme/shop".into(),
+            issue: 42,
         }
     }
 
-    fn message(kind: EventKind) -> Message {
-        Message::of(&event(kind), &forges()).unwrap()
+    fn repository(path: &str) -> Repository {
+        Repository {
+            forge: "github".into(),
+            repository: path.into(),
+        }
+    }
+
+    fn escalated() -> EventKind {
+        TicketEscalated {
+            ticket: ticket(),
+            run_id: None,
+            reason: "attempts spent".into(),
+        }
+        .into()
+    }
+
+    fn message(kind: impl Into<EventKind>) -> Message {
+        Message::of(&kind.into(), &forges()).unwrap()
     }
 
     fn issue_link(label: &'static str) -> Link {
@@ -259,7 +297,9 @@ mod tests {
 
     #[test]
     fn asks_the_questions_of_a_waiting_ticket_with_a_link_to_answer() {
-        let kind = EventKind::WaitingForUser {
+        let kind = QuestionsPosted {
+            ticket: ticket(),
+            run_id: "run-a".into(),
             questions: vec!["Which currency?".into(), "Keep the old API?".into()],
         };
 
@@ -277,11 +317,7 @@ mod tests {
 
     #[test]
     fn gives_the_reason_a_ticket_needs_a_human() {
-        let kind = EventKind::NeedsHuman {
-            reason: "attempts spent".into(),
-        };
-
-        let message = message(kind);
+        let message = message(escalated());
 
         assert_eq!(
             message,
@@ -295,28 +331,49 @@ mod tests {
 
     #[test]
     fn names_the_budget_spent_by_its_scope() {
-        let scopes = [
-            (BudgetScope::Ticket, "acme/shop#42 spent its budget"),
-            (BudgetScope::Daily, "The daily budget is spent"),
-            (BudgetScope::Milestone, "A milestone's budget is spent"),
+        let spent: [(EventKind, &str); 3] = [
+            (
+                TicketBudgetExceeded {
+                    ticket: ticket(),
+                    spent_usd: 10.5,
+                    limit_usd: 10.0,
+                }
+                .into(),
+                "acme/shop#42 spent its budget",
+            ),
+            (
+                DailyBudgetExceeded {
+                    day: "2026-12-13".parse().unwrap(),
+                    spent_usd: 10.5,
+                    limit_usd: 10.0,
+                }
+                .into(),
+                "The daily budget is spent",
+            ),
+            (
+                MilestoneBudgetExceeded {
+                    repository: repository("acme/shop"),
+                    milestone: "1.2.0".into(),
+                    spent_usd: 10.5,
+                    limit_usd: 10.0,
+                }
+                .into(),
+                "Milestone 1.2.0 of acme/shop spent its budget",
+            ),
         ];
 
-        for (scope, headline) in scopes {
-            let message = message(EventKind::BudgetExceeded {
-                scope,
-                spent: Usd(10.5),
-                limit: Usd(10.0),
-            });
+        for (kind, headline) in spent {
+            let message = message(kind);
 
-            assert_eq!(message.headline, headline, "{scope:?}");
-            assert_eq!(message.details, ["$10.50 spent of $10.00"], "{scope:?}");
+            assert_eq!(message.headline, headline);
+            assert_eq!(message.details, ["$10.50 spent of $10.00"], "{headline}");
         }
     }
 
     #[test]
     fn says_why_a_milestone_is_stuck() {
-        let kind = EventKind::MilestoneStuck {
-            repo: RepoRef::new("github", "acme/billing"),
+        let kind = MilestoneStuck {
+            repository: repository("acme/billing"),
             milestone: "2.0.0".into(),
             reason: "closed with 2 open issues".into(),
         };
@@ -335,8 +392,8 @@ mod tests {
 
     #[test]
     fn links_a_published_release_to_its_notes() {
-        let kind = EventKind::ReleasePublished {
-            repo: RepoRef::new("github", "acme/shop"),
+        let kind = ReleasePublished {
+            repository: repository("acme/shop"),
             version: "1.2.0".into(),
             url: "https://github.com/acme/shop/releases/tag/1.2.0".into(),
         };
@@ -358,9 +415,11 @@ mod tests {
 
     #[test]
     fn links_a_release_pull_request_for_a_person_to_merge() {
-        let kind = EventKind::ReleasePullRequestOpened {
-            repo: RepoRef::new("github", "acme/shop"),
+        let kind = ReleasePullRequestOpened {
+            repository: repository("acme/shop"),
             version: "1.2.0".into(),
+            run_id: "run-a".into(),
+            pull_request: 9,
             url: "https://github.com/acme/shop/pull/9".into(),
         };
 
@@ -381,25 +440,30 @@ mod tests {
 
     #[test]
     fn has_nothing_to_say_about_an_event_no_one_must_act_on() {
-        let event = event(EventKind::AutoMergeEnabled);
+        let kind = EventKind::from(AutoMergeEnabled {
+            ticket: ticket(),
+            pull_request: 7,
+        });
 
-        let message = Message::of(&event, &forges());
+        let message = Message::of(&kind, &forges());
 
         assert_eq!(message, None);
     }
 
     #[test]
     fn links_no_issue_on_a_forge_it_does_not_know() {
-        let event = event(EventKind::NeedsHuman { reason: "x".into() });
+        let kind = escalated();
 
-        let message = Message::of(&event, &ForgeDirectory::default()).unwrap();
+        let message = Message::of(&kind, &ForgeDirectory::default()).unwrap();
 
         assert_eq!(message.link, None);
     }
 
     #[test]
     fn cuts_a_long_question_short() {
-        let kind = EventKind::WaitingForUser {
+        let kind = QuestionsPosted {
+            ticket: ticket(),
+            run_id: "run-a".into(),
             questions: vec!["é".repeat(5000)],
         };
 

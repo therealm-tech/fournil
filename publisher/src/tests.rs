@@ -1,6 +1,8 @@
 use std::sync::{Arc, Mutex};
 
-use domain::event::EventKind;
+use domain::event::{
+    AutoMergeEnabled, BranchPushed, CiRestarted, EventKind, PullRequestOpened, VerdictPosted,
+};
 use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
 use domain::ports::PortError;
 use domain::ports::artifacts::MockArtifactStore;
@@ -10,7 +12,7 @@ use domain::run::{Bundle, CommitId, Manifest, Model, RunEnd, RunId, Usd};
 use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
 
 use crate::testing::{
-    Kept, MockForge, Origin, artifacts_with, pull_request, recorded_events, shop,
+    Kept, MockForge, Origin, artifacts_with, cause, pull_request, recorded_events, shop,
 };
 use crate::{Changes, Publication, PublishError, Publisher, Update};
 
@@ -103,7 +105,9 @@ async fn publishes_a_run_on_the_tickets_branch_and_opens_its_pull_request() {
     let (forge, drafts) = opening_forge(&origin);
     let (publisher, events) = publisher(&origin, forge, artifacts_with(&run(), &path));
 
-    let publication = publisher.publish(&issue(), &manifest(bundle.clone())).await;
+    let publication = publisher
+        .publish(&issue(), &manifest(bundle.clone()), &cause())
+        .await;
 
     assert_eq!(
         publication.unwrap(),
@@ -120,13 +124,19 @@ async fn publishes_a_run_on_the_tickets_branch_and_opens_its_pull_request() {
     assert_eq!(
         *events.lock().unwrap(),
         [
-            EventKind::BranchPushed {
+            EventKind::from(BranchPushed {
+                repository: (&shop()).into(),
+                issue: Some(42),
+                run_id: Some(run().0),
                 branch: "fournil/42".into(),
-                tip: bundle.tip,
-            },
-            EventKind::PullRequestOpened {
+                tip: bundle.tip.0,
+            }),
+            EventKind::from(PullRequestOpened {
+                ticket: (&ticket()).into(),
+                run_id: run().0,
+                pull_request: 7,
                 url: "https://github.com/acme/shop/pull/7".into(),
-            },
+            }),
         ]
     );
 }
@@ -141,7 +151,7 @@ async fn rebases_a_run_whose_base_fell_behind_the_default_branch() {
     let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
 
     publisher
-        .publish(&issue(), &manifest(bundle))
+        .publish(&issue(), &manifest(bundle), &cause())
         .await
         .unwrap();
 
@@ -158,13 +168,13 @@ async fn publishing_the_same_run_again_pushes_the_same_commits() {
     let (forge, _) = opening_forge(&origin);
     let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
     publisher
-        .publish(&issue(), &manifest(bundle.clone()))
+        .publish(&issue(), &manifest(bundle.clone()), &cause())
         .await
         .unwrap();
     let first = origin.head("fournil/42");
 
     publisher
-        .publish(&issue(), &manifest(bundle))
+        .publish(&issue(), &manifest(bundle), &cause())
         .await
         .unwrap();
 
@@ -181,7 +191,9 @@ async fn reports_the_conflicting_files_of_a_run_that_no_longer_applies() {
     forge.expect_open_pull_request().never();
     let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
 
-    let publication = publisher.publish(&issue(), &manifest(bundle)).await;
+    let publication = publisher
+        .publish(&issue(), &manifest(bundle), &cause())
+        .await;
 
     assert_eq!(
         publication.unwrap(),
@@ -209,7 +221,7 @@ async fn refuses_a_run_that_did_not_end_with_done() {
     };
     let (publisher, _) = publisher(&origin, MockForge::new(), MockArtifactStore::new());
 
-    let publication = publisher.publish(&issue(), &manifest).await;
+    let publication = publisher.publish(&issue(), &manifest, &cause()).await;
 
     assert!(matches!(publication, Err(PortError::Other(e)) if e.is::<PublishError>()));
 }
@@ -227,7 +239,9 @@ async fn refuses_a_bundle_that_does_not_hold_the_commits_of_its_manifest() {
     forge.expect_open_pull_request().never();
     let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
 
-    let publication = publisher.publish(&issue(), &manifest(forged)).await;
+    let publication = publisher
+        .publish(&issue(), &manifest(forged), &cause())
+        .await;
 
     assert!(
         matches!(&publication, Err(PortError::Other(e)) if e.to_string().contains("does not hold")),
@@ -244,7 +258,11 @@ async fn leaves_a_branch_holding_the_default_head_as_it_is() {
     let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
 
     let update = publisher
-        .update(&ticket(), &pull_request(7, PullRequestState::Open))
+        .update(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open),
+            &cause(),
+        )
         .await;
 
     assert_eq!(update.unwrap(), Update::UpToDate);
@@ -259,14 +277,19 @@ async fn rebases_and_pushes_a_branch_behind_the_default_branch() {
     let (publisher, events) = publisher(&origin, origin.forge(), MockArtifactStore::new());
 
     let update = publisher
-        .update(&ticket(), &pull_request(7, PullRequestState::Open))
+        .update(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open),
+            &cause(),
+        )
         .await;
 
     assert_eq!(update.unwrap(), Update::Rebased);
     assert_eq!(origin.parent("fournil/42", 1), head);
     assert!(matches!(
         events.lock().unwrap().as_slice(),
-        [EventKind::BranchPushed { branch, .. }] if branch == "fournil/42"
+        [EventKind::BranchPushed(BranchPushed { branch, issue: Some(42), run_id: None, .. })]
+            if branch == "fournil/42"
     ));
 }
 
@@ -279,7 +302,11 @@ async fn reports_a_conflict_with_the_default_branch_and_pushes_nothing() {
     let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
 
     let update = publisher
-        .update(&ticket(), &pull_request(7, PullRequestState::Open))
+        .update(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open),
+            &cause(),
+        )
         .await;
 
     assert_eq!(
@@ -342,13 +369,18 @@ async fn posts_the_verdict_as_a_comment_and_records_it() {
             &ticket(),
             &pull_request(7, PullRequestState::Open).id,
             &verdict,
+            &cause(),
         )
         .await
         .unwrap();
 
     assert_eq!(
         *events.lock().unwrap(),
-        [EventKind::VerdictPosted { verdict }]
+        [EventKind::from(VerdictPosted {
+            ticket: (&ticket()).into(),
+            pull_request: 7,
+            verdict: "request_changes".into(),
+        })]
     );
 }
 
@@ -364,11 +396,21 @@ async fn enables_the_forges_auto_merge_and_records_it() {
     let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
 
     publisher
-        .enable_auto_merge(&ticket(), &pull_request(7, PullRequestState::Open).id)
+        .enable_auto_merge(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open).id,
+            &cause(),
+        )
         .await
         .unwrap();
 
-    assert_eq!(*events.lock().unwrap(), [EventKind::AutoMergeEnabled]);
+    assert_eq!(
+        *events.lock().unwrap(),
+        [EventKind::from(AutoMergeEnabled {
+            ticket: (&ticket()).into(),
+            pull_request: 7,
+        })]
+    );
 }
 
 #[tokio::test]
@@ -383,9 +425,19 @@ async fn reruns_the_ci_and_records_it() {
     let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
 
     publisher
-        .rerun_ci(&ticket(), &pull_request(7, PullRequestState::Open).id)
+        .rerun_ci(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open).id,
+            &cause(),
+        )
         .await
         .unwrap();
 
-    assert_eq!(*events.lock().unwrap(), [EventKind::CiRerun]);
+    assert_eq!(
+        *events.lock().unwrap(),
+        [EventKind::from(CiRestarted {
+            ticket: (&ticket()).into(),
+            pull_request: 7,
+        })]
+    );
 }

@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use domain::config::{AutoRelease, RepositoryConfig};
-use domain::event::EventKind;
+use domain::event::{
+    Cause, MilestoneClosed, MilestoneStuck, ReleasePublished, ReleasePullRequestOpened,
+};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{
@@ -46,13 +48,14 @@ where
         release: &Release,
         run: &RunId,
         bundle: &Bundle,
+        cause: &Cause,
     ) -> PortResult<PullRequest> {
         let _guard = self.lock(&release.repo).await;
         let fetched = self.fetch_default(&release.repo).await?;
         let tip = self
             .fetch_run(&fetched, run, &release.branch(), bundle)
             .await?;
-        self.push(&fetched, &tip, &release.branch(), None, Some(run))
+        self.push(&fetched, &tip, &release.branch(), None, Some(run), cause)
             .await?;
         let draft = PullRequestDraft {
             title: format!("release {}", release.version),
@@ -70,11 +73,12 @@ where
             .await?;
         info!(%release, url = pull_request.url, "release pull request opened");
         self.record(event(
-            None,
-            Some(run),
-            EventKind::ReleasePullRequestOpened {
-                repo: release.repo.clone(),
+            cause,
+            ReleasePullRequestOpened {
+                repository: (&release.repo).into(),
                 version: release.version.to_string(),
+                run_id: run.0.clone(),
+                pull_request: pull_request.id.number,
                 url: pull_request.url.clone(),
             },
         ))
@@ -94,6 +98,7 @@ where
         merge_commit: &CommitId,
         previous: Option<&Version>,
         release_pull_request: u64,
+        cause: &Cause,
     ) -> PortResult<String> {
         let since = previous.map(|version| {
             Release {
@@ -117,10 +122,9 @@ where
         let url = self.forge().publish_release(&release.repo, &draft).await?;
         info!(%release, url, "release published");
         self.record(event(
-            None,
-            None,
-            EventKind::ReleasePublished {
-                repo: release.repo.clone(),
+            cause,
+            ReleasePublished {
+                repository: (&release.repo).into(),
                 version: release.version.to_string(),
                 url: url.clone(),
             },
@@ -182,13 +186,14 @@ where
         config: &RepositoryConfig,
         milestones: &[Milestone],
         now: jiff::Timestamp,
+        cause: &Cause,
     ) -> PortResult<()> {
         let repo = config.repo();
         if config.auto_release.enabled {
-            self.auto_close(&repo, &config.auto_release, milestones, now)
+            self.auto_close(&repo, &config.auto_release, milestones, now, cause)
                 .await?;
         }
-        self.release(&repo, milestones).await
+        self.release(&repo, milestones, cause).await
     }
 
     async fn auto_close(
@@ -197,6 +202,7 @@ where
         auto_release: &AutoRelease,
         milestones: &[Milestone],
         now: jiff::Timestamp,
+        cause: &Cause,
     ) -> PortResult<()> {
         let Some((_, milestone)) = release::active(milestones) else {
             return Ok(());
@@ -227,10 +233,9 @@ where
         info!(%repo, milestone = milestone.title, "milestone closed");
         self.publisher
             .record(event(
-                None,
-                None,
-                EventKind::MilestoneClosed {
-                    repo: repo.clone(),
+                cause,
+                MilestoneClosed {
+                    repository: repo.into(),
                     milestone: milestone.title.clone(),
                 },
             ))
@@ -258,7 +263,12 @@ where
         Ok(None)
     }
 
-    async fn release(&self, repo: &RepoRef, milestones: &[Milestone]) -> PortResult<()> {
+    async fn release(
+        &self,
+        repo: &RepoRef,
+        milestones: &[Milestone],
+        cause: &Cause,
+    ) -> PortResult<()> {
         let released = self.latest_release(repo, milestones).await?;
         let Some((version, milestone)) = release::pending(milestones, released.as_ref())
             .into_iter()
@@ -279,8 +289,8 @@ where
         let step = release::step(&view);
         debug!(%release, ?step, "release step");
         match (step, pull_request) {
-            (ReleaseStep::Stuck(stuck), _) => self.stuck(&release, milestone, &stuck).await,
-            (ReleaseStep::Prepare, _) => self.prepare(&release, milestone).await,
+            (ReleaseStep::Stuck(stuck), _) => self.stuck(&release, milestone, &stuck, cause).await,
+            (ReleaseStep::Prepare, _) => self.prepare(&release, milestone, cause).await,
             (ReleaseStep::Publish { merge_commit }, Some(pull_request)) => self
                 .publisher
                 .publish_release(
@@ -288,6 +298,7 @@ where
                     &merge_commit,
                     released.as_ref(),
                     pull_request.id.number,
+                    cause,
                 )
                 .await
                 .map(drop),
@@ -313,7 +324,12 @@ where
         })
     }
 
-    async fn prepare(&self, release: &Release, milestone: &Milestone) -> PortResult<()> {
+    async fn prepare(
+        &self,
+        release: &Release,
+        milestone: &Milestone,
+        cause: &Cause,
+    ) -> PortResult<()> {
         if self.memory().failed.contains(release) {
             return Ok(());
         }
@@ -334,7 +350,7 @@ where
         match self.runner.release(spec).await {
             Ok(bundle) => self
                 .publisher
-                .open_release_pull_request(release, &run, &bundle)
+                .open_release_pull_request(release, &run, &bundle, cause)
                 .await
                 .map(drop),
             Err(PortError::Other(error)) => {
@@ -342,7 +358,7 @@ where
                 let stuck = Stuck::ScriptFailed {
                     reason: error.to_string(),
                 };
-                self.stuck(release, milestone, &stuck).await
+                self.stuck(release, milestone, &stuck, cause).await
             }
             Err(error) => Err(error),
         }
@@ -353,6 +369,7 @@ where
         release: &Release,
         milestone: &Milestone,
         stuck: &Stuck,
+        cause: &Cause,
     ) -> PortResult<()> {
         let reason = stuck.to_string();
         if !self
@@ -365,10 +382,9 @@ where
         warn!(%release, reason, "release stuck");
         self.publisher
             .record(event(
-                None,
-                None,
-                EventKind::MilestoneStuck {
-                    repo: release.repo.clone(),
+                cause,
+                MilestoneStuck {
+                    repository: (&release.repo).into(),
                     milestone: milestone.title.clone(),
                     reason,
                 },

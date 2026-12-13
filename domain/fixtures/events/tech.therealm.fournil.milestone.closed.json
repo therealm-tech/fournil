@@ -1,0 +1,12 @@
+{
+  "specversion": "1.0",
+  "id": "0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60",
+  "source": "/fournil/publisher",
+  "type": "tech.therealm.fournil.milestone.closed",
+  "subject": "milestone/github:acme/shop@1.2.0",
+  "time": "2026-12-13T10:00:00Z",
+  "correlationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "causationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "datacontenttype": "application/json",
+  "data": {"forge": "github", "repository": "acme/shop", "milestone": "1.2.0"}
+}

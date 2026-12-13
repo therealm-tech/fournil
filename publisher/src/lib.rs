@@ -9,7 +9,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use domain::event::{Event, EventKind};
+use domain::event::{
+    AutoMergeEnabled, BranchPushed, Cause, CiRestarted, EventKind, NewEvent, PullRequestOpened,
+    Source, VerdictPosted, verdict_name,
+};
 use domain::outcome::{AuthorOutcome, Outcome, Verdict};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
@@ -81,17 +84,13 @@ pub struct Publisher<F, A, E> {
     locks: Mutex<HashMap<RepoRef, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-pub(crate) fn event(ticket: Option<&TicketId>, run: Option<&RunId>, kind: EventKind) -> Event {
-    Event {
-        at: jiff::Timestamp::now(),
-        ticket: ticket.cloned(),
-        run: run.cloned(),
-        kind,
-    }
+pub(crate) fn event(cause: &Cause, kind: impl Into<EventKind>) -> NewEvent {
+    NewEvent::new(Source::Publisher, jiff::Timestamp::now(), cause, kind)
 }
 
 /// The publisher's clone of a repository, its default branch freshly fetched.
 pub(crate) struct Fetched {
+    pub repo: RepoRef,
     pub clone: Clone,
     pub remote: GitRemote,
     pub head: CommitId,
@@ -118,7 +117,7 @@ where
         &self.forge
     }
 
-    pub(crate) async fn record(&self, event: Event) -> PortResult<()> {
+    pub(crate) async fn record(&self, event: NewEvent) -> PortResult<()> {
         self.events.append(&event).await
     }
 
@@ -146,6 +145,7 @@ where
             })?;
         debug!(%repo, branch = info.default_branch, %head, "default branch fetched");
         Ok(Fetched {
+            repo: repo.clone(),
             clone,
             remote,
             head,
@@ -189,15 +189,18 @@ where
         branch: &str,
         ticket: Option<&TicketId>,
         run: Option<&RunId>,
+        cause: &Cause,
     ) -> PortResult<()> {
         fetched.clone.push(&fetched.remote, commit, branch).await?;
         info!(branch, %commit, "branch pushed");
         self.record(event(
-            ticket,
-            run,
-            EventKind::BranchPushed {
+            cause,
+            BranchPushed {
+                repository: (&fetched.repo).into(),
+                issue: ticket.map(|t| t.issue.0),
+                run_id: run.map(|r| r.0.clone()),
                 branch: branch.to_owned(),
-                tip: commit.clone(),
+                tip: commit.0.clone(),
             },
         ))
         .await
@@ -211,7 +214,12 @@ where
     ///
     /// [`PublishError::NotDone`] for a run with no bundle, [`PublishError::BundleMismatch`]
     /// for a bundle that does not hold the commits of the manifest, and the forge's errors.
-    pub async fn publish(&self, issue: &Issue, manifest: &Manifest) -> PortResult<Publication> {
+    pub async fn publish(
+        &self,
+        issue: &Issue,
+        manifest: &Manifest,
+        cause: &Cause,
+    ) -> PortResult<Publication> {
         let ticket = &issue.ticket;
         let run = &manifest.run;
         let (Some(bundle), Some(RunEnd::Finished { outcome })) = (&manifest.bundle, &manifest.end)
@@ -241,8 +249,15 @@ where
                 }
             }
         };
-        self.push(&fetched, &commit, &ticket.branch(), Some(ticket), Some(run))
-            .await?;
+        self.push(
+            &fetched,
+            &commit,
+            &ticket.branch(),
+            Some(ticket),
+            Some(run),
+            cause,
+        )
+        .await?;
         let draft = PullRequestDraft {
             title: issue.title.clone(),
             body: format!("{}\n\nCloses #{}", summary.trim(), ticket.issue),
@@ -250,9 +265,11 @@ where
         let pull_request = self.forge.open_pull_request(ticket, &draft).await?;
         info!(%ticket, url = pull_request.url, "pull request opened");
         self.record(event(
-            Some(ticket),
-            Some(run),
-            EventKind::PullRequestOpened {
+            cause,
+            PullRequestOpened {
+                ticket: ticket.into(),
+                run_id: run.0.clone(),
+                pull_request: pull_request.id.number,
                 url: pull_request.url.clone(),
             },
         ))
@@ -283,6 +300,7 @@ where
         &self,
         ticket: &TicketId,
         pull_request: &PullRequest,
+        cause: &Cause,
     ) -> PortResult<Update> {
         let _guard = self.lock(&ticket.repo).await;
         let (fetched, tip) = self.fetch_ticket(ticket).await?;
@@ -293,8 +311,15 @@ where
         let upstream = fetched.clone.merge_base(&tip, &fetched.head).await?;
         match fetched.clone.rebase(&upstream, &fetched.head, &tip).await? {
             Rebased::Clean(commit) => {
-                self.push(&fetched, &commit, &ticket.branch(), Some(ticket), None)
-                    .await?;
+                self.push(
+                    &fetched,
+                    &commit,
+                    &ticket.branch(),
+                    Some(ticket),
+                    None,
+                    cause,
+                )
+                .await?;
                 Ok(Update::Rebased)
             }
             Rebased::Conflict(files) => {
@@ -334,13 +359,15 @@ where
         ticket: &TicketId,
         pull_request: &PullRequestId,
         verdict: &Verdict,
+        cause: &Cause,
     ) -> PortResult<()> {
         self.forge.post_verdict(pull_request, verdict).await?;
         self.record(event(
-            Some(ticket),
-            None,
-            EventKind::VerdictPosted {
-                verdict: verdict.clone(),
+            cause,
+            VerdictPosted {
+                ticket: ticket.into(),
+                pull_request: pull_request.number,
+                verdict: verdict_name(verdict).to_owned(),
             },
         ))
         .await
@@ -355,10 +382,17 @@ where
         &self,
         ticket: &TicketId,
         pull_request: &PullRequestId,
+        cause: &Cause,
     ) -> PortResult<()> {
         self.forge.enable_auto_merge(pull_request).await?;
-        self.record(event(Some(ticket), None, EventKind::AutoMergeEnabled))
-            .await
+        self.record(event(
+            cause,
+            AutoMergeEnabled {
+                ticket: ticket.into(),
+                pull_request: pull_request.number,
+            },
+        ))
+        .await
     }
 
     /// Runs the CI again as it is, after the author found the failure was not the change's.
@@ -370,10 +404,17 @@ where
         &self,
         ticket: &TicketId,
         pull_request: &PullRequestId,
+        cause: &Cause,
     ) -> PortResult<()> {
         self.forge.rerun_ci(pull_request).await?;
-        self.record(event(Some(ticket), None, EventKind::CiRerun))
-            .await
+        self.record(event(
+            cause,
+            CiRestarted {
+                ticket: ticket.into(),
+                pull_request: pull_request.number,
+            },
+        ))
+        .await
     }
 }
 

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use domain::config::{ChatKind, Webhook};
-use domain::event::Event;
+use domain::event::{Event, Payload};
 use domain::ports::notifier::Notifier;
 use domain::ports::{PortError, PortResult};
 use domain::repo::ForgeDirectory;
@@ -38,8 +38,8 @@ struct Target {
     url: Secret,
 }
 
-/// Sends each event a person must act on to every configured webhook. It only sends:
-/// answers come back through the issue.
+/// Sends each event a person must act on to every configured webhook, best-effort: see
+/// [`Notifier`]. It only sends: answers come back through the issue.
 #[derive(Debug, Clone)]
 pub struct WebhookNotifier {
     client: reqwest::Client,
@@ -101,14 +101,19 @@ impl Notifier for WebhookNotifier {
     /// Posts to every webhook even when one fails, and reports the first failure: a failed
     /// post is not retried, since the event stays in the log and on the issue.
     async fn notify(&self, event: &Event) -> PortResult<()> {
-        let Some(message) = Message::of(event, &self.forges) else {
-            tracing::trace!(ticket = ?event.ticket, "nothing to notify");
+        let Payload::Known(kind) = &event.payload else {
+            tracing::debug!(event_id = %event.id, event_type = event.type_name(), subject = event.subject, correlation_id = event.cause.correlation_id, "skipping an event of a type this notifier does not know");
             return Ok(());
         };
+        let Some(message) = Message::of(kind, &self.forges) else {
+            tracing::trace!(event_id = %event.id, event_type = event.type_name(), "nothing to notify");
+            return Ok(());
+        };
+        tracing::debug!(event_id = %event.id, event_type = event.type_name(), subject = event.subject, correlation_id = event.cause.correlation_id, "notifying");
         let mut first_error = None;
         for target in &self.targets {
             if let Err(error) = self.post(target, &message).await {
-                tracing::warn!(kind = ?target.kind, ticket = ?event.ticket, %error, "webhook post failed");
+                tracing::warn!(kind = ?target.kind, event_id = %event.id, event_type = event.type_name(), subject = event.subject, correlation_id = event.cause.correlation_id, %error, "webhook post failed, not retried");
                 first_error.get_or_insert(error);
             }
         }
@@ -165,27 +170,50 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use domain::event::EventKind;
-    use domain::repo::{ForgeId, ForgeKind, RepoRef};
-    use domain::ticket::{IssueNumber, TicketId};
+    use domain::event::{
+        AutoMergeEnabled, Cause, EventId, EventKind, NewEvent, Source, Ticket, TicketEscalated,
+    };
+    use domain::repo::{ForgeId, ForgeKind};
     use serde_json::json;
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
 
-    fn needs_human() -> Event {
-        Event {
-            at: "2026-12-13T10:00:00Z".parse().unwrap(),
-            ticket: Some(TicketId {
-                repo: RepoRef::new("github", "acme/shop"),
-                issue: IssueNumber(42),
-            }),
-            run: None,
-            kind: EventKind::NeedsHuman {
-                reason: "attempts spent".into(),
-            },
+    fn ticket() -> Ticket {
+        Ticket {
+            forge: "github".into(),
+            repository: "acme/shop".into(),
+            issue: 42,
         }
+    }
+
+    fn event(kind: impl Into<EventKind>) -> Event {
+        NewEvent::new(
+            Source::Scheduler,
+            "2026-12-13T10:00:00Z".parse().unwrap(),
+            &Cause::start(),
+            kind,
+        )
+        .stored(EventId::generate())
+    }
+
+    fn needs_human() -> Event {
+        event(TicketEscalated {
+            ticket: ticket(),
+            run_id: None,
+            reason: "attempts spent".into(),
+        })
+    }
+
+    async fn never_posted() -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&server)
+            .await;
+        server
     }
 
     /// A notifier posting over plain HTTP to the test servers, which `load` refuses.
@@ -299,16 +327,23 @@ mod tests {
 
     #[tokio::test]
     async fn posts_nothing_about_an_event_no_one_must_act_on() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(0)
-            .mount(&server)
-            .await;
-        let event = Event {
-            kind: EventKind::CiRerun,
-            ..needs_human()
-        };
+        let server = never_posted().await;
+        let event = event(AutoMergeEnabled {
+            ticket: ticket(),
+            pull_request: 7,
+        });
+
+        let result = notifier(&[(ChatKind::Slack, &server)]).notify(&event).await;
+
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn skips_an_event_of_a_type_it_does_not_know() {
+        let server = never_posted().await;
+        let mut json = serde_json::to_value(needs_human()).unwrap();
+        json["type"] = json!("tech.therealm.fournil.ticket.teleported");
+        let event: Event = serde_json::from_value(json).unwrap();
 
         let result = notifier(&[(ChatKind::Slack, &server)]).notify(&event).await;
 

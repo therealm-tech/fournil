@@ -3,6 +3,7 @@
 use std::future::Future;
 
 use domain::config::RepositoryConfig;
+use domain::event::Cause;
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
 use domain::ports::forge::{PullRequest, PullRequestId};
@@ -36,7 +37,7 @@ pub struct Changes {
 }
 
 /// The only component that writes code to the forge. Every call is idempotent, and logs what
-/// it did on the forge.
+/// it did on the forge in the chain `cause`.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Publisher: Send + Sync {
     /// Pushes the bundle of the author run `run` to the ticket's branch, and opens or updates
@@ -45,6 +46,7 @@ pub trait Publisher: Send + Sync {
         &self,
         issue: &Issue,
         run: &Manifest,
+        cause: &Cause,
     ) -> impl Future<Output = PortResult<Publication>> + Send;
 
     /// Rebases the pull request on its base branch when the branch lacks its head.
@@ -52,6 +54,7 @@ pub trait Publisher: Send + Sync {
         &self,
         ticket: &TicketId,
         pull_request: &PullRequest,
+        cause: &Cause,
     ) -> impl Future<Output = PortResult<Update>> + Send;
 
     /// What the ticket's pull request changes, from where its branch leaves the base branch.
@@ -63,12 +66,14 @@ pub trait Publisher: Send + Sync {
         ticket: &TicketId,
         pull_request: &PullRequestId,
         verdict: &Verdict,
+        cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;
 
     fn enable_auto_merge(
         &self,
         ticket: &TicketId,
         pull_request: &PullRequestId,
+        cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;
 
     /// Runs the CI again as it is, after the author found the failure was not the change's.
@@ -76,6 +81,7 @@ pub trait Publisher: Send + Sync {
         &self,
         ticket: &TicketId,
         pull_request: &PullRequestId,
+        cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;
 }
 
@@ -103,5 +109,6 @@ pub trait ReleaseCircuit: Send + Sync {
         repository: &RepositoryConfig,
         milestones: &[Milestone],
         now: jiff::Timestamp,
+        cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;
 }

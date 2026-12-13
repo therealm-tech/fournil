@@ -463,11 +463,11 @@ name = "event-log-jsonl"
 version = "0.0.0"
 dependencies = [
  "domain",
- "jiff",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

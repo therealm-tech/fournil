@@ -46,6 +46,11 @@ tasks:
     cmds:
       - cargo test -p forge-gitlab --test sandbox --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
 
+  test:engine:
+    desc: Run the engine tests that call the real claude CLI, which cost money
+    cmds:
+      - cargo test --package engine-claude-code --locked -- --ignored {{.CLI_ARGS}}
+
   coverage:
     desc: Run the tests and measure their line and region coverage
     cmds:

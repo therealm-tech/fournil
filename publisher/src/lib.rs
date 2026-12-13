@@ -114,7 +114,7 @@ where
         }
     }
 
-    pub(crate) fn forge(&self) -> &F {
+    pub fn forge(&self) -> &F {
         &self.forge
     }
 

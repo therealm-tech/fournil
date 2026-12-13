@@ -70,6 +70,8 @@ token_file = "/run/secrets/gitlab-token"
 
 [[projects]]
 name = "shop"
+# Lets the project's author runs share facts while their tickets advance in parallel.
+broker = true
 # Repositories the agents read, never work on: listed, or `group/*`, `group/**`.
 context = [{ forge = "corp", path = "platform/libs/**" }]
 

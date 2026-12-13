@@ -148,7 +148,8 @@ pub fn next(state: TicketState, trigger: Trigger) -> Result<Next, InvalidTransit
         }
         (S::Blocked, T::PrerequisitesMet) => Next::To(S::Queued),
         (S::SpecCheck | S::Blocked | S::Queued, T::DependencyUnsatisfiable)
-        | (S::Running, T::NothingToDo | T::BudgetSpent)
+        | (S::SpecCheck | S::Running, T::BudgetSpent)
+        | (S::Running, T::NothingToDo)
         | (S::Ci, T::CiTimedOut)
         | (S::Review, T::ReviewerNeedsHuman)
         | (S::Merging, T::SensitivePathTouched) => Next::To(S::NeedsHuman),
@@ -242,7 +243,7 @@ mod tests {
     ];
 
     /// Every arrow of the ticket lifecycle in ARCHITECTURE.md, with an allowance left.
-    const ARROWS: [(TicketState, Trigger, TicketState); 33] = [
+    const ARROWS: [(TicketState, Trigger, TicketState); 34] = [
         (S::Ready, T::SpecCheckStarted, S::SpecCheck),
         (S::SpecCheck, T::SpecQuestions, S::WaitingUser),
         (
@@ -273,6 +274,7 @@ mod tests {
         ),
         (S::Blocked, T::PrerequisitesMet, S::Queued),
         (S::SpecCheck, T::DependencyUnsatisfiable, S::NeedsHuman),
+        (S::SpecCheck, T::BudgetSpent, S::NeedsHuman),
         (S::Blocked, T::DependencyUnsatisfiable, S::NeedsHuman),
         (S::Queued, T::DependencyUnsatisfiable, S::NeedsHuman),
         (S::Queued, T::SlotFree, S::Running),

@@ -161,6 +161,8 @@ pub struct RunSpec {
     pub run: RunId,
     pub ticket: TicketId,
     pub role: Role,
+    /// The title of the ticket's milestone, which the manifest records for its spending cap.
+    pub milestone: Option<String>,
     pub model: Model,
     /// The most this run may spend: what is left of the ticket's budget.
     pub budget: Usd,
@@ -211,6 +213,9 @@ pub struct Manifest {
     pub run: RunId,
     pub ticket: TicketId,
     pub role: Role,
+    /// The run spec's milestone: what the per-milestone cap adds up.
+    #[serde(default)]
+    pub milestone: Option<String>,
     pub model: Model,
     pub base: CommitId,
     /// The commit of each mirror the run could read.

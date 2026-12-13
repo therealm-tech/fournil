@@ -1,0 +1,107 @@
+//! What the scheduler asks of the components that write to the forge on its behalf.
+
+use std::future::Future;
+
+use domain::config::RepositoryConfig;
+use domain::outcome::Verdict;
+use domain::ports::PortResult;
+use domain::ports::forge::{PullRequest, PullRequestId};
+use domain::run::{Manifest, MirrorSpec, RunId, Usd};
+use domain::ticket::{Issue, Milestone, TicketId};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Publication {
+    Opened(PullRequest),
+    /// The author's commits do not apply on the default branch.
+    Conflict {
+        files: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Update {
+    UpToDate,
+    /// Rebased on the default branch and pushed: CI runs again.
+    Rebased,
+    Conflict {
+        files: Vec<String>,
+    },
+}
+
+/// What a pull request changes against its base branch: what the auto-merge gates check.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Changes {
+    pub files: Vec<String>,
+    pub lines: u32,
+}
+
+/// The only component that writes code to the forge. Every call is idempotent, and logs what
+/// it did on the forge.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait Publisher: Send + Sync {
+    /// Pushes the bundle of the author run `run` to the ticket's branch, and opens or updates
+    /// its pull request.
+    fn publish(
+        &self,
+        issue: &Issue,
+        run: &Manifest,
+    ) -> impl Future<Output = PortResult<Publication>> + Send;
+
+    /// Rebases the pull request on its base branch when the branch lacks its head.
+    fn update(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequest,
+    ) -> impl Future<Output = PortResult<Update>> + Send;
+
+    /// What the ticket's pull request changes, from where its branch leaves the base branch.
+    fn changes(&self, ticket: &TicketId) -> impl Future<Output = PortResult<Changes>> + Send;
+
+    /// Posts the reviewer's verdict as a comment, never as an approval.
+    fn post_verdict(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequestId,
+        verdict: &Verdict,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+
+    fn enable_auto_merge(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequestId,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// Runs the CI again as it is, after the author found the failure was not the change's.
+    fn rerun_ci(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequestId,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+}
+
+/// Starts the reviewer role on a pull request, in a session of its own.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait Reviewer: Send + Sync {
+    /// Starts the run `run` through the runner, which records it in the artifact store under
+    /// the issue's ticket and milestone: the scheduler reads its verdict there.
+    fn start(
+        &self,
+        run: RunId,
+        issue: &Issue,
+        pull_request: &PullRequest,
+        budget: Usd,
+        mirrors: &[MirrorSpec],
+    ) -> impl Future<Output = PortResult<()>> + Send;
+}
+
+/// Turns closed milestones into releases, and closes complete ones under `auto_release`.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait ReleaseCircuit: Send + Sync {
+    /// Takes the next step of the repository's releases, from its milestones as just read.
+    fn advance(
+        &self,
+        repository: &RepositoryConfig,
+        milestones: &[Milestone],
+        now: jiff::Timestamp,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+}

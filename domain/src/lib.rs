@@ -3,6 +3,7 @@
 pub mod config;
 pub mod event;
 pub mod lifecycle;
+pub mod observation;
 pub mod outcome;
 pub mod ports;
 pub mod release;

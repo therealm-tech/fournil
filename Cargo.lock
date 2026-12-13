@@ -1402,6 +1402,14 @@ dependencies = [
 [[package]]
 name = "puller"
 version = "0.0.0"
+dependencies = [
+ "domain",
+ "jiff",
+ "mockall",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "quinn"
@@ -1796,6 +1804,15 @@ checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 [[package]]
 name = "scheduler"
 version = "0.0.0"
+dependencies = [
+ "domain",
+ "jiff",
+ "mockall",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "schemars"

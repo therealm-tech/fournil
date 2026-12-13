@@ -73,11 +73,18 @@ commit in a hidden marker, so posting it again for the same head posts nothing.
 
 **Puller.** Lists the open issues carrying a `fournil::*` label, their milestones, dependencies,
 comments and pull requests, and turns them into observations. It uses conditional requests, so an
-unchanged forge costs next to nothing in API quota. It never decides anything.
+unchanged forge costs next to nothing in API quota. It never decides anything. A repository it
+cannot read is reported unreachable, and an issue it cannot read unreadable: the scheduler leaves
+their tickets as they are rather than taking them for untracked. A forge that rate-limits it is
+skipped until the next tick.
 
 **Scheduler.** Owns the ticket lifecycle below. From the observations it computes the next
 transition of each ticket and performs it, within the concurrency limit of each repository.
-Exactly one scheduler is active at a time.
+Exactly one scheduler is active at a time. It keeps no state of its own: each tick, a ticket's
+state is its label, its runs are the manifests in the artifact store since the ticket was last
+set `ready`, and the runs alive are the runner's. It drives the publisher, the reviewer and the
+release circuit through ports of its own, and records what it does in the event log, which the
+notifier reads from.
 
 **Runner.** Where an agent runs: it prepares a workspace at the ticket's base commit, starts the
 engine in it, and reports the runs still alive (`list_active`) so a restarted scheduler reattaches
@@ -183,7 +190,7 @@ stateDiagram-v2
   waitingUser --> specCheck : trusted reply to a spec question
   waitingUser --> running : trusted reply to an author question
   blocked --> queued : re-evaluated every tick
-  specCheck --> needsHuman : dependency outside the project
+  specCheck --> needsHuman : dependency outside the project or budget spent
   blocked --> needsHuman : dependency not planned or outside the project
   queued --> needsHuman : dependency not planned or outside the project
   queued --> running : slot free
@@ -222,6 +229,14 @@ A person's change request on the pull request sends the ticket back to `running`
 `review`, `merging` or `awaiting-merge`, like the reviewer's. Every return to `running` after a
 `failed`, a red CI, a change request or a conflict is a new attempt: with no attempt or budget
 left, the ticket goes to `needs-human` instead.
+
+A run resumed with the user's answers, or after fournil stopped under it, continues the same
+attempt.
+
+The concurrency limit counts the tickets in `running`. The spec check and the review take no
+slot, and a ticket sent back to `running` from `ci`, `review`, `merging` or `awaiting-merge`
+takes its slot back without waiting in `queued`: finishing a change already under way comes
+before starting a new one.
 
 The spec check runs before the dependency check, so its questions reach the author while the
 ticket waits for its dependencies rather than after.
@@ -266,7 +281,7 @@ Every loop goes back to the author's session with `--resume`: a red CI with the 
 `request_changes` with the reviewer's comments, a rebase conflict with the conflicting files, a
 person's change request on the pull request. Each one counts as an attempt, and every attempt
 spends from the same ticket budget. A clean rebase is mechanical: it reruns CI and consumes no
-attempt.
+attempt, and the reviewer then reviews the rebased change again.
 
 ### Depending on another ticket
 
@@ -284,8 +299,10 @@ delay, fournil sends `MilestoneStuck`.
 An agent that lacks information ends its run with `needs_input`. fournil posts the questions as an
 issue comment mentioning the author, sets `waiting-user`, and keeps the transcript. A reply counts
 when it comes after the question from the issue's author or a maintainer; fournil then resumes the
-same session with it. Reminders go out at a set interval, and closing the issue after a set number
-of days is an option, off by default.
+same session with it. Reminders go out at a set interval, counted from the question or the last
+reminder, and closing the issue after a set number of days is an option, off by default. Each
+comment fournil posts carries a hidden marker, so its own comments never count as a reply, and a
+question a crash left unposted is posted on the next tick.
 
 ### Releasing a milestone
 
@@ -344,12 +361,20 @@ milestone closed with open issues, a release pull request closed unmerged, and a
 
 ### Recovering from a crash
 
-At start, every ticket in `running` or `publishing` belongs to an instance that is gone:
+The scheduler derives everything from the forge, the artifact store and the runner, so a restart
+is an ordinary tick. Every transition sets the label first and acts after, and each state's
+handler does what its state needs when it finds it undone:
 
 - a run the runner still reports alive is reattached;
-- a `running` ticket with no live run resumes its session from the transcript in the artifact
-  store;
-- a `publishing` ticket whose bundle is complete is published again, which is idempotent.
+- a `running` or `spec-check` ticket whose last run has no end resumes that run's session from
+  the transcript in the artifact store, and one with no run at all starts one;
+- a `publishing` ticket whose bundle is complete is published again, which is idempotent;
+- a `review` ticket with no verdict since the author's last run starts a review, and a verdict
+  is posted once.
+
+Leaving `waiting-user` is the one exception: the resumed run starts before the label moves, so
+that the answers are never lost, and a `waiting-user` ticket whose last run is newer than its
+question moves its label on.
 
 ## State and persistence
 
@@ -361,6 +386,12 @@ At start, every ticket in `running` or `publishing` belongs to an instance that 
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role | what fournil may do |
 | repository | the project | conventions, test commands, skills, `mise.toml`, `scripts/release.sh` | how the work is done |
+
+The scheduler's memory holds only what it has already reported: a stuck milestone, a spent
+cap, an ineligible issue, a posted verdict. After a restart, such a report can go out again.
+The daily and per-milestone caps add up the cost of the runs in the artifact store, since
+midnight UTC for the daily cap and across the milestone's tickets for the other, each manifest
+recording the milestone of its ticket.
 
 Every event names the ticket and the run it belongs to, so the full story of one ticket, or one
 run, is a filter on the log: each line is a flat JSON object whose `ticket` and `run` keys are

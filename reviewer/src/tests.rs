@@ -60,6 +60,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         run: RunId("r2".into()),
         ticket: issue().ticket,
         role: Role::Reviewer,
+        milestone: None,
         model: role().model,
         base: changes().base,
         mirrors: Vec::new(),

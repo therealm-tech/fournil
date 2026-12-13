@@ -89,6 +89,7 @@ pub fn spec(
         run,
         ticket: issue.ticket.clone(),
         role: Role::Reviewer,
+        milestone: issue.milestone.as_ref().map(|m| m.title.clone()),
         model: role.model.clone(),
         budget,
         resume: None,

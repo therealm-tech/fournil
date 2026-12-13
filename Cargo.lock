@@ -64,6 +64,15 @@ dependencies = [
 [[package]]
 name = "artifact-store-local"
 version = "0.0.0"
+dependencies = [
+ "domain",
+ "jiff",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "assert-json-diff"
@@ -424,6 +433,14 @@ dependencies = [
 [[package]]
 name = "engine-claude-code"
 version = "0.0.0"
+dependencies = [
+ "domain",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
+]
 
 [[package]]
 name = "equivalent"

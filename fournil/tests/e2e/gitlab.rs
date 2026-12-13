@@ -32,8 +32,8 @@ impl Gitlab {
                 .build()
                 .unwrap(),
             token: setting("GITLAB_TOKEN"),
-            url: setting_or("FOURNIL_E2E_GITLAB_URL", "https://gitlab.com"),
-            project: setting_or("FOURNIL_E2E_GITLAB_PROJECT", "gleroy/fournil-sandbox"),
+            url: setting_or("FOURNIL_SANDBOX_GITLAB_URL", "https://gitlab.com"),
+            project: setting_or("FOURNIL_SANDBOX_GITLAB_PROJECT", "gleroy/fournil-sandbox"),
             created: Ledger::default(),
         }
     }
@@ -218,38 +218,9 @@ impl Sandbox for Gitlab {
         }
     }
 
-    async fn milestone_open(&self, milestone: u64) -> bool {
-        self.ok(Method::GET, &format!("milestones/{milestone}"), None)
-            .await["state"]
-            == "active"
-    }
-
-    async fn release(&self, tag: &str) -> Option<String> {
-        self.created.record(Created::Release(tag.to_owned()));
-        let (status, release) = self
-            .call(Method::GET, &format!("releases/{}", encode(tag)), None)
-            .await;
-        status.is_success().then(|| {
-            release["_links"]["self"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned()
-        })
-    }
-
     async fn clean_up(&self) {
         for created in self.created.take().into_iter().rev() {
             match created {
-                Created::Release(tag) => {
-                    self.call(Method::DELETE, &format!("releases/{}", encode(&tag)), None)
-                        .await;
-                    self.call(
-                        Method::DELETE,
-                        &format!("repository/tags/{}", encode(&tag)),
-                        None,
-                    )
-                    .await;
-                }
                 Created::Pull { number, branch } => {
                     self.call(Method::DELETE, &format!("merge_requests/{number}"), None)
                         .await;

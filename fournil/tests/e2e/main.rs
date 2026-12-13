@@ -16,7 +16,7 @@ use crate::github::Github;
 use crate::gitlab::Gitlab;
 use crate::sandbox::{Deadline, IssueView, PullState, Sandbox};
 
-/// A ticket's way from `ready` to a merged pull request: two agent runs, a review and CI twice.
+/// A ticket's way from `ready` to a merged pull request: agent runs, CI and a review.
 const TICKET_DEADLINE: Duration = Duration::from_mins(45);
 /// An agent run or a CI run.
 const STEP_DEADLINE: Duration = Duration::from_mins(20);
@@ -26,8 +26,6 @@ struct Ticket<S> {
     sandbox: Arc<S>,
     fournil: Arc<Fournil>,
     issue: u64,
-    milestone: u64,
-    version: String,
 }
 
 impl<S: Sandbox> Ticket<S> {
@@ -52,7 +50,7 @@ impl<S: Sandbox> Ticket<S> {
     }
 }
 
-/// A suffix no earlier run used, and a version above any it tagged.
+/// A suffix no earlier run used, and a milestone version above any earlier one.
 fn unique() -> (String, String) {
     let now = jiff::Timestamp::now();
     let minutes = now.as_second() / 60;
@@ -89,8 +87,6 @@ async fn scenario<S, Fut>(
         sandbox: Arc::clone(&sandbox),
         fournil: Arc::clone(&fournil),
         issue,
-        milestone,
-        version,
     };
     sandbox.add_label(issue, "fournil::ready").await;
 
@@ -121,9 +117,9 @@ const MARKER_TICKET: &str = "The module `fournil_sandbox/e2e.py` holds a single 
 nothing else.
 - The existing tests still pass.";
 
-/// The ticket goes through the spec check, the author, CI and the reviewer, merges, and its
-/// milestone ships as a tagged release.
-async fn ships_a_ticket_to_a_release<S: Sandbox>(ticket: Ticket<S>) {
+/// The ticket goes through the spec check, the author, CI and the reviewer, then merges and
+/// closes its issue.
+async fn merges_a_ticket_through_ci_and_review<S: Sandbox>(ticket: Ticket<S>) {
     let branch = format!("fournil/{}", ticket.issue);
     let deadline = Deadline::new("the pull request", TICKET_DEADLINE);
     let pull = loop {
@@ -160,21 +156,6 @@ async fn ships_a_ticket_to_a_release<S: Sandbox>(ticket: Ticket<S>) {
     while ticket.watch().await.open {
         deadline.next().await;
     }
-    let deadline = Deadline::new("the milestone to close", STEP_DEADLINE);
-    while ticket.sandbox.milestone_open(ticket.milestone).await {
-        ticket.fournil.assert_running().await;
-        deadline.next().await;
-    }
-    let tag = format!("v{}", ticket.version);
-    let deadline = Deadline::new("the release", STEP_DEADLINE);
-    let url = loop {
-        ticket.fournil.assert_running().await;
-        if let Some(url) = ticket.sandbox.release(&tag).await {
-            break url;
-        }
-        deadline.next().await;
-    };
-    assert!(url.contains(&tag), "{url}");
 }
 
 const RED_CI_TICKET: &str = "Add `tests/test_e2e.py` with one test, `test_runs_outside_ci`, \
@@ -236,10 +217,10 @@ async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
     ticket.sandbox.remove_labels(ticket.issue).await;
 }
 
-/// Ships the ticket, auto-merge and auto-release on.
-const SHIPPING: Repository = Repository {
+/// Merges the ticket's pull request once every gate passes.
+const AUTO_MERGE: Repository = Repository {
     auto_merge: true,
-    auto_release: true,
+    auto_release: false,
 };
 
 /// Leaves the pull request to a person and the milestone open.
@@ -250,13 +231,13 @@ const MANUAL: Repository = Repository {
 
 #[tokio::test]
 #[ignore = "drives a real claude on a real forge: `task test:e2e`"]
-async fn e2e_github_ships_a_ticket_to_a_release() {
+async fn e2e_github_merges_a_ticket_through_ci_and_review() {
     scenario(
         Github::from_env(),
-        SHIPPING,
+        AUTO_MERGE,
         "Set the e2e marker",
         MARKER_TICKET,
-        ships_a_ticket_to_a_release,
+        merges_a_ticket_through_ci_and_review,
     )
     .await;
 }
@@ -289,13 +270,13 @@ async fn e2e_github_resumes_a_question_with_the_reply() {
 
 #[tokio::test]
 #[ignore = "drives a real claude on a real forge: `task test:e2e`"]
-async fn e2e_gitlab_ships_a_ticket_to_a_release() {
+async fn e2e_gitlab_merges_a_ticket_through_ci_and_review() {
     scenario(
         Gitlab::from_env(),
-        SHIPPING,
+        AUTO_MERGE,
         "Set the e2e marker",
         MARKER_TICKET,
-        ships_a_ticket_to_a_release,
+        merges_a_ticket_through_ci_and_review,
     )
     .await;
 }

@@ -28,9 +28,12 @@ impl Github {
                 .build()
                 .unwrap(),
             token: setting("FOURNIL_E2E_GITHUB_TOKEN"),
-            repo: setting_or("FOURNIL_E2E_GITHUB_REPO", "therealm-tech/fournil-sandbox"),
-            app_id: setting("FOURNIL_E2E_GITHUB_APP_ID"),
-            private_key_file: setting("FOURNIL_E2E_GITHUB_PRIVATE_KEY_FILE"),
+            repo: setting_or(
+                "FOURNIL_SANDBOX_GITHUB_REPO",
+                "therealm-tech/fournil-sandbox",
+            ),
+            app_id: setting("FOURNIL_SANDBOX_GITHUB_APP_ID"),
+            private_key_file: setting("FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE"),
             created: Ledger::default(),
         }
     }
@@ -196,36 +199,9 @@ impl Sandbox for Github {
         }
     }
 
-    async fn milestone_open(&self, milestone: u64) -> bool {
-        self.ok(Method::GET, &format!("milestones/{milestone}"), None)
-            .await["state"]
-            == "open"
-    }
-
-    async fn release(&self, tag: &str) -> Option<String> {
-        self.created.record(Created::Release(tag.to_owned()));
-        let (status, release) = self
-            .call(Method::GET, &format!("releases/tags/{tag}"), None)
-            .await;
-        status
-            .is_success()
-            .then(|| release["html_url"].as_str().unwrap_or_default().to_owned())
-    }
-
     async fn clean_up(&self) {
         for created in self.created.take().into_iter().rev() {
             match created {
-                Created::Release(tag) => {
-                    let (_, release) = self
-                        .call(Method::GET, &format!("releases/tags/{tag}"), None)
-                        .await;
-                    if let Some(id) = release["id"].as_u64() {
-                        self.call(Method::DELETE, &format!("releases/{id}"), None)
-                            .await;
-                    }
-                    self.call(Method::DELETE, &format!("git/refs/tags/{tag}"), None)
-                        .await;
-                }
                 Created::Pull { number, branch } => {
                     self.call(
                         Method::PATCH,

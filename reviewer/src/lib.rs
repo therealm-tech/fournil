@@ -109,6 +109,8 @@ pub fn spec(
             },
             diff: changes.diff,
         },
+        // The reviewer loads nothing but its base branch: no message reaches it.
+        broker_project: None,
     }
 }
 

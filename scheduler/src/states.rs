@@ -25,7 +25,7 @@ use domain::run::{
     CommitId, Feedback, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec, SessionId,
     TargetSpec, TicketText, WorkspaceSpec,
 };
-use domain::ticket::{Comment, TicketState};
+use domain::ticket::{Comment, TicketId, TicketState};
 use tracing::{debug, info, warn};
 
 use crate::history::{History, RunStatus};
@@ -1149,6 +1149,7 @@ where
                 mirrors,
             },
             input: request.input,
+            broker_project: self.broker_project(id, request.role),
         };
         self.ports.runner.start(spec).await?;
         Self::reserve(tick, ticket, budget);
@@ -1163,6 +1164,14 @@ where
         };
         self.log(tick, started).await;
         Ok(Ok(run))
+    }
+
+    /// The project whose broker a run uses: only an author's, in a project that has one.
+    fn broker_project(&self, ticket: &TicketId, role: Role) -> Option<String> {
+        self.config
+            .project_of(&ticket.repo)
+            .filter(|project| project.broker && role == Role::Author)
+            .map(|project| project.name.clone())
     }
 
     /// The ticket's repository and the other repositories its project reads.

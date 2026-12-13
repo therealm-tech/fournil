@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::PortResult;
 use crate::outcome::{Outcome, Role};
+use crate::ports::broker::BrokerAccess;
 use crate::run::{RunDirs, RunSpec, SessionId, Usd};
 
 /// The process a runner starts for an engine. The runner starts it with an emptied
@@ -47,9 +48,21 @@ pub enum EngineEvent {
 }
 
 /// Which agent runs: an engine is a CLI, and this trait translates to and from it.
+// mockall's matchers take each argument by reference, so `Option<&BrokerAccess>` becomes
+// `&Option<&BrokerAccess>` in the generated mock.
+#[cfg_attr(any(test, feature = "mock"), allow(clippy::ref_option_ref))]
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Engine: Send + Sync {
-    fn invocation(&self, spec: &RunSpec, dirs: &RunDirs) -> Invocation;
+    /// The process to start for `spec`, reaching the broker through `broker` when the run
+    /// has access to it.
+    // mockall cannot mock a reference nested in an `Option` without a named lifetime.
+    #[allow(clippy::needless_lifetimes)]
+    fn invocation<'a>(
+        &self,
+        spec: &RunSpec,
+        dirs: &RunDirs,
+        broker: Option<&'a BrokerAccess>,
+    ) -> Invocation;
 
     /// Reads one line of the engine's standard output; `None` for a line that says nothing
     /// fournil keeps.

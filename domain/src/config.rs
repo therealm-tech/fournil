@@ -81,6 +81,9 @@ pub struct ProjectConfig {
     /// over what the operator's credential sees.
     #[serde(default)]
     pub context: Vec<RepoPattern>,
+    /// Whether the author runs of the project share facts through the broker.
+    #[serde(default)]
+    pub broker: bool,
 }
 
 impl ProjectConfig {

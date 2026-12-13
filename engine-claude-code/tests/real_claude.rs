@@ -53,6 +53,7 @@ fn spec() -> RunSpec {
                    Acceptance: running `shop --version` prints exactly `shop 1.0.0`."
                 .into(),
         }),
+        broker_project: None,
     }
 }
 
@@ -78,7 +79,7 @@ fn a_spec_check_ends_with_an_outcome_within_its_budget() {
     }
     std::fs::write(dirs.mirrors.join("catalogue.json"), "[]").unwrap();
     let engine = ClaudeCode::new(&ClaudeCodeConfig::default());
-    let invocation = engine.invocation(&spec(), &dirs);
+    let invocation = engine.invocation(&spec(), &dirs, None);
     let mut child = Command::new(&invocation.program)
         .args(&invocation.args)
         .env_clear()

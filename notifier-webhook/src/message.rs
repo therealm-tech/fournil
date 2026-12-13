@@ -128,7 +128,9 @@ impl Message {
             | EventKind::VerdictPosted(_)
             | EventKind::AutoMergeEnabled(_)
             | EventKind::CiRestarted(_)
-            | EventKind::MilestoneClosed(_) => return None,
+            | EventKind::MilestoneClosed(_)
+            | EventKind::MessagePosted(_)
+            | EventKind::MessageRead(_) => return None,
         };
         Some(message.cut_details())
     }

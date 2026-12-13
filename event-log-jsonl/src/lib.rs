@@ -1,4 +1,7 @@
-//! Event log appended to a JSONL file: one CloudEvents document per line.
+//! Event log appended to a JSONL file: one CloudEvents document per line, and the reader
+//! with which fournil's own tools look back through it.
+
+mod read;
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,6 +12,8 @@ use domain::ports::{PortError, PortResult};
 use tokio::fs::{File, OpenOptions};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, SeekFrom};
 use tokio::sync::Mutex;
+
+pub use crate::read::{EventFilter, read_events};
 
 /// The event log of one fournil instance, written only by appending.
 #[derive(Debug)]
@@ -75,7 +80,7 @@ async fn ends_unfinished(file: &mut File) -> io::Result<bool> {
 }
 
 impl EventLog for JsonlEventLog {
-    async fn append(&self, event: &NewEvent) -> PortResult<()> {
+    async fn append(&self, event: &NewEvent) -> PortResult<EventId> {
         let event = event.stored(EventId::generate());
         let mut line = serde_json::to_vec(&event).map_err(|e| PortError::Other(e.into()))?;
         line.push(b'\n');
@@ -96,7 +101,7 @@ impl EventLog for JsonlEventLog {
             correlation_id = event.cause.correlation_id,
             "event appended"
         );
-        Ok(())
+        Ok(event.id)
     }
 }
 

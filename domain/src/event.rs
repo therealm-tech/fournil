@@ -37,6 +37,7 @@ pub enum Source {
     Puller,
     Scheduler,
     Publisher,
+    Broker,
 }
 
 impl Source {
@@ -46,6 +47,7 @@ impl Source {
             Self::Puller => "/fournil/puller",
             Self::Scheduler => "/fournil/scheduler",
             Self::Publisher => "/fournil/publisher",
+            Self::Broker => "/fournil/broker",
         }
     }
 }
@@ -143,6 +145,18 @@ impl Event {
             Payload::Unknown { type_name, .. } => type_name,
         }
     }
+
+    /// The CloudEvents `data`, as it is written, whatever its type.
+    ///
+    /// # Errors
+    ///
+    /// A known payload that does not serialise, which its types never produce.
+    pub fn data(&self) -> serde_json::Result<serde_json::Value> {
+        match &self.payload {
+            Payload::Known(kind) => kind.encode(),
+            Payload::Unknown { data, .. } => Ok(data.clone()),
+        }
+    }
 }
 
 /// The CloudEvents attributes, as they are written. Unknown attributes are ignored, so an
@@ -166,10 +180,7 @@ struct Envelope {
 
 impl Serialize for Event {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let data = match &self.payload {
-            Payload::Known(kind) => kind.encode().map_err(ser::Error::custom)?,
-            Payload::Unknown { data, .. } => data.clone(),
-        };
+        let data = self.data().map_err(ser::Error::custom)?;
         Envelope {
             specversion: SPEC_VERSION.to_owned(),
             id: self.id,

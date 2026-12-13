@@ -5,6 +5,7 @@ use std::path::Path;
 use std::process::Stdio;
 
 use domain::ports::artifacts::ArtifactStore;
+use domain::ports::broker::Broker;
 use domain::ports::engine::Engine;
 use domain::ports::{PortError, PortResult};
 use domain::release::Release;
@@ -39,10 +40,11 @@ impl From<ReleaseError> for PortError {
     }
 }
 
-pub async fn run<E, A>(inner: &Inner<E, A>, spec: ReleaseSpec) -> PortResult<Bundle>
+pub async fn run<E, A, B>(inner: &Inner<E, A, B>, spec: ReleaseSpec) -> PortResult<Bundle>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
+    B: Broker + 'static,
 {
     let run_dir = inner.shared.run_dir(&spec.run)?;
     remove_dir(run_dir.clone()).await;
@@ -56,14 +58,15 @@ where
     released
 }
 
-async fn release<E, A>(
-    inner: &Inner<E, A>,
+async fn release<E, A, B>(
+    inner: &Inner<E, A, B>,
     spec: &ReleaseSpec,
     run_dir: &Path,
 ) -> PortResult<Bundle>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
+    B: Broker + 'static,
 {
     let shared = &inner.shared;
     let target = &spec.target;

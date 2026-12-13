@@ -8,6 +8,9 @@ publish = false
 
 [dependencies]
 clap.workspace = true
+domain = { path = "../domain" }
+event-log-jsonl = { path = "../event-log-jsonl" }
+serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

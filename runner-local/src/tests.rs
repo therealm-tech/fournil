@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
 use domain::outcome::{AuthorOutcome, Outcome};
+use domain::ports::broker::{BrokerAccess, MockBroker};
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, StopReason};
 use domain::repo::RepoRef;
 use domain::run::{
@@ -13,6 +14,8 @@ use domain::secret::Secret;
 use domain::ticket::IssueNumber;
 
 use super::*;
+
+type TestRunner = LocalRunner<MockEngine, LocalArtifactStore, MockBroker>;
 
 /// Runs git in a test repository, away from the configuration of whoever runs the tests.
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -97,12 +100,16 @@ fn engine(script: &str) -> MockEngine {
     let mut engine = MockEngine::new();
     engine
         .expect_invocation()
-        .returning(move |_, dirs| Invocation {
+        .returning(move |_, dirs, broker| Invocation {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.clone()],
             env: vec![
                 ("STATE".into(), dirs.engine_state.display().to_string()),
                 ("MIRRORS".into(), dirs.mirrors.display().to_string()),
+                (
+                    "BROKER".into(),
+                    broker.map_or_else(String::new, |b| b.url.clone()),
+                ),
             ],
             stdin: Some("the ticket".into()),
         });
@@ -142,16 +149,24 @@ impl Fixture {
         config
     }
 
-    fn runner(&self, script: &str) -> LocalRunner<MockEngine, LocalArtifactStore> {
+    fn runner(&self, script: &str) -> TestRunner {
         self.runner_with(self.config(), script)
     }
 
-    fn runner_with(
+    fn runner_with(&self, config: LocalRunnerConfig, script: &str) -> TestRunner {
+        let mut broker = MockBroker::new();
+        broker.expect_open().never();
+        broker.expect_close().return_const(());
+        self.runner_reaching(config, script, broker)
+    }
+
+    fn runner_reaching(
         &self,
         config: LocalRunnerConfig,
         script: &str,
-    ) -> LocalRunner<MockEngine, LocalArtifactStore> {
-        LocalRunner::new(config, engine(script), self.artifacts.clone())
+        broker: MockBroker,
+    ) -> TestRunner {
+        LocalRunner::new(config, engine(script), self.artifacts.clone(), broker)
     }
 
     fn target(&self) -> TargetSpec {
@@ -183,6 +198,7 @@ impl Fixture {
                 title: "Add a file".into(),
                 body: "Add f.txt.".into(),
             }),
+            broker_project: None,
         }
     }
 
@@ -203,7 +219,7 @@ impl Fixture {
 
 /// Starts `spec` and waits for its run to end.
 async fn run_to_end(
-    runner: &LocalRunner<MockEngine, LocalArtifactStore>,
+    runner: &TestRunner,
     artifacts: &LocalArtifactStore,
     spec: RunSpec,
 ) -> Manifest {
@@ -213,7 +229,7 @@ async fn run_to_end(
     artifacts.manifest(&run).await.unwrap().unwrap()
 }
 
-async fn wait_inactive(runner: &LocalRunner<MockEngine, LocalArtifactStore>, run: &RunId) {
+async fn wait_inactive(runner: &TestRunner, run: &RunId) {
     tokio::time::timeout(Duration::from_secs(30), async {
         while runner.list_active().await.unwrap().contains(run) {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -789,4 +805,71 @@ async fn removes_the_release_workspace_once_done() {
     runner.release(release_spec(&fx, "1.2.0")).await.unwrap();
 
     assert!(!fx.dir.path().join("runner/runs/rel1").exists());
+}
+
+/// A broker admitting the run `r1` of ticket 7 in the project `shop`, once.
+fn broker_admitting_r1() -> MockBroker {
+    let mut broker = MockBroker::new();
+    broker
+        .expect_open()
+        .withf(|grant| {
+            grant.project == "shop" && grant.run == RunId("r1".into()) && grant.ticket.issue.0 == 7
+        })
+        .times(1)
+        .returning(|_| {
+            Box::pin(std::future::ready(Ok(BrokerAccess {
+                url: "http://127.0.0.1:4000/mcp".into(),
+                token: Secret::new("t"),
+                unread: Vec::new(),
+            })))
+        });
+    broker
+}
+
+#[tokio::test]
+async fn hands_the_engine_the_broker_of_the_project_its_spec_names() {
+    let fx = Fixture::new();
+    let mut broker = broker_admitting_r1();
+    broker.expect_close().return_const(());
+    let runner = fx.runner_reaching(
+        fx.config(),
+        "echo session; echo \"$BROKER\" > \"$STATE/broker\"; echo needs_input",
+        broker,
+    );
+    let mut spec = fx.spec("r1");
+    spec.broker_project = Some("shop".into());
+
+    run_to_end(&runner, &fx.artifacts, spec).await;
+
+    assert_eq!(
+        fx.read_state("r1", "broker").await,
+        "http://127.0.0.1:4000/mcp"
+    );
+}
+
+#[tokio::test]
+async fn revokes_the_run_s_broker_token_when_it_ends() {
+    let fx = Fixture::new();
+    let mut broker = broker_admitting_r1();
+    broker
+        .expect_close()
+        .withf(|run| *run == RunId("r1".into()))
+        .times(1)
+        .return_const(());
+    let runner = fx.runner_reaching(fx.config(), "echo session; echo needs_input", broker);
+    let mut spec = fx.spec("r1");
+    spec.broker_project = Some("shop".into());
+
+    run_to_end(&runner, &fx.artifacts, spec).await;
+}
+
+#[tokio::test]
+async fn opens_no_broker_for_a_run_its_spec_gives_none() {
+    let fx = Fixture::new();
+    let runner =
+        fx.runner("echo session; echo \"[$BROKER]\" > \"$STATE/broker\"; echo needs_input");
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(fx.read_state("r1", "broker").await, "[]");
 }

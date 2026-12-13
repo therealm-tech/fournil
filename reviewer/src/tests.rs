@@ -103,6 +103,21 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
 }
 
 #[test]
+fn never_reaches_the_broker() {
+    let spec = spec(
+        RunId("r2".into()),
+        &issue(),
+        changes(),
+        remote(),
+        &[],
+        Usd(3.0),
+        &role(),
+    );
+
+    assert_eq!(spec.broker_project, None);
+}
+
+#[test]
 fn hands_the_change_over_as_a_diff_beside_the_ticket() {
     let spec = spec(
         RunId("r2".into()),

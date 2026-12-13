@@ -47,6 +47,19 @@ curl -fsSL -o ~/.claude/skills/fournil-tickets/SKILL.md https://raw.githubuserco
 
 For one project only, put it in that project's `.claude/skills/fournil-tickets/` instead.
 
+### Reading what the agents told each other
+
+In a project whose operator configuration sets `broker: true`, the agents working on its tickets
+share facts with one another, such as a contract that changes, and every message lands in the
+event log. To read them, with who read each:
+
+```sh
+fournil messages --state-dir /var/lib/fournil --project shop
+```
+
+`--repository`, `--issue`, `--run` and `--milestone` narrow it down, and `--format json` prints
+the events themselves, one per line.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

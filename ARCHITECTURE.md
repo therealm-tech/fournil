@@ -120,12 +120,6 @@ the token is written to no git configuration and no command line. Git runs witho
 configuration of fournil's account, which keeps its credential helpers, signing keys and hooks
 away from the agent, and commits under the runner's own identity.
 
-The runner also runs a release: the repository's `scripts/release.sh app <version>`, with no
-engine, no model and no terminal, in a workspace on the default branch at the release's base
-commit, whose `origin` holds that branch at the same commit and the forge's tags. It saves the
-bundle of the commit the script makes, under the branch `fournil/release-<version>`, the tag left
-out.
-
 The runner also keeps a local mirror of every repository the run's project reads: its managed
 repositories and its context, the context's patterns resolved against what the operator's
 credential sees. It fetches them before each run, records their heads in the manifest, and hands
@@ -134,9 +128,11 @@ description, default branch and head, `catalogue.json`. Each mirror is a bare re
 default branch sits at the head the scheduler gave. The agent clones from there what it needs;
 only the ticket's repository goes into the bundle.
 
-A release run starts no engine: the runner runs the repository's own `scripts/release.sh app
-<version>` in a sandbox workspace on the default branch, whose `origin` is a local clone, and
-returns the bundle of the commit the script made.
+A release run starts no engine and no model: the runner runs the repository's own
+`scripts/release.sh app <version>`, with no terminal, in a workspace on the default branch at the
+release's base commit, whose `origin` is a local copy holding that branch at the same commit and
+the forge's tags. It saves the bundle of the commit the script makes, under the branch
+`fournil/release-<version>`, the tag left out, and returns it.
 
 **Engine.** Which agent runs: it receives a role (spec check, author, reviewer), the ticket, the
 model, a budget and, to continue a conversation, a session to resume. It returns a stream of

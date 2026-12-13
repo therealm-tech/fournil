@@ -75,6 +75,24 @@ pub fn tools(role: Role) -> Option<&'static str> {
     }
 }
 
+/// The tools the role uses without asking. Claude Code drops `--permission-mode auto` to
+/// `default` when `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is set, and with no one to prompt, an
+/// author denied `Write` and `Bash` can change nothing.
+pub fn allowed(role: Role) -> &'static [&'static str] {
+    match role {
+        Role::SpecCheck | Role::Reviewer => &[],
+        Role::Author | Role::Releaser => &[
+            "Bash",
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "Read",
+            "Grep",
+            "Glob",
+        ],
+    }
+}
+
 fn string() -> Value {
     json!({"type": "string"})
 }

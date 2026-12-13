@@ -19,7 +19,7 @@ const SUBPROCESS_ENV_SCRUB: &str = "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB";
 
 /// The name the broker's MCP server goes by, which prefixes its tools.
 const BROKER_SERVER: &str = "fournil";
-const BROKER_TOOLS: &str = "mcp__fournil__broadcast,mcp__fournil__read_messages";
+const BROKER_TOOLS: [&str; 2] = ["mcp__fournil__broadcast", "mcp__fournil__read_messages"];
 
 /// The MCP configuration of a run that reaches the broker: its endpoint, with the run's token.
 fn mcp_config(broker: &BrokerAccess) -> serde_json::Value {
@@ -98,9 +98,13 @@ impl Engine for ClaudeCode {
         // The variadic options (`--tools`, `--add-dir`) take their value after `=`: given
         // apart, they would swallow the arguments that follow them.
         args.push(format!("--add-dir={}", dirs.mirrors.display()));
+        let mut allowed = prompt::allowed(spec.role).to_vec();
         if let Some(broker) = broker {
             args.push(format!("--mcp-config={}", mcp_config(broker)));
-            args.push(format!("--allowedTools={BROKER_TOOLS}"));
+            allowed.extend(BROKER_TOOLS);
+        }
+        if !allowed.is_empty() {
+            args.push(format!("--allowedTools={}", allowed.join(",")));
         }
         if let Some(tools) = prompt::tools(spec.role) {
             args.push(format!("--tools={tools}"));
@@ -118,9 +122,15 @@ impl Engine for ClaudeCode {
 
     fn release_invocation(&self, spec: &ReleaseSpec, engine_state: &Path) -> Invocation {
         let role = Role::Releaser;
+        let mut args =
+            Self::common_args(role, &spec.model, spec.budget, prompt::system(role, false));
+        args.push(format!(
+            "--allowedTools={}",
+            prompt::allowed(role).join(",")
+        ));
         Invocation {
             program: self.program.clone(),
-            args: Self::common_args(role, &spec.model, spec.budget, prompt::system(role, false)),
+            args,
             env: Self::env(engine_state),
             stdin: Some(prompt::release_message(spec)),
         }
@@ -200,6 +210,11 @@ mod tests {
     fn option<'a>(invocation: &'a Invocation, name: &str) -> Option<&'a str> {
         let at = invocation.args.iter().position(|a| a == name)?;
         invocation.args.get(at + 1).map(String::as_str)
+    }
+
+    /// The value of a variadic option, given after `=`.
+    fn option_value<'a>(invocation: &'a Invocation, prefix: &str) -> Option<&'a str> {
+        invocation.args.iter().find_map(|a| a.strip_prefix(prefix))
     }
 
     #[test]
@@ -451,9 +466,33 @@ mod tests {
                 "headers": {"Authorization": "Bearer run-token"},
             })
         );
-        assert!(invocation.args.contains(
-            &"--allowedTools=mcp__fournil__broadcast,mcp__fournil__read_messages".to_owned()
-        ));
+        let allowed = option_value(&invocation, "--allowedTools=").unwrap();
+        assert!(allowed.ends_with(",mcp__fournil__broadcast,mcp__fournil__read_messages"));
+    }
+
+    #[test]
+    fn lets_the_author_write_and_run_commands_without_asking() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs(), None);
+
+        assert_eq!(
+            option_value(&invocation, "--allowedTools="),
+            Some("Bash,Edit,Write,NotebookEdit,Read,Grep,Glob")
+        );
+    }
+
+    #[test]
+    fn allows_the_spec_check_and_the_reviewer_nothing_beyond_reading() {
+        let roles = [Role::SpecCheck, Role::Reviewer];
+
+        let allowed = roles.map(|role| {
+            option_value(
+                &engine().invocation(&spec(role, ticket()), &dirs(), None),
+                "--allowedTools=",
+            )
+            .map(str::to_owned)
+        });
+
+        assert_eq!(allowed, [None, None]);
     }
 
     #[test]
@@ -545,6 +584,10 @@ mod tests {
         assert!(!invocation.args.iter().any(|a| a.starts_with("--tools=")));
         assert!(!invocation.args.iter().any(|a| a.starts_with("--add-dir=")));
         assert!(invocation.args.contains(&"--strict-mcp-config".to_owned()));
+        assert_eq!(
+            option_value(&invocation, "--allowedTools="),
+            Some("Bash,Edit,Write,NotebookEdit,Read,Grep,Glob")
+        );
         assert_eq!(
             invocation.env[0],
             (

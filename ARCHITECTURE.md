@@ -164,7 +164,9 @@ a person. Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, w
 transcript lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the
 agent's shell commands. The message goes on standard input; the role's instructions go through
 `--append-system-prompt`, which Claude Code keeps for the whole session. The spec check and the
-reviewer get the read-only tools only: `Read`, `Grep` and `Glob`. A resumed session reports the
+reviewer get the read-only tools only: `Read`, `Grep` and `Glob`. The scrub makes Claude Code fall
+back from `auto` to its default permission mode, so the author's tools that change the workspace
+(`Bash`, `Edit`, `Write`, `NotebookEdit`) are allowed by name through `--allowedTools`. A resumed session reports the
 cost of all its runs: the engine records what the run itself spent. With a configuration of its
 own, Claude Code reads no login of the operator's account: its credential comes through the
 variables the operator passes through. The engine and the model are set per role; the releaser

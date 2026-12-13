@@ -69,7 +69,7 @@ mod tests {
     };
     use domain::release::Release;
     use domain::repo::ForgeId;
-    use domain::run::{CommitId, GitRemote};
+    use domain::run::{CommitId, GitRemote, RunId};
     use domain::secret::Secret;
     use domain::ticket::TicketId;
     use mockall::predicate::eq;
@@ -87,7 +87,7 @@ mod tests {
             fn rerun_ci(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
             fn release_pull_request(&self, release: &Release) -> impl Future<Output = PortResult<Option<PullRequest>>> + Send;
             fn open_release_pull_request(&self, release: &Release, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
-            fn post_verdict(&self, pull_request: &PullRequestId, verdict: &Verdict) -> impl Future<Output = PortResult<()>> + Send;
+            fn post_verdict(&self, pull_request: &PullRequestId, run: &RunId, verdict: &Verdict) -> impl Future<Output = PortResult<()>> + Send;
             fn enable_auto_merge(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
         }
 

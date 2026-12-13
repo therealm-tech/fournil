@@ -55,7 +55,7 @@ mockall::mock! {
         fn rerun_ci(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
         fn release_pull_request(&self, release: &Release) -> impl Future<Output = PortResult<Option<PullRequest>>> + Send;
         fn open_release_pull_request(&self, release: &Release, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
-        fn post_verdict(&self, pull_request: &PullRequestId, verdict: &Verdict) -> impl Future<Output = PortResult<()>> + Send;
+        fn post_verdict(&self, pull_request: &PullRequestId, run: &RunId, verdict: &Verdict) -> impl Future<Output = PortResult<()>> + Send;
         fn enable_auto_merge(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
     }
 
@@ -88,7 +88,7 @@ struct Calls {
     /// The chain of every event and of every call to the publisher or the release circuit.
     chains: Vec<Cause>,
     published: Vec<RunId>,
-    verdicts: Vec<Verdict>,
+    verdicts: Vec<(RunId, Verdict)>,
     auto_merged: Vec<PullRequestId>,
     reruns: Vec<PullRequestId>,
     releases: Vec<RepoRef>,
@@ -477,9 +477,9 @@ fn components(
     let c = calls.clone();
     publisher
         .expect_post_verdict()
-        .returning(move |_, _, verdict, cause| {
+        .returning(move |_, _, run, verdict, cause| {
             let mut calls = c.lock().unwrap();
-            calls.verdicts.push(verdict.clone());
+            calls.verdicts.push((run.clone(), verdict.clone()));
             calls.chains.push(cause.clone());
             Box::pin(async { Ok(()) })
         });
@@ -1502,7 +1502,7 @@ mod review {
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.verdicts, [Verdict::Approve]);
+        assert_eq!(calls.verdicts, [(RunId("r1".into()), Verdict::Approve)]);
         assert_eq!(calls.auto_merged.len(), 1);
         assert_eq!(calls.label(), Some(TicketState::Merging));
     }

@@ -56,6 +56,7 @@ mockall::mock! {
         fn post_verdict(
             &self,
             pull_request: &PullRequestId,
+            run: &RunId,
             verdict: &Verdict,
         ) -> impl Future<Output = PortResult<()>> + Send;
         fn enable_auto_merge(

@@ -359,15 +359,16 @@ async fn posts_the_verdict_as_a_comment_and_records_it() {
     let expected = verdict.clone();
     forge
         .expect_post_verdict()
-        .withf(move |pr, v| pr.number == 7 && *v == expected)
+        .withf(move |pr, run, v| pr.number == 7 && run.0 == "r1" && *v == expected)
         .times(1)
-        .returning(|_, _| Box::pin(std::future::ready(Ok(()))));
+        .returning(|_, _, _| Box::pin(std::future::ready(Ok(()))));
     let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
 
     publisher
         .post_verdict(
             &ticket(),
             &pull_request(7, PullRequestState::Open).id,
+            &RunId("r1".into()),
             &verdict,
             &cause(),
         )

@@ -6,7 +6,7 @@ use super::PortResult;
 use crate::outcome::{ReviewComment, Verdict};
 use crate::release::Release;
 use crate::repo::{ForgeId, RepoRef};
-use crate::run::{CommitId, GitRemote};
+use crate::run::{CommitId, GitRemote, RunId};
 use crate::ticket::{
     Account, Comment, DependencyStatus, Issue, Milestone, TicketDraft, TicketId, TicketState,
 };
@@ -179,10 +179,12 @@ pub trait ChangeRequests: Send + Sync {
         draft: &PullRequestDraft,
     ) -> impl Future<Output = PortResult<PullRequest>> + Send;
 
-    /// Posts the reviewer's verdict as a comment, never as an approval.
+    /// Posts the verdict of the review run `run` as a comment, never as an approval. Posting
+    /// the verdict of a run already on the pull request does nothing.
     fn post_verdict(
         &self,
         pull_request: &PullRequestId,
+        run: &RunId,
         verdict: &Verdict,
     ) -> impl Future<Output = PortResult<()>> + Send;
 

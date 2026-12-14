@@ -189,18 +189,17 @@ before writing any code.
 
 /// The spec check asks for what the ticket leaves out; the reply resumes the ticket.
 async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
+    // The label moves before the questions are logged and commented, within the same tick.
     let deadline = Deadline::new("the questions", STEP_DEADLINE);
-    while ticket.watch().await.state() != Some("waiting-user") {
+    while ticket.watch().await.state() != Some("waiting-user")
+        || ticket
+            .fournil
+            .ticket_events("questions.posted", ticket.issue)
+            .is_empty()
+        || ticket.sandbox.comments(ticket.issue).await.is_empty()
+    {
         deadline.next().await;
     }
-    let questions = ticket
-        .fournil
-        .ticket_events("questions.posted", ticket.issue);
-    assert!(!questions.is_empty(), "waiting with no question posted");
-    assert!(
-        !ticket.sandbox.comments(ticket.issue).await.is_empty(),
-        "no question on the issue"
-    );
 
     ticket
         .sandbox

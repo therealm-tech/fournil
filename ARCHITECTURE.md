@@ -424,9 +424,10 @@ an HKDF info of its own, so that no cookie passes for a token and no token for a
 cookies, a token is signed, not encrypted: it holds nothing its bearer may not read, and its prefix
 lets a secret scanner spot one that leaked. Tokens need `--session-key-file`, since a key drawn at
 start-up would void them at the next restart: without it, the UI creates none and accepts none.
-A request with an `Authorization: Bearer` header is read from its token alone, whatever cookie it
-carries; another scheme, such as a reverse proxy's `Basic`, is not fournil's, and the request is
-read from its cookie. The UI checks the prefix and the shape, the tag in constant time before it decodes
+A request whose `Authorization` header is `Bearer fournil_…` is read from its token alone,
+whatever cookie it carries. Any other credential there, such as the bearer token or the `Basic`
+a reverse proxy passes along, is not fournil's: the request is read from its cookie, so the UI
+keeps working behind such a proxy. The UI checks the prefix and the shape, the tag in constant time before it decodes
 anything of the payload, then the version, the expiry and the operator's `revoked_tokens`, and
 drops the identities of a forge no longer configured. A token left with no identity, like any
 token failing a check, answers the same 401 with no detail. Its caller is then built as a

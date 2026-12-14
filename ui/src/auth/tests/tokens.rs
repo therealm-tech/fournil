@@ -724,3 +724,39 @@ async fn keeps_refused_tokens_out_of_the_logs() {
         }
     }
 }
+
+#[tokio::test]
+async fn reads_with_the_session_cookie_beside_a_bearer_token_of_another_issuer() {
+    let ui = ui_reading(&[shop()]);
+
+    let response = ui
+        .get_with(
+            "/api/v1/repositories",
+            "Bearer eyJhbGciOiJSUzI1NiJ9.proxy.token",
+            Some(&session_of(&[ada()])),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        repository_ids(&json_of(response).await),
+        ["github:acme/shop"]
+    );
+}
+
+#[tokio::test]
+async fn creates_a_token_beside_a_bearer_token_of_another_issuer() {
+    let ui = ui_reading(&[shop()]);
+
+    let response = ui
+        .create_token(
+            Request::builder()
+                .header("origin", PUBLIC_URL)
+                .header("cookie", session_of(&[ada()]))
+                .header("authorization", "Bearer eyJhbGciOiJSUzI1NiJ9.proxy.token"),
+            None,
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::CREATED);
+}

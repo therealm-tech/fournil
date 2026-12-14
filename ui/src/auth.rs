@@ -255,14 +255,14 @@ impl Site {
     }
 }
 
-/// The credential of the request's `Authorization` header when its scheme is `Bearer`, any
-/// case. Another scheme, such as a reverse proxy's `Basic`, is not fournil's to read.
+/// The API token of the request's `Authorization` header: a `Bearer`, any case, starting with
+/// [`token::PREFIX`]. Any other credential, such as a reverse proxy's own bearer token or its
+/// `Basic`, is not fournil's to read, and leaves the request to its cookie.
 #[must_use]
 pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     let (scheme, token) = headers.get(AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
-    scheme
-        .eq_ignore_ascii_case("bearer")
-        .then_some(token.trim())
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && token.starts_with(token::PREFIX)).then_some(token)
 }
 
 /// One identity of the session cookie.
@@ -473,8 +473,8 @@ impl<F: AccessForge> ForgeAuth<F> {
     }
 
     /// Who the request proves to be, and what they may read: from its API token when it
-    /// carries an `Authorization: Bearer` header, whatever its cookie says, else from its
-    /// session cookie.
+    /// carries one as `Authorization: Bearer fournil_…`, whatever its cookie says, else from
+    /// its session cookie.
     pub async fn caller(&self, headers: &HeaderMap, now: Timestamp) -> Caller {
         if let Some(token) = bearer_token(headers) {
             let Some((token, identities, expires)) = self.bearer(token, now) else {

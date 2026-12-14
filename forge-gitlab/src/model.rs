@@ -12,10 +12,20 @@ pub struct User {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Member {
     pub access_level: u32,
-    /// `active`, or `awaiting` for a seat waiting for an approval, `blocked`; absent on older
-    /// instances, where every member listed is active.
+    /// The user's account: `active`, `blocked`, `deactivated`, `banned`…
     #[serde(default)]
     pub state: Option<String>,
+    /// The membership: `active`, or `awaiting` an approval. Premium and Ultimate only: absent
+    /// elsewhere, where every member listed is active.
+    #[serde(default)]
+    pub membership_state: Option<String>,
+}
+
+impl Member {
+    pub fn is_active(&self) -> bool {
+        let active = |state: &Option<String>| state.as_deref().is_none_or(|s| s == "active");
+        active(&self.state) && active(&self.membership_state)
+    }
 }
 
 /// Who sees a project, and its parts the UI shows. An absent field counts as restricted.

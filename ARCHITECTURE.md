@@ -383,8 +383,10 @@ the answer it was authorized on expires, or sooner when the session does, and th
 public repository; for a private or internal one, the App reads the account's current login from
 its id, then its permission on the repository, which must be `read` or above. On GitLab, anyone
 reads a public project whose issues, code and merge requests are public too; otherwise the bot
-reads the account's membership, direct or inherited, which must be active and at least Reporter,
-since a Guest reads neither the code nor the merge requests of a private project. An internal
+reads the account's membership, direct or inherited, which must be at least Reporter, since a
+Guest reads neither the code nor the merge requests of a private project. The member's `state` is
+its account's, which must be active; `membership_state`, which only Premium and Ultimate return,
+must be active too, not awaiting an approval. An internal
 project counts as private: fournil cannot tell the instance's external users. A repository the
 forge hides from fournil's credential, or a forge that cannot answer, shows nothing until the next
 request asks again. Reading a repository shows its tickets, runs and transcripts; a repository on

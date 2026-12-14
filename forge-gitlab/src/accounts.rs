@@ -42,9 +42,7 @@ impl<T: Transport> GitlabForge<T> {
             .api
             .get_optional(&format!("{project}/members/all/{}", account.id), &[])
             .await?;
-        Ok(member.is_some_and(|m| {
-            m.access_level >= REPORTER && m.state.as_deref().is_none_or(|s| s == "active")
-        }))
+        Ok(member.is_some_and(|m| m.access_level >= REPORTER && m.is_active()))
     }
 }
 
@@ -178,11 +176,15 @@ mod tests {
         )
     }
 
-    fn member(level: u32, state: &str) -> Route {
-        route(
-            &format!("GET {PROJECT}/members/all/7"),
-            json!({"access_level": level, "state": state}),
-        )
+    /// A member as `members/all/:user_id` answers: the user's fields, `state` among them,
+    /// beside the membership's.
+    fn member(level: u32, state: &str, membership_state: Option<&str>) -> Route {
+        let mut body = json!({"id": 7, "username": "ada", "name": "Ada", "state": state,
+                              "access_level": level, "expires_at": null});
+        if let Some(membership_state) = membership_state {
+            body["membership_state"] = json!(membership_state);
+        }
+        route(&format!("GET {PROJECT}/members/all/7"), body)
     }
 
     /// A forge whose transport answers the one personal request it is sent with `status` and
@@ -335,7 +337,10 @@ mod tests {
 
     #[tokio::test]
     async fn lets_a_reporter_read_a_private_project() {
-        let forge = forge(vec![private_project(), member(20, "active")]);
+        let forge = forge(vec![
+            private_project(),
+            member(20, "active", Some("active")),
+        ]);
 
         let readable = forge.readable(&ada(), &[shop()]).await.unwrap();
 
@@ -343,8 +348,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lets_a_reporter_read_a_private_project_on_an_instance_without_membership_states() {
+        let forge = forge(vec![private_project(), member(20, "active", None)]);
+
+        let readable = forge.readable(&ada(), &[shop()]).await.unwrap();
+
+        assert_eq!(readable, [shop()]);
+    }
+
+    #[tokio::test]
+    async fn hides_a_private_project_from_a_blocked_account() {
+        let forge = forge(vec![
+            private_project(),
+            member(30, "blocked", Some("active")),
+        ]);
+
+        let readable = forge.readable(&ada(), &[shop()]).await.unwrap();
+
+        assert_eq!(readable, []);
+    }
+
+    #[tokio::test]
     async fn hides_a_private_project_from_a_guest() {
-        let forge = forge(vec![private_project(), member(10, "active")]);
+        let forge = forge(vec![
+            private_project(),
+            member(10, "active", Some("active")),
+        ]);
 
         let readable = forge.readable(&ada(), &[shop()]).await.unwrap();
 
@@ -353,7 +382,10 @@ mod tests {
 
     #[tokio::test]
     async fn hides_a_private_project_from_a_member_awaiting_approval() {
-        let forge = forge(vec![private_project(), member(30, "awaiting")]);
+        let forge = forge(vec![
+            private_project(),
+            member(30, "active", Some("awaiting")),
+        ]);
 
         let readable = forge.readable(&ada(), &[shop()]).await.unwrap();
 

@@ -1,14 +1,18 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
 use axum::Json;
-use axum::extract::{Path, Query};
+use axum::extract::{Path, Query, State};
+use domain::config::RepositoryConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
 use super::shared::{Page, PageQuery};
 use super::{TAG_REPOSITORIES, read};
+use crate::access::Viewer;
 use crate::error::ApiError;
+use crate::state::AppState;
+use crate::view::{View, parse_repository_id, repository_id};
 
 /// A repository fournil manages, which the caller can read.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -42,21 +46,69 @@ pub struct RepositoryPath {
     pub repository_id: String,
 }
 
+fn repository(view: &View<'_>, config: &RepositoryConfig) -> RepositoryResponse {
+    let repo = config.repo();
+    let active_runs = view
+        .runs()
+        .filter(|r| r.is_active() && r.repository.as_ref() == Some(&repo))
+        .count();
+    RepositoryResponse {
+        id: repository_id(&repo),
+        forge_id: repo.forge.0.clone(),
+        path: repo.path.clone(),
+        url: view.repository_url(&repo),
+        project_name: view.project_of(&repo).map_or_default(|p| p.name.clone()),
+        concurrency: config.concurrency.get(),
+        active_runs: u32::try_from(active_runs).unwrap_or(u32::MAX),
+        auto_merge: config.auto_merge,
+        auto_release: config.auto_release.enabled,
+    }
+}
+
 async fn list_repositories(
-    Query(_): Query<RepositoriesQuery>,
+    State(state): State<AppState>,
+    viewer: Viewer,
+    Query(query): Query<RepositoriesQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<RepositoryResponse>>, ApiError> {
     page.validate()?;
-    Err(ApiError::NotImplemented)
+    let needle = query.q.as_deref().map(str::to_lowercase);
+    let answer = state.with_view(&viewer, |view| {
+        let mut repositories: Vec<_> = view
+            .config
+            .projects
+            .iter()
+            .filter(|p| query.project_name.as_ref().is_none_or(|n| *n == p.name))
+            .flat_map(|p| &p.repositories)
+            .filter(|r| view.viewer.can_read(&r.repo()))
+            .filter(|r| {
+                needle
+                    .as_ref()
+                    .is_none_or(|n| r.path.to_lowercase().contains(n.as_str()))
+            })
+            .collect();
+        repositories.sort_by(|a, b| (&a.path, &a.forge).cmp(&(&b.path, &b.forge)));
+        page.page(repositories, |r| repository(view, r))
+    });
+    Ok(Json(answer))
 }
 
 async fn get_repository(
-    Path(_): Path<RepositoryPath>,
+    State(state): State<AppState>,
+    viewer: Viewer,
+    Path(path): Path<RepositoryPath>,
 ) -> Result<Json<RepositoryResponse>, ApiError> {
-    Err(ApiError::NotImplemented)
+    let not_found = || ApiError::NotFound(format!("repository {}", path.repository_id));
+    let repo = parse_repository_id(&path.repository_id).ok_or_else(not_found)?;
+    state
+        .with_view(&viewer, |view| {
+            view.repository(&repo).map(|r| repository(view, r))
+        })
+        .map(Json)
+        .ok_or_else(not_found)
 }
 
-pub fn routes() -> ApiRouter {
+pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new()
         .api_route(
             "/repositories",

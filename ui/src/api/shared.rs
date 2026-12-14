@@ -17,6 +17,30 @@ pub struct PageQuery {
     pub per_page: Option<u32>,
 }
 
+const DEFAULT_PER_PAGE: u32 = 50;
+
+impl PageQuery {
+    /// The page of `items` it asks for, each turned into what the API answers only once it
+    /// is on the page.
+    pub fn page<R, T>(self, items: Vec<R>, answer: impl FnMut(R) -> T) -> Page<T> {
+        let page = self.page.unwrap_or(1);
+        let per_page = self.per_page.unwrap_or(DEFAULT_PER_PAGE);
+        let total = items.len() as u64;
+        let skip = (page.saturating_sub(1) as usize).saturating_mul(per_page as usize);
+        Page {
+            items: items
+                .into_iter()
+                .skip(skip)
+                .take(per_page as usize)
+                .map(answer)
+                .collect(),
+            page,
+            per_page,
+            total,
+        }
+    }
+}
+
 /// One page of a collection.
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -61,6 +85,15 @@ pub struct CostResponse {
     pub complete: bool,
 }
 
+impl From<crate::view::Spent> for CostResponse {
+    fn from(spent: crate::view::Spent) -> Self {
+        Self {
+            usd: spent.usd,
+            complete: spent.complete,
+        }
+    }
+}
+
 /// The attempts a ticket used, of those the operator allows.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -72,6 +105,19 @@ pub struct AttemptsResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_the_page_asked_for_and_counts_every_item() {
+        let query = PageQuery {
+            page: Some(2),
+            per_page: Some(2),
+        };
+
+        let page = query.page(vec![1, 2, 3, 4, 5], |n| n * 10);
+
+        assert_eq!(page.items, [30, 40]);
+        assert_eq!(page.total, 5);
+    }
 
     #[test]
     fn refuses_a_page_larger_than_the_maximum() {

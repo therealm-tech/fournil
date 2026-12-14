@@ -208,7 +208,9 @@ the events themselves, one per line.
 `fournil ui` serves a read-only web UI: the board of a milestone, what waits on a person, the
 runs with their transcripts and costs, the messages agents shared, the history and the releases.
 Its API is public: the reference is at `/docs` on the UI's own address. It reads the same configuration file as
-`fournil run`, on the same machine, since it follows its event log and artifact store.
+`fournil run`, on the same machine, since it follows its event log and artifact store. It
+reads the forges with the same credentials, once every `timing.poll_interval`, which adds to
+what `fournil run` spends of their API quota.
 
 People log in on their forge. Give each forge an OAuth client in the configuration file: on
 GitHub, the client of fournil's own App, with `<public URL>/auth/<forge>/callback` as its

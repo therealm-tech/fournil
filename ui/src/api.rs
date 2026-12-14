@@ -1,13 +1,13 @@
 mod costs;
-mod events;
+pub(crate) mod events;
 mod messages;
 mod milestones;
 mod projects;
 mod releases;
 mod repositories;
-mod runs;
+pub(crate) mod runs;
 mod session;
-mod shared;
+pub(crate) mod shared;
 mod tickets;
 mod updates;
 
@@ -15,6 +15,8 @@ use aide::axum::ApiRouter;
 use aide::openapi::{OpenApi, SecurityScheme, Tag};
 use aide::transform::{TransformOpenApi, TransformOperation};
 use axum::Router;
+
+use crate::state::AppState;
 
 const TAG_SESSION: &str = "Session";
 const TAG_PROJECTS: &str = "Projects";
@@ -33,7 +35,7 @@ const SCHEME_SESSION: &str = "session";
 const SCHEME_FORGE_TOKEN: &str = "forgeToken";
 
 /// The UI's whole HTTP surface: the API under `/api/v1`, its reference, and the login flow.
-pub fn router() -> Router {
+pub fn router(state: AppState) -> Router {
     aide::generate::extract_schemas(true);
     let mut api = OpenApi::default();
     let routes = ApiRouter::new()
@@ -49,7 +51,7 @@ pub fn router() -> Router {
         .merge(releases::routes())
         .merge(updates::routes());
     let api_router = ApiRouter::new()
-        .nest_api_service("/api/v1", routes)
+        .nest_api_service("/api/v1", routes.with_state(state))
         .finish_api_with(&mut api, describe);
     api_router
         .merge(crate::docs::routes(&api))

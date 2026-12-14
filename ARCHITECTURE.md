@@ -272,6 +272,41 @@ the transcripts; and the forge ports, for the current state of the tickets. It k
 its own. The API pushes what changes as server-sent events, so a page follows a running
 transcript or the board without polling.
 
+The UI reads `events.jsonl` whole at start-up, then every half second reads the whole lines
+appended since: a last line with no newline yet waits for its end, a line that does not read is
+skipped, and a file shorter than what was read is read again from its start. Each line is kept
+once, as written: its attributes, its data whatever its type, those it does not know included,
+and the repository, ticket and run its data names. Beside it the index keeps what the answers
+need: each run from its `run.started` and its latest `run.ended`, which a restarted scheduler may
+record twice; for each ticket the state its latest move left it in, its questions, the reason it
+was handed to a person, its branch and pull request; who read each broker message; when each
+milestone closed. A query filters references to that memory and builds the answer of the page
+it returns only; a page of events stays put while the log grows by naming the newest event it
+counts. A run's cost is the one its end recorded, and a cost is partial while a run it counts
+goes on or when a run ended before its engine reported what it spent. A `releaser` run has no
+ticket: it shows with the version it releases, and stays out of what a milestone's tickets
+spent.
+
+The forges are read with fournil's own credentials through the same adapters, every
+`timing.poll_interval`, never for an API request: the tracked issues and the milestones of each
+managed repository, the pull request of each tracked ticket that opened one, and for a ticket the
+log knows that the forge no longer tracks, whether its issue merged, closed or merely lost its
+label, until it is closed, with its pull request until that settles. A forge that rate-limits
+the UI is left alone until the next poll. A title read stays known while the UI runs, so a
+merged ticket shows its title until a restart. A transcript is read from the run's engine state,
+`runs/<run>/engine/projects/*/<session>.jsonl` with the session its manifest names, and every
+line becomes the input, the agent's text, a tool call or a tool result, as text the UI never
+interprets. Each message of the update stream carries the position of the stream as its id, the
+last event it went past and the transcript entries it sent, so a client reconnecting with
+`Last-Event-ID` resumes where it left off; a heartbeat every 15 seconds says how recent the index
+is.
+
+Every handler answers for a viewer, which the authentication of the request builds: the
+repositories the viewer may read, and the forges they proved an identity on. A collection
+leaves out what the viewer may not read, and a resource they may not read answers 404 like one
+that does not exist. An event about no repository, such as a spent daily budget, shows to every
+viewer. `--auth none` makes every request a viewer of everything.
+
 People log in on their forge: GitHub through the user authorization flow of fournil's own App,
 GitLab through an OAuth application of the instance, both with `state` and PKCE. The login only
 says who the person is: the person's token is dropped once read, and fournil checks with its own

@@ -130,6 +130,7 @@ const MARKER_TICKET: &str = "The module `fournil_sandbox/e2e.py` holds a single 
 
 - `fournil_sandbox/e2e.py` defines `E2E_MARKER = \"{suffix}\"`, with a module docstring, and \
 nothing else.
+- A test that checks the value of `E2E_MARKER`, when there is one, expects the new value.
 - The existing tests still pass.";
 
 /// The ticket goes through the spec check, the author, CI and the reviewer, then merges and

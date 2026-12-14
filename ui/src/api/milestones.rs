@@ -184,7 +184,9 @@ fn milestone(view: &View<'_>, project: &ProjectConfig, title: &str) -> Option<Mi
     let runs: Vec<_> = view
         .runs()
         .filter(|r| {
-            r.repository.as_ref().is_some_and(in_project) && view.milestone_of_run(r) == Some(title)
+            r.ticket.is_some()
+                && r.repository.as_ref().is_some_and(in_project)
+                && view.milestone_of_run(r) == Some(title)
         })
         .collect();
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);

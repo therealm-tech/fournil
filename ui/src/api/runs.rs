@@ -150,7 +150,7 @@ fn summary(run: &Run) -> Option<RunSummaryResponse> {
     Some(RunSummaryResponse {
         id: run.id.clone(),
         ticket_id: run.ticket.as_ref().map(ticket_id),
-        release_version: None,
+        release_version: run.release_version.clone(),
         repository_id: repository_id(run.repository.as_ref()?),
         role: RoleResponse::parse(&run.role)?,
         model: run.model.clone().unwrap_or_default(),

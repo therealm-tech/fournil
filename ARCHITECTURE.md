@@ -283,7 +283,9 @@ was handed to a person, its branch and pull request; who read each broker messag
 milestone closed. A query filters references to that memory and builds the answer of the page
 it returns only; a page of events stays put while the log grows by naming the newest event it
 counts. A run's cost is the one its end recorded, and a cost is partial while a run it counts
-goes on or when a run ended before its engine reported what it spent.
+goes on or when a run ended before its engine reported what it spent. A `releaser` run has no
+ticket: it shows with the version it releases, and stays out of what a milestone's tickets
+spent.
 
 The forges are read with fournil's own credentials through the same adapters, every
 `timing.poll_interval`, never for an API request: the tracked issues and the milestones of each

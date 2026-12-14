@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::testing::{about, event, run_ended, run_started};
+use crate::testing::{about, event, releaser_ended, run_ended, run_started};
 
 const AT: &str = "2026-12-13T12:00:00Z";
 
@@ -155,4 +155,15 @@ fn counts_an_attempt_ended_by_commits_and_not_one_ended_by_questions() {
         index.run("r2").unwrap().ends_an_attempt(),
     ];
     assert_eq!(ends, [true, false]);
+}
+
+#[test]
+fn takes_a_releaser_run_as_one_of_no_ticket_making_its_version() {
+    let events = vec![releaser_ended("e1", "r1", "1.2.0", 0.25)];
+
+    let index = index(events);
+
+    let run = index.run("r1").unwrap();
+    assert_eq!(run.ticket, None);
+    assert_eq!(run.release_version.as_deref(), Some("1.2.0"));
 }

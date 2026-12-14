@@ -66,6 +66,28 @@ pub fn run_ended(id: &str, run: &str, issue: u64, end: &str, cost: f64, time: &s
     )
 }
 
+/// The end of a `releaser` run of `acme/shop`, making the release commit of `version`.
+pub fn releaser_ended(id: &str, run: &str, version: &str, cost: f64) -> LoggedEvent {
+    let data = json!({
+        "forge": "github", "repository": "acme/shop", "issue": null, "runId": run,
+        "role": "releaser", "milestone": version, "end": "finished", "outcome": "done",
+        "costUsd": cost, "costComplete": true, "startedAt": "2026-12-13T11:00:00Z",
+        "endedAt": "2026-12-13T11:05:00Z",
+    });
+    let line = json!({
+        "specversion": "1.0",
+        "id": id,
+        "source": "/fournil/publisher",
+        "type": "tech.therealm.fournil.run.ended",
+        "subject": format!("release/github:acme/shop@{version}"),
+        "time": "2026-12-13T11:05:00Z",
+        "correlationid": "c",
+        "causationid": "c",
+        "data": data,
+    });
+    LoggedEvent::parse(line.to_string().as_bytes()).unwrap()
+}
+
 /// An operator configuration with one project, `shop`, of two GitHub repositories, and one
 /// project, `blog`, of one.
 pub fn config(state_dir: &std::path::Path) -> domain::config::OperatorConfig {

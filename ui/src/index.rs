@@ -26,6 +26,10 @@ const MILESTONE_CLOSED: &str = "tech.therealm.fournil.milestone.closed";
 const MESSAGE_POSTED: &str = "tech.therealm.fournil.message.posted";
 const MESSAGE_READ: &str = "tech.therealm.fournil.message.read";
 
+/// The role of a run that makes a release commit: it has no ticket, and its end names the
+/// version it releases where a ticket run names its milestone.
+pub const RELEASER: &str = "releaser";
+
 /// The states in which a person must act on the ticket.
 const STATES_NEEDING_A_PERSON: &[&str] = &["waiting-user", "needs-human", "awaiting-merge"];
 
@@ -54,6 +58,8 @@ pub struct Run {
     pub resumed_session: Option<String>,
     pub started_at: jiff::Timestamp,
     pub ended: Option<RunEnded>,
+    /// The version a `releaser` run makes the release commit of.
+    pub release_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -243,6 +249,7 @@ impl EventIndex {
             resumed_session: None,
             started_at: event.time,
             ended: None,
+            release_version: None,
         });
         run.role = text("role").unwrap_or_default();
         run.model = text("model");
@@ -281,7 +288,11 @@ impl EventIndex {
             resumed_session: None,
             started_at: event.timestamp("startedAt").unwrap_or(event.time),
             ended: None,
+            release_version: None,
         });
+        if run.role == RELEASER {
+            run.release_version.clone_from(&ended.milestone);
+        }
         run.ended = Some(ended);
     }
 

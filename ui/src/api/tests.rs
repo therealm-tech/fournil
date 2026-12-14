@@ -18,7 +18,7 @@ use crate::forge::ForgeSnapshot;
 use crate::forge::tests::{issue, pull_request, ticket};
 use crate::index::{Gained, LoggedEvent};
 use crate::state::AppState;
-use crate::testing::{about, config, event, run_ended, run_started};
+use crate::testing::{about, config, event, releaser_ended, run_ended, run_started};
 
 const NOW: &str = "2026-12-13T12:00:00Z";
 
@@ -557,6 +557,18 @@ async fn lists_the_runs_latest_started_first() {
 }
 
 #[tokio::test]
+async fn shows_a_releaser_run_with_its_version_and_no_ticket() {
+    let ui = Fixture::new(vec![releaser_ended("e1", "r1", "1.2.0", 0.25)]);
+
+    let page = ui.body("/api/v1/runs").await;
+
+    let run = &page["items"][0];
+    assert_eq!(run["role"], "releaser");
+    assert_eq!(run["ticketId"], Value::Null);
+    assert_eq!(run["releaseVersion"], "1.2.0");
+}
+
+#[tokio::test]
 async fn shows_the_cost_of_a_running_run_as_partial() {
     let ui = Fixture::new(vec![run_started(
         "e1",
@@ -853,6 +865,7 @@ async fn sums_what_a_milestones_runs_spent_and_counts_its_tickets() {
     let ui = Fixture::new(vec![
         run_ended("e1", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
         run_ended("e2", "r2", 2, "finished", 2.0, "2026-12-13T10:20:00Z"),
+        releaser_ended("e3", "r3", "1.2.0", 0.25),
     ])
     .forge(tracked(vec![issue(1, "one", TicketState::Review)]))
     .forge(|forge| {

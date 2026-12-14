@@ -14,6 +14,7 @@ import { useNow } from "../clock";
 import { RoleChip } from "../components/chips";
 import { Cost } from "../components/cost";
 import { ticketPath } from "../components/refs";
+import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href } from "../filters";
 import { between, duration, shortId, usd, when } from "../format";
@@ -148,7 +149,9 @@ function Aside({ run }: { run: RunResponse }) {
             </>
           )}
           <dt>Repository</dt>
-          <dd>{repository ? <a href={repository.url}>{repository.path}</a> : run.repositoryId}</dd>
+          <dd>
+            <RepositoryName id={run.repositoryId} repository={repository} full link />
+          </dd>
           <dt>Model</dt>
           <dd className="mono">{run.model}</dd>
           <dt>Base commit</dt>

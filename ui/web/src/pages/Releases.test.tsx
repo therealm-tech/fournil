@@ -7,7 +7,7 @@ describe("Releases", () => {
   it("links the release pull request waiting for a merge", async () => {
     renderAt("/releases");
 
-    const release = await screen.findByRole("region", { name: "0.3.2 in api" });
+    const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
 
     expect(within(release).getByRole("link", { name: /pull request #214/ })).toHaveAttribute(
       "href",
@@ -18,7 +18,7 @@ describe("Releases", () => {
   it("shows the note the release pull request holds now", async () => {
     renderAt("/releases");
 
-    const release = await screen.findByRole("region", { name: "0.3.2 in api" });
+    const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
 
     expect(within(release).getByText(/Refunds keep their currency/)).toBeInTheDocument();
   });
@@ -48,7 +48,7 @@ describe("Releases", () => {
   it("shows what the releaser spent on a release", async () => {
     renderAt("/releases");
 
-    const release = await screen.findByRole("region", { name: "0.3.2 in api" });
+    const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
 
     expect(within(release).getByText(/Releaser/)).toHaveTextContent("$0.42");
   });
@@ -77,7 +77,8 @@ describe("Releases", () => {
     const published = await screen.findByRole("region", { name: "Published" });
 
     const row = within(published).getByRole("link", { name: "0.3.1" }).closest("tr");
-    expect(row).toHaveTextContent("api, web");
+    expect(row).toHaveTextContent("api github");
+    expect(row).toHaveTextContent("web github");
     expect(row).toHaveTextContent("0.69");
   });
 

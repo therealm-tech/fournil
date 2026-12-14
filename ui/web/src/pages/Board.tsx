@@ -21,10 +21,11 @@ import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
 import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, ticketPath } from "../components/refs";
+import { RepositoryName } from "../components/repository";
 import { Stat } from "../components/stat";
 import { Failure, Loaded, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { ago, between, duration, plural, repositoryName, startOfToday, usd } from "../format";
+import { ago, between, duration, plural, startOfToday, usd } from "../format";
 import { useProject } from "../project";
 
 const COLUMNS = [
@@ -115,7 +116,10 @@ function Column({
             <div className="row">
               <span className="mono meta">#{ticket.issue}</span>
               <span className="meta">
-                {repositoryName(repository(ticket.repositoryId), ticket.repositoryId)}
+                <RepositoryName
+                  id={ticket.repositoryId}
+                  repository={repository(ticket.repositoryId)}
+                />
               </span>
             </div>
             <div className="card-title">{ticket.title ?? `Issue #${ticket.issue}`}</div>

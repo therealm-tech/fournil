@@ -6,6 +6,7 @@ import { StateChip, StateNameChip } from "../components/chips";
 import { Cost } from "../components/cost";
 import { Message } from "../components/Message";
 import { RunLink, TicketLink } from "../components/refs";
+import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { summarize } from "../events";
 import { href } from "../filters";
@@ -194,7 +195,7 @@ function Head({ ticket }: { ticket: TicketResponse }) {
       </h1>
       <div className="row-l">
         <StateChip state={ticket.state} />
-        {repository && <span>{repository.path}</span>}
+        {repository && <RepositoryName id={ticket.repositoryId} repository={repository} full />}
         <a href={ticket.url}>Issue #{ticket.issue}</a>
         {ticket.pullRequest && (
           <a href={ticket.pullRequest.url}>Pull request #{ticket.pullRequest.number}</a>

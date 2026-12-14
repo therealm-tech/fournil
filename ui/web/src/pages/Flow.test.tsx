@@ -12,7 +12,7 @@ describe("Flow", () => {
   it("leaves a free slot for each one a repository's running tickets leave", async () => {
     renderAt("/flow");
 
-    const web = await screen.findByRole("region", { name: "web 0 of 2 in use" });
+    const web = await screen.findByRole("region", { name: "web github 0 of 2 in use" });
 
     expect(within(web).getAllByText("Free slot")).toHaveLength(2);
   });
@@ -48,7 +48,11 @@ describe("Flow", () => {
       within(person)
         .getAllByRole("link")
         .map((link) => link.textContent),
-    ).toEqual(["#140 awaiting-mergeweb", "#139 needs-humanapi", "#145 waiting-userapi"]);
+    ).toEqual([
+      "#140 awaiting-mergeweb github",
+      "#139 needs-humanapi github",
+      "#145 waiting-userapi github",
+    ]);
   });
 
   it("counts the merged tickets of the milestone against its total", async () => {
@@ -63,7 +67,7 @@ describe("Flow", () => {
   it("fills a free slot when the update stream reports an event", async () => {
     const data = sampleData();
     renderAt("/flow", data);
-    await screen.findByRole("region", { name: "web 0 of 2 in use" });
+    await screen.findByRole("region", { name: "web github 0 of 2 in use" });
     const refund = data.tickets.find((ticket) => ticket.id === ticketId("web", 146));
     if (refund === undefined) throw new Error("the sample data has no web#146");
     Object.assign(refund, { state: "running", activeRunId: runId("9d0e11") });
@@ -71,7 +75,7 @@ describe("Flow", () => {
     FakeEventSource.current().send("event", data.events[0]);
 
     expect(
-      await screen.findByRole("region", { name: "web 1 of 2 in use" }, { timeout: 3000 }),
+      await screen.findByRole("region", { name: "web github 1 of 2 in use" }, { timeout: 3000 }),
     ).toHaveTextContent("#146 Refund button on the order page");
   });
 
@@ -81,7 +85,7 @@ describe("Flow", () => {
 
     renderAt("/flow", data);
 
-    const release = await screen.findByRole("region", { name: "0.3.2 in api" });
+    const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
     expect(within(release).getByText("to merge")).toBeInTheDocument();
   });
 });

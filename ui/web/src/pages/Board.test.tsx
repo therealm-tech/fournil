@@ -40,7 +40,7 @@ describe("Board", () => {
     await screen.findByText("Webhook delivery table");
 
     await user.click(screen.getByRole("combobox", { name: "Repositories" }));
-    await user.click(screen.getByRole("checkbox", { name: "acme/web" }));
+    await user.click(screen.getByRole("checkbox", { name: "acme/web github" }));
 
     await waitFor(() =>
       expect(screen.queryByText("Webhook delivery table")).not.toBeInTheDocument(),
@@ -77,7 +77,7 @@ describe("Board", () => {
 
     renderAt("/", data);
 
-    const release = await screen.findByRole("region", { name: "0.3.2 in api" });
+    const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
     expect(within(release).getByText("to merge")).toBeInTheDocument();
     expect(within(release).getByRole("link", { name: /pull request #214/ })).toHaveAttribute(
       "href",

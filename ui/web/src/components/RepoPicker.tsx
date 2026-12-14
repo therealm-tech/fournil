@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useRepositories } from "../api/queries";
-import { plural, repositoryName } from "../format";
+import { plural, repositoryText } from "../format";
+import { RepositoryName } from "./repository";
 
 const SHOWN = 8;
 
@@ -64,7 +65,9 @@ export function RepoPicker({ projectName, selected, onChange }: RepoPickerProps)
   }, [open]);
 
   const needle = query.trim().toLowerCase();
-  const matches = repositories.filter((r) => !needle || r.path.toLowerCase().includes(needle));
+  const matches = repositories.filter(
+    (r) => !needle || `${r.forgeId} ${r.path}`.toLowerCase().includes(needle),
+  );
   const toggle = (repositoryId: string) =>
     onChange(
       selected.includes(repositoryId)
@@ -95,19 +98,16 @@ export function RepoPicker({ projectName, selected, onChange }: RepoPickerProps)
       </label>
       <div className="picker-box">
         {selected.map((repositoryId) => {
-          const name = repositoryName(
-            repositories.find((r) => r.id === repositoryId),
-            repositoryId,
-          );
+          const repository = repositories.find((r) => r.id === repositoryId);
           return (
             <button
               key={repositoryId}
               type="button"
               className="picker-chip"
-              aria-label={`Remove ${name}`}
+              aria-label={`Remove ${repositoryText(repository, repositoryId)}`}
               onClick={() => toggle(repositoryId)}
             >
-              {name}
+              <RepositoryName id={repositoryId} repository={repository} />
               <Cross />
             </button>
           );
@@ -146,7 +146,7 @@ export function RepoPicker({ projectName, selected, onChange }: RepoPickerProps)
                 checked={selected.includes(repository.id)}
                 onChange={() => toggle(repository.id)}
               />
-              {repository.path}
+              <RepositoryName id={repository.id} repository={repository} full />
             </label>
           ))}
           <div className="popover-foot">

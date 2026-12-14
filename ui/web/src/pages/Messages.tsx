@@ -6,9 +6,10 @@ import { useNow } from "../clock";
 import { LoginNeeded } from "../components/LoginNeeded";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, runPath, ticketPath } from "../components/refs";
+import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
 import { joinList, splitList, useFilters } from "../filters";
-import { plural, ROLE_LABELS, repositoryName, shortId, when } from "../format";
+import { plural, ROLE_LABELS, repositoryText, shortId, when } from "../format";
 import { useProject } from "../project";
 
 const DIRECTIONS: { value: MessageDirection; label: string }[] = [
@@ -130,8 +131,11 @@ function Row({
             <TicketTitle ticketId={message.ticketId} />
           </span>
           <span className="meta">
-            {repositoryName(repository(message.repositoryId), message.repositoryId)} ·{" "}
-            {ROLE_LABELS[message.role]} ·{" "}
+            <RepositoryName
+              id={message.repositoryId}
+              repository={repository(message.repositoryId)}
+            />{" "}
+            · {ROLE_LABELS[message.role]} ·{" "}
             <Link className="mono" to={runPath(message.runId)} title={message.runId}>
               {shortId(message.runId)}
             </Link>
@@ -191,10 +195,17 @@ export function Messages() {
 
   const chips: FilterChip[] = [];
   if (repositoryId) {
-    const names = subject.repositoryIds.map((id) => repositoryName(repository(id), id)).join(", ");
+    const names = subject.repositoryIds.map((id) => repositoryText(repository(id), id)).join(", ");
     chips.push({
       name: `Repositories: ${names}`,
-      label: `Repositories: ${names}`,
+      label: (
+        <>
+          Repositories:{" "}
+          {subject.repositoryIds.map((id) => (
+            <RepositoryName key={id} id={id} repository={repository(id)} />
+          ))}
+        </>
+      ),
       clear: { repositoryId: undefined },
     });
   }

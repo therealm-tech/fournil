@@ -62,6 +62,7 @@
   --done-bg: #f0efec;
   --out-bg: #f3f6fc;
   --out-line: #b8c9e8;
+  --gitlab: #d4561e;
 
   --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
@@ -666,6 +667,47 @@ button {
   background: var(--todo-bg);
   color: var(--ink-2);
   white-space: nowrap;
+}
+
+.repository {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.repository + .repository {
+  margin-left: var(--space-2);
+}
+
+.forge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  font: 400 var(--text-s) var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.forge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hover-line);
+}
+
+.forge.github::before {
+  background: var(--ink);
+}
+
+.forge.gitlab::before {
+  background: var(--gitlab);
 }
 
 .chip.run {

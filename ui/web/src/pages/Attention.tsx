@@ -18,9 +18,10 @@ import { LoginNeeded } from "../components/LoginNeeded";
 import { RepoPicker } from "../components/RepoPicker";
 import { ticketPath } from "../components/refs";
 import { NoteSource, ReleaseNote } from "../components/release";
+import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { ago, inFuture, repositoryName, usd, when } from "../format";
+import { ago, inFuture, usd, when } from "../format";
 import { useProject } from "../project";
 
 const SECTIONS: Record<
@@ -98,7 +99,9 @@ function ReleaseRow({
           <span className="mono meta">release</span>
         </div>
       </th>
-      <td>{repositoryName(repository(release.repositoryId), release.repositoryId)}</td>
+      <td>
+        <RepositoryName id={release.repositoryId} repository={repository(release.repositoryId)} />
+      </td>
       <td>
         <div className="stack">
           {pullRequest && (
@@ -175,7 +178,12 @@ function Section({
                       </span>
                     </div>
                   </th>
-                  <td>{repositoryName(repository(ticket.repositoryId), ticket.repositoryId)}</td>
+                  <td>
+                    <RepositoryName
+                      id={ticket.repositoryId}
+                      repository={repository(ticket.repositoryId)}
+                    />
+                  </td>
                   <td>
                     <What ticket={ticket} />
                   </td>
@@ -253,7 +261,7 @@ function MilestonesToClose({
             <li key={`${milestone.title}-${r.repositoryId}`} className="spread">
               <span>
                 <span className="mono">{milestone.title}</span> in{" "}
-                {repositoryName(repository(r.repositoryId), r.repositoryId)}
+                <RepositoryName id={r.repositoryId} repository={repository(r.repositoryId)} />
               </span>
               <a href={r.url}>Close on the forge</a>
             </li>

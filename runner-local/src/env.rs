@@ -1,6 +1,8 @@
 //! The environment of everything the runner starts: emptied, then given back only what a
 //! process needs to work at all.
 
+use std::path::PathBuf;
+
 use crate::GitIdentity;
 
 /// What a child keeps of fournil's environment, whatever it is.
@@ -57,4 +59,24 @@ pub fn passed_through(names: &[String]) -> Env {
         .iter()
         .filter_map(|name| Some((name.clone(), std::env::var(name).ok()?)))
         .collect()
+}
+
+/// mise's data and configuration directories as fournil's account resolves them, so that a
+/// run, which gets a home of its own, still finds the tools mise installed and their shims.
+pub fn mise_dirs() -> Env {
+    let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let home = var("HOME");
+    let dir = |own: &str, xdg: &str, under_home: &str| {
+        var(own)
+            .or_else(|| var(xdg).map(|base| base.join("mise")))
+            .or_else(|| home.as_ref().map(|home| home.join(under_home)))
+            .map(|dir| (own.to_owned(), dir.display().to_string()))
+    };
+    [
+        dir("MISE_DATA_DIR", "XDG_DATA_HOME", ".local/share/mise"),
+        dir("MISE_CONFIG_DIR", "XDG_CONFIG_HOME", ".config/mise"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }

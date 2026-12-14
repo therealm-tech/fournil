@@ -35,6 +35,9 @@ use crate::process::EngineProcess;
 
 const RUNS: &str = "runs";
 const BUNDLE: &str = "bundle";
+/// The run's home: the agent's shell commands lose `GIT_CONFIG_GLOBAL` to Claude Code's
+/// environment scrub, and would read the git configuration of fournil's account from its own.
+const HOME: &str = "home";
 /// How much of a failing command's output a reason keeps.
 const TAIL_BYTES: usize = 2000;
 
@@ -328,10 +331,16 @@ where
             bundle: None,
         };
         self.artifacts.save_manifest(&manifest).await?;
+        let home = run_dir.join(HOME);
+        tokio::fs::create_dir_all(&home)
+            .await
+            .map_err(|e| PortError::Other(e.into()))?;
         let mut env = BaseEnv::inherited();
+        env.extend(env::mise_dirs());
         env.extend(mise_env);
         env.extend(env::passed_through(&shared.config.pass_env));
         env.extend(shared.base_env.isolation());
+        env.push(("HOME".to_owned(), home.display().to_string()));
         match EngineProcess::spawn(invocation, env, &workspace, &engine_state).await {
             Ok(process) => Ok(Launched {
                 process,

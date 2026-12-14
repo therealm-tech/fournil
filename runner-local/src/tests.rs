@@ -504,6 +504,21 @@ async fn gives_the_engine_only_the_environment_it_needs() {
 }
 
 #[tokio::test]
+async fn gives_the_engine_a_home_of_its_own_and_mise_s_directories() {
+    let fx = Fixture::new();
+    let runner = fx.runner(
+        "echo \"$HOME\" > \"$STATE/home\"; echo \"$MISE_DATA_DIR\" > \"$STATE/mise\"; echo needs_input",
+    );
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    let home = fx.read_state("r1", "home").await;
+    assert!(home.trim_end().ends_with("/r1/home"), "{home}");
+    assert_ne!(Some(home.trim_end()), std::env::var("HOME").ok().as_deref());
+    assert_ne!(fx.read_state("r1", "mise").await.trim(), "");
+}
+
+#[tokio::test]
 async fn hands_the_engine_its_input_on_standard_input() {
     let fx = Fixture::new();
     let runner = fx.runner("cat > \"$STATE/stdin\"; echo needs_input");

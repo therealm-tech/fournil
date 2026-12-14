@@ -118,8 +118,10 @@ and the reviewer get their commit detached. A run that resumes a session starts 
 the engine state of the run that held it, its transcript included.
 
 The local process runner runs the engine as a child process in a process group of its own, with
-an emptied environment: `PATH`, `HOME`, the locale, what `mise` sets for the repository's tools,
-the variables the operator passes through, and the engine's own. Stopping a run stops the whole
+an emptied environment: `PATH`, the locale, what `mise` sets for the repository's tools and
+where mise keeps them, the variables the operator passes through, and the engine's own. Its
+`HOME` is an empty directory of the run's own, so nothing in the home of fournil's account, its
+git configuration, SSH keys or CLI logins, is in reach of the agent. Stopping a run stops the whole
 group, and so whatever the agent started. When fournil stops, it stops its children and leaves
 their manifests without an end: the next scheduler resumes their sessions. It keeps a bare cache
 of every repository it fetches; each run gets its own copy, from which the workspace is cloned,
@@ -127,7 +129,9 @@ and its directory is removed once the manifest is written. The fetch reads the o
 credential from its own environment, through a credential helper given on its command line, so
 the token is written to no git configuration and no command line. Git runs without the
 configuration of fournil's account, which keeps its credential helpers, signing keys and hooks
-away from the agent, and commits under the runner's own identity.
+away from the agent, and commits under the runner's own identity: through `GIT_CONFIG_GLOBAL`
+for fournil's own git commands, through the run's home for the agent's, whose shell loses that
+variable to Claude Code's environment scrub.
 
 The runner also keeps a local mirror of every repository the run's project reads: its managed
 repositories and its context, the context's patterns resolved against what the operator's

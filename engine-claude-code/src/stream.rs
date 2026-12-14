@@ -345,9 +345,9 @@ mod tests {
     #[test]
     fn reads_a_releasers_note() {
         let line = result(
-            &json!({"structured_output": {"outcome": "done", "note": {"sections": [
+            &json!({"structured_output": {"result": {"outcome": "done", "note": {"sections": [
                 {"section": "features", "lines": [{"text": "Carts", "pull_requests": [8, 9]}]},
-            ]}}}),
+            ]}}}}),
         );
 
         let event = read_line(Role::Releaser, &line).unwrap();

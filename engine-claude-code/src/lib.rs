@@ -633,7 +633,7 @@ mod tests {
 
         let schema: serde_json::Value =
             serde_json::from_str(option(&invocation, "--json-schema").unwrap()).unwrap();
-        let [done, failed] = [0, 1].map(|i| &schema["anyOf"][i]);
+        let [done, failed] = [0, 1].map(|i| &schema["properties"]["result"]["anyOf"][i]);
         let section = &done["properties"]["note"]["properties"]["sections"]["items"];
         assert_eq!(done["required"], serde_json::json!(["outcome", "note"]));
         assert_eq!(failed["required"], serde_json::json!(["outcome", "reason"]));

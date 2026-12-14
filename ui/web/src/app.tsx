@@ -9,6 +9,7 @@ import { Nav } from "./components/Nav";
 import { Empty } from "./components/states";
 import { Attention } from "./pages/Attention";
 import { Board } from "./pages/Board";
+import { Flow } from "./pages/Flow";
 import { History } from "./pages/History";
 import { Messages } from "./pages/Messages";
 import { Milestone } from "./pages/Milestone";
@@ -61,6 +62,7 @@ export function AppRoutes() {
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<Board />} />
+        <Route path="flow" element={<Flow />} />
         <Route path="attention" element={<Attention />} />
         <Route path="runs" element={<Runs />} />
         <Route path="runs/:runId" element={<Run />} />

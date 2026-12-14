@@ -10,6 +10,7 @@ import { Logo } from "./logo";
 
 const TABS = [
   { label: "Board", path: "/", matches: ["/tickets/", "/projects/"] },
+  { label: "Live flow", path: "/flow", matches: [] },
   { label: "Needs a person", path: "/attention", matches: [] },
   { label: "Runs", path: "/runs", matches: ["/runs/"] },
   { label: "Messages", path: "/messages", matches: [] },

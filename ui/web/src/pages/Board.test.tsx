@@ -61,12 +61,27 @@ describe("Board", () => {
     ).toBeInTheDocument();
   });
 
-  it("says so when the project has no open milestone", async () => {
+  it("says so when the project has no open milestone and no release on its way", async () => {
+    const data = sampleData();
+    data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");
+    data.releases = data.releases.filter((release) => release.state === "published");
+
+    renderAt("/", data);
+
+    expect(await screen.findByText("No open milestone in shop.")).toBeInTheDocument();
+  });
+
+  it("shows the release waiting for its merge when no milestone is open", async () => {
     const data = sampleData();
     data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");
 
     renderAt("/", data);
 
-    expect(await screen.findByText("No open milestone in shop.")).toBeInTheDocument();
+    const release = await screen.findByRole("region", { name: "0.3.2 in api" });
+    expect(within(release).getByText("to merge")).toBeInTheDocument();
+    expect(within(release).getByRole("link", { name: /pull request #214/ })).toHaveAttribute(
+      "href",
+      "https://github.com/acme/api/pull/214",
+    );
   });
 });

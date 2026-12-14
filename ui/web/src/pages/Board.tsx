@@ -18,10 +18,11 @@ import { StateChip } from "../components/chips";
 import { Cost } from "../components/cost";
 import { LoginNeeded } from "../components/LoginNeeded";
 import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
+import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, ticketPath } from "../components/refs";
 import { Stat } from "../components/stat";
-import { Empty, Failure, Loaded, Loading } from "../components/states";
+import { Failure, Loaded, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
 import { ago, between, duration, plural, repositoryName, startOfToday, usd } from "../format";
 import { useProject } from "../project";
@@ -216,7 +217,7 @@ export function Board() {
       <main className="page">
         <LoginNeeded project={project} />
         <h1>Board</h1>
-        <Empty>No open milestone in {project.name}.</Empty>
+        <NoOpenMilestone project={project} />
       </main>
     );
   }

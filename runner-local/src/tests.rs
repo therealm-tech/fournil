@@ -749,12 +749,13 @@ fn release_spec(fx: &Fixture) -> ReleaseSpec {
     }
 }
 
-async fn release_error(runner: &TestRunner, fx: &Fixture) -> String {
-    let result = runner.release(release_spec(fx)).await;
-    let Err(PortError::Other(error)) = result else {
-        panic!("the release did not fail: {result:?}");
+/// Why a release run crashed.
+async fn crash_reason(runner: &TestRunner, fx: &Fixture) -> String {
+    let released = runner.release(release_spec(fx)).await.unwrap();
+    let RunEnd::Crashed { reason } = released.end else {
+        panic!("the release run did not crash: {released:?}");
     };
-    error.to_string()
+    reason
 }
 
 #[tokio::test]
@@ -764,8 +765,9 @@ async fn bundles_the_releasers_commit_on_the_base_commit_with_its_note() {
 
     let released = runner.release(release_spec(&fx)).await.unwrap();
 
-    assert_eq!(released.bundle.base, base);
-    assert_eq!(released.note, note());
+    let (bundle, released_note) = released.released().unwrap();
+    assert_eq!(bundle.base, base);
+    assert_eq!(*released_note, note());
     assert_eq!(released.cost, Usd(0.75));
     let fetched = fx.dir.path().join("fetched.bundle");
     fx.artifacts
@@ -776,7 +778,7 @@ async fn bundles_the_releasers_commit_on_the_base_commit_with_its_note() {
     let heads = git(fx.dir.path(), &["bundle", "list-heads", &bundle_path]);
     assert_eq!(
         heads,
-        format!("{} refs/heads/fournil/release-1.2.0", released.bundle.tip)
+        format!("{} refs/heads/fournil/release-1.2.0", bundle.tip)
     );
     let clone = fx.dir.path().join("check");
     git(
@@ -809,37 +811,53 @@ async fn keeps_an_empty_release_commit() {
 
     let released = runner.release(release_spec(&fx)).await.unwrap();
 
-    assert_ne!(released.bundle.tip, fx.base);
+    assert_ne!(released.bundle.unwrap().tip, fx.base);
 }
 
 #[tokio::test]
-async fn reports_a_releaser_that_failed_with_its_reason() {
+async fn reports_a_releaser_that_failed_with_its_outcome_and_cost() {
     let fx = Fixture::new();
     let runner = fx.runner("echo release_failed");
 
-    let error = release_error(&runner, &fx).await;
+    let released = runner.release(release_spec(&fx)).await.unwrap();
 
-    assert!(error.contains("no lockfile tool"), "{error}");
+    assert_eq!(
+        released.end,
+        RunEnd::Finished {
+            outcome: Outcome::Releaser(ReleaserOutcome::Failed {
+                reason: "no lockfile tool".into()
+            })
+        }
+    );
+    assert_eq!(released.cost, Usd(0.25));
+    assert_eq!(released.bundle, None);
 }
 
 #[tokio::test]
-async fn refuses_a_release_that_commits_nothing() {
+async fn ends_a_release_that_commits_nothing_as_a_crash_keeping_its_cost() {
     let fx = Fixture::new();
     let runner = fx.runner("echo release_done");
 
-    let error = release_error(&runner, &fx).await;
+    let released = runner.release(release_spec(&fx)).await.unwrap();
 
-    assert!(error.contains("committed nothing"), "{error}");
+    assert!(
+        matches!(&released.end, RunEnd::Crashed { reason } if reason.contains("committed nothing")),
+        "{released:?}"
+    );
+    assert_eq!(released.cost, Usd(0.75));
 }
 
 #[tokio::test]
-async fn reports_a_releaser_that_ran_out_of_budget() {
+async fn reports_a_releaser_that_ran_out_of_budget_with_its_cost() {
     let fx = Fixture::new();
     let runner = fx.runner("echo budget");
 
-    let error = release_error(&runner, &fx).await;
+    let released = runner.release(release_spec(&fx)).await.unwrap();
 
-    assert!(error.contains("budget"), "{error}");
+    assert_eq!(
+        (released.end, released.cost),
+        (RunEnd::BudgetSpent, Usd(1.0))
+    );
 }
 
 #[tokio::test]
@@ -849,9 +867,9 @@ async fn stops_a_releaser_past_its_timeout() {
     config.release_timeout = Duration::from_millis(300);
     let runner = fx.runner_with(config, "sleep 30 & wait");
 
-    let error = release_error(&runner, &fx).await;
+    let reason = crash_reason(&runner, &fx).await;
 
-    assert!(error.contains("timeout"), "{error}");
+    assert!(reason.contains("timeout"), "{reason}");
 }
 
 #[tokio::test]

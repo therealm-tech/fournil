@@ -6,7 +6,9 @@ use std::time::Duration;
 use domain::config::{AutoRelease, RepositoryConfig};
 use domain::event::{
     EventKind, MilestoneClosed, MilestoneStuck, ReleasePublished, ReleasePullRequestOpened,
+    RunEnded,
 };
+use domain::outcome::{Outcome, ReleaserOutcome};
 use domain::ports::PortError;
 use domain::ports::artifacts::MockArtifactStore;
 use domain::ports::event_log::MockEventLog;
@@ -15,7 +17,7 @@ use domain::ports::forge::{
 };
 use domain::ports::runner::MockRunner;
 use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
-use domain::run::{Bundle, CommitId, Model, ReleaseRun, Usd};
+use domain::run::{Bundle, CommitId, Model, ReleaseRun, RunEnd, Usd};
 use domain::ticket::Milestone;
 
 use super::{ReleaseCircuit, ReleaserSettings};
@@ -149,6 +151,27 @@ fn good_note() -> ReleaseNote {
     }
 }
 
+/// A release run that ended as `end`, with no commit, having spent $0.50.
+fn ended(end: RunEnd) -> ReleaseRun {
+    ReleaseRun {
+        end,
+        bundle: None,
+        cost: Usd(0.5),
+        started_at: at("2026-12-13T10:00:00Z"),
+        ended_at: at("2026-12-13T10:00:40Z"),
+    }
+}
+
+/// A runner whose one release run ends as `end`, with no commit.
+fn runner_ending(end: RunEnd) -> MockRunner {
+    let mut runner = MockRunner::new();
+    runner
+        .expect_release()
+        .times(1)
+        .returning(move |_| Box::pin(std::future::ready(Ok(ended(end.clone())))));
+    runner
+}
+
 /// A release run of 1.2.0 that ends with the bundle of one commit on the release branch and
 /// `note`.
 fn releasing(origin: &Origin, note: ReleaseNote) -> (MockRunner, Bundle, PathBuf) {
@@ -156,9 +179,10 @@ fn releasing(origin: &Origin, note: ReleaseNote) -> (MockRunner, Bundle, PathBuf
     let (path, bundle) = origin.bundle(&head, "fournil/release-1.2.0", "VERSION", "1.2.0\n");
     let mut runner = MockRunner::new();
     let returned = ReleaseRun {
-        bundle: bundle.clone(),
-        note,
-        cost: Usd(0.5),
+        bundle: Some(bundle.clone()),
+        ..ended(RunEnd::Finished {
+            outcome: Outcome::Releaser(ReleaserOutcome::Done { note }),
+        })
     };
     runner
         .expect_release()
@@ -321,25 +345,146 @@ async fn leaves_a_release_whose_run_failed_stuck_until_a_restart() {
     let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
     with_release_pull_request(&mut forge, None);
     with_merged_since_the_previous_release(&mut forge);
-    let mut runner = MockRunner::new();
-    runner.expect_release().times(1).returning(|_| {
-        Box::pin(std::future::ready(Err(PortError::Other(
-            "the releaser failed: no lockfile tool".into(),
-        ))))
+    let runner = runner_ending(RunEnd::Finished {
+        outcome: Outcome::Releaser(ReleaserOutcome::Failed {
+            reason: "no lockfile tool".into(),
+        }),
     });
     let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner);
     release_run_then_tick(&circuit).await;
 
     advance(&circuit, &closed_after_a_release(), "2026-12-13T10:02:00Z").await;
 
+    let events = events.lock().unwrap();
+    assert!(
+        matches!(
+            events.as_slice(),
+            [EventKind::RunEnded(_), EventKind::MilestoneStuck(_)]
+        ),
+        "{events:?}"
+    );
+    assert_eq!(
+        events[1],
+        EventKind::from(MilestoneStuck {
+            repository: (&shop()).into(),
+            milestone: "1.2.0".into(),
+            reason: "the release run failed: the releaser failed: no lockfile tool".into(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn leaves_a_release_whose_run_could_not_start_stuck_with_no_run_ended() {
+    let origin = Origin::new();
+    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
+    with_release_pull_request(&mut forge, None);
+    with_merged_since_the_previous_release(&mut forge);
+    let mut runner = MockRunner::new();
+    runner.expect_release().times(1).returning(|_| {
+        Box::pin(std::future::ready(Err(PortError::Other(
+            "cannot start the engine".into(),
+        ))))
+    });
+    let (circuit, events) = circuit(&origin, forge, MockArtifactStore::new(), runner);
+
+    release_run_then_tick(&circuit).await;
+
     assert_eq!(
         *events.lock().unwrap(),
         [EventKind::from(MilestoneStuck {
             repository: (&shop()).into(),
             milestone: "1.2.0".into(),
-            reason: "the release run failed: the releaser failed: no lockfile tool".into(),
+            reason: "the release run failed: cannot start the engine".into(),
         })]
     );
+}
+
+#[tokio::test]
+async fn records_how_the_release_run_ended_and_what_it_cost() {
+    let origin = Origin::new();
+    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
+    with_release_pull_request(&mut forge, None);
+    with_merged_since_the_previous_release(&mut forge);
+    let (circuit, events) = circuit(
+        &origin,
+        forge,
+        MockArtifactStore::new(),
+        runner_ending(RunEnd::BudgetSpent),
+    );
+
+    release_run_then_tick(&circuit).await;
+
+    let events = events.lock().unwrap();
+    let Some(EventKind::RunEnded(ended)) = events.first() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(
+        *ended,
+        RunEnded {
+            repository: (&shop()).into(),
+            issue: None,
+            run_id: ended.run_id.clone(),
+            role: "releaser".into(),
+            milestone: Some("1.2.0".into()),
+            end: "budget_spent".into(),
+            outcome: None,
+            cost_usd: 0.5,
+            cost_complete: true,
+            started_at: at("2026-12-13T10:00:00Z"),
+            ended_at: Some(at("2026-12-13T10:00:40Z")),
+        }
+    );
+    assert_eq!(
+        events[0].subject(),
+        "release/github:acme/shop@1.2.0".to_owned()
+    );
+}
+
+#[tokio::test]
+async fn records_the_end_of_a_release_run_once_when_its_pull_request_opens_a_tick_later() {
+    let origin = Origin::new();
+    let (runner, _, path) = releasing(&origin, good_note());
+    let mut forge = forge_with_tags(&origin, &["v1.1.0"]);
+    with_release_pull_request(&mut forge, None);
+    with_merged_since_the_previous_release(&mut forge);
+    let mut refused = false;
+    forge
+        .expect_open_release_pull_request()
+        .times(2)
+        .returning(move |_, _| {
+            if !refused {
+                refused = true;
+                return Box::pin(std::future::ready(Err(PortError::Transient(
+                    "the forge is down".into(),
+                ))));
+            }
+            Box::pin(std::future::ready(Ok(pull_request(
+                9,
+                PullRequestState::Open,
+            ))))
+        });
+    let (circuit, events) = circuit(&origin, forge, artifacts_holding(&path), runner);
+    advance(&circuit, &closed_after_a_release(), "2026-12-13T10:00:00Z").await;
+    circuit.wait_runs().await;
+    let refused = circuit
+        .advance(
+            &config(false),
+            &closed_after_a_release(),
+            at("2026-12-13T10:01:00Z"),
+            &cause(),
+        )
+        .await;
+
+    advance(&circuit, &closed_after_a_release(), "2026-12-13T10:02:00Z").await;
+
+    assert!(refused.is_err());
+    let ends = events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, EventKind::RunEnded(_)))
+        .count();
+    assert_eq!(ends, 1);
 }
 
 #[tokio::test]

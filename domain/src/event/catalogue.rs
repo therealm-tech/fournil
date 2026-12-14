@@ -2,9 +2,10 @@ use serde::{Deserialize, Serialize};
 
 use super::EventId;
 use crate::lifecycle::{Next, Requester, Trigger};
-use crate::outcome::{Role, Verdict};
+use crate::outcome::{AuthorOutcome, Outcome, ReleaserOutcome, Role, SpecCheckOutcome, Verdict};
+use crate::release::Release;
 use crate::repo::RepoRef;
-use crate::run::RunId;
+use crate::run::{Manifest, ReleaseRun, RunEnd, RunId};
 use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 /// Declares the closed type and its one-to-one map to the CloudEvents `type`, so that a type
@@ -62,6 +63,7 @@ catalogue! {
     TicketEscalated(TicketEscalated) = "tech.therealm.fournil.ticket.escalated",
     TicketBudgetExceeded(TicketBudgetExceeded) = "tech.therealm.fournil.ticket_budget.exceeded",
     RunStarted(RunStarted) = "tech.therealm.fournil.run.started",
+    RunEnded(RunEnded) = "tech.therealm.fournil.run.ended",
     QuestionsPosted(QuestionsPosted) = "tech.therealm.fournil.questions.posted",
     ReplyReceived(ReplyReceived) = "tech.therealm.fournil.reply.received",
     BranchPushed(BranchPushed) = "tech.therealm.fournil.branch.pushed",
@@ -99,6 +101,13 @@ impl EventKind {
             | Self::CiRestarted(CiRestarted { ticket, .. })
             | Self::MessagePosted(MessagePosted { ticket, .. })
             | Self::MessageRead(MessageRead { ticket, .. }) => ticket.subject(),
+            Self::RunEnded(ended) => ended.issue.map_or_else(
+                || {
+                    let version = ended.milestone.as_deref().unwrap_or_default();
+                    format!("release/{}@{version}", ended.repository.name())
+                },
+                |issue| ended.repository.ticket(issue).subject(),
+            ),
             Self::BranchPushed(pushed) => pushed.issue.map_or_else(
                 || format!("branch/{}@{}", pushed.repository.name(), pushed.branch),
                 |issue| pushed.repository.ticket(issue).subject(),
@@ -362,6 +371,85 @@ pub struct RunStarted {
     pub resumed_session: Option<String>,
 }
 
+/// An agent run is over, with what it spent: a ticket's, `issue` set, or a releaser's, whose
+/// milestone is the version it releases.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunEnded {
+    #[serde(flatten)]
+    pub repository: Repository,
+    pub issue: Option<u64>,
+    pub run_id: String,
+    pub role: String,
+    pub milestone: Option<String>,
+    /// `finished`, `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that
+    /// died with fournil.
+    pub end: String,
+    /// The outcome's name when `end` is `finished`.
+    pub outcome: Option<String>,
+    pub cost_usd: f64,
+    /// Whether `costUsd` is all the run spent. An engine reports a run's cost only when it
+    /// ends by itself: a cancelled or interrupted run records none, and a crash may come before
+    /// the engine reported anything.
+    pub cost_complete: bool,
+    pub started_at: jiff::Timestamp,
+    pub ended_at: Option<jiff::Timestamp>,
+}
+
+impl RunEnded {
+    /// The end of a ticket's `run`, which is no longer active: a manifest with no end is then
+    /// a run that died with fournil.
+    #[must_use]
+    pub fn new(run: &Manifest) -> Self {
+        let (end, outcome) = end_names(run.end.as_ref());
+        Self {
+            repository: (&run.ticket.repo).into(),
+            issue: Some(run.ticket.issue.0),
+            run_id: run.run.0.clone(),
+            role: role_name(run.role).to_owned(),
+            milestone: run.milestone.clone(),
+            end: end.to_owned(),
+            outcome: outcome.map(str::to_owned),
+            cost_usd: run.cost.0,
+            cost_complete: cost_complete(run.end.as_ref()),
+            started_at: run.started_at,
+            ended_at: run.ended_at,
+        }
+    }
+
+    #[must_use]
+    pub fn release(release: &Release, id: &RunId, run: &ReleaseRun) -> Self {
+        let (end, outcome) = end_names(Some(&run.end));
+        Self {
+            repository: (&release.repo).into(),
+            issue: None,
+            run_id: id.0.clone(),
+            role: role_name(Role::Releaser).to_owned(),
+            milestone: Some(release.version.to_string()),
+            end: end.to_owned(),
+            outcome: outcome.map(str::to_owned),
+            cost_usd: run.cost.0,
+            cost_complete: cost_complete(Some(&run.end)),
+            started_at: run.started_at,
+            ended_at: Some(run.ended_at),
+        }
+    }
+}
+
+fn end_names(end: Option<&RunEnd>) -> (&'static str, Option<&'static str>) {
+    match end {
+        Some(RunEnd::Finished { outcome }) => ("finished", Some(outcome_name(outcome))),
+        Some(RunEnd::BudgetSpent) => ("budget_spent", None),
+        Some(RunEnd::Cancelled) => ("cancelled", None),
+        Some(RunEnd::Crashed { .. }) => ("crashed", None),
+        None => ("interrupted", None),
+    }
+}
+
+fn cost_complete(end: Option<&RunEnd>) -> bool {
+    matches!(end, Some(RunEnd::Finished { .. } | RunEnd::BudgetSpent))
+}
+
 #[must_use]
 pub fn role_name(role: Role) -> &'static str {
     match role {
@@ -431,6 +519,22 @@ pub fn verdict_name(verdict: &Verdict) -> &'static str {
         Verdict::Approve => "approve",
         Verdict::RequestChanges { .. } => "request_changes",
         Verdict::NeedsHuman { .. } => "needs_human",
+    }
+}
+
+#[must_use]
+pub fn outcome_name(outcome: &Outcome) -> &'static str {
+    match outcome {
+        Outcome::SpecCheck(SpecCheckOutcome::Ready) => "ready",
+        Outcome::SpecCheck(SpecCheckOutcome::NeedsInput { .. })
+        | Outcome::Author(AuthorOutcome::NeedsInput { .. }) => "needs_input",
+        Outcome::Author(AuthorOutcome::Done { .. })
+        | Outcome::Releaser(ReleaserOutcome::Done { .. }) => "done",
+        Outcome::Author(AuthorOutcome::NothingToDo { .. }) => "nothing_to_do",
+        Outcome::Author(AuthorOutcome::Flaky { .. }) => "flaky",
+        Outcome::Author(AuthorOutcome::Failed { .. })
+        | Outcome::Releaser(ReleaserOutcome::Failed { .. }) => "failed",
+        Outcome::Reviewer(verdict) => verdict_name(verdict),
     }
 }
 

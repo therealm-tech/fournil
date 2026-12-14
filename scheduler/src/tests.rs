@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use domain::config::OperatorConfig;
 use domain::event::{
     Cause, DailyBudgetExceeded, EventId, EventKind, MilestoneBudgetExceeded, MilestoneStuck,
-    QuestionsPosted, ReplyReceived, RunStarted, Source, TicketBudgetExceeded, TicketEscalated,
-    TicketMoved, ticket_version,
+    QuestionsPosted, ReplyReceived, RunEnded, RunStarted, Source, TicketBudgetExceeded,
+    TicketEscalated, TicketMoved, ticket_version,
 };
 use domain::lifecycle::{Next, Trigger};
 use domain::observation::{Dependency, RepositoryObservation, Snapshot, TicketObservation};
@@ -103,6 +103,16 @@ impl Calls {
     fn started_one(&self) -> &RunSpec {
         assert_eq!(self.started.len(), 1, "runs started: {:?}", self.started);
         &self.started[0]
+    }
+
+    fn ended(&self) -> Vec<&RunEnded> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                EventKind::RunEnded(ended) => Some(ended),
+                _ => None,
+            })
+            .collect()
     }
 
     fn needs_human(&self) -> Option<&str> {
@@ -588,9 +598,16 @@ impl World {
     }
 
     async fn tick(self) -> Calls {
+        self.ticks(1).await
+    }
+
+    /// Ticks the same scheduler `count` times on the same snapshot.
+    async fn ticks(self, count: usize) -> Calls {
         let snapshot = self.snapshot.clone();
         let (mut scheduler, calls) = self.scheduler();
-        scheduler.tick(&snapshot).await;
+        for _ in 0..count {
+            scheduler.tick(&snapshot).await;
+        }
         drop(scheduler);
         Arc::try_unwrap(calls).unwrap().into_inner().unwrap()
     }
@@ -1360,8 +1377,8 @@ mod publishing {
 
         let calls = world.tick().await;
 
-        let published_moved_and_two_releases = vec![started; 4];
-        assert_eq!(calls.chains, published_moved_and_two_releases);
+        let ended_published_moved_and_two_releases = vec![started; 5];
+        assert_eq!(calls.chains, ended_published_moved_and_two_releases);
     }
 
     #[tokio::test]
@@ -1700,6 +1717,138 @@ mod awaiting_merge {
     }
 }
 
+mod run_ended {
+    use super::*;
+
+    fn running() -> World {
+        World::new().with(observed(1, TicketState::Running))
+    }
+
+    #[tokio::test]
+    async fn reports_how_a_run_no_longer_active_ended_and_what_it_cost() {
+        let world = running().runs([failed_run("a1", 1)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(
+            calls.ended(),
+            [&RunEnded {
+                repository: (&shop()).into(),
+                issue: Some(1),
+                run_id: "a1".into(),
+                role: "author".into(),
+                milestone: Some("1.2.0".into()),
+                end: "finished".into(),
+                outcome: Some("failed".into()),
+                cost_usd: 1.0,
+                cost_complete: true,
+                started_at: at(1),
+                ended_at: Some(at(6)),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_the_end_before_the_move_it_causes() {
+        let world = running().runs([done_run("a1", 1)]);
+
+        let calls = world.tick().await;
+
+        assert!(
+            matches!(
+                calls.events.as_slice(),
+                [EventKind::RunEnded(_), EventKind::TicketMoved(_), ..]
+            ),
+            "{:?}",
+            calls.events
+        );
+    }
+
+    #[tokio::test]
+    async fn reports_nothing_of_a_run_still_alive() {
+        let world = running()
+            .runs([run("a1", Role::Author, 1, None)])
+            .alive("a1");
+
+        let calls = world.tick().await;
+
+        assert!(calls.ended().is_empty(), "{:?}", calls.ended());
+    }
+
+    #[tokio::test]
+    async fn reports_a_run_that_died_with_an_earlier_fournil_as_interrupted_at_a_partial_cost() {
+        let world = running().runs([run("a1", Role::Author, 1, None)]);
+
+        let calls = world.tick().await;
+
+        let ended = calls.ended();
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_eq!(ended[0].end, "interrupted");
+        assert!(!ended[0].cost_complete);
+        assert_eq!(ended[0].ended_at, None);
+    }
+
+    #[tokio::test]
+    async fn reports_a_run_started_before_ready_was_last_set() {
+        let world = World::new()
+            .with(observed(1, TicketState::SpecCheck))
+            .runs([
+                run("earlier", Role::Author, -60, RunEnd::Cancelled),
+                run("spec", Role::SpecCheck, 1, None),
+            ])
+            .alive("spec");
+
+        let calls = world.tick().await;
+
+        let runs: Vec<_> = calls.ended().iter().map(|e| e.run_id.as_str()).collect();
+        assert_eq!(runs, ["earlier"]);
+    }
+
+    #[tokio::test]
+    async fn reports_each_end_once_while_it_runs() {
+        let world = World::new()
+            .with(observed(1, TicketState::NeedsHuman))
+            .runs([failed_run("a1", 1)]);
+
+        let calls = world.ticks(2).await;
+
+        assert_eq!(calls.ended().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reports_an_end_again_on_the_next_tick_when_the_log_refused_it() {
+        let world = World::new()
+            .with(observed(1, TicketState::NeedsHuman))
+            .runs([failed_run("a1", 1)]);
+        let snapshot = world.snapshot.clone();
+        let (mut scheduler, _) = world.scheduler();
+        let appended = Arc::new(Mutex::new(Vec::new()));
+        let mut events = MockEventLog::new();
+        let mut refused = false;
+        let a = appended.clone();
+        events.expect_append().returning(move |event| {
+            if !refused {
+                refused = true;
+                return Box::pin(async {
+                    Err(domain::ports::PortError::Transient("disk full".into()))
+                });
+            }
+            a.lock().unwrap().push(event.kind.clone());
+            Box::pin(async { Ok(EventId::generate()) })
+        });
+        scheduler.ports.events = events;
+
+        scheduler.tick(&snapshot).await;
+        scheduler.tick(&snapshot).await;
+
+        let appended = appended.lock().unwrap();
+        assert!(
+            matches!(appended.as_slice(), [EventKind::RunEnded(_)]),
+            "{appended:?}"
+        );
+    }
+}
+
 mod cancellation {
     use super::*;
 
@@ -1712,6 +1861,18 @@ mod cancellation {
         let calls = world.tick().await;
 
         assert_eq!(calls.cancelled, [RunId("a1".into())]);
+    }
+
+    #[tokio::test]
+    async fn reports_the_end_of_the_run_it_cancelled() {
+        let world = World::new()
+            .runs([run("a1", Role::Author, 1, RunEnd::Cancelled)])
+            .alive("a1");
+
+        let calls = world.tick().await;
+
+        let ends: Vec<_> = calls.ended().iter().map(|e| e.end.as_str()).collect();
+        assert_eq!(ends, ["cancelled"]);
     }
 
     #[tokio::test]

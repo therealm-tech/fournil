@@ -16,12 +16,13 @@ pub trait Runner: Send + Sync {
     fn cancel(&self, run: &RunId) -> impl Future<Output = PortResult<()>> + Send;
 
     /// Runs the releaser to its end, and saves the bundle of its commit as `spec.run`'s in the
-    /// artifact store.
+    /// artifact store. A releaser that runs out of time, or whose commit cannot be bundled,
+    /// ends as `crashed`.
     ///
     /// # Errors
     ///
-    /// [`super::PortError::Other`] with the reason when the releaser fails, runs out of budget
-    /// or time, or commits nothing.
+    /// When the engine cannot start, and [`super::PortError::Transient`] when the runner stops
+    /// the run: it runs again.
     fn release(&self, spec: ReleaseSpec) -> impl Future<Output = PortResult<ReleaseRun>> + Send;
 }
 

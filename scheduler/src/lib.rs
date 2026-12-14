@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::event::{
-    DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, NewEvent, Source, TicketMoved,
-    ticket_version,
+    DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, NewEvent, RunEnded, Source,
+    TicketMoved, ticket_version,
 };
 use domain::lifecycle::{InvalidTransition, Next, Trigger};
 use domain::observation::{Snapshot, TicketObservation};
@@ -27,10 +27,11 @@ use domain::ports::forge::{ChangeRequests, Repositories, Tickets};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{MirrorSpec, RunId, Usd};
+use domain::run::{Manifest, MirrorSpec, RunId, Usd};
 use domain::ticket::{TicketId, TicketState};
 use tracing::{debug, info, warn};
 
+use crate::history::RunStatus;
 use crate::ports::{Publisher, ReleaseCircuit, Reviewer};
 
 /// Everything the scheduler reads and acts through.
@@ -65,6 +66,8 @@ struct Memory {
     reported_caps: BTreeSet<String>,
     /// The reviewer runs whose verdict is on the pull request already.
     posted_verdicts: BTreeSet<RunId>,
+    /// The runs whose end is in the event log already, by ticket.
+    reported_ends: BTreeMap<TicketId, BTreeSet<RunId>>,
     /// How many times each ticket moved in the current tick, which its version counts.
     moves: BTreeMap<TicketId, i64>,
 }
@@ -231,6 +234,11 @@ where
                 warn!(%ticket, %run, %error, "cannot cancel the run");
                 continue;
             }
+            match self.ports.artifacts.manifest(run).await {
+                Ok(Some(cancelled)) => self.report_ends(tick, &[cancelled]).await,
+                Ok(None) => {}
+                Err(error) => warn!(%run, %error, "cannot read the cancelled run's manifest"),
+            }
             if let Some((from, _)) = self.memory.entered.remove(ticket) {
                 let version = self.version(tick, ticket);
                 let moved = TicketMoved::new(
@@ -273,6 +281,30 @@ where
         self.memory.blocked_since.retain(|t, _| !gone(t));
         self.memory.reported_stuck.retain(|t| !gone(t));
         self.memory.reported_ineligible.retain(|t| !gone(t));
+        self.memory.reported_ends.retain(|t, _| !gone(t));
+    }
+
+    /// Records the end of each of `runs` that is no longer active, once per run while this
+    /// scheduler lives: a restart reports the ends again.
+    async fn report_ends(&mut self, tick: &Tick<'_>, runs: &[Manifest]) {
+        for run in runs {
+            if history::status(run, &tick.active) == RunStatus::Active
+                || self
+                    .memory
+                    .reported_ends
+                    .get(&run.ticket)
+                    .is_some_and(|reported| reported.contains(&run.run))
+            {
+                continue;
+            }
+            if self.log(tick, RunEnded::new(run)).await {
+                self.memory
+                    .reported_ends
+                    .entry(run.ticket.clone())
+                    .or_default()
+                    .insert(run.run.clone());
+            }
+        }
     }
 
     fn repository(&self, repo: &RepoRef) -> &RepositoryConfig {
@@ -392,11 +424,14 @@ where
         ticket_version(tick.snapshot.taken_at, *moves)
     }
 
-    async fn log(&self, tick: &Tick<'_>, kind: impl Into<EventKind>) {
+    /// Whether the event is in the log.
+    async fn log(&self, tick: &Tick<'_>, kind: impl Into<EventKind>) -> bool {
         let event = NewEvent::new(Source::Scheduler, tick.now, &tick.snapshot.cause, kind);
         if let Err(error) = self.ports.events.append(&event).await {
             warn!(event_type = event.kind.type_name(), subject = event.kind.subject(), correlation_id = event.cause.correlation_id, %error, "cannot append to the event log");
+            return false;
         }
+        true
     }
 }
 

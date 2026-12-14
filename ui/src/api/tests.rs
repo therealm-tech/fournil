@@ -24,6 +24,7 @@ use crate::testing::{
 };
 
 const NOW: &str = "2026-12-13T12:00:00Z";
+const LOOPBACK_HOST: &str = "127.0.0.1:8080";
 
 /// A UI over a state directory of its own, its log holding `events`.
 struct Fixture {
@@ -37,11 +38,15 @@ impl Fixture {
     }
 
     fn seen_by(gate: Gate, events: Vec<LoggedEvent>) -> Self {
+        Self::under(AuthMode::None, gate, events)
+    }
+
+    fn under(auth: AuthMode, gate: Gate, events: Vec<LoggedEvent>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
         let state = AppState::new(
             config(dir.path()),
-            AuthMode::None,
+            auth,
             gate,
             artifacts,
             tokio_util::sync::CancellationToken::new(),
@@ -67,8 +72,17 @@ impl Fixture {
     }
 
     async fn get(&self, uri: &str) -> (StatusCode, Option<String>, Value) {
+        self.get_at(Some(LOOPBACK_HOST), uri).await
+    }
+
+    /// Reads `uri` with `host` as the `Host` header, or with none.
+    async fn get_at(&self, host: Option<&str>, uri: &str) -> (StatusCode, Option<String>, Value) {
+        let mut request = Request::get(uri);
+        if let Some(host) = host {
+            request = request.header("host", host);
+        }
         let response = router(self.state.clone())
-            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .oneshot(request.body(Body::empty()).unwrap())
             .await
             .unwrap();
         let status = response.status();
@@ -89,7 +103,7 @@ impl Fixture {
 
     /// Opens the update stream, with `last_event_id` when given.
     async fn updates(&self, uri: &str, last_event_id: Option<&str>) -> Updates {
-        let mut request = Request::get(uri);
+        let mut request = Request::get(uri).header("host", LOOPBACK_HOST);
         if let Some(id) = last_event_id {
             request = request.header("last-event-id", id);
         }
@@ -1261,4 +1275,70 @@ async fn says_nothing_of_the_next_release_of_a_milestone_after_the_active_one() 
     let milestone = ui.body("/api/v1/projects/shop/milestones/1.3.0").await;
 
     assert_eq!(milestone["repositories"][0]["nextRelease"], Value::Null);
+}
+
+#[tokio::test]
+async fn answers_a_loopback_host_without_authentication() {
+    let ui = Fixture::new(Vec::new());
+
+    for host in ["localhost", "127.0.0.1", "[::1]", "LocalHost"] {
+        let (status, _, _) = ui.get_at(Some(host), "/api/v1/session").await;
+
+        assert_eq!(status, StatusCode::OK, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn answers_a_loopback_host_with_a_port_without_authentication() {
+    let ui = Fixture::new(Vec::new());
+
+    for host in ["localhost:8080", "127.0.0.1:5173", "[::1]:8080"] {
+        let (status, _, _) = ui.get_at(Some(host), "/api/v1/session").await;
+
+        assert_eq!(status, StatusCode::OK, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn refuses_another_host_without_authentication() {
+    let ui = Fixture::new(Vec::new());
+
+    for (host, uri) in [
+        ("rebound.example", "/api/v1/session"),
+        ("rebound.example:8080", "/api/v1/updates"),
+        ("localhost.rebound.example", "/runs"),
+        ("127.0.0.1.nip.io:8080", "/openapi.json"),
+        ("localhost:", "/api/v1/runs"),
+    ] {
+        let (status, content_type, body) = ui.get_at(Some(host), uri).await;
+
+        assert_eq!(status, StatusCode::MISDIRECTED_REQUEST, "{host} {uri}");
+        assert_eq!(
+            content_type.as_deref(),
+            Some("application/problem+json"),
+            "{host} {uri}"
+        );
+        assert_eq!(body["type"], "misdirected", "{host} {uri}");
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_request_without_a_host_without_authentication() {
+    let ui = Fixture::new(Vec::new());
+
+    let (status, _, body) = ui.get_at(None, "/api/v1/session").await;
+
+    assert_eq!(status, StatusCode::MISDIRECTED_REQUEST);
+    assert_eq!(body["type"], "misdirected");
+}
+
+#[tokio::test]
+async fn leaves_the_host_unchecked_under_forge_logins() {
+    let ui = Fixture::under(AuthMode::Forge, Gate::Open, Vec::new());
+
+    let (status, _, _) = ui
+        .get_at(Some("fournil.example.com"), "/api/v1/session")
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
 }

@@ -231,7 +231,7 @@ fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 | --- | --- | --- | --- |
 | `--listen` | `FOURNIL_UI_LISTEN` | `127.0.0.1:8080` | The address it listens on |
 | `--public-url` | `FOURNIL_UI_PUBLIC_URL` | | The URL people reach it at; required with `--auth forge` |
-| `--auth` | `FOURNIL_UI_AUTH` | `forge` | `none` shows everything to anyone, on a loopback address only |
+| `--auth` | `FOURNIL_UI_AUTH` | `forge` | `none` shows everything to anyone, on a loopback address only, to requests for `localhost`, `127.0.0.1` or `[::1]` |
 | `--session-key-file` | `FOURNIL_UI_SESSION_KEY_FILE` | a key drawn at start-up | The key signing session cookies, at least 32 random bytes |
 | `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins whose pages may call the API from a browser |
 

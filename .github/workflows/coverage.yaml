@@ -27,7 +27,7 @@ jobs:
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           cache: false
-          install_args: rust aqua:taiki-e/cargo-llvm-cov task
+          install_args: rust aqua:taiki-e/cargo-llvm-cov node task
 
       - name: cache the Rust build
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -51,4 +51,11 @@ jobs:
         with:
           name: coverage-html
           path: target/llvm-cov/html/
+          if-no-files-found: error
+
+      - name: upload the web UI's HTML report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-web-html
+          path: ui/web/coverage/
           if-no-files-found: error

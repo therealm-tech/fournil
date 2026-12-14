@@ -669,6 +669,13 @@ button {
   white-space: nowrap;
 }
 
+.back {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--space-1);
+}
+
 .repository {
   display: inline-flex;
   flex-wrap: wrap;

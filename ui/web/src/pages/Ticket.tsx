@@ -1,7 +1,8 @@
-import { Link, useParams } from "react-router";
+import { useParams } from "react-router";
 import { useEventPages, useRepository, useRuns, useTicket } from "../api/queries";
 import type { EventResponse, TicketResponse } from "../api/types";
 import { useNow } from "../clock";
+import { BackLink } from "../components/BackLink";
 import { StateChip, StateNameChip } from "../components/chips";
 import { Cost } from "../components/cost";
 import { Message } from "../components/Message";
@@ -185,11 +186,6 @@ function Head({ ticket }: { ticket: TicketResponse }) {
   const { data: repository } = useRepository(ticket.repositoryId);
   return (
     <div className="stack">
-      {ticket.milestoneTitle && repository && (
-        <Link to={href("/", { project: repository.projectName, milestone: ticket.milestoneTitle })}>
-          Board · {ticket.milestoneTitle}
-        </Link>
-      )}
       <h1>
         <span className="mono meta-l">#{ticket.issue}</span> {ticket.title ?? ""}
       </h1>
@@ -208,8 +204,16 @@ function Head({ ticket }: { ticket: TicketResponse }) {
 export function Ticket() {
   const { ticketId } = useParams();
   const ticket = useTicket(ticketId);
+  const { data: repository } = useRepository(ticket.data?.repositoryId);
   return (
     <main className="page">
+      <BackLink
+        parent={href("/", {
+          project: repository?.projectName,
+          milestone: ticket.data?.milestoneTitle ?? undefined,
+        })}
+        parentLabel="Board"
+      />
       <Loaded query={ticket}>
         {(current) => (
           <>

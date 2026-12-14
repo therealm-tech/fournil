@@ -7,6 +7,7 @@ import {
   useTicketPages,
 } from "../api/queries";
 import type { MilestoneResponse, TicketSummaryResponse } from "../api/types";
+import { BackLink } from "../components/BackLink";
 import { Cost } from "../components/cost";
 import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
 import { RepoPicker } from "../components/RepoPicker";
@@ -159,6 +160,7 @@ export function Milestone() {
 
   return (
     <main className="page">
+      <BackLink parent={href("/", { project: projectName })} parentLabel="Board" />
       <Loaded query={milestone}>
         {(current) => (
           <>

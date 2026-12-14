@@ -11,6 +11,7 @@ import {
 import type { RunResponse, TranscriptEntryResponse } from "../api/types";
 import { useLiveTranscript, useUpdates } from "../api/updates";
 import { useNow } from "../clock";
+import { BackLink } from "../components/BackLink";
 import { RoleChip } from "../components/chips";
 import { Cost } from "../components/cost";
 import { ticketPath } from "../components/refs";
@@ -216,8 +217,10 @@ function Head({ run }: { run: RunResponse }) {
 export function Run() {
   const { runId } = useParams();
   const run = useRun(runId);
+  const { data: repository } = useRepository(run.data?.repositoryId);
   return (
     <main className="page">
+      <BackLink parent={href("/runs", { project: repository?.projectName })} parentLabel="Runs" />
       <Loaded query={run}>
         {(current) => (
           <>

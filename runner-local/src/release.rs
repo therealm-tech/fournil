@@ -9,8 +9,8 @@ use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
 use domain::ports::engine::{Engine, EngineEvent, StopReason};
 use domain::ports::{PortError, PortResult};
-use domain::release::{Release, ReleaseNote};
-use domain::run::{Bundle, ReleaseRun, ReleaseSpec, Usd};
+use domain::release::Release;
+use domain::run::{Bundle, ReleaseRun, ReleaseSpec, RunEnd, Usd};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -18,12 +18,9 @@ use crate::env::BaseEnv;
 use crate::process::EngineProcess;
 use crate::{Inner, RunError, env, remove_dir};
 
+/// Why a releaser crashed, as its run's end gives it.
 #[derive(Debug, thiserror::Error)]
 enum ReleaseError {
-    #[error("the releaser failed: {0}")]
-    Failed(String),
-    #[error("the releaser spent its budget before it was done")]
-    BudgetSpent,
     #[error("the releaser ran past its timeout")]
     Timeout,
     #[error("the releaser stopped with no outcome: {0}")]
@@ -41,9 +38,11 @@ fn stopped() -> PortError {
     PortError::Transient(Box::new(RunError::Cancelled))
 }
 
-impl From<ReleaseError> for PortError {
+impl From<ReleaseError> for RunEnd {
     fn from(error: ReleaseError) -> Self {
-        Self::Other(Box::new(error))
+        Self::Crashed {
+            reason: error.to_string(),
+        }
     }
 }
 
@@ -70,9 +69,7 @@ where
     remove_dir(run_dir).await;
     inner.unregister(&spec.run, &done);
     match &released {
-        Ok(run) => {
-            info!(run = %spec.run, tip = %run.bundle.tip, cost = run.cost.0, "release committed");
-        }
+        Ok(run) => info!(run = %spec.run, end = ?run.end, cost = run.cost.0, "release run ended"),
         Err(error) => warn!(run = %spec.run, %error, "release failed"),
     }
     released
@@ -108,10 +105,11 @@ where
     env.extend(mise_env);
     env.extend(env::passed_through(&shared.config.pass_env));
     env.extend(shared.base_env.isolation());
+    let started_at = jiff::Timestamp::now();
     let process = EngineProcess::spawn(invocation, env, &workspace, &engine_state)
         .await
         .map_err(RunError::Spawn)?;
-    let (ended, cost) = follow(
+    let (end, cost) = follow(
         &inner.engine,
         process,
         shared.config.release_timeout,
@@ -119,20 +117,37 @@ where
         stop,
     )
     .await;
-    let note = ended?;
-    let bundle = bundle(inner, spec, run_dir, &workspace).await?;
-    Ok(ReleaseRun { bundle, note, cost })
+    let mut end = end?;
+    let mut bundled = None;
+    if matches!(
+        end,
+        RunEnd::Finished {
+            outcome: Outcome::Releaser(ReleaserOutcome::Done { .. })
+        }
+    ) {
+        match bundle(inner, spec, run_dir, &workspace).await {
+            Ok(bundle) => bundled = Some(bundle),
+            Err(error) => end = error.into(),
+        }
+    }
+    Ok(ReleaseRun {
+        end,
+        bundle: bundled,
+        cost,
+        started_at,
+        ended_at: jiff::Timestamp::now(),
+    })
 }
 
 /// Reads the releaser's output until it ends, `timeout` passes or the runner stops it; returns
-/// its note and what it spent.
+/// how it ended and what it spent.
 async fn follow<E: Engine>(
     engine: &E,
     mut process: EngineProcess,
     timeout: Duration,
     grace: Duration,
     stop: &CancellationToken,
-) -> (PortResult<ReleaseNote>, Usd) {
+) -> (PortResult<RunEnd>, Usd) {
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
     let mut ending = None;
@@ -146,7 +161,7 @@ async fn follow<E: Engine>(
             }
             () = &mut deadline => {
                 process.stop(grace).await;
-                return (Err(ReleaseError::Timeout.into()), cost);
+                return (Ok(ReleaseError::Timeout.into()), cost);
             }
             line = process.lines.next_line() => match line {
                 Ok(Some(line)) => {
@@ -159,13 +174,13 @@ async fn follow<E: Engine>(
                             }
                         }
                         Ok(None) => {}
-                        Err(error) => ending = Some(Err(ReleaseError::Crashed(error.to_string()))),
+                        Err(error) => ending = Some(ReleaseError::Crashed(error.to_string()).into()),
                     }
                 }
                 Ok(None) => break,
                 Err(error) => {
                     let reason = format!("unreadable engine output: {error}");
-                    ending = Some(Err(ReleaseError::Crashed(reason)));
+                    ending = Some(ReleaseError::Crashed(reason).into());
                     break;
                 }
             },
@@ -174,36 +189,34 @@ async fn follow<E: Engine>(
     let (status, stderr) = process.wait().await;
     debug!(?status, "releaser exited");
     let ending = ending.unwrap_or_else(|| {
-        Err(ReleaseError::Crashed(match status {
+        ReleaseError::Crashed(match status {
             Ok(status) => format!("the engine exited ({status}): {stderr}"),
             Err(error) => format!("the engine was lost: {error}"),
-        }))
+        })
+        .into()
     });
-    (ending.map_err(PortError::from), cost)
+    (Ok(ending), cost)
 }
 
 /// How the releaser ended, once an event says so.
-fn ended(event: EngineEvent) -> Option<(Result<ReleaseNote, ReleaseError>, Usd)> {
+fn ended(event: EngineEvent) -> Option<(RunEnd, Usd)> {
     match event {
         EngineEvent::Finished { outcome, cost, .. } => {
             let ending = match outcome {
-                Outcome::Releaser(ReleaserOutcome::Done { note }) => Ok(note),
-                Outcome::Releaser(ReleaserOutcome::Failed { reason }) => {
-                    Err(ReleaseError::Failed(reason))
+                Outcome::Releaser(_) => RunEnd::Finished { outcome },
+                other => {
+                    ReleaseError::Crashed(format!("the engine answered as the {:?}", other.role()))
+                        .into()
                 }
-                other => Err(ReleaseError::Crashed(format!(
-                    "the engine answered as the {:?}",
-                    other.role()
-                ))),
             };
             Some((ending, cost))
         }
         EngineEvent::Stopped { reason, cost, .. } => {
-            let error = match reason {
-                StopReason::BudgetSpent => ReleaseError::BudgetSpent,
-                StopReason::Error(reason) => ReleaseError::Crashed(reason),
+            let end = match reason {
+                StopReason::BudgetSpent => RunEnd::BudgetSpent,
+                StopReason::Error(reason) => ReleaseError::Crashed(reason).into(),
             };
-            Some((Err(error), cost))
+            Some((end, cost))
         }
         EngineEvent::SessionStarted { .. } | EngineEvent::Activity { .. } => None,
     }
@@ -215,7 +228,7 @@ async fn bundle<E, A, B>(
     spec: &ReleaseSpec,
     run_dir: &Path,
     workspace: &Path,
-) -> PortResult<Bundle>
+) -> Result<Bundle, ReleaseError>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
@@ -223,12 +236,15 @@ where
 {
     let git = &inner.shared.git;
     let base = &spec.target.base;
-    let tip = git.head(workspace).await?;
+    let tip = git
+        .head(workspace)
+        .await
+        .map_err(|e| ReleaseError::Bundle(e.to_string()))?;
     if tip == *base {
-        return Err(ReleaseError::NothingCommitted.into());
+        return Err(ReleaseError::NothingCommitted);
     }
     if !git.is_ancestor(workspace, base, &tip).await {
-        return Err(ReleaseError::NotOnBase.into());
+        return Err(ReleaseError::NotOnBase);
     }
     let branch = Release {
         repo: spec.target.repo.clone(),
@@ -239,7 +255,11 @@ where
     git.bundle(workspace, &branch, base, &tip, &path)
         .await
         .map_err(|e| ReleaseError::Bundle(e.to_string()))?;
-    inner.artifacts.save_bundle(&spec.run, &path).await?;
+    inner
+        .artifacts
+        .save_bundle(&spec.run, &path)
+        .await
+        .map_err(|e| ReleaseError::Bundle(e.to_string()))?;
     Ok(Bundle {
         base: base.clone(),
         tip,

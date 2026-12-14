@@ -6,7 +6,7 @@ use super::*;
 use crate::lifecycle::{Next, Trigger};
 use crate::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
 use crate::repo::RepoRef;
-use crate::run::{CommitId, Manifest, Model, RunEnd, RunId, Usd};
+use crate::run::{CommitId, Manifest, Model, ReleaseRun, RunEnd, RunId, Usd};
 use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 fn ticket() -> TicketId {
@@ -321,6 +321,44 @@ fn counts_the_cost_as_complete_only_when_the_engine_ended_the_run_itself() {
             ("cancelled".to_owned(), false),
             ("crashed".to_owned(), false),
         ]
+    );
+}
+
+#[test]
+fn ends_a_release_run_on_the_release_it_makes_with_no_issue() {
+    let release = crate::release::Release {
+        repo: RepoRef::new("github", "acme/shop"),
+        version: "1.2.0".parse().unwrap(),
+    };
+    let run = ReleaseRun {
+        end: RunEnd::Crashed {
+            reason: "the releaser ran past its timeout".into(),
+        },
+        bundle: None,
+        cost: Usd(0.25),
+        started_at: "2026-12-13T10:00:00Z".parse().unwrap(),
+        ended_at: "2026-12-13T10:30:00Z".parse().unwrap(),
+    };
+
+    let ended = EventKind::from(RunEnded::release(&release, &RunId("rel1".into()), &run));
+
+    assert_eq!(ended.subject(), "release/github:acme/shop@1.2.0");
+    assert_eq!(
+        serde_json::to_value(stored(ended)).unwrap()["data"],
+        json!({
+            "forge": "github",
+            "repository": "acme/shop",
+            "issue": null,
+            "runId": "rel1",
+            "role": "releaser",
+            "milestone": "1.2.0",
+            "end": "crashed",
+            "outcome": null,
+            "costUsd": 0.25,
+            "costComplete": false,
+            "startedAt": "2026-12-13T10:00:00Z",
+            "endedAt": "2026-12-13T10:30:00Z",
+        })
     );
 }
 

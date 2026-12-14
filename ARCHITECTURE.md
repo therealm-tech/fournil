@@ -105,7 +105,7 @@ set `ready`, and the runs alive are the runner's. It drives the publisher, the r
 release circuit through ports of its own, and records what it does in the event log, which the
 notifier reads from. A run's end and cost go there too: the scheduler reports them from the
 run's manifest once the runner no longer lists the run, for every run of each ticket it
-advances and for a run it cancels.
+advances and for a run it cancels; the release circuit reports those of release runs.
 
 **Runner.** Where an agent runs: it prepares a workspace at the ticket's base commit, starts the
 engine in it, and reports the runs still alive (`list_active`) so a restarted scheduler reattaches
@@ -142,7 +142,8 @@ prepared like an author's but on the default branch at the release's base commit
 is a local copy holding that branch at the same commit and the forge's tags. It gets no mirror
 and no broker. The runner saves the bundle of the commit the releaser makes, under the branch
 `fournil/release-<version>`, any tag left out, keeps its transcript in the artifact store, and
-returns the bundle with the releaser's note.
+returns how the releaser ended and what it spent, with the bundle once it is done; a releaser
+that runs out of time, or whose commit cannot be bundled, ends as crashed.
 
 **Engine.** Which agent runs: it receives a role (spec check, author, reviewer, releaser), the
 ticket or the release, the model, a budget and, to continue a conversation, a session to resume.
@@ -534,17 +535,19 @@ midnight UTC for the daily cap and across the milestone's tickets for the other,
 recording the milestone of its ticket.
 
 The event log carries the same costs, so it alone answers what each agent run cost, and so each
-ticket, milestone, project or day. `run.started` opens a run's story and `run.ended` closes it,
-with the ticket, the role, the milestone, how the run ended (`finished` with the outcome's name,
+ticket, milestone, project or day. `run.started` opens the story of a ticket's run and
+`run.ended` closes the story of every agent run, with the ticket, the role, the milestone, how the
+run ended (`finished` with the outcome's name,
 `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that died with fournil), its
 cost, and when it started and ended. An engine reports a run's cost only when it ends the run by
 itself, with an outcome or on the spent budget; a cancelled or interrupted run records no cost,
 and a crash can come before the engine reports one, so `costComplete` is true only for the
 first two.
 
-`run.ended` covers the runs of tickets, whose manifests the scheduler reads. A release run has
-no ticket and no manifest: the publisher runs it to its end through the runner, which returns
-its cost only with a release commit, so no event carries the releaser's cost.
+A release run has no ticket and no manifest: the release circuit reports its `run.ended` once the
+runner returns it, from the publisher, with no `issue`, the version it releases as its
+`milestone`, and the release as its subject. A release run the runner could not start spent
+nothing and has none.
 
 Each line of the log is one event in the [CloudEvents](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md)
 envelope, in structured JSON mode:
@@ -783,8 +786,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **Costs are the engines' own estimates** and can differ from the provider's bill.
 - **A run stopped before its engine reports its cost records less than it spent**: nothing when
   it is cancelled or dies with fournil, and the budgets and caps count what it records.
-- **The releaser's cost is in no record**: neither a manifest nor an event holds it, so costs
-  added up from the event log leave release runs out.
+- **A release run stopped with fournil has no `run.ended`**: only the release circuit's memory
+  knew of it, and the next fournil runs the release again.
 - **A run that ends just as its ticket stops being tracked can have no `run.ended`**: the
   scheduler reports the ends of the runs of the tickets it advances and of the runs it cancels,
   and a run that ended before the tick that found its ticket untracked is neither.

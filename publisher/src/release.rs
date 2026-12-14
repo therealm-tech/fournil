@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use domain::config::{AutoRelease, RepositoryConfig};
 use domain::event::{
-    Cause, MilestoneClosed, MilestoneStuck, ReleasePublished, ReleasePullRequestOpened,
+    Cause, MilestoneClosed, MilestoneStuck, ReleasePublished, ReleasePullRequestOpened, RunEnded,
 };
+use domain::outcome::{Outcome, ReleaserOutcome};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{
@@ -22,7 +23,9 @@ use domain::release::{
     self, Release, ReleasePullRequest, ReleaseStep, ReleaseView, Stuck, Version,
 };
 use domain::repo::RepoRef;
-use domain::run::{Bundle, CommitId, Model, ReleaseRun, ReleaseSpec, RunId, TargetSpec, Usd};
+use domain::run::{
+    Bundle, CommitId, Model, ReleaseRun, ReleaseSpec, RunEnd, RunId, TargetSpec, Usd,
+};
 use domain::ticket::Milestone;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
@@ -164,6 +167,19 @@ fn release_body(release: &Release, notes: &str, set_aside: Option<&str>) -> Stri
     body
 }
 
+/// Why a release run that ended gave no release commit.
+fn failure(end: &RunEnd) -> String {
+    match end {
+        RunEnd::Finished {
+            outcome: Outcome::Releaser(ReleaserOutcome::Failed { reason }),
+        } => format!("the releaser failed: {reason}"),
+        RunEnd::Finished { .. } => "the releaser gave no release commit".to_owned(),
+        RunEnd::BudgetSpent => "the releaser spent its budget before it was done".to_owned(),
+        RunEnd::Cancelled => "the release run was cancelled".to_owned(),
+        RunEnd::Crashed { reason } => reason.clone(),
+    }
+}
+
 /// The releaser's model and budget.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReleaserSettings {
@@ -177,7 +193,10 @@ struct Prepared {
     run: RunId,
     /// The pull requests the run was given, which its note must cover.
     pull_requests: Vec<MergedPullRequest>,
+    /// The reason when the run could not start.
     result: Result<ReleaseRun, String>,
+    /// Whether its `run.ended` is in the log.
+    reported: bool,
 }
 
 /// What the circuit keeps between ticks, in memory only: a restart forgets it, which only
@@ -459,14 +478,16 @@ where
                     run,
                     pull_requests,
                     result,
+                    reported: false,
                 },
             );
         });
         Ok(())
     }
 
-    /// Opens the release pull request with the releaser's note when it checks out, the note of
-    /// the pull requests' titles when it does not; a failed run leaves the release stuck.
+    /// Records how the release run ended, then opens the release pull request with the
+    /// releaser's note when it checks out, the note of the pull requests' titles when it does
+    /// not; a failed run leaves the release stuck.
     async fn open(
         &self,
         release: &Release,
@@ -474,23 +495,30 @@ where
         prepared: Prepared,
         cause: &Cause,
     ) -> PortResult<()> {
-        let released = match prepared.result {
-            Ok(released) => released,
-            Err(reason) => {
-                {
-                    let mut memory = self.memory();
-                    memory.prepared.remove(release);
-                    memory.failed.insert(release.clone());
-                }
-                let stuck = Stuck::ReleaserFailed { reason };
-                return self.stuck(release, milestone, &stuck, cause).await;
+        if let (Ok(run), false) = (&prepared.result, prepared.reported) {
+            self.publisher
+                .record(event(cause, RunEnded::release(release, &prepared.run, run)))
+                .await?;
+            if let Some(prepared) = self.memory().prepared.get_mut(release) {
+                prepared.reported = true;
             }
+        }
+        let (bundle, note) = match &prepared.result {
+            Ok(run) => match run.released() {
+                Some(released) => released,
+                None => {
+                    return self
+                        .fail(release, milestone, failure(&run.end), cause)
+                        .await;
+                }
+            },
+            Err(reason) => return self.fail(release, milestone, reason.clone(), cause).await,
         };
         let numbers: Vec<u64> = prepared.pull_requests.iter().map(|pr| pr.number).collect();
-        let body = match released.note.check(&numbers) {
+        let body = match note.check(&numbers) {
             Ok(()) => release_body(
                 release,
-                &notes::render_note(&released.note, &prepared.pull_requests),
+                &notes::render_note(note, &prepared.pull_requests),
                 None,
             ),
             Err(error) => {
@@ -503,10 +531,27 @@ where
             }
         };
         self.publisher
-            .open_release_pull_request(release, &prepared.run, &released.bundle, body, cause)
+            .open_release_pull_request(release, &prepared.run, bundle, body, cause)
             .await?;
         self.memory().prepared.remove(release);
         Ok(())
+    }
+
+    /// Leaves the release stuck until a restart.
+    async fn fail(
+        &self,
+        release: &Release,
+        milestone: &Milestone,
+        reason: String,
+        cause: &Cause,
+    ) -> PortResult<()> {
+        {
+            let mut memory = self.memory();
+            memory.prepared.remove(release);
+            memory.failed.insert(release.clone());
+        }
+        let stuck = Stuck::ReleaserFailed { reason };
+        self.stuck(release, milestone, &stuck, cause).await
     }
 
     async fn stuck(

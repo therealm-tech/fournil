@@ -1733,7 +1733,8 @@ mod run_ended {
         assert_eq!(
             calls.ended(),
             [&RunEnded {
-                ticket: (&ticket(1)).into(),
+                repository: (&shop()).into(),
+                issue: Some(1),
                 run_id: "a1".into(),
                 role: "author".into(),
                 milestone: Some("1.2.0".into()),

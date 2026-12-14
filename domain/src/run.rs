@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::outcome::{Outcome, ReviewComment, Role};
+use crate::outcome::{Outcome, ReleaserOutcome, ReviewComment, Role};
 use crate::ports::forge::{CiFailure, MergedPullRequest};
 use crate::release::{ReleaseNote, Version};
 use crate::repo::RepoRef;
@@ -190,13 +190,32 @@ pub struct ReleaseSpec {
     pub pull_requests: Vec<MergedPullRequest>,
 }
 
-/// What a release run produced: its commit, as a bundle in the artifact store, and its note,
-/// not yet checked.
+/// A release run whose engine started: how it ended and what it spent, and its commit, as a
+/// bundle in the artifact store, once the releaser is done.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReleaseRun {
-    pub bundle: Bundle,
-    pub note: ReleaseNote,
+    pub end: RunEnd,
+    /// Set once the releaser ended with `done` and its commit is bundled.
+    pub bundle: Option<Bundle>,
     pub cost: Usd,
+    pub started_at: jiff::Timestamp,
+    pub ended_at: jiff::Timestamp,
+}
+
+impl ReleaseRun {
+    /// The commit and the note, not yet checked, of a releaser that is done.
+    #[must_use]
+    pub fn released(&self) -> Option<(&Bundle, &ReleaseNote)> {
+        match (&self.end, &self.bundle) {
+            (
+                RunEnd::Finished {
+                    outcome: Outcome::Releaser(ReleaserOutcome::Done { note }),
+                },
+                Some(bundle),
+            ) => Some((bundle, note)),
+            _ => None,
+        }
+    }
 }
 
 /// The commits an author run produced, as a git bundle in the artifact store.

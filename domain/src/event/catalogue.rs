@@ -3,8 +3,9 @@ use serde::{Deserialize, Serialize};
 use super::EventId;
 use crate::lifecycle::{Next, Requester, Trigger};
 use crate::outcome::{AuthorOutcome, Outcome, ReleaserOutcome, Role, SpecCheckOutcome, Verdict};
+use crate::release::Release;
 use crate::repo::RepoRef;
-use crate::run::{Manifest, RunEnd, RunId};
+use crate::run::{Manifest, ReleaseRun, RunEnd, RunId};
 use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 /// Declares the closed type and its one-to-one map to the CloudEvents `type`, so that a type
@@ -92,7 +93,6 @@ impl EventKind {
             | Self::TicketEscalated(TicketEscalated { ticket, .. })
             | Self::TicketBudgetExceeded(TicketBudgetExceeded { ticket, .. })
             | Self::RunStarted(RunStarted { ticket, .. })
-            | Self::RunEnded(RunEnded { ticket, .. })
             | Self::QuestionsPosted(QuestionsPosted { ticket, .. })
             | Self::ReplyReceived(ReplyReceived { ticket, .. })
             | Self::PullRequestOpened(PullRequestOpened { ticket, .. })
@@ -101,6 +101,13 @@ impl EventKind {
             | Self::CiRestarted(CiRestarted { ticket, .. })
             | Self::MessagePosted(MessagePosted { ticket, .. })
             | Self::MessageRead(MessageRead { ticket, .. }) => ticket.subject(),
+            Self::RunEnded(ended) => ended.issue.map_or_else(
+                || {
+                    let version = ended.milestone.as_deref().unwrap_or_default();
+                    format!("release/{}@{version}", ended.repository.name())
+                },
+                |issue| ended.repository.ticket(issue).subject(),
+            ),
             Self::BranchPushed(pushed) => pushed.issue.map_or_else(
                 || format!("branch/{}@{}", pushed.repository.name(), pushed.branch),
                 |issue| pushed.repository.ticket(issue).subject(),
@@ -364,12 +371,14 @@ pub struct RunStarted {
     pub resumed_session: Option<String>,
 }
 
-/// A run is over, with what it spent: emitted for an agent run once it is no longer active.
+/// An agent run is over, with what it spent: a ticket's, `issue` set, or a releaser's, whose
+/// milestone is the version it releases.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunEnded {
     #[serde(flatten)]
-    pub ticket: Ticket,
+    pub repository: Repository,
+    pub issue: Option<u64>,
     pub run_id: String,
     pub role: String,
     pub milestone: Option<String>,
@@ -388,30 +397,57 @@ pub struct RunEnded {
 }
 
 impl RunEnded {
-    /// The end of `run`, which is no longer active: a manifest with no end is then a run that
-    /// died with fournil.
+    /// The end of a ticket's `run`, which is no longer active: a manifest with no end is then
+    /// a run that died with fournil.
     #[must_use]
     pub fn new(run: &Manifest) -> Self {
-        let (end, outcome) = match &run.end {
-            Some(RunEnd::Finished { outcome }) => ("finished", Some(outcome_name(outcome))),
-            Some(RunEnd::BudgetSpent) => ("budget_spent", None),
-            Some(RunEnd::Cancelled) => ("cancelled", None),
-            Some(RunEnd::Crashed { .. }) => ("crashed", None),
-            None => ("interrupted", None),
-        };
+        let (end, outcome) = end_names(run.end.as_ref());
         Self {
-            ticket: (&run.ticket).into(),
+            repository: (&run.ticket.repo).into(),
+            issue: Some(run.ticket.issue.0),
             run_id: run.run.0.clone(),
             role: role_name(run.role).to_owned(),
             milestone: run.milestone.clone(),
             end: end.to_owned(),
             outcome: outcome.map(str::to_owned),
             cost_usd: run.cost.0,
-            cost_complete: matches!(run.end, Some(RunEnd::Finished { .. } | RunEnd::BudgetSpent)),
+            cost_complete: cost_complete(run.end.as_ref()),
             started_at: run.started_at,
             ended_at: run.ended_at,
         }
     }
+
+    #[must_use]
+    pub fn release(release: &Release, id: &RunId, run: &ReleaseRun) -> Self {
+        let (end, outcome) = end_names(Some(&run.end));
+        Self {
+            repository: (&release.repo).into(),
+            issue: None,
+            run_id: id.0.clone(),
+            role: role_name(Role::Releaser).to_owned(),
+            milestone: Some(release.version.to_string()),
+            end: end.to_owned(),
+            outcome: outcome.map(str::to_owned),
+            cost_usd: run.cost.0,
+            cost_complete: cost_complete(Some(&run.end)),
+            started_at: run.started_at,
+            ended_at: Some(run.ended_at),
+        }
+    }
+}
+
+fn end_names(end: Option<&RunEnd>) -> (&'static str, Option<&'static str>) {
+    match end {
+        Some(RunEnd::Finished { outcome }) => ("finished", Some(outcome_name(outcome))),
+        Some(RunEnd::BudgetSpent) => ("budget_spent", None),
+        Some(RunEnd::Cancelled) => ("cancelled", None),
+        Some(RunEnd::Crashed { .. }) => ("crashed", None),
+        None => ("interrupted", None),
+    }
+}
+
+fn cost_complete(end: Option<&RunEnd>) -> bool {
+    matches!(end, Some(RunEnd::Finished { .. } | RunEnd::BudgetSpent))
 }
 
 #[must_use]

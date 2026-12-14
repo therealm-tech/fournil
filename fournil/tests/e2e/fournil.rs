@@ -4,16 +4,11 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use serde_json::Value;
+use domain::config::OperatorConfig;
 use tokio::process::{Child, Command};
 
-use crate::sandbox::{ForgeSection, setting_or};
-
-/// What a scenario sets in the configuration of the repository under test.
-pub struct Repository {
-    pub auto_merge: bool,
-    pub auto_release: bool,
-}
+use crate::config;
+use crate::log::Log;
 
 pub struct Fournil {
     child: tokio::sync::Mutex<Child>,
@@ -24,60 +19,16 @@ pub struct Fournil {
 const STOP_DEADLINE: Duration = Duration::from_secs(60);
 
 impl Fournil {
-    /// Writes the configuration under `dir`, then starts `fournil run` on it. The engine
-    /// gets the model provider's credential and nothing else from the test's environment.
-    pub fn start(dir: &Path, forge: &ForgeSection, repository: &Repository) -> Self {
-        let state_dir = dir.join("state");
-        let config = dir.join("fournil.toml");
-        let model = setting_or("FOURNIL_E2E_MODEL", "claude-haiku-5-5");
-        std::fs::write(
-            &config,
-            format!(
-                r#"state_dir = "{state_dir}"
-
-[forges.{id}]
-{table}
-[[projects]]
-name = "sandbox"
-
-[[projects.repositories]]
-forge = "{id}"
-path = "{path}"
-auto_merge = {auto_merge}
-auto_release = {{ enabled = {auto_release}, grace = "1s" }}
-
-[roles]
-spec_check = {{ model = "{model}" }}
-author = {{ model = "{model}" }}
-reviewer = {{ model = "{model}" }}
-
-[engines.claude_code]
-pass_env = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
-
-[budgets]
-per_ticket = {budget}
-per_release = {budget}
-attempts = 2
-daily = 5.0
-
-[timing]
-poll_interval = "10s"
-ci_timeout = "30m"
-"#,
-                state_dir = state_dir.display(),
-                id = forge.id,
-                table = forge.table,
-                path = forge.path,
-                auto_merge = repository.auto_merge,
-                auto_release = repository.auto_release,
-                budget = setting_or("FOURNIL_E2E_TICKET_BUDGET", "1.0"),
-            ),
-        )
-        .unwrap();
+    /// Writes `config` under `dir`, then starts `fournil run` on it. The engine gets the model
+    /// provider's credential and nothing else from the test's environment.
+    pub fn start(dir: &Path, config: &OperatorConfig) -> Self {
+        let state_dir = config.state_dir.clone();
+        let config_file = dir.join("fournil.toml");
+        config::write(config, &config_file);
         let log = std::fs::File::create(dir.join("fournil.log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_fournil"))
             .arg("run")
-            .env("FOURNIL_CONFIG_FILE", &config)
+            .env("FOURNIL_CONFIG_FILE", &config_file)
             .env("FOURNIL_LOG_FORMAT", "json")
             .env(
                 "FOURNIL_LOG_FILTER",
@@ -98,51 +49,12 @@ ci_timeout = "30m"
         }
     }
 
-    /// The events logged so far, in order.
-    pub fn events(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.state_dir.join("events.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect()
-    }
-
-    /// The events of `kind`, the last part of their type, about the issue `issue`.
-    pub fn ticket_events(&self, kind: &str, issue: u64) -> Vec<Value> {
-        self.events()
-            .into_iter()
-            .filter(|e| {
-                e["type"] == format!("tech.therealm.fournil.{kind}") && e["data"]["issue"] == issue
-            })
-            .collect()
-    }
-
-    /// Whether the ticket moved from `from` to `to`.
-    pub fn moved(&self, issue: u64, from: &str, to: &str) -> bool {
-        self.ticket_events("ticket.moved", issue)
-            .iter()
-            .any(|e| e["data"]["from"] == from && e["data"]["to"] == to)
+    /// What fournil has recorded so far.
+    pub fn log(&self) -> Log {
+        Log::read(&self.state_dir)
     }
 
     /// Fails the scenario when fournil exited on its own.
-    /// Why the runs that crashed did, from their manifests: a crash leaves no event.
-    pub fn crashes(&self) -> Vec<String> {
-        let runs = self.state_dir.join("artifacts/runs");
-        std::fs::read_dir(runs)
-            .into_iter()
-            .flatten()
-            .filter_map(|run| std::fs::read_to_string(run.ok()?.path().join("manifest.json")).ok())
-            .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
-            .filter(|manifest| manifest["end"]["end"] == "crashed")
-            .map(|manifest| {
-                manifest["end"]["reason"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect()
-    }
-
     pub async fn assert_running(&self) {
         if let Some(status) = self.child.lock().await.try_wait().unwrap() {
             panic!("fournil exited on its own: {status}");

@@ -692,16 +692,31 @@ async fn asks_the_forge_once_about_a_token_used_twice() {
 }
 
 #[tokio::test]
-async fn lists_a_project_held_on_a_forge_the_caller_can_still_log_in_to() {
+async fn leaves_out_a_project_held_only_on_a_forge_the_caller_has_not_logged_in_to() {
+    let ui = Ui::new(reading());
+
+    let response = ui
+        .get("/api/v1/projects", Some(&session_of(&[ada()])))
+        .await;
+
+    let names: Vec<_> = json_of(response).await["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].clone())
+        .collect();
+    assert!(!names.contains(&json!("infra")), "{names:?}");
+}
+
+#[tokio::test]
+async fn answers_not_found_for_a_project_held_only_on_a_forge_the_caller_has_not_logged_in_to() {
     let ui = Ui::new(reading());
 
     let response = ui
         .get("/api/v1/projects/infra", Some(&session_of(&[ada()])))
         .await;
 
-    let project = json_of(response).await;
-    assert_eq!(project["repositories"], 0);
-    assert_eq!(project["loginNeeded"], json!(["corp"]));
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

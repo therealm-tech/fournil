@@ -380,8 +380,10 @@ since a Guest reads neither the code nor the merge requests of a private project
 project counts as private: fournil cannot tell the instance's external users. A repository the
 forge hides from fournil's credential, or a forge that cannot answer, shows nothing until the next
 request asks again. Reading a repository shows its tickets, runs and transcripts; a repository on
-a forge the person has not logged in to stays hidden, and a project with a repository on a forge
-with an OAuth client the person has not logged in to lists that forge in `loginNeeded`.
+a forge the person has not logged in to stays hidden, and so does a project with no repository
+the person reads, which answers 404 like one that does not exist. A project the person sees lists
+in `loginNeeded` the forges of its other repositories they could log in to, and `/session` gives
+the `loginUrl` of every forge with an OAuth client.
 
 Another client calls the API with a token of its own forge account in `Authorization: Bearer`
 and the forge's id in the `Fournil-Forge` header. The account it belongs to is read with that

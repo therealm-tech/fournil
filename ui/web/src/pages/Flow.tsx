@@ -1,121 +1,136 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
-import { useAllTickets, useMilestone, useMilestones, useRepositories } from "../api/queries";
-import type {
-  MilestoneResponse,
-  ProjectResponse,
-  RepositoryResponse,
-  TicketSummaryResponse,
-} from "../api/types";
+import {
+  useAllTickets,
+  useEventPages,
+  useMilestone,
+  useMilestones,
+  useRepositories,
+  useRepositoryIndex,
+} from "../api/queries";
+import type { MilestoneResponse, ProjectResponse, TicketSummaryResponse } from "../api/types";
+import { useUpdates } from "../api/updates";
+import { attentionLabel, countByGroup } from "../board";
 import { useNow } from "../clock";
 import { Cost } from "../components/cost";
 import { LoginNeeded } from "../components/LoginNeeded";
-import { LogoArt } from "../components/logo";
+import { LOGO_VIEW_BOX, LogoArt } from "../components/logo";
+import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
 import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, runPath, ticketPath } from "../components/refs";
 import { RepositoryName } from "../components/repository";
-import { Failure, Loading } from "../components/states";
+import { Empty, Failure, Loading } from "../components/states";
+import { Meter, Tile } from "../components/tile";
+import { summarize } from "../events";
 import { href, joinList, splitList, useFilters } from "../filters";
 import { type Flow as FlowModel, type Lane, liveFlow } from "../flow";
-import { plural } from "../format";
+import { between, duration, repositoryName } from "../format";
 import { useProject } from "../project";
 
 const QUEUE_SHOWN = 8;
 const LIST_SHOWN = 4;
+const LATEST = 6;
+const DAY_MS = 86_400_000;
 
-const CI_LABELS = { none: "", pending: "running", green: "green", red: "red" } as const;
+const CI_LABELS = { none: "", pending: "CI running", green: "CI green", red: "CI red" } as const;
 
-/** Names a ticket: its repository too, when the flow spans several. */
-interface Naming {
-  manyRepositories: boolean;
-  repositoryOf: (ticket: TicketSummaryResponse) => RepositoryResponse | undefined;
-  issueOf: (ticketId: string) => number | undefined;
+const QUEUE_LABELS: Partial<Record<TicketSummaryResponse["state"], string>> = {
+  "spec-check": "spec check",
+};
+
+/** The issue number of a ticket the page holds, to name the ticket a blocked one waits on. */
+type IssueOf = (ticketId: string) => number | undefined;
+
+interface ShownState {
+  label: string;
+  tone?: "green" | "red" | "pending" | "ok" | "person";
 }
 
 function Oven({ lit }: { lit: boolean }) {
   return (
-    <svg className={`oven ${lit ? "lit" : ""}`} viewBox="0 0 56 56" aria-hidden="true">
-      <circle className="ring" cx="28" cy="28" r="26" fill="none" strokeWidth="2" />
-      <g className="logo" transform={`translate(12 14) scale(${32 / 1400}) translate(-300 -420)`}>
-        <LogoArt emberClassName="ember" />
-      </g>
+    <svg className={`oven ${lit ? "lit" : "off"}`} viewBox={LOGO_VIEW_BOX} aria-hidden="true">
+      <LogoArt />
     </svg>
   );
 }
 
-/** A line of the main flow, its meaning read out. */
-function Arrow({ label, area, children }: { label: string; area: string; children?: ReactNode }) {
+/** A step of the main line, its meaning read out. */
+function Arrow({ area, label, children }: { area: string; label: string; children?: string }) {
   return (
-    <div className={`arrow ${area}`}>
-      <div className="arrow-line" role="img" aria-label={label} />
+    <div className={`arrow ${area}`} role="img" aria-label={label}>
       {children && <span className="arrow-label">{children}</span>}
     </div>
   );
 }
 
-/** The part of a loop inside a stage's cell, joining the loop's row to the stage's box. */
-function Leg({ direction, head = false }: { direction: "up" | "down"; head?: boolean }) {
-  return <div className={`leg march-${direction} ${head ? "head" : ""}`} aria-hidden="true" />;
-}
-
-function Loop({
+function Stage({
   area,
-  label,
-  to,
+  number,
+  title,
+  count,
   children,
 }: {
-  area: "loop-review" | "loop-person";
-  label: string;
-  to: string;
-  children: string;
+  area: string;
+  number?: number;
+  title: string;
+  count?: ReactNode;
+  children: ReactNode;
 }) {
+  const id = `stage-${area}`;
   return (
-    <div className={`loop ${area}`}>
-      <div className="loop-start" aria-hidden="true" />
-      <div className="loop-mid" aria-hidden="true" />
-      <div className="loop-end" role="img" aria-label={label} />
-      <p className="loop-caption">
-        <span className="loop-to">Back to {to}: </span>
-        {children}
-      </p>
-    </div>
+    <section className={`stage ${area}`} aria-labelledby={id}>
+      <h2 className="stage-head">
+        {number !== undefined && (
+          <span className="stage-number" aria-hidden="true">
+            {number}
+          </span>
+        )}
+        <span id={id}>{title}</span>
+        {count !== undefined && <span className="stage-count"> {count}</span>}
+      </h2>
+      <div className="stage-body">{children}</div>
+    </section>
   );
 }
 
-function TicketItem({
+function FlowTicket({
   ticket,
-  naming,
+  to,
+  tone,
   children,
 }: {
   ticket: TicketSummaryResponse;
-  naming: Naming;
-  children: ReactNode;
+  to?: string | undefined;
+  tone?: "lit" | "blocked" | "person" | undefined;
+  children?: ReactNode;
 }) {
   return (
     <li>
       <Link
-        to={ticketPath(ticket.id)}
-        className={`flow-ticket ${ticket.state === "blocked" ? "blocked" : ""}`}
+        to={to ?? ticketPath(ticket.id)}
+        className={`flow-ticket ${tone ?? ""}`}
         title={ticket.title ?? undefined}
       >
-        <b>#{ticket.issue}</b> {children}
-        {naming.manyRepositories && (
-          <span className="meta">
-            <RepositoryName id={ticket.repositoryId} repository={naming.repositoryOf(ticket)} />
-          </span>
-        )}
+        <span className="flow-ticket-title">
+          <b>#{ticket.issue}</b> <span className="clamp">{ticket.title ?? ""}</span>
+        </span>{" "}
+        {children}
       </Link>
     </li>
   );
 }
 
-function BlockedBy({ ticketIds, naming }: { ticketIds: string[]; naming: Naming }) {
+function StateChip({ state }: { state: ShownState }) {
+  return <span className={`flow-state ${state.tone ?? ""}`}>{state.label}</span>;
+}
+
+function BlockedBy({ ticketIds, issueOf }: { ticketIds: string[]; issueOf: IssueOf }) {
   return (
     <>
       blocked by{" "}
       {ticketIds.map((id, index) => {
-        const issue = naming.issueOf(id);
+        const issue = issueOf(id);
         return (
           <span key={id}>
             {index > 0 && ", "}
@@ -127,205 +142,303 @@ function BlockedBy({ ticketIds, naming }: { ticketIds: string[]; naming: Naming 
   );
 }
 
-function stateOf(ticket: TicketSummaryResponse, naming: Naming): ReactNode {
-  if (ticket.state === "blocked" && ticket.dependsOn.length > 0) {
-    return <BlockedBy ticketIds={ticket.dependsOn} naming={naming} />;
-  }
-  if (ticket.state === "ci" && ticket.pullRequest) return CI_LABELS[ticket.pullRequest.ci];
-  return ticket.state;
+/** What a stage holds beyond the tickets it shows, and what it shows when it holds none. */
+function Rest({ left, board, empty }: { left: number; board: string; empty: boolean }) {
+  if (empty) return <span className="meta">None</span>;
+  if (left <= 0) return null;
+  return (
+    <Link className="meta" to={board}>
+      {left} more on the board
+    </Link>
+  );
 }
 
-function TicketList({
-  tickets,
-  shown,
-  naming,
-  more,
-  describe,
+function QueueStage({
+  flow,
+  issueOf,
+  board,
 }: {
-  tickets: TicketSummaryResponse[];
-  shown: number;
-  naming: Naming;
-  more: string;
-  describe: (ticket: TicketSummaryResponse) => ReactNode;
+  flow: FlowModel;
+  issueOf: IssueOf;
+  board: string;
 }) {
-  const left = tickets.length - shown;
   return (
-    <>
+    <Stage area="queue" number={1} title="Queue" count={flow.queue.length}>
       <ul className="flow-tickets">
-        {tickets.slice(0, shown).map((ticket) => (
-          <TicketItem key={ticket.id} ticket={ticket} naming={naming}>
-            {describe(ticket)}
-          </TicketItem>
-        ))}
+        {flow.queue.slice(0, QUEUE_SHOWN).map((ticket) => {
+          const blocked = ticket.state === "blocked";
+          return (
+            <FlowTicket key={ticket.id} ticket={ticket} tone={blocked ? "blocked" : undefined}>
+              <span className="flow-state">
+                {blocked && ticket.dependsOn.length > 0 ? (
+                  <BlockedBy ticketIds={ticket.dependsOn} issueOf={issueOf} />
+                ) : (
+                  (QUEUE_LABELS[ticket.state] ?? ticket.state)
+                )}
+              </span>
+            </FlowTicket>
+          );
+        })}
       </ul>
-      {left > 0 && (
-        <Link className="meta" to={more}>
-          {left} more on the board
-        </Link>
-      )}
-    </>
+      <Rest left={flow.queue.length - QUEUE_SHOWN} board={board} empty={flow.queue.length === 0} />
+      <span className="belt" aria-hidden="true" />
+    </Stage>
   );
 }
 
-function Slot({ ticket }: { ticket: TicketSummaryResponse }) {
-  const to = ticket.activeRunId ? runPath(ticket.activeRunId) : ticketPath(ticket.id);
+function Running({ ticket }: { ticket: TicketSummaryResponse }) {
+  const now = useNow(30_000);
+  const ci = ticket.pullRequest?.ci ?? "none";
   return (
-    <li>
-      <Link to={to} className="slot">
-        <Oven lit />
-        <span className="stack">
-          <span className="slot-title">
-            #{ticket.issue} {ticket.title ?? ""}
-          </span>
-          <span className="mono meta">
-            attempt {ticket.attempts.used}/{ticket.attempts.limit} · <Cost cost={ticket.cost} />
-          </span>
-        </span>
-      </Link>
-    </li>
-  );
-}
-
-function FreeSlot() {
-  return (
-    <li className="slot free">
-      <Oven lit={false} />
-      <b>Free slot</b>
-    </li>
+    <FlowTicket
+      ticket={ticket}
+      tone="lit"
+      to={ticket.activeRunId ? runPath(ticket.activeRunId) : undefined}
+    >
+      <span className="mono flow-run">
+        try {ticket.attempts.used}/{ticket.attempts.limit} · <Cost cost={ticket.cost} />
+        {ticket.since && ` · ${duration(between(ticket.since, now))}`}
+        {ci !== "none" && <span className={`ci-status ${ci}`}> · {CI_LABELS[ci]}</span>}
+      </span>
+    </FlowTicket>
   );
 }
 
 function LaneSlots({ lane }: { lane: Lane }) {
   const headingId = `lane-${lane.repository.id.replace(/\W+/g, "-")}`;
+  const used = lane.running.length;
+  const ovens = [
+    ...lane.running.map((ticket) => ({ key: ticket.id, lit: true })),
+    ...Array.from({ length: lane.free }, (_, index) => ({ key: `free-${index}`, lit: false })),
+  ];
   return (
     <section className="lane" aria-labelledby={headingId}>
-      <h3 id={headingId}>
+      <h3 id={headingId} className="lane-head">
         <RepositoryName id={lane.repository.id} repository={lane.repository} />{" "}
-        <span className="meta">
-          {lane.running.length} of {lane.repository.concurrency} in use
+        <span
+          className="ovens"
+          role="img"
+          aria-label={`${used} of ${lane.repository.concurrency} slots in use`}
+        >
+          {ovens.map((oven) => (
+            <Oven key={oven.key} lit={oven.lit} />
+          ))}
+        </span>
+        <span className="num" aria-hidden="true">
+          {used}/{lane.repository.concurrency}
         </span>
       </h3>
-      <ul className="slots">
-        {lane.running.map((ticket) => (
-          <Slot key={ticket.id} ticket={ticket} />
-        ))}
-        {Array.from({ length: lane.free }, (_, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: free slots are alike, only their count matters
-          <FreeSlot key={index} />
-        ))}
-      </ul>
+      {used > 0 && (
+        <ul className="flow-tickets">
+          {lane.running.map((ticket) => (
+            <Running key={ticket.id} ticket={ticket} />
+          ))}
+        </ul>
+      )}
     </section>
   );
 }
 
+function BuildStage({ flow }: { flow: FlowModel }) {
+  const used = flow.lanes.reduce((sum, lane) => sum + lane.running.length, 0);
+  const capacity = flow.lanes.reduce((sum, lane) => sum + lane.repository.concurrency, 0);
+  return (
+    <Stage area="build" number={2} title="Build" count={`${used} / ${capacity} slots`}>
+      {flow.lanes.map((lane) => (
+        <LaneSlots key={lane.repository.id} lane={lane} />
+      ))}
+    </Stage>
+  );
+}
+
+function ListStage({
+  area,
+  number,
+  title,
+  tickets,
+  board,
+  state,
+}: {
+  area: string;
+  number: number;
+  title: string;
+  tickets: TicketSummaryResponse[];
+  board: string;
+  state: (ticket: TicketSummaryResponse) => ShownState | undefined;
+}) {
+  return (
+    <Stage area={area} number={number} title={title} count={tickets.length}>
+      <ul className="flow-tickets">
+        {tickets.slice(0, LIST_SHOWN).map((ticket) => {
+          const shown = state(ticket);
+          return (
+            <FlowTicket key={ticket.id} ticket={ticket}>
+              {shown && <StateChip state={shown} />}
+            </FlowTicket>
+          );
+        })}
+      </ul>
+      <Rest left={tickets.length - LIST_SHOWN} board={board} empty={tickets.length === 0} />
+      <span className="belt" aria-hidden="true" />
+    </Stage>
+  );
+}
+
+function ciState(ticket: TicketSummaryResponse): ShownState | undefined {
+  if (ticket.state === "publishing") return { label: "opening the pull request" };
+  const ci = ticket.pullRequest?.ci ?? "none";
+  return ci === "none" ? undefined : { label: CI_LABELS[ci], tone: ci };
+}
+
 function MergedPerDay({ counts }: { counts: number[] }) {
   const highest = Math.max(1, ...counts);
-  const width = 20;
-  const gap = 6;
   return (
-    <svg
+    <span
       className="per-day"
       role="img"
       aria-label={`Merged per day this milestone: ${counts.join(", ")}`}
-      width={counts.length * (width + gap) - gap}
-      height="48"
     >
-      {counts.map((count, index) => {
-        const height = count === 0 ? 2 : (count / highest) * 48;
-        return (
-          <rect
-            // biome-ignore lint/suspicious/noArrayIndexKey: a bar is the day at its position
-            key={index}
-            className={count === 0 ? "none" : ""}
-            x={index * (width + gap)}
-            y={48 - height}
-            width={width}
-            height={height}
-          />
-        );
-      })}
-    </svg>
+      {counts.map((count, index) => (
+        <span
+          // biome-ignore lint/suspicious/noArrayIndexKey: a bar is the day at its position
+          key={index}
+          className={count === 0 ? "none" : ""}
+          style={count === 0 ? undefined : { height: `${(count / highest) * 100}%` }}
+        />
+      ))}
+    </span>
+  );
+}
+
+function MergedStage({
+  flow,
+  milestone,
+  board,
+}: {
+  flow: FlowModel;
+  milestone: MilestoneResponse;
+  board: string;
+}) {
+  const latest = [...flow.merging, ...flow.recentlyMerged];
+  const shown = latest.slice(0, LIST_SHOWN - 1);
+  return (
+    <Stage area="merged" number={5} title="Merged">
+      <p className="merged-count">
+        <span className="num">{flow.merged}</span> <span className="meta-l">of {flow.total}</span>
+      </p>
+      <Meter ratio={flow.total ? flow.merged / flow.total : 0} tone="ok" />
+      <div className="stack">
+        <span className="meta">Per day</span>
+        <MergedPerDay counts={flow.mergedPerDay} />
+      </div>
+      {shown.length > 0 && (
+        <ul className="flow-tickets">
+          {shown.map((ticket) => (
+            <FlowTicket key={ticket.id} ticket={ticket}>
+              <StateChip state={{ label: ticket.state, tone: "ok" }} />
+            </FlowTicket>
+          ))}
+        </ul>
+      )}
+      <Rest left={latest.length - shown.length} board={board} empty={false} />
+      <span className="meta merged-goal">
+        {milestone.title} ships at {flow.total}
+      </span>
+    </Stage>
+  );
+}
+
+function PersonStage({
+  flow,
+  board,
+  attention,
+}: {
+  flow: FlowModel;
+  board: string;
+  attention: string;
+}) {
+  return (
+    <Stage area="person" title="A person decides" count={flow.person.length}>
+      <ul className="flow-tickets person-tickets">
+        {flow.person.slice(0, LIST_SHOWN).map((ticket) => (
+          <FlowTicket key={ticket.id} ticket={ticket} tone="person" to={attention}>
+            <StateChip state={{ label: attentionLabel(ticket) ?? ticket.state, tone: "person" }} />
+          </FlowTicket>
+        ))}
+      </ul>
+      <Rest left={flow.person.length - LIST_SHOWN} board={board} empty={flow.person.length === 0} />
+    </Stage>
+  );
+}
+
+/**
+ * A dashed way back from a later stage. Stacked, it is a note under the stage it leaves; side
+ * by side, three parts laid on the grid around the stages, its caption beside its line.
+ */
+function Loop({
+  area,
+  to,
+  label,
+  children,
+}: {
+  area: "loop-review" | "loop-person";
+  to: string;
+  label: string;
+  children: string;
+}) {
+  return (
+    <>
+      <p className={`loop-note ${area}`}>
+        <span className="loop-note-line" role="img" aria-label={label} />
+        <span>
+          Back to {to}: {children}
+        </span>
+      </p>
+      <div className={`loop-part ${area} from`} aria-hidden="true">
+        <span className="dash v" />
+        <span className="dash h" />
+      </div>
+      <div className={`loop-part ${area} along`} role="img" aria-label={label}>
+        <span className="dash h" />
+        <span className="loop-caption">{children}</span>
+      </div>
+      <div className={`loop-part ${area} to`} aria-hidden="true">
+        <span className="dash v" />
+        <span className="dash h" />
+      </div>
+    </>
   );
 }
 
 function FlowChart({
   flow,
   milestone,
-  naming,
+  issueOf,
   board,
+  attention,
 }: {
   flow: FlowModel;
   milestone: MilestoneResponse;
-  naming: Naming;
+  issueOf: IssueOf;
   board: string;
+  attention: string;
 }) {
   return (
     <div className="flow">
-      <h2 className="stage-label queue-label">
-        <span aria-hidden="true">1</span> Queue
-      </h2>
-      <div className="cell queue">
-        <div />
-        <div className="flow-box">
-          <p className="meta">{plural(flow.queue.length, "ticket")}</p>
-          <TicketList
-            tickets={flow.queue}
-            shown={QUEUE_SHOWN}
-            naming={naming}
-            more={board}
-            describe={(ticket) => stateOf(ticket, naming)}
-          />
-        </div>
-        <Leg direction="up" head />
-      </div>
+      <QueueStage flow={flow} issueOf={issueOf} board={board} />
       <Arrow area="a1" label="From Queue to a free slot" />
-
-      <h2 className="stage-label build-label">
-        <span aria-hidden="true">2</span> Build
-      </h2>
-      <div className="cell build">
-        <Leg direction="down" head />
-        <div className="lanes">
-          {flow.lanes.map((lane) => (
-            <LaneSlots key={lane.repository.id} lane={lane} />
-          ))}
-        </div>
-        <div />
-      </div>
+      <BuildStage flow={flow} />
       <Arrow area="a2" label="From the slots to CI, once a pull request is opened" />
-
-      <h2 className="stage-label check-label">
-        <span aria-hidden="true">3</span> Check
-      </h2>
-      <div className="cell ci">
-        <div />
-        <section className="flow-box step" aria-labelledby="step-ci">
-          <h3 id="step-ci">CI</h3>
-          <TicketList
-            tickets={flow.ci}
-            shown={LIST_SHOWN}
-            naming={naming}
-            more={board}
-            describe={(ticket) => stateOf(ticket, naming)}
-          />
-        </section>
-        <div />
-      </div>
+      <ListStage area="ci" number={3} title="CI" tickets={flow.ci} board={board} state={ciState} />
       <Arrow area="a3" label="From CI to Review, when CI is green" />
-      <div className="cell review">
-        <Leg direction="up" />
-        <section className="flow-box step" aria-labelledby="step-review">
-          <h3 id="step-review">Review</h3>
-          <TicketList
-            tickets={flow.review}
-            shown={LIST_SHOWN}
-            naming={naming}
-            more={board}
-            describe={() => null}
-          />
-        </section>
-        <div />
-      </div>
+      <ListStage
+        area="review"
+        number={4}
+        title="Review"
+        tickets={flow.review}
+        board={board}
+        state={ciState}
+      />
       <Loop
         area="loop-review"
         to="Build"
@@ -334,26 +447,18 @@ function FlowChart({
         red CI or changes requested: same session
       </Loop>
       <Arrow area="a4" label="From Review to Auto-merge, on approve" />
-      <div className="cell decision">
-        <div />
-        <div className="diamond">Auto-merge?</div>
-        <div className="decision-no">
-          <Arrow area="no" label="From Auto-merge to A person decides, if a gate fails">
-            no
-          </Arrow>
-          <section className="flow-box person" aria-labelledby="step-person">
-            <h3 id="step-person">A person decides</h3>
-            <TicketList
-              tickets={flow.person}
-              shown={LIST_SHOWN}
-              naming={naming}
-              more={board}
-              describe={(ticket) => ticket.state}
-            />
-          </section>
-          <Leg direction="down" />
-        </div>
+      <div className="gate">
+        <span className="gate-label">Auto-merge?</span>
+        <span
+          className="gate-mark"
+          role="img"
+          aria-label="Auto-merge decision: yes to Merged, no to A person decides"
+        />
+        <Arrow area="no" label="From Auto-merge to A person decides, if a gate fails">
+          no
+        </Arrow>
       </div>
+      <PersonStage flow={flow} board={board} attention={attention} />
       <Loop
         area="loop-person"
         to="Queue"
@@ -364,36 +469,96 @@ function FlowChart({
       <Arrow area="a5" label="From Auto-merge to Merged, if every gate passes">
         yes
       </Arrow>
-
-      <h2 className="stage-label ship-label">
-        <span aria-hidden="true">4</span> Ship
-      </h2>
-      <div className="cell ship">
-        <div />
-        <section className="flow-box" aria-labelledby="step-merged">
-          <h3 id="step-merged" className="meta">
-            Merged
-          </h3>
-          <p className="merged">
-            {flow.merged} <span className="meta-l">of {flow.total}</span>
-          </p>
-          <MergedPerDay counts={flow.mergedPerDay} />
-          {flow.merging.length > 0 && (
-            <TicketList
-              tickets={flow.merging}
-              shown={LIST_SHOWN}
-              naming={naming}
-              more={board}
-              describe={() => "merging"}
-            />
-          )}
-          <p className="meta-l">
-            {milestone.title} ships at {flow.total}
-          </p>
-        </section>
-        <div />
-      </div>
+      <MergedStage flow={flow} milestone={milestone} board={board} />
     </div>
+  );
+}
+
+function NowTiles({ flow, tickets }: { flow: FlowModel; tickets: TicketSummaryResponse[] }) {
+  const counts = countByGroup(tickets);
+  const used = flow.lanes.reduce((sum, lane) => sum + lane.running.length, 0);
+  const capacity = flow.lanes.reduce((sum, lane) => sum + lane.repository.concurrency, 0);
+  return (
+    <dl className="tiles inline" aria-label="Now">
+      <Tile label="In flight" value={counts.build + counts.ci + counts.review + counts.person} />
+      <Tile
+        label="Slots busy"
+        value={<span className="ember-text">{used}</span>}
+        of={`/ ${capacity}`}
+      />
+      <Tile label="Needs a person" value={<span className="alert-text">{counts.person}</span>} />
+      <Tile
+        label="Merged"
+        value={<span className="ok-text">{flow.merged}</span>}
+        of={`/ ${flow.total}`}
+      />
+    </dl>
+  );
+}
+
+function Latest({
+  project,
+  milestone,
+  repositoryId,
+}: {
+  project: ProjectResponse;
+  milestone: MilestoneResponse;
+  repositoryId: string | undefined;
+}) {
+  const now = useNow(30_000);
+  const repository = useRepositoryIndex(project.name);
+  const pages = useEventPages(
+    {
+      projectName: project.name,
+      milestoneTitle: milestone.title,
+      ...(repositoryId ? { repositoryId } : {}),
+    },
+    LATEST,
+  );
+  const events = pages.data?.pages[0]?.items ?? [];
+  return (
+    <section className="panel" aria-labelledby="flow-latest">
+      <h2 id="flow-latest">
+        Latest
+        <Link
+          className="meta"
+          to={href("/history", { project: project.name, milestone: milestone.title })}
+        >
+          History
+        </Link>
+      </h2>
+      {pages.error ? (
+        <Failure error={pages.error} />
+      ) : pages.isPending ? (
+        <Loading />
+      ) : events.length === 0 ? (
+        <Empty>Nothing happened yet.</Empty>
+      ) : (
+        <ul className="latest">
+          {events.map((event) => (
+            <li key={event.id}>
+              <span className="num meta">{duration(between(event.time, now))}</span>
+              <span>
+                {event.repositoryId && (
+                  <span className="mono meta">
+                    {repositoryName(repository(event.repositoryId), event.repositoryId)}
+                    {event.ticketId && (
+                      <>
+                        {" "}
+                        <IssueNumber ticketId={event.ticketId} />
+                      </>
+                    )}{" "}
+                  </span>
+                )}
+                <span className={event.needsAttention ? "alert-text" : undefined}>
+                  {summarize(event).label}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -432,20 +597,38 @@ function LiveFlow({
   const byId = new Map(
     [...tickets.data, ...running.data].map((ticket) => [ticket.id, ticket.issue]),
   );
-  const naming: Naming = {
-    manyRepositories: shown.length > 1,
-    repositoryOf: (ticket) =>
-      repositories.data.find((repository) => repository.id === ticket.repositoryId),
-    issueOf: (id) => byId.get(id),
-  };
   const board = href("/", { project: project.name, milestone: milestone.title, repositoryId });
-  return <FlowChart flow={flow} milestone={milestone} naming={naming} board={board} />;
+  const attention = href("/attention", { project: project.name, repositoryId });
+  return (
+    <>
+      <NowTiles flow={flow} tickets={tickets.data} />
+      <FlowChart
+        flow={flow}
+        milestone={milestone}
+        issueOf={(id) => byId.get(id)}
+        board={board}
+        attention={attention}
+      />
+      <Latest project={project} milestone={milestone} repositoryId={repositoryId} />
+    </>
+  );
+}
+
+function LiveMark() {
+  const { connected } = useUpdates();
+  return (
+    <span className="live-mark">
+      <span aria-hidden="true" className={`dot ${connected ? "live" : ""}`} />
+      {connected ? "Live" : "Offline"}
+    </span>
+  );
 }
 
 /** The milestone the URL names, or the project's first open one, as a production line. */
 export function Flow() {
   const { get, set } = useFilters();
   const { project, error } = useProject();
+  const now = useNow(60_000);
   const open = useMilestones(project?.name, "open");
   const title = get("milestone") ?? open.data?.items[0]?.title;
   const milestone = useMilestone(project?.name, title);
@@ -463,28 +646,40 @@ export function Flow() {
     );
   }
 
+  const current = milestone.data;
+  const days = current?.startedAt
+    ? `day ${Math.floor(between(current.startedAt, now) / DAY_MS) + 1}`
+    : undefined;
   return (
     <main className="page">
       <LoginNeeded project={project} />
       <div className="page-head">
         <div className="page-title">
+          <span className="meta">
+            {project.name}
+            {title && ` / milestone ${title}`}
+            {days && ` · ${days}`}
+          </span>
           <h1>Live flow</h1>
-          {title && <span className="meta-l">Milestone {title}</span>}
         </div>
-        <div className="picker-slot">
-          <RepoPicker
-            projectName={project.name}
-            selected={splitList(repositoryId)}
-            onChange={(ids) => set({ repositoryId: joinList(ids) })}
-          />
+        <div className="page-actions">
+          <LiveMark />
+          {current && <MilestoneSwitcher projectName={project.name} milestone={current} compact />}
+          <div className="picker-slot">
+            <RepoPicker
+              projectName={project.name}
+              selected={splitList(repositoryId)}
+              onChange={(ids) => set({ repositoryId: joinList(ids) })}
+            />
+          </div>
         </div>
       </div>
       {milestone.error ? (
         <Failure error={milestone.error} />
-      ) : milestone.data === undefined ? (
+      ) : current === undefined ? (
         <Loading />
       ) : (
-        <LiveFlow project={project} milestone={milestone.data} repositoryId={repositoryId} />
+        <LiveFlow project={project} milestone={current} repositoryId={repositoryId} />
       )}
     </main>
   );

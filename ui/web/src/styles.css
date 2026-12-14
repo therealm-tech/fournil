@@ -82,6 +82,15 @@
   --alert-muted: #8e3a33;
   --pending: #8a6500;
   --faint: #75716a;
+  --card: #f7f6f3;
+  --ember-soft: #fff6ef;
+  --ember-line: #f3c29b;
+  --alert-card: #fdeeec;
+  --gate-bg: #1c1b19;
+  --oven-off: #e4e2dc;
+  --oven-off-2: #cfcbc2;
+  --glow-lo: rgb(242 140 40 / 25%);
+  --glow-hi: rgb(242 140 40 / 70%);
   --todo-bg: #eeede9;
   --done-bg: #f0efec;
   --out-bg: #f3f6fc;
@@ -158,6 +167,15 @@
     --alert-muted: #d7a9a4;
     --pending: #e3c26b;
     --faint: #6e7787;
+    --card: #1c2029;
+    --ember-soft: rgb(255 154 82 / 8%);
+    --ember-line: rgb(255 154 82 / 35%);
+    --alert-card: #241a1c;
+    --gate-bg: #343b48;
+    --oven-off: #2a303b;
+    --oven-off-2: #363d4a;
+    --glow-lo: rgb(242 140 40 / 30%);
+    --glow-hi: rgb(242 140 40 / 80%);
     --todo-bg: #222833;
     --done-bg: #1c2029;
     --out-bg: rgb(88 166 255 / 7%);
@@ -1057,6 +1075,17 @@ button {
   color: var(--muted);
 }
 
+.tiles.inline .tile {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.tiles.inline .tile-value {
+  font-size: var(--text-xl);
+}
+
 .tile.alert {
   background: var(--alert-surface);
   border-color: var(--alert-line);
@@ -1262,21 +1291,21 @@ a.row-title:hover {
   gap: var(--space-1) var(--space-2);
 }
 
-.ci {
+.ci-status {
   font-size: var(--text-s);
   font-weight: 500;
   white-space: nowrap;
 }
 
-.ci.green {
+.ci-status.green {
   color: var(--ok-ink);
 }
 
-.ci.red {
+.ci-status.red {
   color: var(--alert-ink);
 }
 
-.ci.pending {
+.ci-status.pending {
   color: var(--pending);
 }
 
@@ -1761,101 +1790,124 @@ fieldset.field legend {
 /* Live flow */
 
 .flow {
-  --dash: 12px;
-  --spin: flow-spin 8s linear infinite;
-  --glow: flow-glow 1.6s ease-in-out infinite;
-  --march-left: flow-march-left 0.9s linear infinite;
-  --march-up: flow-march-up 0.9s linear infinite;
-  --march-down: flow-march-down 0.9s linear infinite;
+  --dash: 10px;
+  --march-left: flow-march-left 0.8s linear infinite;
+  --march-up: flow-march-up 0.8s linear infinite;
+  --march-down: flow-march-down 0.8s linear infinite;
+  --belt: flow-belt 1.2s linear infinite;
+  --glow: flow-glow 2.4s ease-in-out infinite;
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  max-width: 40rem;
   min-width: 0;
 }
 
-.stage-label {
-  align-self: flex-start;
-  margin-top: var(--space-4);
-  padding: 2px var(--space-3);
-  border: 1.5px solid var(--flow-line);
-  border-radius: 999px;
-  font: 600 var(--text-s) var(--mono);
-  color: var(--flow-line);
-}
-
-.stage-label:first-child {
-  margin-top: 0;
-}
-
-.cell,
-.decision-no {
+.stage {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
   min-width: 0;
-}
-
-.cell > div:empty,
-.leg,
-.loop-start,
-.loop-mid {
-  display: none;
-}
-
-.flow-box {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+  overflow: hidden;
   background: var(--surface);
-  border: 1.5px solid var(--flow-line);
+  border: 1px solid var(--line);
+  border-top: 3px solid var(--queue);
   border-radius: var(--radius);
+}
+
+.stage.build {
+  border-top-color: var(--ember);
+}
+
+.stage.ci {
+  border-top-color: var(--ci);
+}
+
+.stage.review {
+  border-top-color: var(--review);
+}
+
+.stage.merged {
+  border-top-color: var(--ok);
+}
+
+.stage.person {
+  background: var(--alert-surface);
+  border-color: var(--alert-line);
+  border-top-color: var(--alert);
+}
+
+.stage-head {
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+  min-height: 42px;
+  margin: 0;
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-m);
+  white-space: nowrap;
+}
+
+.stage.person .stage-head {
+  border-bottom-color: var(--alert-line);
+  color: var(--alert-ink);
+}
+
+.stage-number {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-s);
+  background: var(--side-current);
+  font: 500 var(--text-s) var(--mono);
+  color: var(--muted);
+}
+
+.stage-count {
+  margin-left: auto;
+  font: 400 var(--text-s) var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.stage.person .stage-count {
+  color: var(--alert-ink);
+}
+
+.stage-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2);
   min-width: 0;
 }
 
-.flow-box h3,
-.lane h3 {
-  margin: 0;
-  font-size: var(--text-m);
-  font-weight: 600;
-}
-
-.flow-box p {
-  margin: 0;
-}
-
-.flow-box.person {
-  background: var(--person-bg);
-  border-color: var(--person-ink);
-  color: var(--person-ink);
-}
-
-.flow-tickets,
-.slots {
+.flow-tickets {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+}
+
+.person-tickets {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9rem, 1fr));
 }
 
 .flow-ticket {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-  min-height: 36px;
-  padding: var(--space-1) var(--space-3);
-  background: var(--bg);
-  border: 1px solid var(--line-strong);
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: 6px var(--space-2);
+  background: var(--card);
+  border: 1px solid var(--line);
   border-radius: var(--radius-s);
-  font-family: var(--mono);
   font-size: var(--text-s);
   color: var(--ink);
   text-decoration: none;
-  overflow-wrap: anywhere;
 }
 
 .flow-ticket:hover {
@@ -1863,199 +1915,327 @@ fieldset.field legend {
   color: var(--ink);
 }
 
+.flow-ticket.lit {
+  background: var(--ember-soft);
+  border-color: var(--ember-line);
+}
+
 .flow-ticket.blocked {
+  background: transparent;
   border-style: dashed;
-  border-color: var(--hover-line);
+  border-color: var(--line-strong);
+}
+
+.flow-ticket.person {
+  background: var(--alert-card);
+  border-color: var(--alert-line);
+}
+
+.flow-ticket-title {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.flow-ticket-title b {
+  flex: none;
+  font: 500 var(--text-s) var(--mono);
   color: var(--muted);
 }
 
-.lanes {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
+.clamp {
+  display: -webkit-box;
   min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.flow-state {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--todo-bg);
+  color: var(--ink-2);
+  font-size: var(--text-s);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.flow-state.pending {
+  background: var(--run-bg);
+  color: var(--run-ink);
+}
+
+.flow-state.green,
+.flow-state.ok {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+}
+
+.flow-state.red,
+.flow-state.person {
+  background: var(--alert-bg);
+  color: var(--alert-ink);
+}
+
+.flow-ticket.blocked .flow-state {
+  padding: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+.latest {
+  display: grid;
+  grid-template-columns: minmax(3.5rem, auto) minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.latest > li {
+  display: contents;
+}
+
+.live-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 0 var(--space-1);
+  font-size: var(--text-s);
+  color: var(--muted);
+}
+
+.flow-run {
+  font-size: var(--text-s);
+  color: var(--ember-ink);
+  overflow-wrap: anywhere;
+}
+
+.ok-text {
+  color: var(--ok-ink);
+}
+
+.belt {
+  margin-top: auto;
+  height: 4px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(90deg, var(--line-strong) 0 6px, transparent 6px 12px);
+  animation: var(--belt);
 }
 
 .lane {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
+  gap: 6px;
 }
 
-.lane h3 {
+.lane-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-}
-
-.slot {
-  display: flex;
   align-items: center;
-  gap: var(--space-3);
-  min-height: 72px;
-  padding: var(--space-3) var(--space-4);
-  background: var(--surface);
-  border: 1.5px solid var(--flow-line);
-  border-radius: var(--radius);
-  color: var(--ink);
-  text-decoration: none;
-  min-width: 0;
-}
-
-.slot:hover {
-  color: var(--ink);
-  border-color: var(--ink);
-}
-
-.slot.free {
-  background: var(--surface-2);
-  border-style: dashed;
-  border-color: var(--hover-line);
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  font: 400 var(--text-s) var(--mono);
   color: var(--muted);
 }
 
-.slot-title {
-  font-weight: 600;
-  overflow-wrap: anywhere;
+.ovens {
+  display: flex;
+  gap: 3px;
+  margin-left: auto;
 }
 
 .oven {
   flex: none;
-  width: 48px;
-  height: 48px;
+  width: 24px;
+  height: 21px;
 }
 
-.oven .ring {
-  stroke: var(--line-strong);
-  stroke-dasharray: 4 6;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.oven.lit .ring {
-  stroke: var(--loop);
-  animation: var(--spin);
-}
-
-.oven.lit .ember {
+.oven.lit {
   animation: var(--glow);
 }
 
-.oven:not(.lit) .logo {
-  opacity: 0.3;
+.oven.off .logo-dome {
+  fill: var(--oven-off);
 }
 
-.arrow {
+.oven.off .logo-fire,
+.oven.off .logo-base {
+  fill: var(--oven-off-2);
+}
+
+.oven.off .logo-bread {
+  fill: transparent;
+}
+
+.merged-count {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  align-self: center;
-  font-size: var(--text-s);
-  color: var(--flow-line);
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
 }
 
-.arrow-line {
-  position: relative;
-  width: 2px;
-  height: var(--space-5);
-  background: var(--flow-line);
-}
-
-.arrow-line::after {
-  content: "";
-  position: absolute;
-  bottom: -2px;
-  left: -4px;
-  width: 10px;
-  height: 8px;
-  background: var(--flow-line);
-  clip-path: polygon(0 0, 100% 0, 50% 100%);
-}
-
-.diamond {
-  align-self: center;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 160px;
-  height: 104px;
-  background: var(--ink);
-  color: var(--surface);
-  clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%);
-  font-weight: 600;
-}
-
-.decision-no > .flow-box {
-  align-self: stretch;
-}
-
-.merged {
-  font-size: var(--text-xxl);
-  font-weight: 600;
-  line-height: 1.2;
-  font-variant-numeric: tabular-nums;
+.merged-count .num {
+  font: 500 var(--text-xxl) / 1 var(--mono);
 }
 
 .per-day {
-  max-width: 100%;
-}
-
-.per-day rect {
-  fill: var(--flow-line);
-}
-
-.per-day rect.none {
-  fill: var(--line-strong);
-}
-
-.loop {
   display: flex;
-  align-items: stretch;
-  gap: var(--space-3);
-  padding-left: var(--space-4);
+  align-items: flex-end;
+  gap: 6px;
+  height: 30px;
+  border-bottom: 1px solid var(--line-strong);
 }
 
-.loop-end {
+.per-day > span {
+  flex: 1;
+  max-width: 20px;
+  border-radius: 3px 3px 0 0;
+  background: var(--ok);
+}
+
+.per-day > .none {
+  height: 2px;
+  border-radius: 0;
+  background: var(--line-strong);
+}
+
+.merged-goal {
+  margin-top: auto;
+}
+
+/* The main line: arrows, the auto-merge switch, and the dashed loops back. */
+
+.arrow {
+  position: relative;
+  min-height: 34px;
+}
+
+.arrow::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  bottom: 9px;
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--flow-line);
+}
+
+.arrow::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  margin-left: -5px;
+  border: 5px solid transparent;
+  border-top: 7px solid var(--flow-line);
+  border-bottom: 0;
+}
+
+.arrow-label {
+  position: absolute;
+  top: 7px;
+  left: calc(50% + var(--space-2));
+  font-size: var(--text-s);
+  color: var(--muted);
+}
+
+.gate {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.gate-label {
+  font-size: var(--text-s);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.gate-mark {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  background: var(--gate-bg);
+  border: 2px solid var(--flow-line);
+  border-radius: 3px;
+  transform: rotate(45deg);
+}
+
+.gate .arrow {
+  align-self: stretch;
+}
+
+.loop-part {
+  display: none;
+}
+
+.loop-note {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin: 0;
+  padding: var(--space-2) 0 var(--space-2) var(--space-4);
+  font-size: var(--text-s);
+  font-style: italic;
+  color: var(--ember-ink);
+}
+
+.loop-note-line {
   position: relative;
   flex: none;
   width: 2px;
-  min-height: var(--space-6);
+  height: 40px;
   background:
     linear-gradient(180deg, var(--loop) 50%, transparent 0) 0 0 / 2px var(--dash) repeat-y;
   animation: var(--march-up);
 }
 
-.loop-end::after {
+.loop-note-line::before {
   content: "";
   position: absolute;
-  top: -2px;
+  top: -6px;
   left: -4px;
-  width: 10px;
-  height: 8px;
-  background: var(--loop);
-  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+  border: 5px solid transparent;
+  border-bottom: 7px solid var(--loop);
+  border-top: 0;
 }
 
 .loop-caption {
-  margin: 0;
-  align-self: center;
   font-size: var(--text-s);
   font-style: italic;
-  color: var(--person-ink);
+  line-height: 16px;
+  text-align: center;
+  color: var(--ember-ink);
 }
 
-@keyframes flow-spin {
-  to {
-    transform: rotate(360deg);
-  }
+.dash {
+  position: absolute;
 }
 
-@keyframes flow-glow {
-  50% {
-    opacity: 0.4;
-  }
+.dash.h {
+  height: 2px;
+  background: linear-gradient(90deg, var(--loop) 50%, transparent 0) 0 0 / var(--dash) 2px repeat-x;
+  animation: var(--march-left);
+}
+
+.dash.v {
+  left: 50%;
+  width: 2px;
+  margin-left: -1px;
+  background:
+    linear-gradient(180deg, var(--loop) 50%, transparent 0) 0 0 / 2px var(--dash) repeat-y;
 }
 
 @keyframes flow-march-left {
@@ -2076,161 +2256,103 @@ fieldset.field legend {
   }
 }
 
+@keyframes flow-belt {
+  to {
+    background-position-x: 12px;
+  }
+}
+
+@keyframes flow-glow {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 1px var(--glow-lo));
+  }
+
+  50% {
+    filter: drop-shadow(0 0 5px var(--glow-hi));
+  }
+}
+
 /*
- * From 1232px of page, the stages sit side by side. The loops are rows of the same grid, laid on
- * its columns with subgrid, so their legs land on the centre of the boxes they join.
+ * From 948px of page, which a 1216px window leaves beside the sidebar, the stages sit side by
+ * side. Each arrow sits at the height of the stage heads; the loops run in the first and the
+ * last row, their captions in the flow of those rows so that a caption that wraps grows its
+ * row instead of crossing the line.
  */
-@container page (min-width: 1232px) {
+@container page (min-width: 948px) {
   .flow {
     display: grid;
-    gap: 0;
-    max-width: none;
     grid-template-columns:
-      [queue] minmax(10rem, 1fr) [a1] 2.5rem [build] minmax(14rem, 1.6fr) [a2] 2.5rem
-      [ci] minmax(7rem, 0.8fr) [a3] 2.5rem [review] minmax(7rem, 0.8fr) [a4] 2.5rem
-      [decision] minmax(11rem, 1.2fr) [a5] 2.5rem [ship] minmax(9rem, 1fr) [end];
-    grid-template-rows:
-      [labels] auto [loop-top] minmax(var(--space-7), auto) [main] auto
-      [loop-bottom] minmax(var(--space-7), auto);
+      [queue] minmax(132px, 1fr) [a1] 20px [build] minmax(240px, 1.6fr) [a2] 20px
+      [ci] minmax(118px, 1fr) [a3] 20px [review] minmax(118px, 1fr) [gate] 84px [a5] 30px
+      [merged] minmax(136px, 1fr) [end];
+    grid-template-rows: [top] minmax(52px, auto) [main] auto [person] auto [bottom] minmax(
+        52px,
+        auto
+      );
   }
 
-  .stage-label {
-    grid-row: labels;
-    justify-self: start;
-    margin: 0 0 var(--space-3);
-  }
-
-  .queue-label {
-    grid-column: queue;
-  }
-
-  .build-label {
-    grid-column: build;
-  }
-
-  .check-label {
-    grid-column: ci / a5;
-  }
-
-  .ship-label {
-    grid-column: ship;
-  }
-
-  .cell {
+  .stage {
     grid-row: main;
-    display: grid;
-    grid-template-rows: 1fr auto 1fr;
-    gap: 0;
   }
 
-  .cell > div:empty {
-    display: block;
-  }
-
-  .cell.queue {
+  .stage.queue {
     grid-column: queue;
   }
 
-  .cell.build {
+  .stage.build {
     grid-column: build;
   }
 
-  .cell.ci {
+  .stage.ci {
     grid-column: ci;
   }
 
-  .cell.review {
+  .stage.review {
     grid-column: review;
   }
 
-  .cell.decision {
-    grid-column: decision;
+  .stage.merged {
+    grid-column: merged;
   }
 
-  .cell.ship {
-    grid-column: ship;
-  }
-
-  .cell.decision .diamond {
-    width: 100%;
-    height: 112px;
-  }
-
-  .decision-no {
-    align-items: center;
-    gap: 0;
-  }
-
-  .decision-no > .flow-box {
-    margin-top: var(--space-2);
-  }
-
-  .leg {
-    display: block;
-    position: relative;
-    justify-self: center;
-    width: 2px;
-    background:
-      linear-gradient(180deg, var(--loop) 50%, transparent 0) 0 0 / 2px var(--dash) repeat-y;
-  }
-
-  .decision-no > .leg {
-    flex: 1;
-  }
-
-  .leg.march-up {
-    animation: var(--march-up);
-  }
-
-  .leg.march-down {
-    animation: var(--march-down);
-  }
-
-  .leg.head::after {
-    content: "";
-    position: absolute;
-    left: -4px;
-    width: 10px;
-    height: 8px;
-    background: var(--loop);
-  }
-
-  .leg.head.march-up::after {
-    top: 0;
-    clip-path: polygon(50% 0, 100% 100%, 0 100%);
-  }
-
-  .leg.head.march-down::after {
-    bottom: 0;
-    clip-path: polygon(0 0, 100% 0, 50% 100%);
+  .stage.person {
+    grid-row: person;
+    grid-column: review / end;
+    margin-top: var(--space-5);
   }
 
   .flow > .arrow {
     grid-row: main;
-    position: relative;
-    align-self: center;
-    justify-content: center;
+    min-height: 0;
   }
 
-  .flow > .arrow .arrow-line {
-    width: 100%;
+  .flow > .arrow::before {
+    top: 22px;
+    right: 8px;
+    bottom: auto;
+    left: 2px;
+    width: auto;
     height: 2px;
+    margin: 0;
   }
 
-  .flow > .arrow .arrow-line::after {
-    top: -4px;
-    right: -2px;
+  .flow > .arrow::after {
+    top: 18px;
+    right: 1px;
     bottom: auto;
     left: auto;
-    width: 8px;
-    height: 10px;
-    clip-path: polygon(0 0, 100% 50%, 0 100%);
+    margin: 0;
+    border: 5px solid transparent;
+    border-left: 7px solid var(--flow-line);
+    border-right: 0;
   }
 
   .flow > .arrow .arrow-label {
-    position: absolute;
-    bottom: 100%;
-    margin-bottom: var(--space-1);
+    top: 2px;
+    right: 8px;
+    left: 0;
+    text-align: center;
   }
 
   .a1 {
@@ -2245,148 +2367,192 @@ fieldset.field legend {
     grid-column: a3;
   }
 
-  .a4 {
-    grid-column: a4;
+  .flow > .a4 {
+    display: none;
   }
 
   .a5 {
     grid-column: a5;
   }
 
-  .loop {
-    display: grid;
-    grid-template-columns: subgrid;
-    grid-template-rows: 1fr;
-    padding: 0;
+  .gate {
+    grid-row: main;
+    grid-column: gate;
     gap: 0;
   }
 
-  .loop-review {
-    grid-row: loop-top;
-    grid-column: build / a4;
-  }
-
-  .loop-person {
-    grid-row: loop-bottom;
-    grid-column: queue / a5;
-  }
-
-  .loop-start,
-  .loop-mid,
-  .loop-end {
-    display: block;
-    position: relative;
-    grid-row: 1;
-    width: auto;
-    min-height: 0;
-    background: none;
-    animation: none;
-  }
-
-  .loop-start {
-    grid-column: 1;
-  }
-
-  .loop-mid {
-    grid-column: 2 / -2;
-  }
-
-  .loop-end {
-    grid-column: -2;
-  }
-
-  .loop-start::before,
-  .loop-mid::before,
-  .loop-end::before {
+  .gate::before {
     content: "";
     position: absolute;
-    left: 0;
+    top: 22px;
     right: 0;
+    left: 0;
     height: 2px;
-    background:
-      linear-gradient(90deg, var(--loop) 50%, transparent 0) 0 0 / var(--dash) 2px repeat-x;
-    animation: var(--march-left);
+    background: var(--flow-line);
   }
 
-  .loop-start::before {
-    left: calc(50% - 1px);
-  }
-
-  .loop-end::before {
-    right: calc(50% - 1px);
-  }
-
-  .loop-start::after,
-  .loop-end::after {
-    content: "";
+  .gate-label {
     position: absolute;
-    left: calc(50% - 1px);
-    width: 2px;
-    height: auto;
-    clip-path: none;
-    background:
-      linear-gradient(180deg, var(--loop) 50%, transparent 0) 0 0 / 2px var(--dash) repeat-y;
-  }
-
-  .loop-review > ::before {
-    top: var(--space-3);
-  }
-
-  .loop-review > ::after {
-    top: var(--space-3);
-    bottom: 0;
-  }
-
-  .loop-review > .loop-start::after,
-  .loop-person > .loop-end::after {
-    animation: var(--march-down);
-  }
-
-  .loop-review > .loop-end::after,
-  .loop-person > .loop-start::after {
-    animation: var(--march-up);
-  }
-
-  .loop-person > ::before {
-    bottom: var(--space-3);
-  }
-
-  .loop-person > ::after {
-    top: 0;
-    bottom: var(--space-3);
-  }
-
-  /* The caption's margin on the line's side is wider than the line's inset, so the row grows
-   * rather than let the line cross the text. */
-  .loop-caption {
-    grid-row: 1;
-    grid-column: 1 / -1;
-    justify-self: center;
-    max-width: 24rem;
+    top: -18px;
+    right: -10px;
+    left: -10px;
     text-align: center;
   }
 
-  .loop-review .loop-caption {
-    align-self: end;
-    margin: var(--space-5) 0 var(--space-2);
+  .gate-mark {
+    margin-top: 15px;
   }
 
-  .loop-person .loop-caption {
-    align-self: start;
-    margin: var(--space-2) 0 var(--space-5);
+  .gate .arrow.no {
+    position: absolute;
+    top: 33px;
+    bottom: calc(-1 * var(--space-5));
+    left: 0;
+    right: 0;
+    min-height: 0;
   }
 
-  .loop-to {
+  .loop-note {
     display: none;
+  }
+
+  .loop-part {
+    display: block;
+    position: relative;
+  }
+
+  .loop-review {
+    grid-row: top;
+  }
+
+  .loop-review.to {
+    grid-column: build;
+  }
+
+  .loop-review.along {
+    grid-column: a2 / review;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding-bottom: 22px;
+  }
+
+  .loop-review.from {
+    grid-column: review;
+  }
+
+  .loop-part.loop-review .dash.h {
+    bottom: 14px;
+  }
+
+  .loop-review.to .dash.h {
+    right: 0;
+    left: 50%;
+  }
+
+  .loop-review.along .dash.h {
+    right: 0;
+    left: 0;
+  }
+
+  .loop-review.from .dash.h {
+    right: 50%;
+    left: 0;
+  }
+
+  .loop-review.from .dash.v {
+    bottom: 0;
+    height: 16px;
+    animation: var(--march-up);
+  }
+
+  .loop-review.to .dash.v {
+    bottom: 7px;
+    height: 9px;
+    animation: var(--march-down);
+  }
+
+  .loop-review.to .dash.v::after {
+    content: "";
+    position: absolute;
+    bottom: -7px;
+    left: -4px;
+    border: 5px solid transparent;
+    border-top: 7px solid var(--loop);
+    border-bottom: 0;
+  }
+
+  .loop-review .loop-caption {
+    margin: 0 -3rem;
+  }
+
+  .loop-person.from {
+    grid-row: bottom;
+    grid-column: gate;
+  }
+
+  .loop-person.along {
+    grid-row: bottom;
+    grid-column: a1 / gate;
+    padding-top: 22px;
+    text-align: center;
+  }
+
+  .loop-person.to {
+    grid-row: person;
+    grid-column: queue;
+  }
+
+  .loop-part.loop-person .dash.h {
+    top: 13px;
+  }
+
+  .loop-person.from .dash.h {
+    right: 50%;
+    left: 0;
+  }
+
+  .loop-person.along .dash.h {
+    right: 0;
+    left: 0;
+  }
+
+  .loop-person.to .dash.h {
+    top: auto;
+    right: 0;
+    bottom: -15px;
+    left: 50%;
+  }
+
+  .loop-person.from .dash.v {
+    top: 0;
+    height: 15px;
+    animation: var(--march-down);
+  }
+
+  .loop-person.to .dash.v {
+    top: 7px;
+    bottom: -15px;
+    animation: var(--march-up);
+  }
+
+  .loop-person.to .dash.v::before {
+    content: "";
+    position: absolute;
+    top: -7px;
+    left: -4px;
+    border: 5px solid transparent;
+    border-bottom: 7px solid var(--loop);
+    border-top: 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .flow {
-    --spin: none;
-    --glow: none;
     --march-left: none;
     --march-up: none;
     --march-down: none;
+    --belt: none;
+    --glow: none;
   }
 }

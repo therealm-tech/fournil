@@ -20,6 +20,8 @@ export interface Flow {
   review: TicketSummaryResponse[];
   merging: TicketSummaryResponse[];
   person: TicketSummaryResponse[];
+  /** The milestone's merged tickets, the latest first. */
+  recentlyMerged: TicketSummaryResponse[];
   merged: number;
   total: number;
   /** Tickets merged each day of the milestone, oldest first, its last `HISTORY_DAYS` at most. */
@@ -90,6 +92,9 @@ export function liveFlow({ milestone, tickets, running, repositories, now }: Flo
     review: inStates(tickets, ["review"]),
     merging: inStates(tickets, ["merging"]),
     person: inStates(tickets, PERSON_STATES),
+    recentlyMerged: inStates(tickets, ["merged"]).sort((a, b) =>
+      (b.since ?? "").localeCompare(a.since ?? ""),
+    ),
     merged: milestone.tickets.merged,
     total: milestone.tickets.total,
     mergedPerDay: perDay(inStates(tickets, ["merged"]), milestone.startedAt ?? undefined, now),

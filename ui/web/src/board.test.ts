@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { boardOrder, countByGroup, groupOf, oldestAttention, stateDetail } from "./board";
+import {
+  attentionLabel,
+  boardOrder,
+  countByGroup,
+  groupOf,
+  oldestAttention,
+  stateDetail,
+} from "./board";
 import { makeTicket, minutesAgo } from "./fake/data";
 
 describe("groupOf", () => {
@@ -93,6 +100,21 @@ describe("stateDetail", () => {
 
   it("adds nothing to a running ticket", () => {
     expect(stateDetail(makeTicket("api", 1, "a", { state: "running" }))).toBeUndefined();
+  });
+});
+
+describe("attentionLabel", () => {
+  it("says a pull request waits for its merge, whatever its detail", () => {
+    const ticket = makeTicket("api", 1, "a", {
+      state: "awaiting-merge",
+      attention: { reason: "to_merge", questions: [], detail: "PR !41", since: minutesAgo(5) },
+    });
+
+    expect(attentionLabel(ticket)).toBe("To merge");
+  });
+
+  it("has nothing to say of a ticket nobody waits on", () => {
+    expect(attentionLabel(makeTicket("api", 1, "a"))).toBeUndefined();
   });
 });
 

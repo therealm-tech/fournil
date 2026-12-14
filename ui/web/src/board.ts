@@ -83,14 +83,9 @@ export function boardOrder(a: TicketSummaryResponse, b: TicketSummaryResponse): 
 export function stateDetail(ticket: TicketSummaryResponse): string | undefined {
   const attention = ticket.attention;
   if (attention) {
-    switch (attention.reason) {
-      case "questions":
-        return plural(attention.questions.length, "question");
-      case "stopped":
-        return attention.detail ?? "Stopped";
-      case "to_merge":
-        return attention.detail ?? "To merge";
-    }
+    return attention.reason === "to_merge"
+      ? (attention.detail ?? "To merge")
+      : attentionLabel(ticket);
   }
   switch (ticket.state) {
     case "spec-check":
@@ -103,6 +98,20 @@ export function stateDetail(ticket: TicketSummaryResponse): string | undefined {
       return "Merging";
     default:
       return undefined;
+  }
+}
+
+/** Why a person is needed, in a word or two: a chip's text. */
+export function attentionLabel(ticket: TicketSummaryResponse): string | undefined {
+  const attention = ticket.attention;
+  if (!attention) return undefined;
+  switch (attention.reason) {
+    case "questions":
+      return plural(attention.questions.length, "question");
+    case "stopped":
+      return attention.detail ?? "Stopped";
+    case "to_merge":
+      return "To merge";
   }
 }
 

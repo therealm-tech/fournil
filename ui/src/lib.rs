@@ -1,5 +1,6 @@
 //! `fournil ui`: the read-only web UI, and the public API it is built on.
 
+mod access;
 // The contract declares the DTOs and queries that the handlers behind it fill and read.
 #[allow(dead_code)]
 mod api;
@@ -8,14 +9,31 @@ mod auth;
 mod docs;
 #[allow(dead_code)]
 mod error;
+mod forge;
+mod index;
+mod state;
+#[cfg(test)]
+mod testing;
+mod transcript;
+mod view;
 
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
+use artifact_store_local::LocalArtifactStore;
 use domain::config::OperatorConfig;
+use event_log_jsonl::JsonlEventLog;
+use tokio_util::sync::CancellationToken;
 
-pub use api::router;
+use crate::access::Gate;
+pub use crate::forge::ForgeReader;
+use crate::index::LogFile;
+use crate::state::AppState;
+
+/// How often the UI looks for the lines the event log gained.
+const LOG_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum AuthMode {
@@ -59,6 +77,14 @@ pub enum ServeError {
     OpenWithoutAuth(SocketAddr),
     #[error("--auth forge needs --public-url, where the forges send people back after login")]
     NoPublicUrl,
+    #[error("--auth forge is not available: run the UI with --auth none on a loopback address")]
+    ForgeAuthUnavailable,
+    #[error("cannot read the event log {path}")]
+    EventLog {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("cannot listen on {addr}")]
     Listen {
         addr: SocketAddr,
@@ -85,17 +111,33 @@ impl Args {
     }
 }
 
-/// Serves the UI and its API until `shutdown` completes.
+/// Serves the UI and its API until `shutdown` completes: indexes the event log in the
+/// configuration's state directory, follows it, and polls `forges` for the tickets' state.
 ///
 /// # Errors
 ///
-/// Settings [`Args::check`] refuses, an address it cannot listen on, or a server failure.
+/// Settings [`Args::check`] refuses, `--auth forge`, an event log it cannot read, an address
+/// it cannot listen on, or a server failure.
 pub async fn serve(
     args: Args,
     config: OperatorConfig,
+    forges: impl ForgeReader,
+    artifacts: LocalArtifactStore,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
     args.check()?;
+    let gate = match args.auth {
+        AuthMode::None => Gate::Open,
+        AuthMode::Forge => return Err(ServeError::ForgeAuthUnavailable),
+    };
+    let stopping = CancellationToken::new();
+    let log = LogFile::new(config.state_dir.join(JsonlEventLog::FILE_NAME));
+    let state = AppState::new(config, args.auth, gate, artifacts, stopping.clone());
+    let (log, read) = read_log(&state, log).await;
+    read.map_err(|source| ServeError::EventLog {
+        path: log.path().to_owned(),
+        source,
+    })?;
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
         .map_err(|source| ServeError::Listen {
@@ -105,13 +147,76 @@ pub async fn serve(
     tracing::info!(
         listen = %args.listen,
         auth = ?args.auth,
-        projects = config.projects.len(),
+        projects = state.config().projects.len(),
+        events = state.index().events().len(),
         "serving the UI"
     );
-    axum::serve(listener, router())
-        .with_graceful_shutdown(shutdown)
-        .await
-        .map_err(ServeError::Serve)
+    let following = tokio::spawn(follow_log(state.clone(), log));
+    let polling = tokio::spawn(poll_forges(state.clone(), forges));
+    let stop = stopping.clone();
+    let served = axum::serve(listener, api::router(state))
+        .with_graceful_shutdown(async move {
+            shutdown.await;
+            tracing::info!("stopping the UI");
+            // Ends the update streams, which would otherwise keep the server draining.
+            stop.cancel();
+        })
+        .await;
+    stopping.cancel();
+    for task in [following, polling] {
+        if let Err(error) = task.await {
+            tracing::warn!(%error, "a task of the UI did not stop cleanly");
+        }
+    }
+    served.map_err(ServeError::Serve)
+}
+
+/// Reads what the log gained into the index, and hands back where the reading stands.
+async fn read_log(state: &AppState, mut log: LogFile) -> (LogFile, std::io::Result<()>) {
+    let path = log.path().to_owned();
+    let read = tokio::task::spawn_blocking(move || {
+        let gained = log.read_new();
+        (log, gained)
+    })
+    .await;
+    match read {
+        Ok((log, Ok(gained))) => {
+            state.ingest(gained, jiff::Timestamp::now());
+            (log, Ok(()))
+        }
+        Ok((log, Err(error))) => (log, Err(error)),
+        Err(error) => (LogFile::new(path), Err(std::io::Error::other(error))),
+    }
+}
+
+async fn follow_log(state: AppState, mut log: LogFile) {
+    loop {
+        tokio::select! {
+            () = state.stopping().cancelled() => return,
+            () = tokio::time::sleep(LOG_POLL) => {}
+        }
+        let (read, result) = read_log(&state, log).await;
+        if let Err(error) = result {
+            tracing::warn!(path = %read.path().display(), %error, "cannot read the event log");
+        }
+        log = read;
+    }
+}
+
+async fn poll_forges(state: AppState, forges: impl ForgeReader) {
+    let interval = state.config().timing.poll_interval;
+    loop {
+        let started = std::time::Instant::now();
+        tokio::select! {
+            () = state.stopping().cancelled() => return,
+            () = forge::poll(&forges, state.config(), state.index_lock(), state.forge_lock()) => {}
+        }
+        tracing::debug!(took = ?started.elapsed(), "forges polled");
+        tokio::select! {
+            () = state.stopping().cancelled() => return,
+            () = tokio::time::sleep(interval) => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -144,6 +249,44 @@ mod tests {
         let checked = args.check();
 
         assert!(matches!(checked, Err(ServeError::OpenWithoutAuth(_))));
+    }
+
+    fn store(dir: &tempfile::TempDir) -> LocalArtifactStore {
+        LocalArtifactStore::new(dir.path().join("artifacts")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn refuses_to_serve_forge_logins() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = args("127.0.0.1:0", AuthMode::Forge, Some("https://ui.example"));
+
+        let served = serve(
+            args,
+            testing::config(dir.path()),
+            forge::tests::forge_tracking(Vec::new()),
+            store(&dir),
+            std::future::pending(),
+        )
+        .await;
+
+        assert!(matches!(served, Err(ServeError::ForgeAuthUnavailable)));
+    }
+
+    #[tokio::test]
+    async fn stops_once_shutdown_completes() {
+        let dir = tempfile::tempdir().unwrap();
+        let args = args("127.0.0.1:0", AuthMode::None, None);
+
+        let served = serve(
+            args,
+            testing::config(dir.path()),
+            forge::tests::forge_tracking(Vec::new()),
+            store(&dir),
+            std::future::ready(()),
+        )
+        .await;
+
+        assert!(served.is_ok(), "{served:?}");
     }
 
     #[test]

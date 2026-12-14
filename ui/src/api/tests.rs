@@ -1,33 +1,241 @@
+use std::collections::BTreeSet;
+
+use artifact_store_local::LocalArtifactStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use domain::ports::artifacts::ArtifactStore;
+use domain::ports::forge::PullRequestState;
+use domain::repo::{ForgeId, RepoRef};
+use domain::ticket::{DependencyStatus, Milestone, TicketState};
+use serde_json::{Value, json};
+use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
 use super::router;
+use crate::AuthMode;
+use crate::access::{Gate, Viewer};
+use crate::forge::ForgeSnapshot;
+use crate::forge::tests::{issue, pull_request, ticket};
+use crate::index::{Gained, LoggedEvent};
+use crate::state::AppState;
+use crate::testing::{about, config, event, run_ended, run_started};
 
-async fn get(uri: &str) -> (StatusCode, Option<String>, serde_json::Value) {
-    let response = router()
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get("content-type")
-        .map(|v| v.to_str().unwrap().to_owned());
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    let body = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
-    (status, content_type, body)
+const NOW: &str = "2026-12-13T12:00:00Z";
+
+/// A UI over a state directory of its own, its log holding `events`.
+struct Fixture {
+    dir: tempfile::TempDir,
+    state: AppState,
+}
+
+impl Fixture {
+    fn new(events: Vec<LoggedEvent>) -> Self {
+        Self::seen_by(Gate::Open, events)
+    }
+
+    fn seen_by(gate: Gate, events: Vec<LoggedEvent>) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
+        let state = AppState::new(
+            config(dir.path()),
+            AuthMode::None,
+            gate,
+            artifacts,
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let fixture = Self { dir, state };
+        fixture.append(events);
+        fixture
+    }
+
+    fn forge(self, change: impl FnOnce(&mut ForgeSnapshot)) -> Self {
+        change(&mut self.state.forge_lock().write().unwrap());
+        self
+    }
+
+    fn append(&self, events: Vec<LoggedEvent>) {
+        self.state.ingest(
+            Gained {
+                restarted: false,
+                events,
+            },
+            NOW.parse().unwrap(),
+        );
+    }
+
+    async fn get(&self, uri: &str) -> (StatusCode, Option<String>, Value) {
+        let response = router(self.state.clone())
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .map(|v| v.to_str().unwrap().to_owned());
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, content_type, body)
+    }
+
+    async fn body(&self, uri: &str) -> Value {
+        self.get(uri).await.2
+    }
+
+    /// Opens the update stream, with `last_event_id` when given.
+    async fn updates(&self, uri: &str, last_event_id: Option<&str>) -> Updates {
+        let mut request = Request::get(uri);
+        if let Some(id) = last_event_id {
+            request = request.header("last-event-id", id);
+        }
+        let response = router(self.state.clone())
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        Updates(response.into_body().into_data_stream())
+    }
+}
+
+struct Updates(axum::body::BodyDataStream);
+
+impl Updates {
+    /// The next message of the stream: its name, its id, and its data.
+    async fn next(&mut self) -> (String, Option<String>, Value) {
+        let mut text = String::new();
+        while !text.contains("\n\n") {
+            let chunk = tokio::time::timeout(std::time::Duration::from_secs(20), self.0.next())
+                .await
+                .expect("no message within the time limit")
+                .unwrap()
+                .unwrap();
+            text.push_str(std::str::from_utf8(&chunk).unwrap());
+        }
+        let field = |name: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(&format!("{name}:")))
+                .map(|v| v.trim().to_owned())
+        };
+        let data = field("data").map_or(Value::Null, |d| serde_json::from_str(&d).unwrap());
+        (field("event").unwrap_or_default(), field("id"), data)
+    }
+}
+
+fn ids(page: &Value, field: &str) -> Vec<String> {
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i[field].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn only(repositories: &[&str]) -> Gate {
+    Gate::As(Viewer::only(
+        BTreeSet::from([ForgeId("github".into())]),
+        repositories
+            .iter()
+            .map(|p| RepoRef::new("github", p))
+            .collect(),
+    ))
+}
+
+fn tracked(issues: Vec<domain::ticket::Issue>) -> impl FnOnce(&mut ForgeSnapshot) {
+    move |forge| forge.set_tracked(&RepoRef::new("github", "acme/shop"), issues)
+}
+
+fn moved(id: &str, issue: u64, to: Option<&str>, trigger: &str, time: &str) -> LoggedEvent {
+    event(
+        id,
+        "ticket.moved",
+        time,
+        &about(
+            "acme/shop",
+            issue,
+            &json!({"runId": null, "version": 1, "from": "running", "trigger": trigger, "to": to}),
+        ),
+    )
+}
+
+fn posted(id: &str, issue: u64, text: &str) -> LoggedEvent {
+    event(
+        id,
+        "message.posted",
+        "2026-12-13T10:00:00Z",
+        &about(
+            "acme/shop",
+            issue,
+            &json!({"project": "shop", "runId": "r1", "role": "author", "milestone": "1.2.0", "text": text}),
+        ),
+    )
+}
+
+fn read_by(id: &str, repository: &str, issue: u64, run: &str, messages: &[&str]) -> LoggedEvent {
+    event(
+        id,
+        "message.read",
+        "2026-12-13T10:05:00Z",
+        &about(
+            repository,
+            issue,
+            &json!({"project": "shop", "runId": run, "role": "author", "messageIds": messages}),
+        ),
+    )
+}
+
+fn milestone(id: u64, title: &str, open: bool) -> Milestone {
+    Milestone {
+        id,
+        title: title.into(),
+        open,
+        open_issues: u32::from(open),
+        closed_issues: 2,
+    }
+}
+
+async fn save_manifest(ui: &Fixture, run: &str, session: Option<&str>) {
+    let manifest: domain::run::Manifest = serde_json::from_value(json!({
+        "run": run,
+        "ticket": {"repo": {"forge": "github", "path": "acme/shop"}, "issue": 1},
+        "role": "author",
+        "model": "claude-opus-5-5",
+        "base": "abc123",
+        "mirrors": [],
+        "session": session,
+        "cost": 0.0,
+        "started_at": "2026-12-13T10:00:00Z",
+        "ended_at": null,
+        "end": null,
+        "bundle": null,
+    }))
+    .unwrap();
+    ui.state.artifacts().save_manifest(&manifest).await.unwrap();
+}
+
+fn write_transcript(ui: &Fixture, run: &str, session: &str, lines: &[Value]) -> std::path::PathBuf {
+    let dir = ui
+        .dir
+        .path()
+        .join(format!("artifacts/runs/{run}/engine/projects/-workspace"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{session}.jsonl"));
+    let text: String = lines.iter().map(|l| l.to_string() + "\n").collect();
+    std::fs::write(&path, text).unwrap();
+    path
+}
+
+fn agent_says(text: &str) -> Value {
+    json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
 }
 
 #[tokio::test]
 async fn documents_every_resource_under_the_versioned_prefix() {
-    let uri = "/openapi.json";
+    let ui = Fixture::new(Vec::new());
 
-    let (status, _, document) = get(uri).await;
+    let document = ui.body("/openapi.json").await;
 
-    assert_eq!(status, StatusCode::OK);
     let mut paths: Vec<_> = document["paths"]
         .as_object()
         .unwrap()
@@ -61,9 +269,9 @@ async fn documents_every_resource_under_the_versioned_prefix() {
 
 #[tokio::test]
 async fn tags_every_operation() {
-    let uri = "/openapi.json";
+    let ui = Fixture::new(Vec::new());
 
-    let (_, _, document) = get(uri).await;
+    let document = ui.body("/openapi.json").await;
 
     for (path, item) in document["paths"].as_object().unwrap() {
         for (method, operation) in item.as_object().unwrap() {
@@ -77,19 +285,19 @@ async fn tags_every_operation() {
 
 #[tokio::test]
 async fn documents_the_update_stream_as_server_sent_events() {
-    let uri = "/openapi.json";
+    let ui = Fixture::new(Vec::new());
 
-    let (_, _, document) = get(uri).await;
+    let document = ui.body("/openapi.json").await;
 
     let content = &document["paths"]["/api/v1/updates"]["get"]["responses"]["200"]["content"];
     assert!(content.get("text/event-stream").is_some(), "{content}");
 }
 
 #[tokio::test]
-async fn answers_a_declared_operation_with_a_problem() {
-    let uri = "/api/v1/tickets?state=running";
+async fn answers_the_releases_it_does_not_serve_with_a_problem() {
+    let ui = Fixture::new(Vec::new());
 
-    let (status, content_type, body) = get(uri).await;
+    let (status, content_type, body) = ui.get("/api/v1/releases").await;
 
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
     assert_eq!(content_type.as_deref(), Some("application/problem+json"));
@@ -98,9 +306,9 @@ async fn answers_a_declared_operation_with_a_problem() {
 
 #[tokio::test]
 async fn refuses_a_page_larger_than_the_maximum() {
-    let uri = "/api/v1/runs?perPage=1000";
+    let ui = Fixture::new(Vec::new());
 
-    let (status, _, body) = get(uri).await;
+    let (status, _, body) = ui.get("/api/v1/runs?perPage=1000").await;
 
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body["type"], "invalid");
@@ -108,21 +316,639 @@ async fn refuses_a_page_larger_than_the_maximum() {
 
 #[tokio::test]
 async fn takes_a_percent_encoded_repository_id_as_one_segment() {
-    let uri = "/api/v1/repositories/corp%3Aplatform%2Flibs%2Fauth";
+    let ui = Fixture::new(Vec::new());
 
-    let (status, _, _) = get(uri).await;
+    let (status, _, body) = ui.get("/api/v1/repositories/github%3Aacme%2Fshop").await;
 
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["path"], "acme/shop");
 }
 
 #[tokio::test]
 async fn serves_the_reference_page() {
-    let uri = "/docs";
+    let ui = Fixture::new(Vec::new());
 
-    let response = router()
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let (status, _, _) = ui.get("/docs").await;
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn tells_a_caller_without_login_that_everything_shows() {
+    let ui = Fixture::new(Vec::new());
+
+    let session = ui.body("/api/v1/session").await;
+
+    assert_eq!(session["auth"], "none");
+    assert_eq!(session["forges"][0]["url"], "https://github.com");
+}
+
+#[tokio::test]
+async fn lists_the_projects_with_the_operators_budgets() {
+    let ui = Fixture::new(Vec::new());
+
+    let page = ui.body("/api/v1/projects").await;
+
+    assert_eq!(ids(&page, "name"), ["shop", "blog"]);
+    assert_eq!(page["items"][0]["repositories"], 2);
+    assert_eq!(page["items"][0]["budgets"]["perMilestoneUsd"], 50.0);
+}
+
+#[tokio::test]
+async fn hides_a_project_none_of_whose_repositories_the_caller_reads() {
+    let ui = Fixture::seen_by(only(&["acme/shop"]), Vec::new());
+
+    let page = ui.body("/api/v1/projects").await;
+
+    assert_eq!(ids(&page, "name"), ["shop"]);
+    assert_eq!(page["items"][0]["repositories"], 1);
+}
+
+#[tokio::test]
+async fn lists_the_repositories_by_path_with_their_active_runs() {
+    let ui = Fixture::new(vec![run_started(
+        "e1",
+        "r1",
+        1,
+        "author",
+        "2026-12-13T10:00:00Z",
+    )]);
+
+    let page = ui.body("/api/v1/repositories").await;
+
+    assert_eq!(
+        ids(&page, "id"),
+        [
+            "github:acme/billing",
+            "github:acme/blog",
+            "github:acme/shop"
+        ]
+    );
+    assert_eq!(page["items"][2]["activeRuns"], 1);
+    assert_eq!(page["items"][2]["url"], "https://github.com/acme/shop");
+}
+
+#[tokio::test]
+async fn answers_not_found_for_a_repository_the_caller_cannot_read() {
+    let ui = Fixture::seen_by(only(&["acme/billing"]), Vec::new());
+
+    let (status, _, _) = ui.get("/api/v1/repositories/github%3Aacme%2Fshop").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn shows_a_tracked_ticket_with_its_title_and_label_from_the_forge() {
+    let ui = Fixture::new(Vec::new()).forge(tracked(vec![issue(
+        1,
+        "Add a --json flag",
+        TicketState::Review,
+    )]));
+
+    let page = ui.body("/api/v1/tickets").await;
+
+    let ticket = &page["items"][0];
+    assert_eq!(ticket["id"], "github:acme/shop#1");
+    assert_eq!(ticket["title"], "Add a --json flag");
+    assert_eq!(ticket["state"], "review");
+    assert_eq!(ticket["url"], "https://github.com/acme/shop/issues/1");
+}
+
+#[tokio::test]
+async fn shows_a_ticket_of_the_log_merged_since_with_no_title() {
+    let ui = Fixture::new(vec![moved(
+        "e1",
+        4,
+        None,
+        "issue_closed",
+        "2026-12-13T10:00:00Z",
+    )])
+    .forge(|forge| forge.set_status(ticket(4), DependencyStatus::Merged));
+
+    let page = ui.body("/api/v1/tickets").await;
+
+    let ticket = &page["items"][0];
+    assert_eq!(ticket["state"], "merged");
+    assert_eq!(ticket["title"], Value::Null);
+    assert_eq!(ticket["since"], "2026-12-13T10:00:00Z");
+}
+
+#[tokio::test]
+async fn keeps_the_tickets_in_the_states_asked_for() {
+    let ui = Fixture::new(Vec::new()).forge(tracked(vec![
+        issue(1, "one", TicketState::Review),
+        issue(2, "two", TicketState::Running),
+    ]));
+
+    let page = ui.body("/api/v1/tickets?state=running,ci").await;
+
+    assert_eq!(ids(&page, "id"), ["github:acme/shop#2"]);
+}
+
+#[tokio::test]
+async fn refuses_a_ticket_state_that_does_not_exist() {
+    let ui = Fixture::new(Vec::new());
+
+    let (status, _, _) = ui.get("/api/v1/tickets?state=sleeping").await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn puts_the_latest_ticket_to_change_state_first() {
+    let ui = Fixture::new(vec![
+        moved(
+            "e1",
+            1,
+            Some("running"),
+            "slot_free",
+            "2026-12-13T10:00:00Z",
+        ),
+        moved(
+            "e2",
+            2,
+            Some("running"),
+            "slot_free",
+            "2026-12-13T11:00:00Z",
+        ),
+    ])
+    .forge(tracked(vec![
+        issue(1, "one", TicketState::Running),
+        issue(2, "two", TicketState::Running),
+    ]));
+
+    let page = ui.body("/api/v1/tickets").await;
+
+    assert_eq!(
+        ids(&page, "id"),
+        ["github:acme/shop#2", "github:acme/shop#1"]
+    );
+}
+
+#[tokio::test]
+async fn shows_the_questions_of_a_ticket_waiting_on_its_author() {
+    let ui = Fixture::new(vec![event(
+        "e1",
+        "questions.posted",
+        "2026-12-13T10:00:00Z",
+        &about(
+            "acme/shop",
+            1,
+            &json!({"runId": "r1", "questions": ["Which currency?"]}),
+        ),
+    )])
+    .forge(tracked(vec![issue(1, "t", TicketState::WaitingUser)]));
+
+    let page = ui.body("/api/v1/tickets?attention=true").await;
+
+    let attention = &page["items"][0]["attention"];
+    assert_eq!(attention["reason"], "questions");
+    assert_eq!(attention["questions"], json!(["Which currency?"]));
+}
+
+#[tokio::test]
+async fn shows_a_tickets_pull_request_and_its_ci_from_the_forge() {
+    let ui = Fixture::new(Vec::new())
+        .forge(tracked(vec![issue(1, "t", TicketState::Ci)]))
+        .forge(|forge| {
+            forge.set_pull_request(ticket(1), Some(pull_request(1, PullRequestState::Open)));
+        });
+
+    let ticket = ui.body("/api/v1/tickets/github%3Aacme%2Fshop%231").await;
+
+    assert_eq!(ticket["pullRequest"]["number"], 71);
+    assert_eq!(ticket["pullRequest"]["ci"], "green");
+    assert_eq!(ticket["readyBy"], "ada");
+}
+
+#[tokio::test]
+async fn counts_a_tickets_attempts_and_what_they_spent() {
+    let ui = Fixture::new(vec![
+        run_ended("e1", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
+        run_ended("e2", "r2", 1, "finished", 0.5, "2026-12-13T10:20:00Z"),
+    ])
+    .forge(tracked(vec![issue(1, "t", TicketState::Ci)]));
+
+    let ticket = ui.body("/api/v1/tickets/github%3Aacme%2Fshop%231").await;
+
+    assert_eq!(ticket["attempts"], json!({"used": 2, "limit": 3}));
+    assert_eq!(ticket["cost"], json!({"usd": 1.5, "complete": true}));
+}
+
+#[tokio::test]
+async fn answers_not_found_for_a_ticket_no_one_saw() {
+    let ui = Fixture::new(Vec::new());
+
+    let (status, _, _) = ui.get("/api/v1/tickets/github%3Aacme%2Fshop%2399").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn lists_the_runs_latest_started_first() {
+    let ui = Fixture::new(vec![
+        run_started("e1", "r1", 1, "spec_check", "2026-12-13T09:00:00Z"),
+        run_started("e2", "r2", 1, "author", "2026-12-13T10:00:00Z"),
+    ]);
+
+    let page = ui.body("/api/v1/runs").await;
+
+    assert_eq!(ids(&page, "id"), ["r2", "r1"]);
+}
+
+#[tokio::test]
+async fn shows_the_cost_of_a_running_run_as_partial() {
+    let ui = Fixture::new(vec![run_started(
+        "e1",
+        "r1",
+        1,
+        "author",
+        "2026-12-13T10:00:00Z",
+    )]);
+
+    let page = ui.body("/api/v1/runs?active=true").await;
+
+    assert_eq!(
+        page["items"][0]["cost"],
+        json!({"usd": 0.0, "complete": false})
+    );
+    assert_eq!(page["items"][0]["end"], Value::Null);
+}
+
+#[tokio::test]
+async fn reads_a_runs_session_from_its_manifest() {
+    let ui = Fixture::new(vec![run_started(
+        "e1",
+        "r1",
+        1,
+        "author",
+        "2026-12-13T10:00:00Z",
+    )]);
+    save_manifest(&ui, "r1", Some("s-1")).await;
+
+    let run = ui.body("/api/v1/runs/r1").await;
+
+    assert_eq!(run["session"], "s-1");
+    assert_eq!(run["baseCommit"], "abc123");
+}
+
+#[tokio::test]
+async fn reads_a_runs_transcript_from_its_engine_state() {
+    let ui = Fixture::new(vec![run_started(
+        "e1",
+        "r1",
+        1,
+        "author",
+        "2026-12-13T10:00:00Z",
+    )]);
+    save_manifest(&ui, "r1", Some("s-1")).await;
+    write_transcript(
+        &ui,
+        "r1",
+        "s-1",
+        &[
+            json!({"type": "user", "message": {"content": "Add a --json flag"}}),
+            agent_says("Done."),
+        ],
+    );
+
+    let page = ui.body("/api/v1/runs/r1/transcript").await;
+
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["items"][1]["kind"], "agent");
+    assert_eq!(page["items"][1]["text"], "Done.");
+}
+
+#[tokio::test]
+async fn answers_an_empty_transcript_before_the_engine_names_its_session() {
+    let ui = Fixture::new(vec![run_started(
+        "e1",
+        "r1",
+        1,
+        "author",
+        "2026-12-13T10:00:00Z",
+    )]);
+
+    let page = ui.body("/api/v1/runs/r1/transcript").await;
+
+    assert_eq!(page["total"], 0);
+}
+
+#[tokio::test]
+async fn answers_not_found_for_the_transcript_of_a_run_the_caller_cannot_read() {
+    let ui = Fixture::seen_by(
+        only(&["acme/billing"]),
+        vec![run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z")],
+    );
+
+    let (status, _, _) = ui.get("/api/v1/runs/r1/transcript").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn sums_costs_per_day_newest_first() {
+    let mut earlier = run_ended("e1", "r1", 1, "finished", 1.0, "2026-12-12T10:10:00Z");
+    earlier.data["startedAt"] = json!("2026-12-12T10:00:00Z");
+    let earlier = event("e1", "run.ended", "2026-12-12T10:10:00Z", &earlier.data);
+    let ui = Fixture::new(vec![
+        earlier,
+        run_ended("e2", "r2", 1, "finished", 2.0, "2026-12-13T10:10:00Z"),
+        run_ended("e3", "r3", 2, "finished", 0.5, "2026-12-13T10:20:00Z"),
+    ]);
+
+    let page = ui.body("/api/v1/costs?groupBy=day").await;
+
+    assert_eq!(ids(&page, "key"), ["2026-12-13", "2026-12-12"]);
+    assert_eq!(page["items"][0]["cost"]["usd"], 2.5);
+    assert_eq!(page["items"][0]["runs"], 2);
+}
+
+#[tokio::test]
+async fn sums_costs_per_ticket_most_expensive_first() {
+    let ui = Fixture::new(vec![
+        run_ended("e1", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
+        run_ended("e2", "r2", 2, "finished", 2.0, "2026-12-13T10:20:00Z"),
+    ]);
+
+    let page = ui.body("/api/v1/costs?groupBy=ticket").await;
+
+    assert_eq!(
+        ids(&page, "key"),
+        ["github:acme/shop#2", "github:acme/shop#1"]
+    );
+}
+
+#[tokio::test]
+async fn marks_a_cost_partial_when_one_of_its_runs_is_still_going() {
+    let ui = Fixture::new(vec![
+        run_ended("e1", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
+        run_started("e2", "r2", 1, "author", "2026-12-13T11:00:00Z"),
+    ])
+    .forge(tracked(vec![issue(1, "t", TicketState::Running)]));
+
+    let page = ui.body("/api/v1/costs?groupBy=milestone").await;
+
+    assert_eq!(page["items"][0]["key"], "1.2.0");
+    assert_eq!(
+        page["items"][0]["cost"],
+        json!({"usd": 1.0, "complete": false})
+    );
+}
+
+#[tokio::test]
+async fn lists_the_events_newest_first_those_of_unknown_types_included() {
+    let ui = Fixture::new(vec![
+        run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z"),
+        event(
+            "e2",
+            "thing.happened",
+            "2026-12-13T10:05:00Z",
+            &about("acme/shop", 1, &json!({"x": 1})),
+        ),
+    ]);
+
+    let page = ui.body("/api/v1/events").await;
+
+    assert_eq!(ids(&page, "id"), ["e2", "e1"]);
+    assert_eq!(
+        page["items"][0]["type"],
+        "tech.therealm.fournil.thing.happened"
+    );
+    assert_eq!(page["items"][0]["data"]["x"], 1);
+}
+
+#[tokio::test]
+async fn keeps_a_page_of_events_put_while_the_log_grows() {
+    let ui = Fixture::new(vec![
+        run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z"),
+        run_started("e2", "r2", 1, "author", "2026-12-13T10:01:00Z"),
+        run_started("e3", "r3", 1, "author", "2026-12-13T10:02:00Z"),
+    ]);
+    ui.append(vec![run_started(
+        "e4",
+        "r4",
+        1,
+        "author",
+        "2026-12-13T10:03:00Z",
+    )]);
+
+    let page = ui.body("/api/v1/events?untilId=e3&perPage=2&page=2").await;
+
+    assert_eq!(ids(&page, "id"), ["e1"]);
+    assert_eq!(page["total"], 3);
+}
+
+#[tokio::test]
+async fn keeps_the_events_of_one_ticket() {
+    let ui = Fixture::new(vec![
+        run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z"),
+        run_started("e2", "r2", 2, "author", "2026-12-13T10:01:00Z"),
+    ]);
+
+    let page = ui
+        .body("/api/v1/events?ticketId=github%3Aacme%2Fshop%232")
+        .await;
+
+    assert_eq!(ids(&page, "id"), ["e2"]);
+}
+
+#[tokio::test]
+async fn hides_the_events_of_a_repository_the_caller_cannot_read() {
+    let ui = Fixture::seen_by(
+        only(&["acme/billing"]),
+        vec![
+            run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z"),
+            event(
+                "e2",
+                "daily_budget.exceeded",
+                "2026-12-13T10:01:00Z",
+                &json!({"day": "2026-12-13", "spentUsd": 50.0, "limitUsd": 50.0}),
+            ),
+        ],
+    );
+
+    let page = ui.body("/api/v1/events").await;
+
+    assert_eq!(ids(&page, "id"), ["e2"]);
+}
+
+#[tokio::test]
+async fn refuses_an_anchor_that_is_no_event() {
+    let ui = Fixture::new(Vec::new());
+
+    let (status, _, _) = ui.get("/api/v1/events?untilId=nope").await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn lists_the_messages_newest_first_with_the_runs_that_read_them() {
+    let ui = Fixture::new(vec![
+        posted("m1", 1, "currency is required"),
+        posted("m2", 1, "amounts are in cents"),
+        read_by("e3", "acme/billing", 2, "r2", &["m1"]),
+    ]);
+
+    let page = ui.body("/api/v1/messages").await;
+
+    assert_eq!(ids(&page, "id"), ["m2", "m1"]);
+    assert_eq!(page["items"][1]["reads"][0]["runId"], "r2");
+}
+
+#[tokio::test]
+async fn finds_the_messages_a_ticket_received() {
+    let ui = Fixture::new(vec![
+        posted("m1", 1, "currency is required"),
+        posted("m2", 1, "amounts are in cents"),
+        read_by("e3", "acme/billing", 2, "r2", &["m1"]),
+    ]);
+
+    let page = ui
+        .body("/api/v1/messages?ticketId=github%3Aacme%2Fbilling%232&direction=received")
+        .await;
+
+    assert_eq!(ids(&page, "id"), ["m1"]);
+}
+
+#[tokio::test]
+async fn leaves_out_the_reads_of_a_repository_the_caller_cannot_read() {
+    let ui = Fixture::seen_by(
+        only(&["acme/shop"]),
+        vec![
+            posted("m1", 1, "currency is required"),
+            read_by("e2", "acme/billing", 2, "r2", &["m1"]),
+        ],
+    );
+
+    let page = ui.body("/api/v1/messages").await;
+
+    assert_eq!(page["items"][0]["reads"], json!([]));
+}
+
+#[tokio::test]
+async fn lists_a_projects_milestones_open_first_then_highest_version_first() {
+    let ui = Fixture::new(Vec::new()).forge(|forge| {
+        forge.set_milestones(
+            RepoRef::new("github", "acme/shop"),
+            vec![
+                milestone(1, "1.0.0", false),
+                milestone(2, "1.1.0", false),
+                milestone(3, "1.2.0", true),
+            ],
+        );
+    });
+
+    let page = ui.body("/api/v1/projects/shop/milestones").await;
+
+    assert_eq!(ids(&page, "title"), ["1.2.0", "1.1.0", "1.0.0"]);
+    assert_eq!(
+        page["items"][0]["repositories"][0]["url"],
+        "https://github.com/acme/shop/milestone/3"
+    );
+}
+
+#[tokio::test]
+async fn sums_what_a_milestones_runs_spent_and_counts_its_tickets() {
+    let ui = Fixture::new(vec![
+        run_ended("e1", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
+        run_ended("e2", "r2", 2, "finished", 2.0, "2026-12-13T10:20:00Z"),
+    ])
+    .forge(tracked(vec![issue(1, "one", TicketState::Review)]))
+    .forge(|forge| {
+        forge.set_milestones(
+            RepoRef::new("github", "acme/shop"),
+            vec![milestone(3, "1.2.0", true)],
+        );
+        forge.set_status(ticket(2), DependencyStatus::Merged);
+    });
+
+    let milestone = ui.body("/api/v1/projects/shop/milestones/1.2.0").await;
+
+    assert_eq!(milestone["cost"], json!({"usd": 3.0, "complete": true}));
+    assert_eq!(
+        milestone["tickets"],
+        json!({"open": 1, "merged": 1, "total": 2})
+    );
+    assert_eq!(milestone["repositories"][0]["nextRelease"], Value::Null);
+}
+
+#[tokio::test]
+async fn streams_an_event_the_log_gains() {
+    let ui = Fixture::new(vec![run_started(
+        "e1",
+        "r1",
+        1,
+        "author",
+        "2026-12-13T10:00:00Z",
+    )]);
+    let mut updates = ui.updates("/api/v1/updates", None).await;
+    ui.append(vec![run_started(
+        "e2",
+        "r2",
+        1,
+        "author",
+        "2026-12-13T10:01:00Z",
+    )]);
+
+    let (name, id, data) = updates.next().await;
+
+    assert_eq!(name, "event");
+    assert_eq!(id.as_deref(), Some("e2."));
+    assert_eq!(data["id"], "e2");
+}
+
+#[tokio::test]
+async fn resumes_the_stream_after_the_last_event_a_client_saw() {
+    let ui = Fixture::new(vec![
+        run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z"),
+        run_started("e2", "r2", 1, "author", "2026-12-13T10:01:00Z"),
+    ]);
+    let mut updates = ui.updates("/api/v1/updates", Some("e1.")).await;
+
+    let (_, _, data) = updates.next().await;
+
+    assert_eq!(data["id"], "e2");
+}
+
+#[tokio::test(start_paused = true)]
+async fn sends_a_heartbeat_when_nothing_happens() {
+    let ui = Fixture::new(Vec::new());
+    let mut updates = ui.updates("/api/v1/updates", None).await;
+
+    let (name, id, data) = updates.next().await;
+
+    assert_eq!(name, "heartbeat");
+    assert_eq!(id, None);
+    assert_eq!(data["indexedAt"], NOW);
+}
+
+#[tokio::test]
+async fn streams_the_steps_a_running_session_adds_to_its_transcript() {
+    let ui = Fixture::new(vec![run_started(
+        "e1",
+        "r1",
+        1,
+        "author",
+        "2026-12-13T10:00:00Z",
+    )]);
+    save_manifest(&ui, "r1", Some("s-1")).await;
+    let path = write_transcript(&ui, "r1", "s-1", &[agent_says("Reading the CLI.")]);
+    let mut updates = ui.updates("/api/v1/updates?runId=r1", None).await;
+    std::fs::write(
+        &path,
+        format!(
+            "{}\n{}\n",
+            agent_says("Reading the CLI."),
+            agent_says("Done.")
+        ),
+    )
+    .unwrap();
+
+    let (name, id, data) = updates.next().await;
+
+    assert_eq!(name, "transcript");
+    assert_eq!(id.as_deref(), Some("e1.2"));
+    assert_eq!(data["runId"], "r1");
+    assert_eq!(data["entry"]["text"], "Done.");
 }

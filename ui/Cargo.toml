@@ -9,19 +9,25 @@ publish = false
 [dependencies]
 # The only line of aide on schemars 1, which the workspace already builds for rmcp.
 aide = { version = "=0.16.0-alpha.4", features = ["axum", "axum-json", "axum-query", "macros"] }
+artifact-store-local = { path = "../artifact-store-local" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 clap.workspace = true
 domain = { path = "../domain" }
+event-log-jsonl = { path = "../event-log-jsonl" }
 jiff.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["fs", "net", "rt", "sync", "time"] }
+tokio-stream = "0.1.19"
+tokio-util.workspace = true
 tracing.workspace = true
 validator = { version = "0.21.0", features = ["derive"] }
 
 [dev-dependencies]
+mockall.workspace = true
+tempfile.workspace = true
 tower = { version = "0.5.2", features = ["util"] }
 tokio = { workspace = true, features = ["test-util"] }
 

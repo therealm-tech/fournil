@@ -1,11 +1,15 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::{delete_with, get_with};
 use axum::Json;
+use axum::extract::State;
+use domain::repo::ForgeKind;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::TAG_SESSION;
+use crate::AuthMode;
 use crate::error::ApiError;
+use crate::state::AppState;
 
 /// Who the caller is on each forge, and where they can log in to see more.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -52,15 +56,37 @@ pub enum ForgeKindResponse {
     Gitlab,
 }
 
-async fn session() -> Result<Json<SessionResponse>, ApiError> {
-    Err(ApiError::NotImplemented)
+async fn session(State(state): State<AppState>) -> Result<Json<SessionResponse>, ApiError> {
+    let forges = state
+        .config()
+        .forges
+        .iter()
+        .map(|(id, forge)| ForgeResponse {
+            id: id.0.clone(),
+            kind: match forge.kind() {
+                ForgeKind::Github => ForgeKindResponse::Github,
+                ForgeKind::Gitlab => ForgeKindResponse::Gitlab,
+            },
+            url: forge.web_url().to_owned(),
+            login_url: None,
+        })
+        .collect();
+    let auth = match state.auth() {
+        AuthMode::Forge => AuthModeResponse::Forge,
+        AuthMode::None => AuthModeResponse::None,
+    };
+    Ok(Json(SessionResponse {
+        auth,
+        identities: Vec::new(),
+        forges,
+    }))
 }
 
 async fn log_out() -> Result<axum::http::StatusCode, ApiError> {
     Err(ApiError::NotImplemented)
 }
 
-pub fn routes() -> ApiRouter {
+pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new().api_route(
         "/session",
         get_with(session, |op| {

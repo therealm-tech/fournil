@@ -1,14 +1,18 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
 use axum::Json;
-use axum::extract::Query;
+use axum::extract::{Query, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
 use super::shared::{Page, PageQuery, Time};
 use super::{TAG_EVENTS, read};
+use crate::access::Viewer;
 use crate::error::ApiError;
+use crate::index::LoggedEvent;
+use crate::state::AppState;
+use crate::view::{View, list, repository_id, ticket_id};
 
 /// One line of fournil's event log: a CloudEvents document, its attributes in camelCase.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -56,15 +60,96 @@ pub struct EventsQuery {
     pub since: Option<Time>,
 }
 
+impl EventResponse {
+    pub fn new(event: &LoggedEvent) -> Self {
+        Self {
+            id: event.id.clone(),
+            kind: event.kind.clone(),
+            source: event.source.clone(),
+            subject: event.subject.clone(),
+            time: Time(event.time),
+            correlation_id: event.correlation_id.clone(),
+            repository_id: event.repository.as_ref().map(repository_id),
+            ticket_id: event.ticket().as_ref().map(ticket_id),
+            run_id: event.run_id.clone(),
+            needs_attention: event.needs_attention,
+            data: event.data.clone(),
+        }
+    }
+}
+
+/// Whether the event is about a managed repository the caller can read, or about none.
+pub fn shows(view: &View<'_>, event: &LoggedEvent) -> bool {
+    event
+        .repository
+        .as_ref()
+        .is_none_or(|repo| view.repository(repo).is_some())
+}
+
 async fn list_events(
-    Query(_): Query<EventsQuery>,
+    State(state): State<AppState>,
+    viewer: Viewer,
+    Query(query): Query<EventsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<EventResponse>>, ApiError> {
     page.validate()?;
-    Err(ApiError::NotImplemented)
+    let repositories = list(query.repository_id.as_deref());
+    let types = list(query.kind.as_deref());
+    state.with_view(&viewer, |view| {
+        let events = view.index.events();
+        let end = match &query.until_id {
+            Some(id) => view
+                .index
+                .position(id)
+                .map(|p| p + 1)
+                .ok_or_else(|| ApiError::BadRequest(format!("no event has the id `{id}`")))?,
+            None => events.len(),
+        };
+        let matching: Vec<_> = events[..end]
+            .iter()
+            .rev()
+            .filter(|event| {
+                shows(view, event)
+                    && query.project_name.as_ref().is_none_or(|name| {
+                        event.text("project") == Some(name.as_str())
+                            || event
+                                .repository
+                                .as_ref()
+                                .and_then(|r| view.project_of(r))
+                                .is_some_and(|p| p.name == *name)
+                    })
+                    && repositories.as_ref().is_none_or(|r| {
+                        event
+                            .repository
+                            .as_ref()
+                            .is_some_and(|repo| r.contains(repository_id(repo).as_str()))
+                    })
+                    && query
+                        .milestone_title
+                        .as_ref()
+                        .is_none_or(|m| event.text("milestone") == Some(m.as_str()))
+                    && query
+                        .ticket_id
+                        .as_ref()
+                        .is_none_or(|t| event.ticket().is_some_and(|et| ticket_id(&et) == *t))
+                    && query
+                        .run_id
+                        .as_ref()
+                        .is_none_or(|r| event.run_id.as_ref() == Some(r))
+                    && types
+                        .as_ref()
+                        .is_none_or(|t| t.contains(event.kind.as_str()))
+                    && query
+                        .needs_attention
+                        .is_none_or(|a| a == event.needs_attention)
+                    && query.since.is_none_or(|since| event.time >= since.0)
+            })
+            .collect();
+        Ok(Json(page.page(matching, EventResponse::new)))
+    })
 }
 
-pub fn routes() -> ApiRouter {
+pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new().api_route(
         "/events",
         get_with(list_events, |op| {

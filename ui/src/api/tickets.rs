@@ -1,14 +1,24 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
+use std::collections::BTreeSet;
+use std::time::Duration;
+
 use axum::Json;
-use axum::extract::{Path, Query};
+use axum::extract::{Path, Query, State};
+use domain::ports::forge::{CiStatus, PullRequest, PullRequestState};
+use domain::ticket::{TicketId, TicketState};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
 use super::shared::{AttemptsResponse, CostResponse, Page, PageQuery, Time};
 use super::{TAG_TICKETS, read};
+use crate::access::Viewer;
 use crate::error::ApiError;
+use crate::state::AppState;
+use crate::view::{
+    Spent, Standing, View, attempts, list, parse_ticket_id, repository_id, ticket_id,
+};
 
 /// A ticket: one issue of one repository, and its pull request. Its state comes from the
 /// forge; its history, runs and costs from fournil's event log.
@@ -150,19 +160,250 @@ pub struct TicketPath {
     pub ticket_id: String,
 }
 
+impl From<Standing> for TicketStateResponse {
+    fn from(standing: Standing) -> Self {
+        match standing {
+            Standing::Tracked(state) => match state {
+                TicketState::Ready => Self::Ready,
+                TicketState::SpecCheck => Self::SpecCheck,
+                TicketState::WaitingUser => Self::WaitingUser,
+                TicketState::Blocked => Self::Blocked,
+                TicketState::Queued => Self::Queued,
+                TicketState::Running => Self::Running,
+                TicketState::Publishing => Self::Publishing,
+                TicketState::Ci => Self::Ci,
+                TicketState::Review => Self::Review,
+                TicketState::Merging => Self::Merging,
+                TicketState::AwaitingMerge => Self::AwaitingMerge,
+                TicketState::NeedsHuman => Self::NeedsHuman,
+            },
+            Standing::Merged => Self::Merged,
+            Standing::Closed => Self::Closed,
+            Standing::Untracked => Self::Untracked,
+        }
+    }
+}
+
+fn pull_request(pr: &PullRequest) -> PullRequestResponse {
+    PullRequestResponse {
+        number: pr.id.number,
+        url: pr.url.clone(),
+        state: match pr.state {
+            PullRequestState::Open => PullRequestStateResponse::Open,
+            PullRequestState::Merged => PullRequestStateResponse::Merged,
+            PullRequestState::Closed => PullRequestStateResponse::Closed,
+        },
+        ci: match pr.ci {
+            CiStatus::None => CiResponse::None,
+            CiStatus::Pending { .. } => CiResponse::Pending,
+            CiStatus::Green => CiResponse::Green,
+            CiStatus::Red => CiResponse::Red,
+        },
+        auto_merge: pr.auto_merge,
+    }
+}
+
+/// The next reminder of unanswered questions: every reminder interval after they were posted.
+fn reminder_after(
+    posted: jiff::Timestamp,
+    interval: Duration,
+    now: jiff::Timestamp,
+) -> Option<Time> {
+    let interval = jiff::SignedDuration::try_from(interval).ok()?;
+    if interval.is_zero() {
+        return None;
+    }
+    let mut at = posted.checked_add(interval).ok()?;
+    while at <= now {
+        at = at.checked_add(interval).ok()?;
+    }
+    Some(Time(at))
+}
+
+fn attention(
+    view: &View<'_>,
+    ticket: &TicketId,
+    standing: Standing,
+    since: Option<jiff::Timestamp>,
+) -> Option<AttentionResponse> {
+    let history = view.history(ticket);
+    let since = since
+        .or_else(|| history.and_then(|h| h.last_event_at))
+        .unwrap_or(view.now);
+    match standing {
+        Standing::Tracked(TicketState::WaitingUser) => {
+            let questions = history.and_then(|h| h.questions.as_ref());
+            Some(AttentionResponse {
+                reason: AttentionReason::Questions,
+                questions: questions.map_or_default(|q| q.0.clone()),
+                detail: None,
+                since: Time(since),
+                reminder_at: questions.and_then(|q| {
+                    reminder_after(q.1, view.config.timing.reminder_interval, view.now)
+                }),
+            })
+        }
+        Standing::Tracked(TicketState::NeedsHuman) => Some(AttentionResponse {
+            reason: AttentionReason::Stopped,
+            questions: Vec::new(),
+            detail: history.and_then(|h| h.escalation.clone()),
+            since: Time(since),
+            reminder_at: None,
+        }),
+        Standing::Tracked(TicketState::AwaitingMerge) => Some(AttentionResponse {
+            reason: AttentionReason::ToMerge,
+            questions: Vec::new(),
+            detail: None,
+            since: Time(since),
+            reminder_at: None,
+        }),
+        _ => None,
+    }
+}
+
+fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
+    let standing = view.standing(ticket);
+    let since = view.since(ticket, standing);
+    let runs = view.current_runs_of(ticket);
+    let issue = view.forge.issue(ticket);
+    TicketSummaryResponse {
+        id: ticket_id(ticket),
+        repository_id: repository_id(&ticket.repo),
+        issue: ticket.issue.0,
+        title: view.forge.title(ticket).map(str::to_owned),
+        url: view.ticket_url(ticket),
+        state: standing.into(),
+        since: since.map(Time),
+        milestone_title: view.milestone_of(ticket).map(str::to_owned),
+        pull_request: view.forge.pull_request(ticket).map(pull_request),
+        attempts: AttemptsResponse {
+            used: attempts(&runs),
+            limit: view.config.budgets.attempts.get(),
+        },
+        cost: Spent::of(runs.iter().copied()).into(),
+        budget_usd: view.config.budgets.per_ticket.0,
+        active_run_id: view
+            .runs_of(ticket)
+            .into_iter()
+            .rev()
+            .find(|r| r.is_active())
+            .map(|r| r.id.clone()),
+        depends_on: issue.map_or_default(|i| i.depends_on.iter().map(ticket_id).collect()),
+        attention: attention(view, ticket, standing, since),
+    }
+}
+
+fn parse_states(filter: Option<&str>) -> Result<Option<BTreeSet<&str>>, ApiError> {
+    let Some(states) = list(filter) else {
+        return Ok(None);
+    };
+    let known = |s: &str| {
+        matches!(s, "merged" | "closed" | "untracked") || s.parse::<TicketState>().is_ok()
+    };
+    match states.iter().find(|s| !known(s)) {
+        Some(unknown) => Err(ApiError::BadRequest(format!("unknown state `{unknown}`"))),
+        None => Ok(Some(states)),
+    }
+}
+
 async fn list_tickets(
-    Query(_): Query<TicketsQuery>,
+    State(state): State<AppState>,
+    viewer: Viewer,
+    Query(query): Query<TicketsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<TicketSummaryResponse>>, ApiError> {
     page.validate()?;
-    Err(ApiError::NotImplemented)
+    let states = parse_states(query.state.as_deref())?;
+    let repositories = list(query.repository_id.as_deref());
+    let needle = query.q.as_deref().map(str::to_lowercase);
+    let answer = state.with_view(&viewer, |view| {
+        let mut tickets: Vec<_> = view
+            .tickets()
+            .into_iter()
+            .filter_map(|ticket| {
+                let project = view.project_of(&ticket.repo)?;
+                if query
+                    .project_name
+                    .as_ref()
+                    .is_some_and(|n| *n != project.name)
+                    || repositories
+                        .as_ref()
+                        .is_some_and(|r| !r.contains(repository_id(&ticket.repo).as_str()))
+                    || query
+                        .milestone_title
+                        .as_ref()
+                        .is_some_and(|m| view.milestone_of(ticket) != Some(m.as_str()))
+                {
+                    return None;
+                }
+                let standing = view.standing(ticket);
+                if states
+                    .as_ref()
+                    .is_some_and(|s| !s.contains(standing.as_str()))
+                    || query
+                        .attention
+                        .is_some_and(|a| a != standing.needs_a_person())
+                {
+                    return None;
+                }
+                if let Some(needle) = &needle {
+                    let title = view.forge.title(ticket).unwrap_or_default().to_lowercase();
+                    let number = needle.trim_start_matches('#');
+                    if !title.contains(needle.as_str()) && ticket.issue.0.to_string() != number {
+                        return None;
+                    }
+                }
+                let since = view.since(ticket, standing);
+                let changed = since.or_else(|| view.history(ticket).and_then(|h| h.last_event_at));
+                Some((changed, ticket))
+            })
+            .collect();
+        tickets.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+        page.page(tickets, |(_, ticket)| summary(view, ticket))
+    });
+    Ok(Json(answer))
 }
 
-async fn get_ticket(Path(_): Path<TicketPath>) -> Result<Json<TicketResponse>, ApiError> {
-    Err(ApiError::NotImplemented)
+async fn get_ticket(
+    State(state): State<AppState>,
+    viewer: Viewer,
+    Path(path): Path<TicketPath>,
+) -> Result<Json<TicketResponse>, ApiError> {
+    let not_found = || ApiError::NotFound(format!("ticket {}", path.ticket_id));
+    let ticket = parse_ticket_id(&path.ticket_id).ok_or_else(not_found)?;
+    state
+        .with_view(&viewer, |view| {
+            if !view.tickets().contains(&ticket) {
+                return None;
+            }
+            let issue = view.forge.issue(&ticket);
+            let blocks = view
+                .forge
+                .tracked()
+                .filter(|i| i.depends_on.contains(&ticket) && view.viewer.can_read(&i.ticket.repo))
+                .map(|i| ticket_id(&i.ticket))
+                .collect();
+            let history = view.history(&ticket);
+            Some(TicketResponse {
+                summary: summary(view, &ticket),
+                blocks,
+                branch: history.and_then(|h| h.branch.clone()),
+                base_commit: view
+                    .runs_of(&ticket)
+                    .into_iter()
+                    .rev()
+                    .find(|r| r.role == "author")
+                    .and_then(|r| r.base.clone()),
+                ready_by: issue
+                    .and_then(|i| i.ready_by.as_ref())
+                    .map(|a| a.login.clone()),
+            })
+        })
+        .map(Json)
+        .ok_or_else(not_found)
 }
 
-pub fn routes() -> ApiRouter {
+pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new()
         .api_route(
             "/tickets",

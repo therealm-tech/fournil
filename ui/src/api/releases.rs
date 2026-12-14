@@ -9,6 +9,7 @@ use validator::Validate;
 use super::shared::{CostResponse, Page, PageQuery, Time};
 use super::{TAG_RELEASES, read};
 use crate::error::ApiError;
+use crate::state::AppState;
 
 /// The release of one repository's closed milestone: a release pull request a person merges,
 /// then a tag on its merge commit and the forge's release.
@@ -71,7 +72,7 @@ async fn list_releases(
     Err(ApiError::NotImplemented)
 }
 
-pub fn routes() -> ApiRouter {
+pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new().api_route(
         "/releases",
         get_with(list_releases, |op| {

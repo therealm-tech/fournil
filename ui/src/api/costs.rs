@@ -1,14 +1,21 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
+use std::collections::HashMap;
+
 use axum::Json;
-use axum::extract::Query;
+use axum::extract::{Query, State};
+use jiff::tz::TimeZone;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
 use super::shared::{CostResponse, Page, PageQuery, Time};
 use super::{TAG_COSTS, read};
+use crate::access::Viewer;
 use crate::error::ApiError;
+use crate::index::Run;
+use crate::state::AppState;
+use crate::view::{Spent, View, list, repository_id, ticket_id};
 
 /// What the matching runs spent, for one value of `groupBy`.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -46,15 +53,74 @@ pub struct CostsQuery {
     pub until: Option<Time>,
 }
 
+/// The group a run counts in, `None` when it has no value for the grouping.
+fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
+    match grouping {
+        CostGrouping::Day => Some(TimeZone::UTC.to_datetime(run.started_at).date().to_string()),
+        CostGrouping::Ticket => run.ticket.as_ref().map(ticket_id),
+        CostGrouping::Milestone => view.milestone_of_run(run).map(str::to_owned),
+        CostGrouping::Repository => run.repository.as_ref().map(repository_id),
+        CostGrouping::Project => run
+            .repository
+            .as_ref()
+            .and_then(|r| view.project_of(r))
+            .map(|p| p.name.clone()),
+    }
+}
+
 async fn list_costs(
-    Query(_): Query<CostsQuery>,
+    State(state): State<AppState>,
+    viewer: Viewer,
+    Query(query): Query<CostsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<CostGroupResponse>>, ApiError> {
     page.validate()?;
-    Err(ApiError::NotImplemented)
+    let repositories = list(query.repository_id.as_deref());
+    let answer = state.with_view(&viewer, |view| {
+        let mut groups: HashMap<String, Spent> = HashMap::new();
+        for run in view.runs() {
+            let Some(repo) = &run.repository else {
+                continue;
+            };
+            let kept = query
+                .project_name
+                .as_ref()
+                .is_none_or(|n| view.project_of(repo).is_some_and(|p| p.name == *n))
+                && repositories
+                    .as_ref()
+                    .is_none_or(|r| r.contains(repository_id(repo).as_str()))
+                && query
+                    .milestone_title
+                    .as_ref()
+                    .is_none_or(|m| view.milestone_of_run(run) == Some(m.as_str()))
+                && query
+                    .ticket_id
+                    .as_ref()
+                    .is_none_or(|t| run.ticket.as_ref().is_some_and(|rt| ticket_id(rt) == *t))
+                && query.since.is_none_or(|since| run.started_at >= since.0)
+                && query.until.is_none_or(|until| run.started_at < until.0);
+            if !kept {
+                continue;
+            }
+            if let Some(key) = key(view, run, &query.group_by) {
+                groups.entry(key).or_default().add(run);
+            }
+        }
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        match query.group_by {
+            CostGrouping::Day => groups.sort_by(|a, b| b.0.cmp(&a.0)),
+            _ => groups.sort_by(|a, b| b.1.usd.total_cmp(&a.1.usd).then_with(|| a.0.cmp(&b.0))),
+        }
+        page.page(groups, |(key, spent)| CostGroupResponse {
+            key,
+            cost: spent.into(),
+            runs: spent.runs,
+        })
+    });
+    Ok(Json(answer))
 }
 
-pub fn routes() -> ApiRouter {
+pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new().api_route(
         "/costs",
         get_with(list_costs, |op| {

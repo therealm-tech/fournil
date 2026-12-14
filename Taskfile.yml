@@ -75,12 +75,16 @@ tasks:
     vars:
       PERSON_TOKEN:
         sh: printf %s "${FOURNIL_E2E_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}"
+      UI: '{{.FOURNIL_E2E_UI | default ""}}'
     env:
       FOURNIL_SANDBOX_GITHUB_REPO: '{{.FOURNIL_SANDBOX_GITHUB_REPO | default "therealm-tech/fournil-sandbox"}}'
       FOURNIL_SANDBOX_GITHUB_APP_ID: '{{.FOURNIL_SANDBOX_GITHUB_APP_ID | default "6196204"}}'
       FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE: '{{.FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE | default (print .HOME "/.config/fournil/github-app.pem")}}'
       FOURNIL_E2E_GITHUB_TOKEN: '{{.PERSON_TOKEN}}'
+      FOURNIL_UI_REQUIRE_WEB: '{{if eq .UI "1"}}1{{end}}'
     cmds:
+      - task: web:build
+        if: '[ "{{.UI}}" = "1" ]'
       - cargo test -p fournil --test e2e --locked -- --ignored --test-threads=1 {{.FILTER}} {{.CLI_ARGS}}
 
   coverage:

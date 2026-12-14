@@ -157,7 +157,8 @@ task test:e2e -- gitlab
 
 With `FOURNIL_E2E_UI=1`, a test also starts `fournil ui` on the same configuration, on a free
 loopback port with no login, and prints its URL as it starts, to follow fournil in a browser; the
-UI stops with the test, and its log is `fournil-ui.log` beside `fournil.log`:
+UI stops with the test, and its log is `fournil-ui.log` beside `fournil.log`. The task builds the
+web UI first, and a test asked for the UI refuses to start without that build:
 
 ```sh
 FOURNIL_E2E_UI=1 task test:e2e:full

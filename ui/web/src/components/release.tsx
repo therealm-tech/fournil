@@ -1,6 +1,11 @@
-import type { ReleaseResponse, ReleaseStateResponse } from "../api/types";
+import { Link } from "react-router";
+import type { ReleaseResponse, ReleaseStateResponse, RepositoryResponse } from "../api/types";
+import { useNow } from "../clock";
+import { repositoryName, when } from "../format";
 import { Chip } from "./chips";
+import { Cost } from "./cost";
 import { Markdown } from "./Markdown";
+import { runPath } from "./refs";
 
 const STATES: Record<ReleaseStateResponse, { label: string; tone: "run" | "person" | "done" }> = {
   preparing: { label: "preparing", tone: "run" },
@@ -37,4 +42,49 @@ export function ReleaseNote({ release }: { release: ReleaseResponse }) {
     return <span className="meta">No note read from the pull request.</span>;
   }
   return null;
+}
+
+/** The cost of the releaser runs that made the release commit, with the latest one. */
+function ReleaserCost({ release }: { release: ReleaseResponse }) {
+  const [latest] = release.releaserRunIds;
+  if (latest === undefined) return null;
+  return (
+    <span className="meta-l">
+      Releaser: <Cost cost={release.releaserCost} /> · <Link to={runPath(latest)}>run</Link>
+    </span>
+  );
+}
+
+/** A release on its way: its pull request, its note so far, and what its releaser spent. */
+export function ReleaseInProgress({
+  release,
+  repository,
+}: {
+  release: ReleaseResponse;
+  repository: (id: string) => RepositoryResponse | undefined;
+}) {
+  const now = useNow(30_000);
+  const name = repositoryName(repository(release.repositoryId), release.repositoryId);
+  return (
+    <section className="box" aria-label={`${release.version} in ${name}`}>
+      <div className="spread">
+        <h3 className="row">
+          <span className="mono">{release.version}</span> {name}
+          <ReleaseStateChip state={release.state} />
+        </h3>
+        {release.pullRequest && (
+          <span className="meta-l">opened {when(release.pullRequest.openedAt, now)}</span>
+        )}
+      </div>
+      {release.reason && <p className="text">{release.reason}</p>}
+      {release.pullRequest && (
+        <div className="stack">
+          <a href={release.pullRequest.url}>Release pull request #{release.pullRequest.number}</a>
+          <NoteSource release={release} />
+        </div>
+      )}
+      <ReleaseNote release={release} />
+      <ReleaserCost release={release} />
+    </section>
+  );
 }

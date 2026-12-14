@@ -74,4 +74,14 @@ describe("Flow", () => {
       await screen.findByRole("region", { name: "web 1 of 2 in use" }, { timeout: 3000 }),
     ).toHaveTextContent("#146 Refund button on the order page");
   });
+
+  it("shows the release waiting for its merge when no milestone is open", async () => {
+    const data = sampleData();
+    data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");
+
+    renderAt("/flow", data);
+
+    const release = await screen.findByRole("region", { name: "0.3.2 in api" });
+    expect(within(release).getByText("to merge")).toBeInTheDocument();
+  });
 });

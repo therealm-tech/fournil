@@ -11,8 +11,7 @@ import { Cost } from "../components/cost";
 import { LoginNeeded } from "../components/LoginNeeded";
 import { milestonePath } from "../components/MilestoneSwitcher";
 import { RepoPicker } from "../components/RepoPicker";
-import { runPath } from "../components/refs";
-import { NoteSource, ReleaseNote, ReleaseStateChip } from "../components/release";
+import { ReleaseInProgress, ReleaseNote } from "../components/release";
 import { Empty, Failure, Loading } from "../components/states";
 import { joinList, splitList, useFilters } from "../filters";
 import { date, repositoryName, when } from "../format";
@@ -89,50 +88,6 @@ function NextRelease({
           <Checks repository={r} />
         </div>
       ))}
-    </section>
-  );
-}
-
-/** The cost of the releaser runs that made the release commit, with the latest one. */
-function ReleaserCost({ release }: { release: ReleaseResponse }) {
-  const [latest] = release.releaserRunIds;
-  if (latest === undefined) return null;
-  return (
-    <span className="meta-l">
-      Releaser: <Cost cost={release.releaserCost} /> · <Link to={runPath(latest)}>run</Link>
-    </span>
-  );
-}
-
-function InProgress({
-  release,
-  repository,
-}: {
-  release: ReleaseResponse;
-  repository: RepositoryIndex;
-}) {
-  const now = useNow(30_000);
-  const name = repositoryName(repository(release.repositoryId), release.repositoryId);
-  return (
-    <section className="box" aria-label={`${release.version} in ${name}`}>
-      <div className="spread">
-        <h3 className="row">
-          <span className="mono">{release.version}</span> {name}
-          <ReleaseStateChip state={release.state} />
-        </h3>
-        {release.pullRequest && (
-          <span className="meta-l">opened {when(release.pullRequest.openedAt, now)}</span>
-        )}
-      </div>
-      {release.reason && <p className="text">{release.reason}</p>}
-      {release.pullRequest && (
-        <div className="stack">
-          <a href={release.pullRequest.url}>Release pull request #{release.pullRequest.number}</a>
-          <NoteSource release={release} />
-        </div>
-      )}
-      <ReleaseNote release={release} />
-      <ReleaserCost release={release} />
     </section>
   );
 }
@@ -318,7 +273,7 @@ export function Releases() {
                 In progress <span className="meta-l">{going.length}</span>
               </h2>
               {going.map((release) => (
-                <InProgress
+                <ReleaseInProgress
                   key={`${release.repositoryId}@${release.version}`}
                   release={release}
                   repository={repository}

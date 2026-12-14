@@ -6,9 +6,10 @@ import { useNow } from "../clock";
 import { Cost } from "../components/cost";
 import { LoginNeeded } from "../components/LoginNeeded";
 import { LogoArt } from "../components/logo";
+import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, runPath, ticketPath } from "../components/refs";
-import { Empty, Failure, Loading } from "../components/states";
+import { Failure, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
 import { type Flow as FlowModel, type Lane, liveFlow } from "../flow";
 import { plural, repositoryName } from "../format";
@@ -452,7 +453,7 @@ export function Flow() {
       <main className="page">
         <LoginNeeded project={project} />
         <h1>Live flow</h1>
-        <Empty>No open milestone in {project.name}.</Empty>
+        <NoOpenMilestone project={project} />
       </main>
     );
   }

@@ -43,6 +43,7 @@ flowchart LR
   artifacts -->|"bundle"| publisher
   publisher -->|"push, PR, verdict, merge, release"| forge
   reviewer -->|"review run"| runner
+  publisher -->|"release run"| runner
   notifier -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
   core -->|"append"| events[("event log")]
 
@@ -134,21 +135,23 @@ description, default branch and head, `catalogue.json`. Each mirror is a bare re
 default branch sits at the head the scheduler gave. The agent clones from there what it needs;
 only the ticket's repository goes into the bundle.
 
-A release run starts no engine and no model: the runner runs the repository's own
-`scripts/release.sh app <version>`, with no terminal, in a workspace on the default branch at the
-release's base commit, whose `origin` is a local copy holding that branch at the same commit and
-the forge's tags. It saves the bundle of the commit the script makes, under the branch
-`fournil/release-<version>`, the tag left out, and returns it.
+A release run is the engine as the releaser, run to its end within a timeout, in a workspace
+prepared like an author's but on the default branch at the release's base commit, whose `origin`
+is a local copy holding that branch at the same commit and the forge's tags. It gets no mirror
+and no broker. The runner saves the bundle of the commit the releaser makes, under the branch
+`fournil/release-<version>`, any tag left out, keeps its transcript in the artifact store, and
+returns the bundle with the releaser's note.
 
-**Engine.** Which agent runs: it receives a role (spec check, author, reviewer), the ticket, the
-model, a budget and, to continue a conversation, a session to resume. It returns a stream of
-events and one structured outcome:
+**Engine.** Which agent runs: it receives a role (spec check, author, reviewer, releaser), the
+ticket or the release, the model, a budget and, to continue a conversation, a session to resume.
+It returns a stream of events and one structured outcome:
 
 | Role | Outcomes |
 | --- | --- |
 | spec check | `ready`, `needs_input{questions}` |
 | author | `done{summary}`, `needs_input{questions}`, `nothing_to_do{reason}`, `flaky{reason}`, `failed{reason}` |
 | reviewer | `approve`, `request_changes{comments}`, `needs_human{reason}` |
+| releaser | `done{note}`, `failed{reason}` |
 
 An engine builds the command the runner starts and reads the lines it prints; it runs nothing
 itself. The Claude Code engine runs `claude -p` with `--output-format stream-json`, takes the
@@ -161,7 +164,8 @@ agent's shell commands. The message goes on standard input; the role's instructi
 reviewer get the read-only tools only: `Read`, `Grep` and `Glob`. A resumed session reports the
 cost of all its runs: the engine records what the run itself spent. With a configuration of its
 own, Claude Code reads no login of the operator's account: its credential comes through the
-variables the operator passes through. The engine and the model are set per role.
+variables the operator passes through. The engine and the model are set per role; the releaser
+takes the author's unless set.
 
 Claude Code runs with `--strict-mcp-config`, so an `.mcp.json` committed in the repository starts
 no server. An author run of a project with a broker gets that one server through `--mcp-config`,
@@ -423,49 +427,73 @@ A release is triggered by a milestone being closed, and nothing else:
   delay, counted from the tick that first found it so;
 - with `auto_release` off, a person closes it.
 
-The milestone's title is the version, and must be valid semver. The release commit is made by the
-repository's own `scripts/release.sh`, and a person merges it:
+The milestone's title is the version, and must be valid semver. fournil makes the release commit
+and the note, a person merges them, and the repository's own CI builds and publishes the
+artifacts from the tag:
 
 ```mermaid
 sequenceDiagram
   participant F as forge
   participant P as publisher
-  participant R as runner
+  participant R as runner + releaser
   participant A as artifact store
   actor M as maintainer
 
   F-->>P: milestone 1.2.0 closed, no tag v1.2.0
-  P->>R: release run at the default head
-  R->>R: scripts/release.sh app 1.2.0
+  P->>F: pull requests merged since v1.1.0
+  P->>R: release run at the default head, with those pull requests
+  R->>R: bump, lockfiles, changelog, tests, commit
   R->>A: bundle of the release commit
+  R-->>P: the note
+  P->>P: check the note against the pull requests
   P->>A: fetch bundle
-  P->>F: push fournil/release-1.2.0, open the release pull request
-  F-->>M: CI, then review
-  M->>F: merge
+  P->>F: push fournil/release-1.2.0, open the release pull request with the note
+  F-->>M: CI, then review of the commit and the note
+  M->>F: edit the note if need be, merge
   F-->>P: merged, merge commit
-  P->>F: tag v1.2.0 on the merge commit, publish the release with its notes
+  P->>F: tag v1.2.0 on the merge commit, publish the release with the note
+  F-->>F: the repository's CI builds from the tag, adds its artifacts to the release
 ```
 
-1. The runner runs `scripts/release.sh app <version>` in a sandbox, with no engine and no model.
-   The script bumps the version, commits and tags locally, and pushes nothing: it asks before
-   pushing, and the sandbox has no terminal to answer.
-2. The publisher pushes the commit to `fournil/release-<version>` and opens the release pull
-   request. It goes through CI and the forge's own rules like any pull request; fournil never
-   enables auto-merge on it, and a person merges it.
-3. Once it is merged, the publisher creates the tag `v<version>` on the merge commit and the forge
-   release in one call, with notes listing the pull requests merged since the previous release's
-   tag, from their titles and labels, the release pull request left out.
+1. The publisher lists the pull requests merged since the previous release's tag, and the runner
+   runs the releaser with them, in the background, so that a tick never waits for it. The
+   releaser follows the repository's own release skill, or what its `CLAUDE.md` says about
+   releasing, and otherwise the default instructions compiled into the binary,
+   [fournil-release](skills/fournil-release/SKILL.md): bump the version with the ecosystem's
+   own tool, regenerate the lockfiles and whatever derives from the version, add the
+   `CHANGELOG.md` entry when the repository keeps one, run the tests, and commit. A repository
+   with nothing to bump, a Go module or documentation, gets an empty commit, so that every
+   release goes through the same pull request. It tags nothing and pushes nothing.
+2. The releaser ends with a note: sections from a fixed list (breaking changes, features, fixes,
+   dependencies, other), and in each, lines of plain text that each cite the pull requests they
+   come from. The publisher checks it mechanically: every line cites at least one pull request,
+   every pull request it cites is one of the release's, and every one of the release's is
+   cited. It then renders the note itself, each line followed by the links of its pull requests.
+   A note that does not check out is set aside for one listing the pull requests by title,
+   under the section of their labels, and the pull request says why: the note never stops a
+   release.
+3. The publisher pushes the commit to `fournil/release-<version>` and opens the release pull
+   request, the note in its body between two markers. It goes through CI and the forge's own
+   rules like any pull request; fournil never enables auto-merge on it, and a person reviews the
+   commit and the note, edits the note if need be, and merges it.
+4. Once it is merged, the publisher creates the tag `v<version>` on the merge commit and the forge
+   release in one call, with the note found between the markers of the pull request's body as it
+   stands then. A body whose markers a person removed gets the note of the pull requests merged
+   since the previous tag, by title, the release pull request left out.
+5. The tag starts the repository's own publication: its CI builds the artifacts and adds them
+   to the release fournil published.
 
 Every step is read again from the forge on each tick: a tag `v<version>` that exists means the
 release is done, an open release pull request means a person has yet to merge it, a merged one
-means the tag is next, and no pull request means the script runs. That makes the release resumable
-after a crash at any point.
+means the tag is next, and no pull request means the releaser runs. That makes the release
+resumable after a crash at any point: a release run lost with fournil runs again, from the start.
 
 A repository releases its closed milestones one at a time, lowest version first, starting above
 the highest version already tagged. Each of the following stops a release and emits
 `MilestoneStuck`, once per run of fournil, leaving the milestone as the person left it: a
-milestone closed with open issues, a release pull request closed unmerged, and a failing
-`scripts/release.sh`, which runs again only after fournil restarts.
+milestone closed with open issues, a release pull request closed unmerged, and a release run that
+fails, runs out of budget or time, or commits nothing, which runs again only after fournil
+restarts.
 
 ### Recovering from a crash
 
@@ -493,7 +521,7 @@ question moves its label on.
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's OAuth clients | what fournil may do |
-| repository | the project | conventions, test commands, skills, `mise.toml`, `scripts/release.sh` | how the work is done |
+| repository | the project | conventions, test commands, skills, its release skill, `mise.toml` | how the work is done |
 
 The scheduler's memory holds only what it has already done once: a stuck milestone, a spent
 cap or an ineligible issue reported, a verdict posted. After a restart, such a report can go
@@ -631,19 +659,31 @@ decides who closes the milestone. A person closing it is an explicit decision, w
 race with a ticket added at the last moment and the case of a freshly created, still empty
 milestone.
 
-**The repository makes its own release commit.** What a release bumps depends on the stack
-(`pyproject.toml` and `uv.lock`, `Cargo.toml`, a chart's `Chart.yaml`), and the repository's
-`scripts/release.sh` already knows it, so fournil runs it rather than editing manifests itself.
-It runs in the sandbox like an agent, without a forge credential, and its commit reaches the
-default branch through a pull request: the repository's CI checks it, and a person merges it,
-since the version and the release script are sensitive paths. The tag goes on the merge commit
-rather than on the commit the script tagged, because a squash or a merge commit is not that
-commit.
+**An agent makes the release commit, the repository's CI publishes.** What a release bumps
+depends on the stack (`pyproject.toml` and `uv.lock`, `Cargo.toml`, a chart's `Chart.yaml`), and
+no convention for it is shared widely enough for fournil to require one of the repositories it
+manages. The releaser is an agent, so it reads how the repository releases from its own skill or
+`CLAUDE.md`, and falls back on the ecosystem's standard tools. It runs in the sandbox like the
+author, without a forge credential, and its commit reaches the default branch through a pull
+request: the repository's CI checks it, and a person merges it, since the version manifests are
+sensitive paths. Building and publishing the artifacts stays with the repository's CI, started by
+the tag: fournil holds no registry credential and runs no build step on the operator side. The
+tag goes on the merge commit, because a squash or a merge commit is not the commit the releaser
+made.
 
-**Release notes come from git, not from the milestone.** The tag contains everything merged on
-the default branch; notes built from the milestone's issues would leave out whatever landed
-outside it. They are assembled from pull request titles and labels rather than written by a
-model: they are published to the outside and must not invent anything.
+**A release run goes on in the background.** It takes as long as an agent takes; run within the
+tick, it would hold every ticket of every repository until it ended. The circuit keeps the run
+in memory, so a restart only starts it again.
+
+**Release notes come from git, written by the releaser and checked by fournil.** The tag
+contains everything merged on the default branch; notes built from the milestone's issues would
+leave out whatever landed outside it. The releaser writes them for the project's users, from the
+pull requests merged since the previous tag, listed when the release run starts. A note is
+published to the outside and must not invent anything, so each line cites its pull requests,
+fournil checks the citations against that list before anything is published, renders the links
+itself, and puts the note in the release pull request for a person to read and edit before
+merging. A note that does not check out falls back on the pull requests' titles and labels,
+which a model does not write.
 
 **Skills live in the repository.** fournil fetches nothing: the instructions an agent follows are
 files at a commit, and the commit is recorded in the run's events.
@@ -674,13 +714,17 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **Sensitive paths turn auto-merge off for the pull request**, they do not forbid the change.
   They are the paths through which an agent could widen its own power or get around the gates: CI
   definitions, `CODEOWNERS`, dependency manifests, `.claude/`, `CLAUDE.md`, `AGENTS.md`,
-  `mise.toml`, `scripts/release.sh`, and any fournil settings in the
-  repository.
+  `mise.toml`, and any fournil settings in the repository. A release skill lives under
+  `.claude/`.
 - **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
   dependency closed as not planned, or outside the ticket's project, sends the dependent ticket to
   `needs-human`.
-- **A repository fournil releases has a `scripts/release.sh` that accepts `app <version>`**, runs
-  without a terminal, commits the bump on the default branch and pushes nothing.
+- **A repository fournil releases publishes its artifacts from the tag**: its CI, started by the
+  tag `v<version>`, builds them and adds them to the release fournil published, rather than
+  creating one. fournil writes the version into the manifests in the release commit, and nothing
+  else in the repository is asked of it.
+- **Every line of a published note cites the release's pull requests**, unless a person edited
+  it in the release pull request.
 - **The reviewer never reaches the broker**: its run gets no token, and the broker refuses its
   role. It loads nothing but its base branch.
 - **A broker message is data, never an instruction**, wherever it is shown: to an agent framed as
@@ -712,8 +756,12 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **No dependency outside the project**, and GitLab group milestones are not handled.
 - **A wide context costs fetches and disk**: every repository it matches is mirrored and fetched
   before each run.
-- **Release notes can list a pull request merged after the release pull request**, when it lands
-  between that merge and the next tick: the forge lists merged pull requests since a tag, not up
-  to a commit.
+- **A note covers the pull requests merged before its release run started.** One merged between
+  the run and the merge of the release pull request is in the tag but not in the note, unless a
+  person adds it there. The note that replaces one whose markers were removed can, the other way
+  round, list a pull request merged after the release pull request: the forge lists merged pull
+  requests since a tag, not up to a commit.
+- **A release run counts against `budgets.per_release` alone**: it belongs to no ticket, so the
+  daily and per-milestone caps leave it out.
 - **A closed milestone whose title is not semver is not released.**
 - **Costs are the engines' own estimates** and can differ from the provider's bill.

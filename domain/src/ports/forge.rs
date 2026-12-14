@@ -179,6 +179,12 @@ pub trait ChangeRequests: Send + Sync {
         draft: &PullRequestDraft,
     ) -> impl Future<Output = PortResult<PullRequest>> + Send;
 
+    /// The description of a pull request, as a person may have edited it.
+    fn pull_request_body(
+        &self,
+        pull_request: &PullRequestId,
+    ) -> impl Future<Output = PortResult<String>> + Send;
+
     /// Posts the verdict of the review run `run` as a comment, never as an approval. Posting
     /// the verdict of a run already on the pull request does nothing.
     fn post_verdict(

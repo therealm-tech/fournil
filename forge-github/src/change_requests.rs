@@ -309,6 +309,12 @@ impl ChangeRequests for GithubForge {
         self.open_on(&release.repo, &release.branch(), draft).await
     }
 
+    async fn pull_request_body(&self, pull_request: &PullRequestId) -> PortResult<String> {
+        let at = self.locate(&pull_request.repo)?;
+        let pull = self.pull(&at, pull_request.number).await?;
+        Ok(pull.body.unwrap_or_default())
+    }
+
     async fn ci_failures(&self, pull_request: &PullRequestId) -> PortResult<Vec<CiFailure>> {
         let at = self.locate(&pull_request.repo)?;
         let sha = self.pull(&at, pull_request.number).await?.head.sha;
@@ -1110,6 +1116,42 @@ mod tests {
                 .query()
                 .unwrap()
                 .contains("head=acme%3Afournil%2Frelease-1.2.0")
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_the_body_of_a_pull_request_as_a_person_left_it() {
+        let (server, forge) = forge().await;
+        let mut edited = pull(40, "closed", true, false);
+        edited["body"] = json!("Releases 1.2.0, edited.");
+        respond(&server, "GET", &format!("{BASE}/pulls/40"), 200, edited).await;
+        respond(
+            &server,
+            "GET",
+            &format!("{BASE}/pulls/41"),
+            200,
+            pull(41, "open", false, false),
+        )
+        .await;
+
+        let bodies = [
+            forge
+                .pull_request_body(&PullRequestId {
+                    repo: repo(),
+                    number: 40,
+                })
+                .await,
+            forge
+                .pull_request_body(&PullRequestId {
+                    repo: repo(),
+                    number: 41,
+                })
+                .await,
+        ];
+
+        assert_eq!(
+            bodies.map(Result::unwrap),
+            ["Releases 1.2.0, edited.".to_owned(), String::new()]
         );
     }
 

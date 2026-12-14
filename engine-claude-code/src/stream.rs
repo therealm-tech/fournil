@@ -1,7 +1,7 @@
 //! The lines `claude -p --output-format stream-json` prints, one JSON object each, keyed by
 //! `type`: fournil reads `system`/`init`, `assistant` and the final `result`.
 
-use domain::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
+use domain::outcome::{AuthorOutcome, Outcome, ReleaserOutcome, Role, SpecCheckOutcome, Verdict};
 use domain::ports::engine::{EngineEvent, StopReason};
 use domain::ports::{PortError, PortResult};
 use domain::run::{SessionId, Usd};
@@ -190,6 +190,7 @@ fn outcome(role: Role, output: Value) -> Result<Outcome, StreamError> {
         }
         Role::Author => serde_json::from_value::<AuthorOutcome>(output).map(Outcome::Author),
         Role::Reviewer => serde_json::from_value::<Verdict>(output).map(Outcome::Reviewer),
+        Role::Releaser => serde_json::from_value::<ReleaserOutcome>(output).map(Outcome::Releaser),
     };
     parsed.map_err(|source| StreamError::Outcome { role, source })
 }
@@ -197,6 +198,7 @@ fn outcome(role: Role, output: Value) -> Result<Outcome, StreamError> {
 #[cfg(test)]
 mod tests {
     use domain::outcome::ReviewComment;
+    use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
     use serde_json::json;
 
     use super::*;
@@ -334,6 +336,37 @@ mod tests {
                 ..
             }) if questions == ["Which currency?"]
         ));
+    }
+
+    #[test]
+    fn reads_a_releasers_note() {
+        let line = result(
+            &json!({"structured_output": {"outcome": "done", "note": {"sections": [
+                {"section": "features", "lines": [{"text": "Carts", "pull_requests": [8, 9]}]},
+            ]}}}),
+        );
+
+        let event = read_line(Role::Releaser, &line).unwrap();
+
+        let Some(EngineEvent::Finished {
+            outcome: Outcome::Releaser(ReleaserOutcome::Done { note }),
+            ..
+        }) = event
+        else {
+            panic!("no note: {event:?}");
+        };
+        assert_eq!(
+            note,
+            ReleaseNote {
+                sections: vec![NoteSection {
+                    section: SectionKind::Features,
+                    lines: vec![NoteLine {
+                        text: "Carts".into(),
+                        pull_requests: vec![8, 9],
+                    }],
+                }],
+            }
+        );
     }
 
     #[test]

@@ -1,11 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use super::PortResult;
 use crate::outcome::{Outcome, Role};
 use crate::ports::broker::BrokerAccess;
-use crate::run::{RunDirs, RunSpec, SessionId, Usd};
+use crate::run::{ReleaseSpec, RunDirs, RunSpec, SessionId, Usd};
 
 /// The process a runner starts for an engine. The runner starts it with an emptied
 /// environment: `env` is all the engine gets, beside what the operator passes through.
@@ -63,6 +63,10 @@ pub trait Engine: Send + Sync {
         dirs: &RunDirs,
         broker: Option<&'a BrokerAccess>,
     ) -> Invocation;
+
+    /// The releaser's invocation, in a workspace on the default branch, its engine state in
+    /// `engine_state`.
+    fn release_invocation(&self, spec: &ReleaseSpec, engine_state: &Path) -> Invocation;
 
     /// Reads one line of the engine's standard output; `None` for a line that says nothing
     /// fournil keeps.

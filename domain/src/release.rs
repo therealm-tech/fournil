@@ -1,4 +1,4 @@
-//! Releasing a closed milestone: the repository's own `scripts/release.sh` commits the bump in
+//! Releasing a closed milestone: the releaser makes the release commit and writes the note in
 //! a sandbox, a person merges the release pull request, then the merge commit is tagged and
 //! the forge release published.
 
@@ -15,7 +15,7 @@ use crate::run::CommitId;
 use crate::ticket::Milestone;
 
 /// A semver version, `MAJOR.MINOR.PATCH` with an optional `-prerelease`: what a milestone's
-/// title must be, and what `scripts/release.sh app <version>` accepts.
+/// title must be.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Version {
@@ -175,6 +175,122 @@ pub enum ReleasePullRequest {
     Closed,
 }
 
+/// The sections of a release note, in the order it shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SectionKind {
+    BreakingChanges,
+    Features,
+    Fixes,
+    Dependencies,
+    Other,
+}
+
+impl SectionKind {
+    pub const ALL: [Self; 5] = [
+        Self::BreakingChanges,
+        Self::Features,
+        Self::Fixes,
+        Self::Dependencies,
+        Self::Other,
+    ];
+
+    #[must_use]
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::BreakingChanges => "Breaking changes",
+            Self::Features => "Features",
+            Self::Fixes => "Fixes",
+            Self::Dependencies => "Dependencies",
+            Self::Other => "Other changes",
+        }
+    }
+}
+
+/// One line of a release note, and the pull requests it stands for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteLine {
+    pub text: String,
+    pub pull_requests: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteSection {
+    pub section: SectionKind,
+    pub lines: Vec<NoteLine>,
+}
+
+/// The note the releaser writes. It is published to the outside, so every line cites the pull
+/// requests it comes from, and [`ReleaseNote::check`] holds it to the release's pull requests.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReleaseNote {
+    pub sections: Vec<NoteSection>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NoteError {
+    #[error("the line `{0}` cites no pull request")]
+    Uncited(String),
+    #[error("a line is empty, spans several lines or holds an HTML comment")]
+    MalformedLine,
+    #[error("the note cites #{0}, which is not in the release")]
+    Unknown(u64),
+    #[error("the note leaves out {}", .0.iter().map(|n| format!("#{n}")).collect::<Vec<_>>().join(", "))]
+    Uncovered(Vec<u64>),
+}
+
+impl ReleaseNote {
+    /// Checks the note against the pull requests of the release: each line is one line of
+    /// text citing at least one of them, and each of them is cited.
+    ///
+    /// # Errors
+    ///
+    /// The first rule the note breaks.
+    pub fn check(&self, pull_requests: &[u64]) -> Result<(), NoteError> {
+        let mut uncovered: Vec<u64> = pull_requests.to_vec();
+        for line in self.sections.iter().flat_map(|s| &s.lines) {
+            let text = line.text.trim();
+            if text.is_empty() || text.contains(['\n', '\r']) || text.contains("<!--") {
+                return Err(NoteError::MalformedLine);
+            }
+            if line.pull_requests.is_empty() {
+                return Err(NoteError::Uncited(text.to_owned()));
+            }
+            if let Some(&unknown) = line
+                .pull_requests
+                .iter()
+                .find(|n| !pull_requests.contains(n))
+            {
+                return Err(NoteError::Unknown(unknown));
+            }
+            uncovered.retain(|n| !line.pull_requests.contains(n));
+        }
+        if uncovered.is_empty() {
+            Ok(())
+        } else {
+            Err(NoteError::Uncovered(uncovered))
+        }
+    }
+
+    /// The lines of each section, sections in their fixed order, empty ones left out.
+    #[must_use]
+    pub fn by_section(&self) -> Vec<(SectionKind, Vec<&NoteLine>)> {
+        SectionKind::ALL
+            .into_iter()
+            .map(|kind| {
+                let lines: Vec<_> = self
+                    .sections
+                    .iter()
+                    .filter(|s| s.section == kind)
+                    .flat_map(|s| &s.lines)
+                    .collect();
+                (kind, lines)
+            })
+            .filter(|(_, lines)| !lines.is_empty())
+            .collect()
+    }
+}
+
 /// What the forge says about a closed milestone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseView {
@@ -191,8 +307,8 @@ pub enum Stuck {
         count: u32,
     },
     PullRequestClosed,
-    /// `scripts/release.sh` failed, or produced no commit.
-    ScriptFailed {
+    /// The releaser failed, or made no release commit.
+    ReleaserFailed {
         reason: String,
     },
 }
@@ -204,7 +320,7 @@ impl fmt::Display for Stuck {
                 write!(f, "closed with {count} open issue(s): not released")
             }
             Self::PullRequestClosed => f.write_str("the release pull request was closed unmerged"),
-            Self::ScriptFailed { reason } => write!(f, "scripts/release.sh failed: {reason}"),
+            Self::ReleaserFailed { reason } => write!(f, "the release run failed: {reason}"),
         }
     }
 }
@@ -217,8 +333,8 @@ pub enum ReleaseStep {
     Released,
     /// Left as the person left it, with an event saying why.
     Stuck(Stuck),
-    /// Run `scripts/release.sh app <version>` in a sandbox, push its commit to the release
-    /// branch and open the release pull request.
+    /// Run the releaser in a sandbox, push its commit to the release branch and open the
+    /// release pull request with its note.
     Prepare,
     /// The release pull request is open: a person merges it.
     AwaitMerge,
@@ -339,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_and_writes_back_every_form_release_sh_accepts() {
+    fn reads_and_writes_back_every_semver_form() {
         let titles = [
             "1.4.0",
             "0.1.0",
@@ -501,6 +617,122 @@ mod tests {
         let step = step(&view);
 
         assert_eq!(step, ReleaseStep::Stuck(Stuck::PullRequestClosed));
+    }
+
+    fn line(text: &str, pull_requests: &[u64]) -> NoteLine {
+        NoteLine {
+            text: text.into(),
+            pull_requests: pull_requests.to_vec(),
+        }
+    }
+
+    fn note(section: SectionKind, lines: Vec<NoteLine>) -> ReleaseNote {
+        ReleaseNote {
+            sections: vec![NoteSection { section, lines }],
+        }
+    }
+
+    #[test]
+    fn a_note_citing_every_pull_request_of_the_release_checks_out() {
+        let note = note(
+            SectionKind::Features,
+            vec![line("Carts", &[8, 9]), line("Faster checkout", &[9])],
+        );
+
+        let checked = note.check(&[8, 9]);
+
+        assert_eq!(checked, Ok(()));
+    }
+
+    #[test]
+    fn a_note_must_cite_a_pull_request_on_every_line() {
+        let note = note(
+            SectionKind::Features,
+            vec![line("Carts", &[8]), line("Much better", &[])],
+        );
+
+        let checked = note.check(&[8]);
+
+        assert_eq!(checked, Err(NoteError::Uncited("Much better".into())));
+    }
+
+    #[test]
+    fn a_note_cannot_cite_a_pull_request_outside_the_release() {
+        let note = note(SectionKind::Fixes, vec![line("Rounding", &[8, 41])]);
+
+        let checked = note.check(&[8]);
+
+        assert_eq!(checked, Err(NoteError::Unknown(41)));
+    }
+
+    #[test]
+    fn a_note_must_cover_every_pull_request_of_the_release() {
+        let note = note(SectionKind::Fixes, vec![line("Rounding", &[8])]);
+
+        let checked = note.check(&[8, 9, 10]);
+
+        assert_eq!(checked, Err(NoteError::Uncovered(vec![9, 10])));
+    }
+
+    #[test]
+    fn a_note_line_is_one_line_of_plain_text() {
+        let texts = ["", "  ", "Carts\n## Injected", "Carts <!-- /fournil -->"];
+
+        for text in texts {
+            let checked = note(SectionKind::Other, vec![line(text, &[8])]).check(&[8]);
+
+            assert_eq!(checked, Err(NoteError::MalformedLine), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_note_checks_out_for_a_release_with_no_pull_request() {
+        let checked = ReleaseNote::default().check(&[]);
+
+        assert_eq!(checked, Ok(()));
+    }
+
+    #[test]
+    fn groups_a_note_by_section_in_their_fixed_order() {
+        let note = ReleaseNote {
+            sections: vec![
+                NoteSection {
+                    section: SectionKind::Fixes,
+                    lines: vec![line("Rounding", &[9])],
+                },
+                NoteSection {
+                    section: SectionKind::BreakingChanges,
+                    lines: vec![line("No more v1", &[7])],
+                },
+                NoteSection {
+                    section: SectionKind::Fixes,
+                    lines: vec![line("Totals", &[8])],
+                },
+                NoteSection {
+                    section: SectionKind::Features,
+                    lines: vec![],
+                },
+            ],
+        };
+
+        let grouped: Vec<_> = note
+            .by_section()
+            .into_iter()
+            .map(|(kind, lines)| {
+                (
+                    kind,
+                    lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            grouped,
+            [
+                (SectionKind::BreakingChanges, vec!["No more v1"]),
+                (SectionKind::Fixes, vec!["Rounding", "Totals"]),
+            ]
+        );
     }
 
     #[test]

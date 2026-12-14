@@ -3,9 +3,10 @@ use std::process::Command;
 use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
-use domain::outcome::{AuthorOutcome, Outcome};
+use domain::outcome::{AuthorOutcome, Outcome, ReleaserOutcome};
 use domain::ports::broker::{BrokerAccess, MockBroker};
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, StopReason};
+use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
 use domain::repo::RepoRef;
 use domain::run::{
     CommitId, GitRemote, MirrorSpec, Model, RunInput, TargetSpec, TicketText, Usd, WorkspaceSpec,
@@ -45,10 +46,6 @@ fn forge_repo(root: &Path, name: &str, files: &[(&str, &str)]) -> (PathBuf, Vec<
             let file = dir.join(path);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, content).unwrap();
-            if Path::new(path).extension() == Some("sh".as_ref()) {
-                let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-                std::fs::set_permissions(&file, executable).unwrap();
-            }
             git(&dir, &["add", "."]);
             git(&dir, &["commit", "--quiet", "--message", path]);
             CommitId(git(&dir, &["rev-parse", "HEAD"]))
@@ -89,15 +86,50 @@ fn read_fake_line(line: &str) -> PortResult<Option<EngineEvent>> {
             session: Some(session()),
             cost: Usd(1.0),
         }),
+        "release_done" => Some(EngineEvent::Finished {
+            outcome: Outcome::Releaser(ReleaserOutcome::Done { note: note() }),
+            session: session(),
+            cost: Usd(0.75),
+        }),
+        "release_failed" => Some(EngineEvent::Finished {
+            outcome: Outcome::Releaser(ReleaserOutcome::Failed {
+                reason: "no lockfile tool".into(),
+            }),
+            session: session(),
+            cost: Usd(0.25),
+        }),
         "garbage" => return Err(PortError::Other("unreadable outcome".into())),
         _ => None,
     })
 }
 
-/// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories.
+/// The note the fake releaser writes.
+fn note() -> ReleaseNote {
+    ReleaseNote {
+        sections: vec![NoteSection {
+            section: SectionKind::Features,
+            lines: vec![NoteLine {
+                text: "Carts".into(),
+                pull_requests: vec![8],
+            }],
+        }],
+    }
+}
+
+/// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories; as
+/// the releaser, `$STATE` only.
 fn engine(script: &str) -> MockEngine {
     let script = script.to_owned();
     let mut engine = MockEngine::new();
+    let release_script = script.clone();
+    engine
+        .expect_release_invocation()
+        .returning(move |_, engine_state| Invocation {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), release_script.clone()],
+            env: vec![("STATE".into(), engine_state.display().to_string())],
+            stdin: Some("the release".into()),
+        });
     engine
         .expect_invocation()
         .returning(move |_, dirs, broker| Invocation {
@@ -680,33 +712,22 @@ async fn skips_mise_for_a_repository_without_its_configuration() {
     assert!(!fx.dir.path().join("mise.log").exists());
 }
 
-/// What `scripts/release.sh` demands of its workspace, as the managed repositories write it.
-const RELEASE_SCRIPT: &str = r#"#!/bin/sh
-set -eu
-[ "$1" = app ] || exit 2
-version="$2"
-branch="$(git symbolic-ref --short HEAD)"
-git fetch --quiet --tags origin
-default="$(git symbolic-ref --short refs/remotes/origin/HEAD)"
-[ "$branch" = "${default#origin/}" ] || { echo "switch to ${default#origin/} first" >&2; exit 1; }
-[ "$(git rev-list --count "HEAD..origin/$branch")" -eq 0 ] || { echo "behind origin" >&2; exit 1; }
-if git rev-parse --quiet --verify "refs/tags/v$version" >/dev/null; then
-    echo "tag v$version already exists" >&2; exit 1
-fi
-echo "$version" > VERSION
+/// A releaser that bumps `VERSION` on the default branch it finds checked out, with the
+/// forge's tags at hand, and commits.
+const RELEASER: &str = r#"set -eu
+[ "$(git symbolic-ref --short HEAD)" = main ]
+[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]
+git rev-parse --quiet --verify refs/tags/v1.1.0 >/dev/null
+echo 1.2.0 > VERSION
 git add VERSION
-git commit --quiet --message "release $version"
-git tag --annotate "v$version" --message "v$version"
-if [ -t 0 ]; then git push --atomic origin "$branch" "v$version"; fi
-echo "not pushed"
+git commit --quiet --message "release 1.2.0"
+echo release_done
 "#;
 
-/// A repository whose default branch moved on after the commit to release.
+/// A repository released as 1.1.0, whose default branch moved on after the commit to release.
 fn release_fixture() -> (Fixture, CommitId) {
-    let fx = Fixture::with_files(&[
-        ("scripts/release.sh", RELEASE_SCRIPT),
-        ("VERSION", "1.1.0\n"),
-    ]);
+    let fx = Fixture::with_files(&[("VERSION", "1.1.0\n")]);
+    git(&fx.target, &["tag", "v1.1.0"]);
     let base = fx.base.clone();
     std::fs::write(fx.target.join("later.txt"), "after the milestone").unwrap();
     git(&fx.target, &["add", "later.txt"]);
@@ -714,25 +735,38 @@ fn release_fixture() -> (Fixture, CommitId) {
     (fx, base)
 }
 
-fn release_spec(fx: &Fixture, version: &str) -> ReleaseSpec {
+fn release_spec(fx: &Fixture) -> ReleaseSpec {
     ReleaseSpec {
         run: RunId("rel1".into()),
         target: TargetSpec {
             checkout: "main".into(),
             ..fx.target()
         },
-        version: version.parse().unwrap(),
+        version: "1.2.0".parse().unwrap(),
+        model: Model("claude-sonnet-5-5".into()),
+        budget: Usd(2.0),
+        pull_requests: Vec::new(),
     }
 }
 
+async fn release_error(runner: &TestRunner, fx: &Fixture) -> String {
+    let result = runner.release(release_spec(fx)).await;
+    let Err(PortError::Other(error)) = result else {
+        panic!("the release did not fail: {result:?}");
+    };
+    error.to_string()
+}
+
 #[tokio::test]
-async fn bundles_the_commit_of_the_release_script_on_the_base_commit() {
+async fn bundles_the_releasers_commit_on_the_base_commit_with_its_note() {
     let (fx, base) = release_fixture();
-    let runner = fx.runner(COMMIT);
+    let runner = fx.runner(RELEASER);
 
-    let bundle = runner.release(release_spec(&fx, "1.2.0")).await.unwrap();
+    let released = runner.release(release_spec(&fx)).await.unwrap();
 
-    assert_eq!(bundle.base, base);
+    assert_eq!(released.bundle.base, base);
+    assert_eq!(released.note, note());
+    assert_eq!(released.cost, Usd(0.75));
     let fetched = fx.dir.path().join("fetched.bundle");
     fx.artifacts
         .fetch_bundle(&RunId("rel1".into()), &fetched)
@@ -742,7 +776,7 @@ async fn bundles_the_commit_of_the_release_script_on_the_base_commit() {
     let heads = git(fx.dir.path(), &["bundle", "list-heads", &bundle_path]);
     assert_eq!(
         heads,
-        format!("{} refs/heads/fournil/release-1.2.0", bundle.tip)
+        format!("{} refs/heads/fournil/release-1.2.0", released.bundle.tip)
     );
     let clone = fx.dir.path().join("check");
     git(
@@ -768,42 +802,66 @@ async fn bundles_the_commit_of_the_release_script_on_the_base_commit() {
 }
 
 #[tokio::test]
-async fn reports_a_failing_release_script_with_its_output() {
-    let (fx, _) = release_fixture();
-    git(&fx.target, &["tag", "v1.2.0"]);
-    let runner = fx.runner(COMMIT);
+async fn keeps_an_empty_release_commit() {
+    let fx = Fixture::new();
+    let runner =
+        fx.runner("git commit --quiet --allow-empty --message 'release 1.2.0'; echo release_done");
 
-    let result = runner.release(release_spec(&fx, "1.2.0")).await;
+    let released = runner.release(release_spec(&fx)).await.unwrap();
 
-    let Err(PortError::Other(error)) = result else {
-        panic!("the release did not fail: {result:?}");
-    };
-    assert!(
-        error.to_string().contains("tag v1.2.0 already exists"),
-        "{error}"
-    );
+    assert_ne!(released.bundle.tip, fx.base);
 }
 
 #[tokio::test]
-async fn refuses_a_release_script_that_commits_nothing() {
-    let fx = Fixture::with_files(&[("scripts/release.sh", "#!/bin/sh\necho nothing to do\n")]);
-    let runner = fx.runner(COMMIT);
+async fn reports_a_releaser_that_failed_with_its_reason() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo release_failed");
 
-    let result = runner.release(release_spec(&fx, "1.2.0")).await;
+    let error = release_error(&runner, &fx).await;
 
-    let Err(PortError::Other(error)) = result else {
-        panic!("the release did not fail: {result:?}");
-    };
-    assert!(error.to_string().contains("committed nothing"), "{error}");
+    assert!(error.contains("no lockfile tool"), "{error}");
 }
 
 #[tokio::test]
-async fn removes_the_release_workspace_once_done() {
+async fn refuses_a_release_that_commits_nothing() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo release_done");
+
+    let error = release_error(&runner, &fx).await;
+
+    assert!(error.contains("committed nothing"), "{error}");
+}
+
+#[tokio::test]
+async fn reports_a_releaser_that_ran_out_of_budget() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo budget");
+
+    let error = release_error(&runner, &fx).await;
+
+    assert!(error.contains("budget"), "{error}");
+}
+
+#[tokio::test]
+async fn stops_a_releaser_past_its_timeout() {
+    let fx = Fixture::new();
+    let mut config = fx.config();
+    config.release_timeout = Duration::from_millis(300);
+    let runner = fx.runner_with(config, "sleep 30 & wait");
+
+    let error = release_error(&runner, &fx).await;
+
+    assert!(error.contains("timeout"), "{error}");
+}
+
+#[tokio::test]
+async fn keeps_the_releasers_transcript_and_removes_its_workspace() {
     let (fx, _) = release_fixture();
-    let runner = fx.runner(COMMIT);
+    let runner = fx.runner(&format!("echo kept > \"$STATE/transcript\"; {RELEASER}"));
 
-    runner.release(release_spec(&fx, "1.2.0")).await.unwrap();
+    runner.release(release_spec(&fx)).await.unwrap();
 
+    assert_eq!(fx.read_state("rel1", "transcript").await, "kept");
     assert!(!fx.dir.path().join("runner/runs/rel1").exists());
 }
 

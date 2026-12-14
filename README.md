@@ -13,9 +13,9 @@ release.
 
 You discuss a change with an AI, which turns it into tickets attached to a milestone. fournil watches
 the tickets and takes them one by one: a coding agent implements each one, the change is reviewed,
-then merged. When a milestone closes, fournil prepares its release with the repository's own
-`scripts/release.sh` and opens the release pull request; once a person merges it, fournil tags it and
-publishes the release.
+then merged. When a milestone closes, an agent makes the release commit and writes the release note,
+which fournil checks against the merged pull requests and puts in the release pull request; once a
+person has read it and merged it, fournil tags it and publishes the release with that note.
 
 It has no user interface: it is driven from the command line and through the tickets themselves.
 
@@ -46,6 +46,22 @@ curl -fsSL -o ~/.claude/skills/fournil-tickets/SKILL.md https://raw.githubuserco
 ```
 
 For one project only, put it in that project's `.claude/skills/fournil-tickets/` instead.
+
+### Preparing a repository for its releases
+
+fournil makes the release commit, the tag and the forge release; your CI builds and publishes the
+artifacts. For that, the repository needs:
+
+- a CI job started by the tag `v<version>` that builds the artifacts and adds them to the existing
+  release, `gh release upload v1.2.0 dist/*` on GitHub for instance, rather than creating one;
+- optionally, its own release skill under `.claude/skills/`, or a word in its `CLAUDE.md`, saying
+  how it releases. Without one, the agent follows the
+  [fournil-release](skills/fournil-release/SKILL.md) skill: it bumps the version with the
+  ecosystem's standard tool, regenerates the lockfiles, updates `CHANGELOG.md` when there is one and
+  runs the tests. Copy that skill into the repository to adapt it.
+
+The release note is in the release pull request, between two markers: what is there when you merge
+it is what gets published.
 
 ### Reading what the agents told each other
 

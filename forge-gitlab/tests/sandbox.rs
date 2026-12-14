@@ -332,6 +332,8 @@ async fn follows_a_merge_request_to_its_red_ci_and_its_failing_logs() {
         );
         let again = forge.open_pull_request(&ticket, &draft).await.unwrap();
         assert_eq!(again.id, pull_request.id);
+        let described = forge.pull_request_body(&pull_request.id).await.unwrap();
+        assert_eq!(described, draft.body);
 
         assert_posts_each_verdict_once(&sandbox, &pull_request.id).await;
 

@@ -1,7 +1,7 @@
 use std::future::Future;
 
 use super::PortResult;
-use crate::run::{Bundle, ReleaseSpec, RunId, RunSpec};
+use crate::run::{ReleaseRun, ReleaseSpec, RunId, RunSpec};
 
 /// Where an agent runs. A run's result is its manifest in the artifact store: the scheduler
 /// reads it once the run is no longer active.
@@ -15,14 +15,14 @@ pub trait Runner: Send + Sync {
 
     fn cancel(&self, run: &RunId) -> impl Future<Output = PortResult<()>> + Send;
 
-    /// Runs the release script to its end, and saves the bundle of its commit as `spec.run`'s
-    /// in the artifact store.
+    /// Runs the releaser to its end, and saves the bundle of its commit as `spec.run`'s in the
+    /// artifact store.
     ///
     /// # Errors
     ///
-    /// [`super::PortError::Other`] with the end of the script's output when it fails or
-    /// commits nothing.
-    fn release(&self, spec: ReleaseSpec) -> impl Future<Output = PortResult<Bundle>> + Send;
+    /// [`super::PortError::Other`] with the reason when the releaser fails, runs out of budget
+    /// or time, or commits nothing.
+    fn release(&self, spec: ReleaseSpec) -> impl Future<Output = PortResult<ReleaseRun>> + Send;
 }
 
 #[cfg(test)]

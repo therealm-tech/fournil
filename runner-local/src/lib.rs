@@ -20,7 +20,8 @@ use domain::ports::engine::{Engine, EngineEvent, StopReason};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::run::{
-    Bundle, Manifest, MirrorHead, ReleaseSpec, RunDirs, RunEnd, RunId, RunSpec, SessionId,
+    Bundle, Manifest, MirrorHead, ReleaseRun, ReleaseSpec, RunDirs, RunEnd, RunId, RunSpec,
+    SessionId,
 };
 use domain::ticket::TicketId;
 use tokio::sync::watch;
@@ -66,7 +67,7 @@ pub struct LocalRunnerConfig {
     pub identity: GitIdentity,
     /// How long an engine asked to stop has before it is killed.
     pub stop_grace: Duration,
-    /// How long `scripts/release.sh` may run.
+    /// How long a release run may take.
     pub release_timeout: Duration,
 }
 
@@ -83,7 +84,7 @@ impl LocalRunnerConfig {
                 email: "fournil@localhost".to_owned(),
             },
             stop_grace: Duration::from_secs(10),
-            release_timeout: Duration::from_mins(10),
+            release_timeout: Duration::from_mins(30),
         }
     }
 }
@@ -591,7 +592,7 @@ where
         Ok(())
     }
 
-    async fn release(&self, spec: ReleaseSpec) -> PortResult<Bundle> {
+    async fn release(&self, spec: ReleaseSpec) -> PortResult<ReleaseRun> {
         release::run(&self.inner, spec).await
     }
 }

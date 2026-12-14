@@ -416,6 +416,14 @@ impl<T: Transport> ChangeRequests for GitlabForge<T> {
         self.open_on(&release.repo, &release.branch(), draft).await
     }
 
+    async fn pull_request_body(&self, pull_request: &PullRequestId) -> PortResult<String> {
+        let mr: MergeRequest = self
+            .api
+            .get(&self.merge_request_path(pull_request)?, &[])
+            .await?;
+        Ok(mr.description.unwrap_or_default())
+    }
+
     async fn post_verdict(
         &self,
         pull_request: &PullRequestId,
@@ -799,6 +807,30 @@ mod tests {
             .unwrap();
 
         assert_eq!(pull_request.id, pr(10));
+    }
+
+    #[tokio::test]
+    async fn reads_the_description_of_a_merge_request_as_a_person_left_it() {
+        let forge = forge(vec![
+            route(
+                &format!("GET {PROJECT}/merge_requests/10"),
+                merge_request(10, &json!({"description": "Releases 1.2.0, edited."})),
+            ),
+            route(
+                &format!("GET {PROJECT}/merge_requests/11"),
+                merge_request(11, &json!({"description": null})),
+            ),
+        ]);
+
+        let bodies = [
+            forge.pull_request_body(&pr(10)).await,
+            forge.pull_request_body(&pr(11)).await,
+        ];
+
+        assert_eq!(
+            bodies.map(Result::unwrap),
+            ["Releases 1.2.0, edited.".to_owned(), String::new()]
+        );
     }
 
     #[tokio::test]

@@ -541,6 +541,9 @@ pub struct UiConfig {
     /// with none cannot be logged in to, so its repositories stay hidden in the UI.
     #[serde(default)]
     pub oauth: BTreeMap<ForgeId, OAuthClient>,
+    /// The ids of the API tokens refused before they expire, as each token's payload names it.
+    #[serde(default)]
+    pub revoked_tokens: BTreeSet<uuid::Uuid>,
 }
 
 /// On GitHub, the client of fournil's own App; on GitLab, an OAuth application of the instance.
@@ -609,6 +612,30 @@ mod tests {
                 ForgeId("corp".into())
             ))
         );
+    }
+
+    #[test]
+    fn reads_the_api_tokens_the_operator_revoked() {
+        let mut json = minimal();
+        json["ui"] =
+            serde_json::json!({"revoked_tokens": ["0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f"]});
+
+        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+
+        assert_eq!(
+            config.ui.revoked_tokens,
+            BTreeSet::from(["0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f".parse().unwrap()])
+        );
+    }
+
+    #[test]
+    fn refuses_a_revoked_token_id_that_is_no_uuid() {
+        let mut json = minimal();
+        json["ui"] = serde_json::json!({"revoked_tokens": ["fournil_abc"]});
+
+        let config = serde_json::from_value::<OperatorConfig>(json);
+
+        assert!(config.is_err());
     }
 
     #[test]

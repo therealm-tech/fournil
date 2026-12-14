@@ -71,11 +71,36 @@ impl Ui {
         shop: &str,
         context: Vec<RepoPattern>,
     ) -> Self {
+        Self::built(
+            accounts,
+            origins,
+            public_url,
+            shop,
+            context,
+            Some(MASTER_KEY.as_slice()),
+            |_| {},
+        )
+    }
+
+    /// The UI, its session key `master` or one drawn at start-up, its configuration changed by
+    /// `configure` last.
+    fn built(
+        accounts: MockForge,
+        origins: &[&str],
+        public_url: &str,
+        shop: &str,
+        context: Vec<RepoPattern>,
+        master: Option<&[u8]>,
+        configure: impl FnOnce(&mut domain::config::OperatorConfig),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let secret = dir.path().join("client-secret");
         std::fs::write(&secret, format!("{CLIENT_SECRET}\n")).unwrap();
-        let key = dir.path().join("session.key");
-        std::fs::write(&key, MASTER_KEY).unwrap();
+        let key = master.map(|master| {
+            let key = dir.path().join("session.key");
+            std::fs::write(&key, master).unwrap();
+            key
+        });
         let mut config = crate::testing::config(dir.path());
         config.projects[0].context = context;
         config.projects[0].repositories[0] =
@@ -107,6 +132,7 @@ impl Ui {
                 },
             );
         }
+        configure(&mut config);
         let origins: BTreeSet<String> = origins.iter().map(|o| (*o).to_owned()).collect();
         let auth = Arc::new(
             ForgeAuth::new(
@@ -114,7 +140,7 @@ impl Ui {
                 &config,
                 public_url,
                 &origins,
-                Some(&key),
+                key.as_deref(),
             )
             .unwrap(),
         );
@@ -341,6 +367,8 @@ async fn preflight(ui: &Ui, uri: &str, origin: &str) -> Response<Body> {
         .unwrap();
     ui.send(request).await
 }
+
+mod tokens;
 
 #[test]
 fn takes_a_path_of_the_ui_to_return_to() {
@@ -717,7 +745,7 @@ async fn tells_who_the_caller_is_and_where_to_log_in() {
     assert_eq!(session["auth"], "forge");
     assert_eq!(
         session["identities"],
-        json!([{"forgeId": "github", "login": "ada"}])
+        json!([{"forgeId": "github", "accountId": "42", "login": "ada"}])
     );
     assert_eq!(
         session["forges"][0]["loginUrl"],

@@ -17,6 +17,7 @@ import { Releases } from "./pages/Releases";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
 import { Ticket } from "./pages/Ticket";
+import { Tokens } from "./pages/Tokens";
 
 const MAX_RETRIES = 2;
 
@@ -70,6 +71,7 @@ export function AppRoutes() {
         <Route path="messages" element={<Messages />} />
         <Route path="history" element={<History />} />
         <Route path="releases" element={<Releases />} />
+        <Route path="tokens" element={<Tokens />} />
         <Route path="projects/:projectName/milestones/:milestoneTitle" element={<Milestone />} />
         <Route path="*" element={<NotFound />} />
       </Route>

@@ -234,7 +234,8 @@ client_secret_file = "/run/secrets/github-oauth"
 ```
 
 A forge with no OAuth client cannot be logged in to, so its repositories stay hidden. Logins
-last eight hours. Draw a session key so that a restart keeps people logged in:
+last eight hours. Draw a session key so that a restart keeps people logged in, and so that the UI
+creates API tokens, which need it:
 
 ```sh
 openssl rand -out /run/secrets/fournil-session.key 32
@@ -249,8 +250,36 @@ fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 | `--listen` | `FOURNIL_UI_LISTEN` | `127.0.0.1:8080` | The address it listens on |
 | `--public-url` | `FOURNIL_UI_PUBLIC_URL` | | The URL people reach it at; required with `--auth forge` |
 | `--auth` | `FOURNIL_UI_AUTH` | `forge` | `none` shows everything to anyone, on a loopback address only, to requests for `localhost`, `127.0.0.1` or `[::1]` |
-| `--session-key-file` | `FOURNIL_UI_SESSION_KEY_FILE` | a key drawn at start-up | The key signing session cookies, at least 32 random bytes |
+| `--session-key-file` | `FOURNIL_UI_SESSION_KEY_FILE` | a key drawn at start-up | The key signing session cookies and API tokens, at least 32 random bytes; without it, the UI creates no API token |
 | `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins, such as `https://dash.example.com`, whose pages may call the API with the person's session |
+
+Replacing the session key logs everyone out and voids every API token.
+
+### Calling the API from a script
+
+A script proves who it acts for with an API token, which reads what its person reads. Create one
+in the UI, under *API tokens* next to your login: it covers the forges you are logged in to, so
+log in to each forge it must cover first. It is shown once, and expires after 7, 30 or 90 days.
+Send it in the `Authorization` header:
+
+```sh
+curl -H "Authorization: Bearer $FOURNIL_TOKEN" https://fournil.example.com/api/v1/repositories
+```
+
+fournil keeps no list of tokens. To refuse one before it expires, a leaked one for instance,
+read its id from the token itself:
+
+```sh
+printf %s "$FOURNIL_TOKEN" | python3 -c 'import base64, json, sys; p = sys.stdin.read().strip().removeprefix("fournil_").split(".")[0]; print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["id"])'
+```
+
+Then list it in the configuration file and restart `fournil ui`, which refuses to start on an
+id that is not a UUID:
+
+```toml
+[ui]
+revoked_tokens = ["0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f"]
+```
 
 ## Contributing
 

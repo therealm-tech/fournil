@@ -164,6 +164,21 @@ url_file = "/run/secrets/slack-webhook"
     }
 
     #[test]
+    fn refuses_a_file_revoking_a_token_by_anything_but_its_uuid() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fournil.toml");
+        std::fs::write(
+            &path,
+            format!("{EXAMPLE}\n[ui]\nrevoked_tokens = [\"0193c4e2\"]\n"),
+        )
+        .unwrap();
+
+        let loaded = load(&path);
+
+        assert!(matches!(loaded, Err(LoadError::Parse { .. })), "{loaded:?}");
+    }
+
+    #[test]
     fn names_the_file_it_cannot_read() {
         let path = Path::new("/nonexistent/fournil.toml");
 

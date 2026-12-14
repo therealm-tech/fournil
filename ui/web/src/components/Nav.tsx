@@ -44,9 +44,10 @@ function Identity() {
     <span className="row">
       {session.identities.map((identity) => (
         <span key={identity.forgeId} title={identity.forgeId}>
-          @{identity.login}
+          @{identity.login ?? identity.accountId}
         </span>
       ))}
+      {session.canCreateTokens ? <Link to="/tokens">API tokens</Link> : null}
       <button type="button" className="link-button" onClick={logOut}>
         Log out
       </button>

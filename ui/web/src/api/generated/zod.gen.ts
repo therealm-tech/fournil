@@ -63,6 +63,10 @@ export const zCostGroupResponse = z.object({
     runs: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
 });
 
+export const zCreateTokenRequest = z.object({
+    expiresInDays: z.int().gte(1).lte(90).optional().default(30)
+});
+
 export const zForgeKindResponse = z.enum(['github', 'gitlab']);
 
 /**
@@ -76,8 +80,9 @@ export const zForgeResponse = z.object({
 });
 
 export const zIdentityResponse = z.object({
+    accountId: z.string(),
     forgeId: z.string(),
-    login: z.string()
+    login: z.string().nullish()
 });
 
 /**
@@ -297,6 +302,7 @@ export const zRunPath = z.object({
  */
 export const zSessionResponse = z.object({
     auth: zAuthModeResponse,
+    canCreateTokens: z.boolean(),
     forges: z.array(zForgeResponse),
     identities: z.array(zIdentityResponse)
 });
@@ -609,6 +615,22 @@ export const zPage4 = z.object({
     total: z.int().gte(0)
 });
 
+export const zTokenIdentityResponse = z.object({
+    accountId: z.string(),
+    forgeId: z.string(),
+    login: z.string()
+});
+
+/**
+ * A token just created. Nothing keeps it: this answer is the only one to show it.
+ */
+export const zTokenResponse = z.object({
+    expiresAt: zTime,
+    id: z.string(),
+    identities: z.array(zTokenIdentityResponse),
+    token: z.string()
+});
+
 export const zTranscriptEntryKind = z.union([
     z.literal('tool_call'),
     z.literal('tool_result'),
@@ -671,6 +693,13 @@ export const zDeleteApiV1SessionResponse = z.void();
  * Who the caller is on each forge, and where they can log in to see more.
  */
 export const zGetApiV1SessionResponse = zSessionResponse;
+
+export const zPostApiV1TokensBody = zCreateTokenRequest;
+
+/**
+ * A token just created. Nothing keeps it: this answer is the only one to show it.
+ */
+export const zPostApiV1TokensResponse = zTokenResponse;
 
 export const zGetApiV1ProjectsQuery = z.object({
     page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),

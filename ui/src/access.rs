@@ -138,9 +138,11 @@ pub struct Caller {
     pub viewer: Viewer,
     /// The session of the request's cookie, which logging out revokes.
     pub session: Option<SessionId>,
+    /// The id of the request's API token.
+    pub token: Option<uuid::Uuid>,
 }
 
-/// Reads the session cookie of an API request into a [`Caller`].
+/// Reads the API token or the session cookie of an API request into a [`Caller`].
 pub async fn authenticate<F: AccessForge + 'static>(
     State(auth): State<Arc<ForgeAuth<F>>>,
     mut request: Request,
@@ -216,6 +218,24 @@ impl<S: Send + Sync> FromRequestParts<S> for Session {
 }
 
 impl aide::OperationInput for Session {}
+
+/// The id of the request's API token, if it proved one.
+#[derive(Debug, Clone, Default)]
+pub struct Token(pub Option<uuid::Uuid>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Token {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let token = parts.extensions.get::<Caller>().and_then(|c| c.token);
+        std::future::ready(Ok(Self(token)))
+    }
+}
+
+impl aide::OperationInput for Token {}
 
 #[cfg(test)]
 mod tests {

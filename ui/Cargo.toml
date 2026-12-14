@@ -1,0 +1,29 @@
+[package]
+name = "ui"
+description = "The read-only web UI and its public API"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# The only line of aide on schemars 1, which the workspace already builds for rmcp.
+aide = { version = "=0.16.0-alpha.4", features = ["axum", "axum-json", "axum-query", "macros"] }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+clap.workspace = true
+domain = { path = "../domain" }
+jiff.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["net"] }
+tracing.workspace = true
+validator = { version = "0.21.0", features = ["derive"] }
+
+[dev-dependencies]
+tower = { version = "0.5.2", features = ["util"] }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

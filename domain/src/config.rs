@@ -24,6 +24,8 @@ pub struct OperatorConfig {
     pub timing: Timing,
     #[serde(default)]
     pub webhooks: Vec<Webhook>,
+    #[serde(default)]
+    pub ui: UiConfig,
     /// Holds the artifact store, the event log and the workspaces.
     pub state_dir: PathBuf,
 }
@@ -257,6 +259,9 @@ impl OperatorConfig {
                 })?;
             }
         }
+        for forge in self.ui.oauth.keys() {
+            self.check_forge(forge, || "`ui.oauth`".to_owned())?;
+        }
         Ok(())
     }
 
@@ -452,6 +457,24 @@ pub struct Webhook {
     pub url_file: PathBuf,
 }
 
+/// What `fournil ui` needs beyond its flags: the structured settings with no flat form.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiConfig {
+    /// The OAuth client each forge's people log in with, for their identity only. A forge
+    /// with none cannot be logged in to, so its repositories stay hidden in the UI.
+    #[serde(default)]
+    pub oauth: BTreeMap<ForgeId, OAuthClient>,
+}
+
+/// On GitHub, the client of fournil's own App; on GitLab, an OAuth application of the instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OAuthClient {
+    pub client_id: String,
+    pub client_secret_file: PathBuf,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,6 +514,25 @@ mod tests {
             {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},
         ]);
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn refuses_an_oauth_client_for_a_forge_it_does_not_define() {
+        let mut json = minimal();
+        json["ui"] = serde_json::json!(
+            {"oauth": {"corp": {"client_id": "abc", "client_secret_file": "/run/secrets/oauth"}}}
+        );
+        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+
+        let checked = config.validate();
+
+        assert_eq!(
+            checked,
+            Err(ConfigError::UnknownForge(
+                "`ui.oauth`".into(),
+                ForgeId("corp".into())
+            ))
+        );
     }
 
     #[test]

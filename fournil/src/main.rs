@@ -39,6 +39,8 @@ enum Command {
     Mcp,
     /// Print what agents shared through the broker, and who read it, from the event log
     Messages(messages::Args),
+    /// Serve the read-only web UI and its API
+    Ui(ui::Args),
 }
 
 fn init_tracing(cli: &Cli) -> Result<(), tracing_subscriber::filter::ParseError> {
@@ -75,6 +77,7 @@ fn main() -> ExitCode {
                 }
             };
         }
+        Command::Ui(_) => "ui",
     };
     tracing::debug!(command = name, "starting");
     eprintln!("fournil {name} is not implemented");
@@ -118,5 +121,25 @@ mod tests {
 
         assert!(matches!(cli.command, Command::Mcp));
         assert!(matches!(cli.log_format, LogFormat::Json));
+    }
+
+    #[test]
+    fn parses_the_ui_subcommand_with_its_own_options() {
+        let args = [
+            "fournil",
+            "ui",
+            "--listen",
+            "0.0.0.0:9000",
+            "--auth",
+            "none",
+        ];
+
+        let cli = Cli::try_parse_from(args).unwrap();
+
+        let Command::Ui(ui) = cli.command else {
+            panic!("not the ui subcommand: {:?}", cli.command);
+        };
+        assert_eq!(ui.listen.port(), 9000);
+        assert_eq!(ui.auth, ui::AuthMode::None);
     }
 }

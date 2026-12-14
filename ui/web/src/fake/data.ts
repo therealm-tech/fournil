@@ -1,0 +1,434 @@
+import type {
+  EventResponse,
+  MessageResponse,
+  MilestoneResponse,
+  ProjectResponse,
+  RepositoryResponse,
+  RunResponse,
+  SessionResponse,
+  TicketResponse,
+  TranscriptEntryResponse,
+} from "../api/types";
+
+export interface FakeData {
+  session: SessionResponse;
+  projects: ProjectResponse[];
+  repositories: RepositoryResponse[];
+  milestones: MilestoneResponse[];
+  tickets: TicketResponse[];
+  runs: RunResponse[];
+  transcripts: Record<string, TranscriptEntryResponse[]>;
+  messages: MessageResponse[];
+  events: EventResponse[];
+}
+
+const PROJECT = "shop";
+const NOW = Date.now();
+
+export function minutesAgo(minutes: number): string {
+  return new Date(NOW - minutes * 60_000).toISOString();
+}
+
+export function repositoryId(name: string): string {
+  return `github:acme/${name}`;
+}
+
+export function ticketId(name: string, issue: number): string {
+  return `${repositoryId(name)}#${issue}`;
+}
+
+export function runId(suffix: string): string {
+  return `0193b7f3-0000-7000-8000-0000${suffix.padStart(8, "0")}`;
+}
+
+function repository(name: string, concurrency: number, activeRuns: number): RepositoryResponse {
+  return {
+    id: repositoryId(name),
+    forgeId: "github",
+    path: `acme/${name}`,
+    url: `https://github.com/acme/${name}`,
+    projectName: PROJECT,
+    concurrency,
+    activeRuns,
+    autoMerge: true,
+    autoRelease: false,
+  };
+}
+
+export function makeTicket(
+  repo: string,
+  issue: number,
+  title: string,
+  fields: Partial<TicketResponse> = {},
+): TicketResponse {
+  return {
+    id: ticketId(repo, issue),
+    repositoryId: repositoryId(repo),
+    issue,
+    title,
+    url: `https://github.com/acme/${repo}/issues/${issue}`,
+    state: "queued",
+    since: minutesAgo(30),
+    milestoneTitle: "v0.4.0",
+    pullRequest: null,
+    attempts: { used: 0, limit: 4 },
+    cost: { usd: 0, complete: true },
+    budgetUsd: 10,
+    activeRunId: null,
+    dependsOn: [],
+    attention: null,
+    blocks: [],
+    branch: null,
+    baseCommit: null,
+    readyBy: "mara",
+    ...fields,
+  };
+}
+
+function pullRequest(
+  repo: string,
+  number: number,
+  ci: "none" | "pending" | "green" | "red" = "green",
+) {
+  return {
+    number,
+    url: `https://github.com/acme/${repo}/pull/${number}`,
+    state: "open" as const,
+    ci,
+    autoMerge: true,
+  };
+}
+
+export function makeRun(
+  id: string,
+  ticket: string | null,
+  fields: Partial<RunResponse> = {},
+): RunResponse {
+  return {
+    id: runId(id),
+    ticketId: ticket,
+    releaseVersion: null,
+    repositoryId: repositoryId("api"),
+    role: "author",
+    model: "claude-sonnet",
+    end: "finished",
+    outcome: "done",
+    resumed: false,
+    cost: { usd: 1, complete: true },
+    startedAt: minutesAgo(60),
+    endedAt: minutesAgo(45),
+    baseCommit: "a1b2c3d4e5f6",
+    session: "58c1e0f2",
+    ...fields,
+  };
+}
+
+function event(
+  id: number,
+  type: string,
+  minutes: number,
+  data: Record<string, unknown>,
+  fields: Partial<EventResponse> = {},
+): EventResponse {
+  return {
+    id: `0193b7f3-0000-7000-9000-${String(1000 + id).padStart(12, "0")}`,
+    type: `tech.therealm.fournil.${type}`,
+    source: "fournil",
+    subject: "ticket",
+    time: minutesAgo(minutes),
+    correlationId: null,
+    repositoryId: null,
+    ticketId: null,
+    runId: null,
+    needsAttention: false,
+    data,
+    ...fields,
+  };
+}
+
+export function sampleData(): FakeData {
+  const webhook = ticketId("worker", 147);
+  const paginate = ticketId("api", 144);
+  const tickets: TicketResponse[] = [
+    makeTicket("api", 153, "Audit log for refunds", { state: "spec-check" }),
+    makeTicket("api", 151, "Export orders as CSV"),
+    makeTicket("worker", 149, "Retry failed webhooks with backoff", {
+      state: "blocked",
+      dependsOn: [webhook],
+    }),
+    makeTicket("worker", 147, "Webhook delivery table", {
+      state: "running",
+      since: minutesAgo(14),
+      attempts: { used: 2, limit: 4 },
+      cost: { usd: 4.93, complete: false },
+      activeRunId: runId("7f3a2c"),
+      pullRequest: pullRequest("worker", 212, "red"),
+      blocks: [ticketId("worker", 149)],
+      branch: "fournil/147",
+      baseCommit: "a1b2c3d4e5f6",
+    }),
+    makeTicket("api", 144, "Paginate /orders", {
+      state: "running",
+      since: minutesAgo(18),
+      attempts: { used: 1, limit: 4 },
+      cost: { usd: 0.92, complete: false },
+      activeRunId: runId("2c9e41"),
+    }),
+    makeTicket("api", 141, "Rate-limit login attempts", {
+      state: "review",
+      pullRequest: pullRequest("api", 208),
+    }),
+    makeTicket("web", 146, "Refund button on the order page", {
+      state: "ci",
+      pullRequest: pullRequest("web", 210, "pending"),
+    }),
+    makeTicket("api", 145, "Currency per customer", {
+      state: "waiting-user",
+      since: minutesAgo(120),
+      attention: {
+        reason: "questions",
+        questions: [
+          "Which currency applies when a customer has none set: the shop's, or the one of their last order?",
+          "Do existing orders keep their currency, or are they converted?",
+        ],
+        detail: null,
+        since: minutesAgo(120),
+        reminderAt: new Date(NOW + 4 * 3_600_000).toISOString(),
+      },
+    }),
+    makeTicket("api", 139, "Move sessions to their own table", {
+      state: "needs-human",
+      attempts: { used: 3, limit: 4 },
+      cost: { usd: 10, complete: true },
+      pullRequest: pullRequest("api", 199, "red"),
+      attention: {
+        reason: "stopped",
+        questions: [],
+        detail: "Budget spent",
+        since: minutesAgo(17 * 60),
+        reminderAt: null,
+      },
+    }),
+    makeTicket("web", 140, "Order history filters", {
+      state: "awaiting-merge",
+      pullRequest: pullRequest("web", 203),
+      attention: {
+        reason: "to_merge",
+        questions: [],
+        detail: "Auto-merge off: touches package.json",
+        since: minutesAgo(40),
+        reminderAt: null,
+      },
+    }),
+    makeTicket("worker", 142, "Idempotency keys on payouts", {
+      state: "merged",
+      since: minutesAgo(60),
+      attempts: { used: 1, limit: 4 },
+      cost: { usd: 3.2, complete: true },
+      pullRequest: { ...pullRequest("worker", 206), state: "merged" },
+    }),
+    makeTicket("api", 132, "Rate limit headers", {
+      state: "merged",
+      milestoneTitle: "v0.3.1",
+      since: minutesAgo(4 * 24 * 60),
+      attempts: { used: 2, limit: 4 },
+      cost: { usd: 14.75, complete: true },
+      pullRequest: { ...pullRequest("api", 195), state: "merged" },
+    }),
+  ];
+
+  const runs: RunResponse[] = [
+    makeRun("7f3a2c", webhook, {
+      repositoryId: repositoryId("worker"),
+      end: null,
+      outcome: null,
+      resumed: true,
+      cost: { usd: 2.31, complete: false },
+      startedAt: minutesAgo(14),
+      endedAt: null,
+    }),
+    makeRun("b71f90", webhook, {
+      repositoryId: repositoryId("worker"),
+      cost: { usd: 2.56, complete: true },
+      startedAt: minutesAgo(52),
+      endedAt: minutesAgo(33),
+    }),
+    makeRun("2c9e41", paginate, {
+      end: null,
+      outcome: null,
+      cost: { usd: 0.92, complete: false },
+      startedAt: minutesAgo(18),
+      endedAt: null,
+    }),
+    makeRun("33ac5e", ticketId("api", 141), {
+      role: "reviewer",
+      outcome: "request_changes",
+      cost: { usd: 0.38, complete: true },
+      startedAt: minutesAgo(25),
+      endedAt: minutesAgo(22),
+    }),
+  ];
+
+  const transcripts: Record<string, TranscriptEntryResponse[]> = {
+    [runId("7f3a2c")]: [
+      {
+        index: 0,
+        kind: "input",
+        tool: null,
+        text: "CI failed on pull request #212.",
+        detail: null,
+        at: minutesAgo(14),
+      },
+      {
+        index: 1,
+        kind: "agent",
+        tool: null,
+        text: "The retry count is read before the failed attempt is stored. Checking the store.",
+        detail: null,
+        at: minutesAgo(13),
+      },
+      {
+        index: 2,
+        kind: "tool_call",
+        tool: "Read",
+        text: "src/deliveries/store.rs",
+        detail: '{"file_path":"src/deliveries/store.rs"}',
+        at: minutesAgo(12),
+      },
+    ],
+  };
+
+  const messages: MessageResponse[] = [
+    {
+      id: "message-2",
+      projectName: PROJECT,
+      ticketId: paginate,
+      repositoryId: repositoryId("api"),
+      runId: runId("2c9e41"),
+      role: "author",
+      milestoneTitle: "v0.4.0",
+      text: "GET /orders: page size defaults to 20, capped at 100.",
+      postedAt: minutesAgo(10),
+      reads: [
+        {
+          ticketId: webhook,
+          repositoryId: repositoryId("worker"),
+          runId: runId("7f3a2c"),
+          role: "author",
+          readAt: minutesAgo(4),
+        },
+      ],
+    },
+    {
+      id: "message-1",
+      projectName: PROJECT,
+      ticketId: webhook,
+      repositoryId: repositoryId("worker"),
+      runId: runId("7f3a2c"),
+      role: "author",
+      milestoneTitle: "v0.4.0",
+      text: "deliveries.attempts now counts the first failure.",
+      postedAt: minutesAgo(3),
+      reads: [],
+    },
+  ];
+
+  const events: EventResponse[] = [
+    event(
+      3,
+      "message.posted",
+      3,
+      { text: "deliveries.attempts now counts the first failure." },
+      { ticketId: webhook, runId: runId("7f3a2c"), repositoryId: repositoryId("worker") },
+    ),
+    event(
+      2,
+      "run.started",
+      14,
+      { role: "author", resumedSession: "58c1e0f2" },
+      { ticketId: webhook, runId: runId("7f3a2c"), repositoryId: repositoryId("worker") },
+    ),
+    event(
+      1,
+      "pull_request.opened",
+      33,
+      { pullRequest: 212, url: "https://github.com/acme/worker/pull/212" },
+      { ticketId: webhook, runId: runId("b71f90"), repositoryId: repositoryId("worker") },
+    ),
+    event(
+      0,
+      "ticket.escalated",
+      17 * 60,
+      { reason: "Budget spent: $10.00 of $10.00" },
+      { ticketId: ticketId("api", 139), repositoryId: repositoryId("api"), needsAttention: true },
+    ),
+  ];
+
+  const milestone = (title: string, fields: Partial<MilestoneResponse>): MilestoneResponse => ({
+    title,
+    projectName: PROJECT,
+    state: "open",
+    repositories: ["api", "web", "worker"].map((name) => ({
+      repositoryId: repositoryId(name),
+      url: `https://github.com/acme/${name}`,
+      open: fields.state !== "closed",
+      openTickets: 0,
+      closedTickets: 0,
+      nextRelease: null,
+    })),
+    tickets: { open: 0, merged: 0, total: 0 },
+    cost: { usd: 0, complete: true },
+    limitUsd: 200,
+    runs: 0,
+    ticketsNeedingAPerson: 0,
+    startedAt: minutesAgo(3 * 24 * 60),
+    closedAt: null,
+    ...fields,
+  });
+
+  return {
+    session: {
+      auth: "forge",
+      identities: [{ forgeId: "github", login: "mara" }],
+      forges: [
+        { id: "github", kind: "github", url: "https://github.com", loginUrl: "/auth/github/login" },
+        {
+          id: "gitlab",
+          kind: "gitlab",
+          url: "https://gitlab.example.com",
+          loginUrl: "/auth/gitlab/login",
+        },
+      ],
+    },
+    projects: [
+      {
+        name: PROJECT,
+        repositories: 3,
+        loginNeeded: [],
+        budgets: { perTicketUsd: 10, attempts: 4, dailyUsd: 50, perMilestoneUsd: 200 },
+      },
+    ],
+    repositories: [repository("api", 3, 1), repository("web", 2, 0), repository("worker", 2, 1)],
+    milestones: [
+      milestone("v0.4.0", {
+        tickets: { open: 10, merged: 1, total: 11 },
+        cost: { usd: 64.1, complete: false },
+        runs: 9,
+      }),
+      milestone("v0.3.1", {
+        state: "closed",
+        tickets: { open: 0, merged: 1, total: 1 },
+        cost: { usd: 14.75, complete: true },
+        runs: 2,
+        ticketsNeedingAPerson: 1,
+        startedAt: minutesAgo(10 * 24 * 60),
+        closedAt: minutesAgo(4 * 24 * 60),
+      }),
+    ],
+    tickets,
+    runs,
+    transcripts,
+    messages,
+    events,
+  };
+}

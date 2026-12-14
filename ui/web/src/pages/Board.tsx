@@ -458,11 +458,11 @@ export function Board() {
                     selected={selected}
                     onSelect={(group) => set({ state: group })}
                   />
-                  <div className="board-body">
+                  <div className="with-side">
                     <section aria-label="Tickets">
                       <TicketTable tickets={rows} repository={repository} />
                     </section>
-                    <aside className="board-side">
+                    <aside className="side-panels">
                       <WaitingList tickets={all} projectName={project.name} />
                       <Slots repositories={slotRepositories} />
                     </aside>

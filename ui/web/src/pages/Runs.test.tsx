@@ -1,34 +1,91 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
 
+function rowOf(region: string, title: string) {
+  const row = within(screen.getByRole("region", { name: region }))
+    .getByRole("link", { name: title })
+    .closest("tr");
+  if (row === null) throw new Error(`${title} is not in a row of ${region}`);
+  return row;
+}
+
+function tile(label: string) {
+  const term = screen.getByText(label, { selector: "dt" });
+  const tile = term.closest(".tile");
+  if (tile === null) throw new Error(`${label} is not a tile`);
+  return tile;
+}
+
+async function renderRuns() {
+  renderAt("/runs");
+  await screen.findByRole("link", { name: "Rate-limit login attempts" });
+}
+
 describe("Runs", () => {
-  it("lists a running run with the ticket it works on", async () => {
-    renderAt("/runs");
+  it("lists a live run with its ticket, its try and its resumed session", async () => {
+    await renderRuns();
 
-    const active = await screen.findByRole("region", { name: "Active" });
+    const row = rowOf("Live", "Webhook delivery table");
 
-    expect(
-      await within(active).findByRole("link", { name: "#147 Webhook delivery table" }),
-    ).toBeInTheDocument();
-  });
-
-  it("shows what is left of the ticket's budget beside a running run", async () => {
-    renderAt("/runs");
-    const active = await screen.findByRole("region", { name: "Active" });
-
-    const row = (
-      await within(active).findByRole("link", { name: "#147 Webhook delivery table" })
-    ).closest("tr");
-
-    expect(row).toHaveTextContent("5.07");
+    await waitFor(() => expect(row).toHaveTextContent("worker #147 · try 2/4 · resumed"));
+    expect(row).toHaveTextContent("$2.31partial");
   });
 
   it("gives a finished run its outcome", async () => {
-    renderAt("/runs");
+    await renderRuns();
 
-    const finished = await screen.findByRole("region", { name: "Finished today" });
+    const row = rowOf("Finished today", "Rate-limit login attempts");
 
-    expect(await within(finished).findByText("request_changes")).toBeInTheDocument();
+    expect(row).toHaveTextContent("Changes requested");
+  });
+
+  it("counts today's runs by role", async () => {
+    await renderRuns();
+
+    const runs = tile("Runs today");
+
+    expect(runs).toHaveTextContent("Runs today43 author · 1 reviewer");
+  });
+
+  it("shares today's cost out between the repositories", async () => {
+    await renderRuns();
+
+    const cost = screen.getByRole("region", { name: "Cost today by repository" });
+
+    expect(
+      within(cost)
+        .getAllByRole("listitem")
+        .map((item) => item.textContent),
+    ).toEqual(["worker$4.87partial", "api$1.30partial", "web$0.00"]);
+  });
+
+  it("keeps only the runs of the role picked", async () => {
+    await renderRuns();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Reviewer" }));
+
+    expect(screen.getByRole("region", { name: "Live" })).toHaveTextContent("No run matches.");
+    expect(
+      within(screen.getByRole("region", { name: "Finished today" })).getAllByRole("row"),
+    ).toHaveLength(2);
+  });
+
+  it("finds a run by its ticket's issue number", async () => {
+    await renderRuns();
+    const user = userEvent.setup();
+
+    await user.type(screen.getByRole("searchbox", { name: "Find" }), "#144");
+
+    expect(
+      within(screen.getByRole("region", { name: "Live" }))
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["002c9e41", "Paginate /orders"]);
+    expect(screen.getByRole("region", { name: "Finished today" })).toHaveTextContent(
+      "No run matches.",
+    );
   });
 });

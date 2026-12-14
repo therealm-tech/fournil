@@ -285,8 +285,8 @@ mod tests {
     fn refuses_a_changed_tag() {
         let token = minted(&[ada()]).token.expose().to_owned();
         let (signed, tag) = token.rsplit_once('.').unwrap();
-        let flipped = if tag.ends_with('A') { 'B' } else { 'A' };
-        let changed = format!("{signed}.{}{flipped}", &tag[..tag.len() - 1]);
+        let flipped = if tag.starts_with('A') { 'B' } else { 'A' };
+        let changed = format!("{signed}.{flipped}{}", &tag[1..]);
 
         let verified = tokens().verify(&changed, now());
 

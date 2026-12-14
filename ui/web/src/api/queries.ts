@@ -180,6 +180,32 @@ export function useAllTickets(query: TicketsQuery, enabled = true) {
   });
 }
 
+/** How many tickets the query finds, from a one-ticket page. */
+export function useTicketCount(query: TicketsQuery, enabled = true) {
+  return useQuery({
+    queryKey: ["tickets", query, "count"],
+    queryFn: ({ signal }) =>
+      getJson(
+        withQuery(apiPath("tickets"), { ...query, perPage: 1 }),
+        zGetApiV1TicketsResponse,
+        signal,
+      ),
+    select: (page) => page.total,
+    enabled,
+  });
+}
+
+/** How many runs the query finds, from a one-run page. */
+export function useRunCount(query: RunsQuery, enabled = true) {
+  return useQuery({
+    queryKey: ["runs", query, "count"],
+    queryFn: ({ signal }) =>
+      getJson(withQuery(apiPath("runs"), { ...query, perPage: 1 }), zGetApiV1RunsResponse, signal),
+    select: (page) => page.total,
+    enabled,
+  });
+}
+
 export function useTicket(ticketId: string | undefined) {
   return useQuery({
     queryKey: ["ticket", ticketId],

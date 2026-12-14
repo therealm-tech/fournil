@@ -256,4 +256,8 @@ pub(crate) struct GitRef {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Release {
     pub(crate) html_url: String,
+    #[serde(default)]
+    pub(crate) body: Option<String>,
+    #[serde(default)]
+    pub(crate) published_at: Option<Timestamp>,
 }

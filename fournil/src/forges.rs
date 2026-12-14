@@ -7,8 +7,8 @@ use std::sync::Arc;
 use domain::config::{ForgeConfig, OperatorConfig};
 use domain::outcome::Verdict;
 use domain::ports::forge::{
-    ChangeRequests, CiFailure, CiStatus, MergedPullRequest, PullRequest, PullRequestDraft,
-    PullRequestId, ReleaseDraft, Releases, Repositories, RepositoryInfo, Tickets,
+    ChangeRequests, CiFailure, CiStatus, MergedPullRequest, PublishedRelease, PullRequest,
+    PullRequestDraft, PullRequestId, ReleaseDraft, Releases, Repositories, RepositoryInfo, Tickets,
 };
 use domain::ports::{PortError, PortResult};
 use domain::release::Release;
@@ -248,6 +248,14 @@ impl Releases for Forges {
     async fn merge_commit(&self, pull_request: &PullRequestId) -> PortResult<Option<CommitId>> {
         route!(self, &pull_request.repo.forge, |f| f
             .merge_commit(pull_request))
+    }
+
+    async fn published_release(
+        &self,
+        repo: &RepoRef,
+        tag: &str,
+    ) -> PortResult<Option<PublishedRelease>> {
+        route!(self, &repo.forge, |f| f.published_release(repo, tag))
     }
 
     async fn publish_release(&self, repo: &RepoRef, draft: &ReleaseDraft) -> PortResult<String> {

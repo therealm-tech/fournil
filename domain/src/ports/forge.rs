@@ -97,6 +97,15 @@ pub struct ReleaseDraft {
     pub notes: String,
 }
 
+/// A release the forge published, as it stands now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedRelease {
+    pub url: String,
+    /// Its notes, as a person may have edited them since.
+    pub notes: String,
+    pub published_at: Option<jiff::Timestamp>,
+}
+
 /// The issues: what the puller reads, the scheduler labels and comments, `fournil mcp` creates.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Tickets: Send + Sync {
@@ -251,6 +260,13 @@ pub trait Releases: Send + Sync {
         &self,
         pull_request: &PullRequestId,
     ) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
+
+    /// The forge's release of the tag `tag`, `None` when there is none.
+    fn published_release(
+        &self,
+        repo: &RepoRef,
+        tag: &str,
+    ) -> impl Future<Output = PortResult<Option<PublishedRelease>>> + Send;
 
     /// Creates the tag on the target and publishes the release in one forge call, so the tag
     /// never exists without its release; an existing release is left as it is.

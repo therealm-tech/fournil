@@ -12,8 +12,9 @@ use domain::ports::PortResult;
 use domain::ports::artifacts::MockArtifactStore;
 use domain::ports::event_log::MockEventLog;
 use domain::ports::forge::{
-    ChangeRequests, CiFailure, CiStatus, MergedPullRequest, PullRequest, PullRequestDraft,
-    PullRequestId, PullRequestState, ReleaseDraft, Releases, Repositories, RepositoryInfo,
+    ChangeRequests, CiFailure, CiStatus, MergedPullRequest, PublishedRelease, PullRequest,
+    PullRequestDraft, PullRequestId, PullRequestState, ReleaseDraft, Releases, Repositories,
+    RepositoryInfo,
 };
 use domain::release::Release;
 use domain::repo::{ForgeId, RepoRef};
@@ -106,6 +107,11 @@ mockall::mock! {
             &self,
             pull_request: &PullRequestId,
         ) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
+        fn published_release(
+            &self,
+            repo: &RepoRef,
+            tag: &str,
+        ) -> impl Future<Output = PortResult<Option<PublishedRelease>>> + Send;
         fn publish_release(
             &self,
             repo: &RepoRef,

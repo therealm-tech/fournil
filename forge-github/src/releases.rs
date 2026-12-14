@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use domain::ports::PortResult;
-use domain::ports::forge::{CiStatus, MergedPullRequest, PullRequestId, ReleaseDraft, Releases};
+use domain::ports::forge::{
+    CiStatus, MergedPullRequest, PublishedRelease, PullRequestId, ReleaseDraft, Releases,
+};
 use domain::repo::RepoRef;
 use domain::run::CommitId;
 use reqwest::Method;
@@ -99,6 +101,21 @@ impl Releases for GithubForge {
         let at = self.locate(&pull_request.repo)?;
         let pull = self.pull(&at, pull_request.number).await?;
         Ok(pull.merged_at.and(pull.merge_commit_sha).map(CommitId))
+    }
+
+    async fn published_release(
+        &self,
+        repo: &RepoRef,
+        tag: &str,
+    ) -> PortResult<Option<PublishedRelease>> {
+        let at = self.locate(repo)?;
+        let path = format!("{}/releases/tags/{}", at.base, encode(tag));
+        let found = self.api.get_optional::<Release>(&at.owner, &path).await?;
+        Ok(found.map(|release| PublishedRelease {
+            url: release.html_url,
+            notes: release.body.unwrap_or_default(),
+            published_at: release.published_at,
+        }))
     }
 
     async fn publish_release(&self, repo: &RepoRef, draft: &ReleaseDraft) -> PortResult<String> {
@@ -365,6 +382,43 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn reads_a_published_release_with_its_notes() {
+        let (server, forge) = forge().await;
+        respond(
+            &server,
+            "GET",
+            &format!("{BASE}/releases/tags/v1.2.0"),
+            200,
+            json!({
+                "html_url": "https://github.com/acme/shop/releases/v1.2.0",
+                "body": "## Fixes\n\n- Change 5\n",
+                "published_at": "2026-12-10T16:05:00Z",
+            }),
+        )
+        .await;
+
+        let release = forge.published_release(&repo(), "v1.2.0").await.unwrap();
+
+        assert_eq!(
+            release,
+            Some(PublishedRelease {
+                url: "https://github.com/acme/shop/releases/v1.2.0".into(),
+                notes: "## Fixes\n\n- Change 5\n".into(),
+                published_at: Some("2026-12-10T16:05:00Z".parse().unwrap()),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn finds_no_release_for_a_tag_without_one() {
+        let (_server, forge) = forge().await;
+
+        let release = forge.published_release(&repo(), "v9.9.9").await.unwrap();
+
+        assert_eq!(release, None);
     }
 
     #[tokio::test]

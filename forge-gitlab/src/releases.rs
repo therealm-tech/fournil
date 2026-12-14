@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 
-use domain::ports::forge::{CiStatus, MergedPullRequest, PullRequestId, ReleaseDraft, Releases};
+use domain::ports::forge::{
+    CiStatus, MergedPullRequest, PublishedRelease, PullRequestId, ReleaseDraft, Releases,
+};
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::CommitId;
@@ -160,6 +162,25 @@ impl<T: Transport> Releases for GitlabForge<T> {
             return Ok(None);
         }
         Ok(landed(&mr).map(|sha| CommitId(sha.to_owned())))
+    }
+
+    async fn published_release(
+        &self,
+        repo: &RepoRef,
+        tag: &str,
+    ) -> PortResult<Option<PublishedRelease>> {
+        let release: Option<Release> = self
+            .api
+            .get_optional(
+                &format!("{}/releases/{}", self.project(repo)?, encode(tag)),
+                &[],
+            )
+            .await?;
+        Ok(release.map(|release| PublishedRelease {
+            url: release.links.web,
+            notes: release.description.unwrap_or_default(),
+            published_at: release.released_at,
+        }))
     }
 
     async fn publish_release(&self, repo: &RepoRef, draft: &ReleaseDraft) -> PortResult<String> {
@@ -397,6 +418,44 @@ mod tests {
             url,
             "https://gitlab.corp.example/acme/shop/-/releases/v1.2.0"
         );
+    }
+
+    #[tokio::test]
+    async fn reads_a_published_release_with_its_notes() {
+        let forge = forge(vec![route(
+            &format!("GET {PROJECT}/releases/v1.2.0"),
+            json!({
+                "_links": {"self": "https://gitlab.corp.example/acme/shop/-/releases/v1.2.0"},
+                "description": "## Fixes\n\n- change 2\n",
+                "released_at": "2026-12-10T16:05:00Z",
+            }),
+        )]);
+
+        let release = forge.published_release(&shop(), "v1.2.0").await.unwrap();
+
+        assert_eq!(
+            release,
+            Some(PublishedRelease {
+                url: "https://gitlab.corp.example/acme/shop/-/releases/v1.2.0".into(),
+                notes: "## Fixes\n\n- change 2\n".into(),
+                published_at: Some("2026-12-10T16:05:00Z".parse().unwrap()),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn finds_no_release_for_a_tag_without_one() {
+        let forge = forge(vec![
+            route(
+                &format!("GET {PROJECT}/releases/v9.0.0"),
+                json!({"message": "404 Not Found"}),
+            )
+            .status(404),
+        ]);
+
+        let release = forge.published_release(&shop(), "v9.0.0").await.unwrap();
+
+        assert_eq!(release, None);
     }
 
     #[tokio::test]

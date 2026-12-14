@@ -3,7 +3,6 @@ use aide::axum::routing::post_with;
 use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, StatusCode};
 use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
@@ -13,6 +12,7 @@ use validator::Validate;
 use super::TAG_TOKENS;
 use super::shared::Time;
 use crate::access::{Gate, Identities, Session};
+use crate::auth::bearer_token;
 use crate::error::{ApiError, ProblemResponse};
 use crate::state::AppState;
 
@@ -41,7 +41,7 @@ impl Default for CreateTokenRequest {
 }
 
 /// A token just created. Nothing keeps it: this answer is the only one to show it.
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenResponse {
     /// Sent as `Authorization: Bearer <token>`.
@@ -53,6 +53,17 @@ pub struct TokenResponse {
     pub identities: Vec<TokenIdentityResponse>,
 }
 
+impl std::fmt::Debug for TokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TokenResponse")
+            .field("token", &"***")
+            .field("id", &self.id)
+            .field("expires_at", &self.expires_at)
+            .field("identities", &self.identities)
+            .finish()
+    }
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenIdentityResponse {
@@ -62,7 +73,8 @@ pub struct TokenIdentityResponse {
 }
 
 /// Signs a token with the session's identities. Refused to a request carrying a token, which
-/// could otherwise renew itself forever, and to a page of another site.
+/// could otherwise renew itself forever, and to any page but the UI's own: an allowed origin
+/// reads the API with the session, but does not get a credential outliving it.
 async fn create_token(
     State(state): State<AppState>,
     Identities(identities): Identities,
@@ -77,11 +89,11 @@ async fn create_token(
         Gate::Open => return Err(ApiError::TokensDisabled),
     };
     let tokens = site.tokens().ok_or(ApiError::TokensDisabled)?;
-    if !site.same_site(&headers) {
-        tracing::info!("refused to create an API token for another site");
+    if !site.same_origin(&headers) {
+        tracing::info!("refused to create an API token for a page other than the UI's");
         return Err(ApiError::CrossSite);
     }
-    if headers.contains_key(AUTHORIZATION) {
+    if bearer_token(&headers).is_some() {
         tracing::info!("refused to create an API token from a token");
         return Err(ApiError::SessionRequired);
     }
@@ -89,7 +101,10 @@ async fn create_token(
         return Err(ApiError::Unauthenticated);
     }
     let request = body
-        .map_err(|rejection| ApiError::BadRequest(rejection.body_text()))?
+        .map_err(|rejection| match rejection {
+            JsonRejection::JsonDataError(error) => ApiError::InvalidBody(error.body_text()),
+            other => ApiError::BadRequest(other.body_text()),
+        })?
         .map_or_else(CreateTokenRequest::default, |Json(request)| request);
     request.validate()?;
     let minted = tokens.mint(
@@ -142,12 +157,12 @@ pub fn routes() -> ApiRouter<AppState> {
                 .response_with::<403, Json<ProblemResponse>, _>(|r| {
                     r.description(
                         "`tokens-disabled` when the UI runs without `--session-key-file`, \
-                         `cross-site` for a page of another site, `session-required` for a \
-                         request carrying a token.",
+                         `cross-site` for any page but the UI's own, allowed origins \
+                         included, `session-required` for a request carrying a bearer token.",
                     )
                 })
                 .response_with::<422, Json<ProblemResponse>, _>(|r| {
-                    r.description("`expiresInDays` outside 1 to 90.")
+                    r.description("`expiresInDays` outside 1 to 90, or not an integer.")
                 });
             optional_body(op)
         }),

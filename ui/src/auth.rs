@@ -229,6 +229,17 @@ impl Site {
         }
     }
 
+    /// Whether a request comes from a page of the UI itself: its `Origin` is exactly the public
+    /// URL's, or without one, its `Sec-Fetch-Site` is `same-origin`. Stricter than
+    /// [`Site::same_site`], for what an allowed origin's page must not get, such as a token.
+    #[must_use]
+    pub fn same_origin(&self, headers: &HeaderMap) -> bool {
+        if let Some(origin) = headers.get(ORIGIN) {
+            return origin.as_bytes() == self.public_url.origin().ascii_serialization().as_bytes();
+        }
+        headers.get("sec-fetch-site").map(HeaderValue::as_bytes) == Some(b"same-origin")
+    }
+
     /// Whether a request that changes the session comes from the UI or an allowed origin:
     /// its `Origin` when the browser sent one, else its `Sec-Fetch-Site`. A client sending
     /// neither is no browser, and no other site can make it send a cookie.
@@ -242,6 +253,16 @@ impl Site {
             Some(b"cross-site" | b"same-site")
         )
     }
+}
+
+/// The credential of the request's `Authorization` header when its scheme is `Bearer`, any
+/// case. Another scheme, such as a reverse proxy's `Basic`, is not fournil's to read.
+#[must_use]
+pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = headers.get(AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
+    scheme
+        .eq_ignore_ascii_case("bearer")
+        .then_some(token.trim())
 }
 
 /// One identity of the session cookie.
@@ -452,11 +473,11 @@ impl<F: AccessForge> ForgeAuth<F> {
     }
 
     /// Who the request proves to be, and what they may read: from its API token when it
-    /// carries an `Authorization` header, whatever its cookie says, else from its session
-    /// cookie.
+    /// carries an `Authorization: Bearer` header, whatever its cookie says, else from its
+    /// session cookie.
     pub async fn caller(&self, headers: &HeaderMap, now: Timestamp) -> Caller {
-        if let Some(authorization) = headers.get(AUTHORIZATION) {
-            let Some((token, identities, expires)) = self.bearer(authorization, now) else {
+        if let Some(token) = bearer_token(headers) {
+            let Some((token, identities, expires)) = self.bearer(token, now) else {
                 return self.caller_of(BTreeMap::new(), now, now, None, None).await;
             };
             return self
@@ -493,19 +514,13 @@ impl<F: AccessForge> ForgeAuth<F> {
     /// no forge: a flood of bad tokens costs them nothing.
     fn bearer(
         &self,
-        authorization: &HeaderValue,
+        token: &str,
         now: Timestamp,
     ) -> Option<(uuid::Uuid, BTreeMap<ForgeId, ForgeAccount>, Timestamp)> {
         let Some(tokens) = &self.site.tokens else {
             debug!("refused an API token: this UI creates none");
             return None;
         };
-        let token = authorization
-            .to_str()
-            .ok()
-            .and_then(|value| value.split_once(' '))
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, token)| token.trim())?;
         let verified = match tokens.verify(token, now) {
             Ok(verified) => verified,
             Err(Refused::Revoked(id)) => {

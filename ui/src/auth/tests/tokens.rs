@@ -348,7 +348,14 @@ async fn creates_a_token_for_the_days_asked() {
 async fn refuses_a_lifetime_outside_one_to_ninety_days() {
     let ui = ui_reading(&[shop()]);
 
-    for days in [0, 91, -1] {
+    for days in [
+        json!(0),
+        json!(91),
+        json!(-1),
+        json!(1_i64 << 40),
+        json!(1.5),
+        json!("30"),
+    ] {
         let response = ui
             .create_token_for(&[ada()], Some(json!({"expiresInDays": days})))
             .await;
@@ -362,13 +369,16 @@ async fn refuses_a_lifetime_outside_one_to_ninety_days() {
 }
 
 #[tokio::test]
-async fn refuses_to_create_a_token_from_a_token() {
+async fn refuses_to_create_a_token_from_a_token_even_with_a_session() {
     let ui = ui_reading(&[shop()]);
     let token = ui.token_of(&[ada()]);
 
     let response = ui
         .create_token(
-            Request::builder().header("authorization", bearer(&token)),
+            Request::builder()
+                .header("origin", PUBLIC_URL)
+                .header("cookie", session_of(&[ada()]))
+                .header("authorization", bearer(&token)),
             None,
         )
         .await;
@@ -448,5 +458,269 @@ async fn keeps_the_token_out_of_the_logs() {
         ("tag", tag),
     ] {
         assert!(!logs.contains(value), "the {name} was logged");
+    }
+}
+
+#[tokio::test]
+async fn refuses_a_body_that_is_no_json() {
+    let ui = ui_reading(&[shop()]);
+
+    let response = ui
+        .create_token(
+            Request::builder()
+                .header("origin", PUBLIC_URL)
+                .header("cookie", session_of(&[ada()]))
+                .header("content-type", "application/json"),
+            None,
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn refuses_to_create_a_token_for_a_page_of_an_allowed_origin() {
+    let ui = Ui::allowing(forge_reading_named(&[shop()]), &["https://dash.ui.example"]);
+
+    let response = ui
+        .create_token(
+            Request::builder()
+                .header("origin", "https://dash.ui.example")
+                .header("cookie", session_of(&[ada()])),
+            None,
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(json_of(response).await["type"], "cross-site");
+}
+
+#[tokio::test]
+async fn refuses_to_create_a_token_for_a_request_that_does_not_say_it_is_same_origin() {
+    let ui = ui_reading(&[shop()]);
+
+    let response = ui
+        .create_token(
+            Request::builder()
+                .header("sec-fetch-site", "same-site")
+                .header("cookie", session_of(&[ada()])),
+            None,
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn creates_a_token_for_a_same_origin_request_without_origin() {
+    let ui = ui_reading(&[shop()]);
+
+    let response = ui
+        .create_token(
+            Request::builder()
+                .header("sec-fetch-site", "same-origin")
+                .header("cookie", session_of(&[ada()])),
+            None,
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn reads_with_the_session_cookie_beside_another_authorization_scheme() {
+    let ui = ui_reading(&[shop()]);
+
+    let response = ui
+        .get_with(
+            "/api/v1/repositories",
+            "Basic cHJveHk6c2VjcmV0",
+            Some(&session_of(&[ada()])),
+        )
+        .await;
+
+    assert_eq!(
+        repository_ids(&json_of(response).await),
+        ["github:acme/shop"]
+    );
+}
+
+#[tokio::test]
+async fn creates_a_token_beside_another_authorization_scheme() {
+    let ui = ui_reading(&[shop()]);
+
+    let response = ui
+        .create_token(
+            Request::builder()
+                .header("origin", PUBLIC_URL)
+                .header("cookie", session_of(&[ada()]))
+                .header("authorization", "Basic cHJveHk6c2VjcmV0"),
+            None,
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn hides_from_a_token_the_transcript_of_a_run_that_read_a_repository_it_cannot() {
+    let ui = ui_with_a_run(
+        forge_reading(&[shop()]),
+        vec![exact("github", "acme/specs")],
+        &[shop(), specs()],
+    )
+    .await;
+    let token = ui.token_of(&[ada()]);
+
+    let response = ui
+        .get_with("/api/v1/runs/r1/transcript", &bearer(&token), None)
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn shows_a_token_the_transcript_of_a_run_on_two_forges_it_reads_both_of() {
+    let ui = ui_with_a_run(
+        forge_reading(&[shop(), libs()]),
+        vec![exact("corp", "platform/**")],
+        &[shop(), libs()],
+    )
+    .await;
+    let token = ui.token_of(&[ada(), grace()]);
+
+    let response = ui
+        .get_with("/api/v1/runs/r1/transcript", &bearer(&token), None)
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn refuses_a_token_the_stream_of_a_run_that_read_a_repository_it_cannot() {
+    let ui = ui_with_a_run(
+        forge_reading(&[shop()]),
+        vec![exact("github", "acme/specs")],
+        &[shop(), specs()],
+    )
+    .await;
+    let token = ui.token_of(&[ada()]);
+
+    let response = ui
+        .get_with("/api/v1/updates?runId=r1", &bearer(&token), None)
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+/// The UI with run `r1` on `acme/shop` having read `mirrors`, and a message it posted.
+async fn ui_with_a_message(forge: MockForge, context: Vec<RepoPattern>, mirrors: &[RepoRef]) -> Ui {
+    let ui = ui_with_a_run(forge, context, mirrors).await;
+    ui.state.ingest(
+        crate::index::Gained {
+            restarted: false,
+            events: vec![crate::testing::event(
+                "m1",
+                "message.posted",
+                "2026-12-13T10:01:00Z",
+                &crate::testing::about(
+                    "acme/shop",
+                    1,
+                    &json!({"project": "shop", "runId": "r1", "role": "author", "milestone": "1.2.0", "text": "the spec says cents"}),
+                ),
+            )],
+        },
+        Timestamp::now(),
+    );
+    ui
+}
+
+#[tokio::test]
+async fn leaves_out_for_a_token_the_messages_of_a_run_that_read_a_repository_it_cannot() {
+    let ui = ui_with_a_message(
+        forge_reading(&[shop()]),
+        vec![exact("github", "acme/specs")],
+        &[shop(), specs()],
+    )
+    .await;
+    let token = ui.token_of(&[ada()]);
+
+    let response = ui.get_with("/api/v1/messages", &bearer(&token), None).await;
+
+    assert_eq!(json_of(response).await["items"], json!([]));
+}
+
+#[tokio::test]
+async fn shows_a_token_the_messages_of_a_run_it_reads_all_of() {
+    let ui = ui_with_a_message(
+        forge_reading(&[shop(), specs()]),
+        vec![exact("github", "acme/specs")],
+        &[shop(), specs()],
+    )
+    .await;
+    let token = ui.token_of(&[ada()]);
+
+    let response = ui.get_with("/api/v1/messages", &bearer(&token), None).await;
+
+    assert_eq!(
+        json_of(response).await["items"][0]["text"],
+        "the spec says cents"
+    );
+}
+
+#[tokio::test]
+async fn keeps_refused_tokens_out_of_the_logs() {
+    let (logs, _guard) = capture_logs();
+    let revoked_id: Uuid = "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f".parse().unwrap();
+    let ui = Ui::built(
+        forge_reading(&[shop()]),
+        &[],
+        PUBLIC_URL,
+        "acme/shop",
+        Vec::new(),
+        Some(MASTER_KEY.as_slice()),
+        |config| {
+            config.ui.revoked_tokens.insert(revoked_id);
+        },
+    );
+    let ada_only = json!([{"forge": "github", "accountId": "42"}]);
+    let mut revoked = payload(1, &ada_only, in_an_hour());
+    revoked["id"] = json!(revoked_id);
+    let forged = signed_with(
+        &Keys::derive(&[1; 32]).unwrap().token,
+        &payload(1, &ada_only, in_an_hour()),
+    );
+    let session = session_of(&[ada()]);
+    let (_, session_value) = session.split_once('=').unwrap();
+    let tokens = [
+        forged,
+        signed_with(&keys().token, &revoked),
+        format!("{PREFIX}{session_value}"),
+    ];
+    for token in &tokens {
+        ui.get_with("/api/v1/repositories", &bearer(token), None)
+            .await;
+    }
+    listen_afresh(&logs);
+
+    for token in &tokens {
+        ui.get_with("/api/v1/repositories", &bearer(token), None)
+            .await;
+    }
+
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("refused a revoked API token"), "{logs}");
+    for token in &tokens {
+        let (payload, tag) = token.rsplit_once('.').unwrap();
+        for (name, value) in [
+            ("token", token.as_str()),
+            ("payload", payload),
+            ("tag", tag),
+        ] {
+            assert!(
+                !logs.contains(value),
+                "the {name} of a refused token was logged"
+            );
+        }
     }
 }

@@ -33,7 +33,7 @@ function OtherForges({ session }: { session: SessionResponse }) {
   );
 }
 
-function Created({ created }: { created: TokenResponse }) {
+function Created({ created, session }: { created: TokenResponse; session: SessionResponse }) {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
     await navigator.clipboard?.writeText(created.token);
@@ -43,6 +43,16 @@ function Created({ created }: { created: TokenResponse }) {
     <section className="box stack" aria-label="New token">
       <h2>New token</h2>
       <p>Copy it now: it is not shown again.</p>
+      <ul className="plain-list" aria-label="Covered">
+        {created.identities.map((identity) => {
+          const forge = forgeOf(session, identity.forgeId);
+          return (
+            <li key={identity.forgeId}>
+              @{identity.login} on {forge ? forgeLabel(forge) : identity.forgeId}
+            </li>
+          );
+        })}
+      </ul>
       <div className="row">
         <input
           className="token-input"
@@ -112,7 +122,7 @@ function CreateForm({ session }: { session: SessionResponse }) {
         </button>
       </form>
       {create.error ? <Failure error={create.error} /> : null}
-      {create.data ? <Created created={create.data} /> : null}
+      {create.data ? <Created created={create.data} session={session} /> : null}
     </>
   );
 }

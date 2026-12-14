@@ -413,8 +413,10 @@ the `loginUrl` of every forge with an OAuth client.
 
 A script proves who it acts for with an API token, `fournil_<payload>.<tag>`, which a person
 creates from a browser session with `POST /api/v1/tokens`, and only from one: a request carrying a
-token is refused, so that no token renews itself, and so is a page of a site other than the UI's
-or an allowed origin, as for a logout. The payload is JSON in URL-safe base64: the format's
+bearer token is refused, so that no token renews itself, and so is any page but the UI's own. The
+request's `Origin` must be exactly the public URL's or, without one, its `Sec-Fetch-Site` must be
+`same-origin`: a page of an allowed origin reads the API with the person's session, but gets no
+credential that outlives it. The payload is JSON in URL-safe base64: the format's
 version, a UUIDv7 id, the session's identities, each a forge and an account id without the login,
 and when the token was created and when it expires, 1 to 90 days later, 30 by default. The tag is
 the full HMAC-SHA256 of `fournil_` and the payload, under a key derived from the session key with
@@ -422,8 +424,9 @@ an HKDF info of its own, so that no cookie passes for a token and no token for a
 cookies, a token is signed, not encrypted: it holds nothing its bearer may not read, and its prefix
 lets a secret scanner spot one that leaked. Tokens need `--session-key-file`, since a key drawn at
 start-up would void them at the next restart: without it, the UI creates none and accepts none.
-A request with an `Authorization` header is read from its token alone, whatever cookie it
-carries. The UI checks the prefix and the shape, the tag in constant time before it decodes
+A request with an `Authorization: Bearer` header is read from its token alone, whatever cookie it
+carries; another scheme, such as a reverse proxy's `Basic`, is not fournil's, and the request is
+read from its cookie. The UI checks the prefix and the shape, the tag in constant time before it decodes
 anything of the payload, then the version, the expiry and the operator's `revoked_tokens`, and
 drops the identities of a forge no longer configured. A token left with no identity, like any
 token failing a check, answers the same 401 with no detail. Its caller is then built as a
@@ -431,7 +434,9 @@ session's: what its identities read is asked of the forge with fournil's credent
 minutes, so a person removed from a repository stops reading it with their tokens within that
 delay too, and a stream it opens ends when its token expires. Checking a token asks no forge, so a
 flood of forged tokens costs the forges nothing. A token is never logged; its id is, at the debug
-level, when it is used or refused as revoked.
+level, when it is used or refused as revoked. Logging out revokes no token created before, and
+since the sessions logged out of are kept in memory only, after a restart a cookie logged out of
+proves its session again for the rest of its eight hours, and can create tokens with it.
 
 The API proves a caller by the session cookie or an API token: a request with neither answers
 401. Browsers

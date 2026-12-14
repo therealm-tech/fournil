@@ -251,7 +251,7 @@ fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 | `--public-url` | `FOURNIL_UI_PUBLIC_URL` | | The URL people reach it at; required with `--auth forge` |
 | `--auth` | `FOURNIL_UI_AUTH` | `forge` | `none` shows everything to anyone, on a loopback address only, to requests for `localhost`, `127.0.0.1` or `[::1]` |
 | `--session-key-file` | `FOURNIL_UI_SESSION_KEY_FILE` | a key drawn at start-up | The key signing session cookies and API tokens, at least 32 random bytes; without it, the UI creates no API token |
-| `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins, such as `https://dash.example.com`, whose pages may call the API with the person's session |
+| `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins, such as `https://dash.example.com`, whose pages may call the API with the person's session, but not create an API token |
 
 Replacing the session key logs everyone out and voids every API token.
 
@@ -266,8 +266,9 @@ Send it in the `Authorization` header:
 curl -H "Authorization: Bearer $FOURNIL_TOKEN" https://fournil.example.com/api/v1/repositories
 ```
 
-fournil keeps no list of tokens. To refuse one before it expires, a leaked one for instance,
-read its id from the token itself:
+Only the UI's own page creates tokens, and logging out revokes none. fournil keeps no list of
+tokens. To refuse one before it expires, a leaked one for instance, read its id from the token
+itself:
 
 ```sh
 printf %s "$FOURNIL_TOKEN" | python3 -c 'import base64, json, sys; p = sys.stdin.read().strip().removeprefix("fournil_").split(".")[0]; print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["id"])'

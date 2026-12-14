@@ -1,7 +1,10 @@
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
+import { server } from "../../test/setup";
+import type { TokenResponse } from "../api/types";
 import { sampleData } from "../fake/data";
 
 describe("Tokens", () => {
@@ -16,6 +19,33 @@ describe("Tokens", () => {
       "fournil_eyJ2IjoxfQ.c2lnbmF0dXJl",
     );
     expect(within(created).getByText("0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f")).toBeInTheDocument();
+  });
+
+  it("lists the identities the created token holds, as the API answered them", async () => {
+    server.use(
+      http.post("/api/v1/tokens", () =>
+        HttpResponse.json<TokenResponse>(
+          {
+            token: "fournil_eyJ2IjoxfQ.c2lnbmF0dXJl",
+            id: "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f",
+            expiresAt: "2027-01-13T10:00:00Z",
+            identities: [{ forgeId: "gitlab", accountId: "7", login: "grace" }],
+          },
+          { status: 201 },
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+    renderAt("/tokens");
+
+    await user.click(await screen.findByRole("button", { name: "Create token" }));
+
+    const covered = within(await screen.findByRole("region", { name: "New token" })).getByRole(
+      "list",
+      { name: "Covered" },
+    );
+    expect(covered).toHaveTextContent("@grace on GitLab (gitlab.example.com)");
+    expect(covered).not.toHaveTextContent("@mara");
   });
 
   it("lists the identities a token covers", async () => {

@@ -212,15 +212,31 @@ Its API is public: the reference is at `/docs` on the UI's own address. It reads
 reads the forges with the same credentials, once every `timing.poll_interval`, which adds to
 what `fournil run` spends of their API quota.
 
-People log in on their forge. Give each forge an OAuth client in the configuration file: on
-GitHub, the client of fournil's own App, with `<public URL>/auth/<forge>/callback` as its
-callback URL; on GitLab, an OAuth application of the instance with the `read_user` scope and the
-same callback.
+People log in on their forge, and see the repositories they can read there. What an agent wrote,
+its transcript and the messages it shared, shows only to people who can read every repository
+it could read: its project's context included, on any forge. Give each forge an
+OAuth client in the configuration file, its callback URL `<public URL>/auth/<forge>/callback`:
+
+- **GitHub**: fournil's own App. In its settings, add the callback URL under *Callback URL*, and
+  generate a client secret. The App asks for no scope and no extra permission: it reads who the
+  person is with their token, and what they may read with its own installation, as it already
+  does. *Request user authorization (OAuth) during installation* is not needed.
+- **GitLab**: an OAuth application of the instance (*Admin area > Applications*, or a group's or
+  a user's), confidential, with the callback URL as its redirect URI and the `read_user` scope
+  only. The bot whose token fournil uses must see the members of every managed and context
+project.
 
 ```toml
 [ui.oauth.github]
 client_id = "Iv23li..."
 client_secret_file = "/run/secrets/github-oauth"
+```
+
+A forge with no OAuth client cannot be logged in to, so its repositories stay hidden. Logins
+last eight hours. Draw a session key so that a restart keeps people logged in:
+
+```sh
+openssl rand -out /run/secrets/fournil-session.key 32
 ```
 
 ```sh
@@ -233,7 +249,7 @@ fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 | `--public-url` | `FOURNIL_UI_PUBLIC_URL` | | The URL people reach it at; required with `--auth forge` |
 | `--auth` | `FOURNIL_UI_AUTH` | `forge` | `none` shows everything to anyone, on a loopback address only, to requests for `localhost`, `127.0.0.1` or `[::1]` |
 | `--session-key-file` | `FOURNIL_UI_SESSION_KEY_FILE` | a key drawn at start-up | The key signing session cookies, at least 32 random bytes |
-| `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins whose pages may call the API from a browser |
+| `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins, such as `https://dash.example.com`, whose pages may call the API with the person's session |
 
 ## Contributing
 

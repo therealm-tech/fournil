@@ -227,7 +227,7 @@ pub fn stop_on_signal() -> CancellationToken {
             _ = interrupt.recv() => "SIGINT",
             _ = terminate.recv() => "SIGTERM",
         };
-        info!(signal = name, "stopping after the current tick");
+        info!(signal = name, "received a signal, stopping");
         cancel.cancel();
     });
     stop

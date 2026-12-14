@@ -7,13 +7,15 @@ use std::sync::Arc;
 use domain::config::{ForgeConfig, OperatorConfig};
 use domain::outcome::Verdict;
 use domain::ports::forge::{
-    ChangeRequests, CiFailure, CiStatus, MergedPullRequest, PublishedRelease, PullRequest,
-    PullRequestDraft, PullRequestId, ReleaseDraft, Releases, Repositories, RepositoryInfo, Tickets,
+    Accounts, AuthorizationGrant, AuthorizationRequest, ChangeRequests, CiFailure, CiStatus,
+    ForgeAccount, MergedPullRequest, PublishedRelease, PullRequest, PullRequestDraft,
+    PullRequestId, ReleaseDraft, Releases, Repositories, RepositoryInfo, Tickets,
 };
 use domain::ports::{PortError, PortResult};
 use domain::release::Release;
 use domain::repo::{ForgeId, RepoRef};
 use domain::run::{CommitId, GitRemote, RunId};
+use domain::secret::Secret;
 use domain::ticket::{
     Comment, DependencyStatus, Issue, Milestone, TicketDraft, TicketId, TicketState,
 };
@@ -220,6 +222,35 @@ impl Repositories for Forges {
         namespace: &str,
     ) -> PortResult<Vec<RepositoryInfo>> {
         route!(self, forge, |f| f.repositories(forge, namespace))
+    }
+}
+
+impl Accounts for Forges {
+    fn authorization_url(
+        &self,
+        forge: &ForgeId,
+        request: &AuthorizationRequest,
+    ) -> PortResult<String> {
+        match self.adapter(forge)? {
+            Adapter::Github(f) => f.authorization_url(forge, request),
+            Adapter::Gitlab(f) => f.authorization_url(forge, request),
+        }
+    }
+
+    async fn redeem(&self, forge: &ForgeId, grant: &AuthorizationGrant) -> PortResult<Secret> {
+        route!(self, forge, |f| f.redeem(forge, grant))
+    }
+
+    async fn identify(&self, forge: &ForgeId, token: &Secret) -> PortResult<ForgeAccount> {
+        route!(self, forge, |f| f.identify(forge, token))
+    }
+
+    async fn readable(
+        &self,
+        account: &ForgeAccount,
+        repositories: &[RepoRef],
+    ) -> PortResult<Vec<RepoRef>> {
+        route!(self, &account.forge, |f| f.readable(account, repositories))
     }
 }
 

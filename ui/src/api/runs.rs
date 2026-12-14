@@ -2,8 +2,7 @@ use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use domain::ports::artifacts::ArtifactStore;
-use domain::run::{Manifest, RunId};
+use domain::run::RunId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
@@ -210,14 +209,24 @@ async fn list_runs(
     Ok(Json(answer))
 }
 
-/// The run's manifest, for what only the artifact store holds: its session.
-async fn manifest(state: &AppState, run: &str) -> Option<Manifest> {
-    match state.artifacts().manifest(&RunId(run.to_owned())).await {
-        Ok(manifest) => manifest,
-        Err(error) => {
-            tracing::warn!(run, %error, "cannot read the run's manifest");
-            None
-        }
+/// The run, if the caller may see what its agent wrote; else not found, whatever the reason.
+pub async fn with_work(state: &AppState, viewer: &Viewer, run_id: &str) -> Result<Run, ApiError> {
+    let run = visible(state, viewer, run_id)?;
+    if !viewer.reads_everything() {
+        state
+            .learn_mirrors([run.id.clone()], jiff::Timestamp::now())
+            .await;
+    }
+    let shown = state.with_view(viewer, |view| {
+        run.repository
+            .as_ref()
+            .is_some_and(|target| view.shows_work(&run.id, target))
+    });
+    if shown || viewer.reads_everything() {
+        Ok(run)
+    } else {
+        tracing::debug!(run = run.id, "the caller may not see the run's work");
+        Err(ApiError::NotFound(format!("transcript of run {run_id}")))
     }
 }
 
@@ -229,7 +238,7 @@ async fn get_run(
     let run = visible(&state, &viewer, &path.run_id)?;
     let summary =
         summary(&run).ok_or_else(|| ApiError::NotFound(format!("run {}", path.run_id)))?;
-    let manifest = manifest(&state, &run.id).await;
+    let manifest = state.manifest(&run.id).await;
     Ok(Json(RunResponse {
         summary,
         base_commit: run
@@ -246,7 +255,7 @@ async fn get_run(
 
 /// Where the run's transcript is, once its engine named the session.
 pub async fn transcript_path(state: &AppState, run: &str) -> Option<std::path::PathBuf> {
-    let session = manifest(state, run).await?.session?;
+    let session = state.manifest(run).await?.session?;
     let engine = match state.artifacts().engine_state_path(&RunId(run.to_owned())) {
         Ok(engine) => engine,
         Err(error) => {
@@ -276,7 +285,7 @@ async fn get_transcript(
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<TranscriptEntryResponse>>, ApiError> {
     page.validate()?;
-    let run = visible(&state, &viewer, &path.run_id)?;
+    let run = with_work(&state, &viewer, &path.run_id).await?;
     let Some(file) = transcript_path(&state, &run.id).await else {
         tracing::debug!(run = run.id, "the run has no transcript");
         return Ok(Json(page.page(Vec::new(), |e| e)));
@@ -319,7 +328,8 @@ pub fn routes() -> ApiRouter<AppState> {
                         .summary("Read a run's transcript")
                         .description(
                             "Oldest first. The entries a running session adds come through \
-                             `GET /updates?runId=`.",
+                             `GET /updates?runId=`. Not found unless the caller reads every \
+                             repository the run's agent could read.",
                         ),
                 )
             }),

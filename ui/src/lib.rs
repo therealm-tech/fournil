@@ -4,7 +4,6 @@ mod access;
 // The contract declares the DTOs and queries that the handlers behind it fill and read.
 #[allow(dead_code)]
 mod api;
-#[allow(dead_code)]
 mod auth;
 mod docs;
 #[allow(dead_code)]
@@ -19,18 +18,23 @@ mod transcript;
 mod view;
 mod web;
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
+use axum::http::{HeaderName, HeaderValue, Method};
 use domain::config::OperatorConfig;
 use event_log_jsonl::JsonlEventLog;
 use tokio_util::sync::CancellationToken;
+use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::access::Gate;
 pub use crate::api::openapi;
+use crate::auth::{AccessForge, ForgeAuth, SiteError};
 pub use crate::forge::ForgeReader;
 use crate::index::LogFile;
 use crate::state::AppState;
@@ -80,8 +84,10 @@ pub enum ServeError {
     OpenWithoutAuth(SocketAddr),
     #[error("--auth forge needs --public-url, where the forges send people back after login")]
     NoPublicUrl,
-    #[error("--auth forge is not available: run the UI with --auth none on a loopback address")]
-    ForgeAuthUnavailable,
+    #[error("--allowed-origin `{0}` is not an origin such as https://ui.example")]
+    AllowedOrigin(String),
+    #[error(transparent)]
+    Auth(#[from] SiteError),
     #[error("cannot read the event log {path}")]
     EventLog {
         path: PathBuf,
@@ -114,25 +120,112 @@ impl Args {
     }
 }
 
+/// The origins of `--allowed-origin`, each exactly a scheme, a host and a port when not the
+/// default: a credentialed CORS answer names one origin, never a pattern.
+fn allowed_origins(values: &[String]) -> Result<BTreeSet<String>, ServeError> {
+    values
+        .iter()
+        .map(|value| {
+            let refused = || ServeError::AllowedOrigin(value.clone());
+            let url = url::Url::parse(value).map_err(|_| refused())?;
+            let origin = url.origin().ascii_serialization();
+            if matches!(url.scheme(), "http" | "https") && origin == *value {
+                Ok(origin)
+            } else {
+                Err(refused())
+            }
+        })
+        .collect()
+}
+
+/// Credentialed CORS for `origins` only, closed without any.
+fn cors(origins: &BTreeSet<String>) -> Option<CorsLayer> {
+    if origins.is_empty() {
+        return None;
+    }
+    let origins = origins
+        .iter()
+        .filter_map(|o| HeaderValue::from_str(o).ok())
+        .collect::<Vec<_>>();
+    Some(
+        CorsLayer::new()
+            .allow_origin(AllowOrigin::list(origins))
+            .allow_credentials(true)
+            .allow_methods([Method::GET, Method::DELETE])
+            .allow_headers([HeaderName::from_static("last-event-id")])
+            .max_age(Duration::from_mins(10)),
+    )
+}
+
+/// The UI's whole HTTP surface: the API under `/api/v1` behind the gate and CORS, its
+/// reference, the login flow under `--auth forge`, and the single-page app; under
+/// `--auth none`, for loopback hosts only.
+fn app<F: AccessForge + 'static>(
+    state: AppState,
+    auth: Option<Arc<ForgeAuth<F>>>,
+    cors: Option<CorsLayer>,
+) -> axum::Router {
+    let mode = state.auth();
+    let login = auth.clone().map_or_else(axum::Router::new, auth::routes);
+    let api = api::surface(state, |routes| {
+        let routes = match auth {
+            Some(auth) => routes.layer(axum::middleware::from_fn_with_state(
+                auth,
+                access::authenticate::<F>,
+            )),
+            None => routes,
+        };
+        match cors {
+            Some(cors) => routes.layer(cors),
+            None => routes,
+        }
+    });
+    let app = api.merge(login).merge(web::routes());
+    match mode {
+        AuthMode::None => app.layer(axum::middleware::from_fn(host::loopback_only)),
+        AuthMode::Forge => app,
+    }
+}
+
 /// Serves the UI and its API until `shutdown` completes: indexes the event log in the
 /// configuration's state directory, follows it, and polls `forges` for the tickets' state.
+/// Under `--auth forge`, `forges` also tells who people are and what they may read.
 ///
 /// # Errors
 ///
-/// Settings [`Args::check`] refuses, `--auth forge`, an event log it cannot read, an address
-/// it cannot listen on, or a server failure.
-pub async fn serve(
+/// Settings [`Args::check`] refuses, an allowed origin that is no origin, a session key or an
+/// OAuth client secret it cannot read, an event log it cannot read, an address it cannot
+/// listen on, or a server failure.
+pub async fn serve<F: ForgeReader>(
     args: Args,
     config: OperatorConfig,
-    forges: impl ForgeReader,
+    forges: F,
     artifacts: LocalArtifactStore,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
     args.check()?;
-    let gate = match args.auth {
-        AuthMode::None => Gate::Open,
-        AuthMode::Forge => return Err(ServeError::ForgeAuthUnavailable),
+    let origins = allowed_origins(&args.allowed_origins)?;
+    let forges = Arc::new(forges);
+    let auth = match (args.auth, args.public_url.as_deref()) {
+        (AuthMode::Forge, Some(public_url)) => {
+            if public_url.starts_with("http://") && !args.listen.ip().is_loopback() {
+                tracing::warn!(
+                    public_url,
+                    "the public URL is not https: session cookies travel unencrypted"
+                );
+            }
+            Some(Arc::new(ForgeAuth::new(
+                Arc::clone(&forges),
+                &config,
+                public_url,
+                &origins,
+                args.session_key_file.as_deref(),
+            )?))
+        }
+        (AuthMode::Forge, None) => return Err(ServeError::NoPublicUrl),
+        (AuthMode::None, _) => None,
     };
+    let gate = auth.as_ref().map_or(Gate::Open, |a| Gate::Forge(a.site()));
     let stopping = CancellationToken::new();
     let log = LogFile::new(config.state_dir.join(JsonlEventLog::FILE_NAME));
     let state = AppState::new(config, args.auth, gate, artifacts, stopping.clone());
@@ -150,6 +243,7 @@ pub async fn serve(
     tracing::info!(
         listen = %args.listen,
         auth = ?args.auth,
+        allowed_origins = origins.len(),
         projects = state.config().projects.len(),
         events = state.index().events().len(),
         "serving the UI"
@@ -157,7 +251,7 @@ pub async fn serve(
     let following = tokio::spawn(follow_log(state.clone(), log));
     let polling = tokio::spawn(poll_forges(state.clone(), forges));
     let stop = stopping.clone();
-    let served = axum::serve(listener, api::router(state))
+    let served = axum::serve(listener, app(state.clone(), auth, cors(&origins)))
         .with_graceful_shutdown(async move {
             shutdown.await;
             tracing::info!("stopping the UI");
@@ -206,13 +300,13 @@ async fn follow_log(state: AppState, mut log: LogFile) {
     }
 }
 
-async fn poll_forges(state: AppState, forges: impl ForgeReader) {
+async fn poll_forges(state: AppState, forges: Arc<impl ForgeReader>) {
     let interval = state.config().timing.poll_interval;
     loop {
         let started = std::time::Instant::now();
         tokio::select! {
             () = state.stopping().cancelled() => return,
-            () = forge::poll(&forges, state.config(), state.index_lock(), state.forge_lock()) => {}
+            () = forge::poll(&*forges, state.config(), state.index_lock(), state.forge_lock()) => {}
         }
         tracing::debug!(took = ?started.elapsed(), "forges polled");
         tokio::select! {
@@ -259,9 +353,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refuses_to_serve_forge_logins() {
+    async fn refuses_a_session_key_shorter_than_32_bytes() {
         let dir = tempfile::tempdir().unwrap();
-        let args = args("127.0.0.1:0", AuthMode::Forge, Some("https://ui.example"));
+        let key = dir.path().join("session.key");
+        std::fs::write(&key, [7; 16]).unwrap();
+        let mut args = args("127.0.0.1:0", AuthMode::Forge, Some("https://ui.example"));
+        args.session_key_file = Some(key);
 
         let served = serve(
             args,
@@ -272,7 +369,34 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(served, Err(ServeError::ForgeAuthUnavailable)));
+        assert!(
+            matches!(
+                served,
+                Err(ServeError::Auth(SiteError::SessionKey {
+                    source: auth::cookie::KeyError::TooShort(16),
+                    ..
+                }))
+            ),
+            "{served:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_an_allowed_origin_that_is_more_than_an_origin() {
+        let values = ["https://ui.example/app".to_owned()];
+
+        let origins = allowed_origins(&values);
+
+        assert!(matches!(origins, Err(ServeError::AllowedOrigin(_))));
+    }
+
+    #[test]
+    fn refuses_a_wildcard_allowed_origin() {
+        let values = ["*".to_owned()];
+
+        let origins = allowed_origins(&values);
+
+        assert!(matches!(origins, Err(ServeError::AllowedOrigin(_))));
     }
 
     #[tokio::test]

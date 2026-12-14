@@ -1,5 +1,7 @@
 //! Events and settings the tests build their scenarios from.
 
+use domain::repo::RepoRef;
+use domain::run::Manifest;
 use serde_json::{Value, json};
 
 use crate::index::LoggedEvent;
@@ -166,6 +168,30 @@ pub fn config(state_dir: &std::path::Path) -> domain::config::OperatorConfig {
         },
         "budgets": {"per_ticket": 10.0, "attempts": 3, "per_milestone": 50.0},
         "state_dir": state_dir,
+    }))
+    .unwrap()
+}
+
+/// A manifest of `run` on `acme/shop`#1, its engine's session `session`, whose agent could
+/// read `mirrors`.
+pub fn manifest(run: &str, session: Option<&str>, mirrors: &[RepoRef]) -> Manifest {
+    let mirrors: Vec<Value> = mirrors
+        .iter()
+        .map(|repo| json!({"repo": repo, "head": "abc123"}))
+        .collect();
+    serde_json::from_value(json!({
+        "run": run,
+        "ticket": {"repo": {"forge": "github", "path": "acme/shop"}, "issue": 1},
+        "role": "author",
+        "model": "claude-opus-5-5",
+        "base": "abc123",
+        "mirrors": mirrors,
+        "session": session,
+        "cost": 0.0,
+        "started_at": "2026-12-13T10:00:00Z",
+        "ended_at": null,
+        "end": null,
+        "bundle": null,
     }))
     .unwrap()
 }

@@ -14,6 +14,9 @@ pub enum ApiError {
     Invalid(#[from] validator::ValidationErrors),
     #[error("log in on a forge first")]
     Unauthenticated,
+    /// A change to the session from a page of another site.
+    #[error("refused a request from another site")]
+    CrossSite,
     /// Also what a resource the caller may not read answers, so that its existence stays
     /// hidden.
     #[error("{0} not found")]
@@ -44,6 +47,7 @@ impl ApiError {
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
             Self::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
+            Self::CrossSite => StatusCode::FORBIDDEN,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Forge => StatusCode::BAD_GATEWAY,
             Self::Misdirected => StatusCode::MISDIRECTED_REQUEST,
@@ -56,6 +60,7 @@ impl ApiError {
             Self::BadRequest(_) => "bad-request",
             Self::Invalid(_) => "invalid",
             Self::Unauthenticated => "unauthenticated",
+            Self::CrossSite => "cross-site",
             Self::NotFound(_) => "not-found",
             Self::Forge => "forge-unavailable",
             Self::Misdirected => "misdirected",

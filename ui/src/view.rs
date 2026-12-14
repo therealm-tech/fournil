@@ -1,7 +1,7 @@
 //! The index and the forges' snapshot read together, as one caller may see them: what the
 //! handlers build their answers from.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::ports::forge::PullRequestState;
@@ -16,6 +16,7 @@ pub struct View<'a> {
     pub config: &'a OperatorConfig,
     pub index: &'a EventIndex,
     pub forge: &'a ForgeSnapshot,
+    mirrors: &'a HashMap<String, Vec<RepoRef>>,
     pub viewer: &'a Viewer,
     pub directory: ForgeDirectory,
     pub now: jiff::Timestamp,
@@ -136,16 +137,32 @@ impl<'a> View<'a> {
         config: &'a OperatorConfig,
         index: &'a EventIndex,
         forge: &'a ForgeSnapshot,
+        mirrors: &'a HashMap<String, Vec<RepoRef>>,
         viewer: &'a Viewer,
     ) -> Self {
         Self {
             config,
             index,
             forge,
+            mirrors,
             viewer,
             directory: config.forge_directory(),
             now: jiff::Timestamp::now(),
         }
+    }
+
+    /// Whether the viewer may see what the agent of `run`, which works on `target`, wrote:
+    /// its transcript and its messages. Its agent read more than its target, so the viewer
+    /// must read every repository it could read; a run whose mirrors are not known shows
+    /// none of it.
+    #[must_use]
+    pub fn shows_work(&self, run: &str, target: &RepoRef) -> bool {
+        self.viewer.reads_everything()
+            || (self.viewer.can_read(target)
+                && self
+                    .mirrors
+                    .get(run)
+                    .is_some_and(|m| m.iter().all(|r| self.viewer.can_read_mirror(r))))
     }
 
     /// A managed repository the caller can read.

@@ -102,7 +102,9 @@ fn message(update: &UpdateResponse, cursor: Option<&Cursor>) -> Option<Event> {
 }
 
 /// One client's stream: what the log gains, the transcript of `run` while it runs, and a
-/// heartbeat when nothing else goes out. Ends when the client leaves or the UI stops.
+/// heartbeat when nothing else goes out. Ends when the client leaves, the UI stops, or the
+/// viewer expires: the client then reconnects with `Last-Event-ID`, and its request is
+/// authorized afresh.
 struct Follower {
     state: AppState,
     viewer: Viewer,
@@ -124,6 +126,7 @@ impl Follower {
     /// Sends the events the index gained, up to a batch; `None` once the client left, else
     /// whether a whole batch went out, so that more may wait.
     async fn send_events(&mut self) -> Option<bool> {
+        self.state.learn_mirrors_of_messages(&self.viewer).await;
         let (updates, next, last) = self.state.with_view(&self.viewer, |view| {
             let events = view.index.events();
             let end = events.len().min(self.next + BATCH);
@@ -209,6 +212,11 @@ impl Follower {
     async fn follow(mut self) {
         let mut log = self.state.subscribe();
         let mut heartbeat = Instant::now() + HEARTBEAT;
+        let expiry = self.viewer.expires().map(|until| {
+            let left = Duration::try_from(until.duration_since(jiff::Timestamp::now()))
+                .unwrap_or_default();
+            Instant::now() + left
+        });
         loop {
             let Some(more) = self.send_events().await else {
                 return;
@@ -223,6 +231,10 @@ impl Follower {
             tokio::select! {
                 () = self.state.stopping().cancelled() => return,
                 () = self.sender.closed() => return,
+                () = sleep_until_some(expiry) => {
+                    tracing::debug!("update stream ended for its viewer to be authorized again");
+                    return;
+                }
                 changed = log.changed() => if changed.is_err() { return },
                 () = tokio::time::sleep(TRANSCRIPT_POLL), if polling => {}
                 () = tokio::time::sleep_until(heartbeat) => {
@@ -235,6 +247,14 @@ impl Follower {
                 }
             }
         }
+    }
+}
+
+/// Sleeps until `deadline`, or forever without one.
+async fn sleep_until_some(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -264,7 +284,7 @@ async fn stream_updates(
     Query(query): Query<UpdatesQuery>,
 ) -> Result<axum::response::Response, ApiError> {
     if let Some(run) = &query.run_id {
-        runs::visible(&state, &viewer, run)?;
+        runs::with_work(&state, &viewer, run).await?;
     }
     let resumed = headers
         .get("last-event-id")
@@ -343,7 +363,8 @@ pub fn routes() -> ApiRouter<AppState> {
                     .summary("Follow what changes")
                     .description(
                         "The events the log gains from now on, and the transcript of one \
-                         running run, as server-sent events.",
+                         running run, as server-sent events. Not found when the caller may not \
+                         read that transcript.",
                     )
                     .with(|mut op| {
                         aide::generate::in_context(|ctx| {

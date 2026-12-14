@@ -313,8 +313,9 @@ is.
 Every handler answers for a viewer, which the authentication of the request builds: the
 repositories the viewer may read, and the forges they proved an identity on. A collection
 leaves out what the viewer may not read, and a resource they may not read answers 404 like one
-that does not exist. An event about no repository, such as a spent daily budget, shows to every
-viewer. `--auth none` makes every request a viewer of everything.
+that does not exist; an event they may not read is no anchor for `untilId` either. An event about
+no repository, such as a spent daily budget, is operator-wide: only a viewer of everything sees
+it. `--auth none` makes every request a viewer of everything.
 
 The single-page app lives in [ui/web/](ui/web/): React and TypeScript, built by Vite into
 `ui/web/dist`, which [ui/build.rs](ui/build.rs) embeds in the crate and
@@ -333,14 +334,86 @@ Files under `/assets/` are named after a hash of their content and cached for a 
 is revalidated on every load.
 
 People log in on their forge: GitHub through the user authorization flow of fournil's own App,
-GitLab through an OAuth application of the instance, both with `state` and PKCE. The login only
-says who the person is: the person's token is dropped once read, and fournil checks with its own
-credential which repositories that account can read, keeping the answer a few minutes. Reading a
-repository shows its tickets, runs and transcripts; a repository on a forge the person has not
-logged in to stays hidden. The session is a short-lived signed cookie holding one identity per
-forge. Another client calls the API with a token of its own forge account and the forge's id in
-the `Fournil-Forge` header, read the same way and kept only as long as the request. Browsers on
-other origins may call it only from the origins the operator allows. `--auth none` shows
+GitLab through an OAuth application of the instance with the `read_user` scope. The login only
+says who the person is:
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant U as fournil ui
+    participant F as Forge
+    B->>U: GET /auth/{forge}/login?returnTo=/path
+    U->>B: 303 to the forge, state and S256 challenge, login cookie
+    B->>F: authorize
+    F->>B: 303 to /auth/{forge}/callback with code and state
+    B->>U: GET /auth/{forge}/callback, login cookie
+    U->>F: code and PKCE verifier, client secret
+    F->>U: the person's token
+    U->>F: who is this token's account, with that token
+    U->>B: 303 to /path, session cookie
+```
+
+The login cookie holds the forge, a random `state`, the PKCE verifier and `returnTo`, signed and
+valid ten minutes; the callback refuses a `state` that does not
+match it, compared in constant time, and drops it whatever the outcome. `returnTo` is a path of
+the UI, one leading `/` and visible ASCII, which the callback puts after the public URL: the
+login never sends a browser to another site. The person's token is read once, for the account's
+id and login, and dropped: it is never stored, logged or put in a cookie. The session cookie
+holds one identity per forge, each the forge's id, the account's id and login,
+and when it expires, eight hours after that login: a person working on a mixed project logs in to
+each forge. Both cookies are `HttpOnly`, `SameSite=Lax` and `Path=/`, whatever path the public
+URL has. When the public URL is `https`, they are `Secure` and named `__Host-fournil_session` and
+`__Host-fournil_login`: the browser then refuses a cookie of that name set by a sibling
+subdomain, which could otherwise log a person in as someone else. Over plain `http` they are
+`fournil_session` and `fournil_login`. The session cookie is
+signed, not encrypted, since it holds nothing its person may not read. Each cookie is signed with
+HMAC-SHA256 under a key of its own, derived with HKDF-SHA256 from the session key: the
+`--session-key-file`, at least 32 bytes, or 32 bytes drawn from the operating system at start-up,
+so that a restart then logs everyone out. A tampered, foreign or expired cookie proves nothing.
+Each session carries a random id. `DELETE /api/v1/session` drops the session cookie and revokes
+its id, kept in memory until the cookie would have expired, so that a copy of the cookie proves
+nothing either; a restart forgets the revocations, and without `--session-key-file` it drops
+every session anyway. A browser on another site cannot log a person out, since the cookie is
+`SameSite=Lax` and the request's `Origin` must be the UI's or an allowed one.
+
+What an identity may read is asked of its forge with fournil's own credential, never with the
+person's, through the forge port's `Accounts`: the managed repositories, under the
+configuration's names and the forge's, and those the projects' context names, resolved as a run
+resolves them, under the names a run's manifest lists, and kept as long. The answer is kept
+five minutes per forge and account, so a person removed from a repository stops seeing it within
+that delay. An update stream ends when the answer it was authorized on expires, or sooner when
+the session does, and the browser reconnects with its `Last-Event-ID` to be authorized again. On GitHub, anyone reads a
+public repository; for a private or internal one, the App reads the account's current login from
+its id, then its permission on the repository, which must be `read` or above. On GitLab, anyone
+reads a public project whose issues, code and merge requests are public too; otherwise the bot
+reads the account's membership, direct or inherited, which must be at least Reporter, since a
+Guest reads neither the code nor the merge requests of a private project. The member's `state` is
+its account's, which must be active; `membership_state`, which only Premium and Ultimate return,
+must be active too, not awaiting an approval. An internal
+project counts as private: fournil cannot tell the instance's external users. A repository the
+forge hides from fournil's credential shows nothing; a forge that cannot answer shows nothing
+either, and is asked again after thirty seconds, so that a forge down is not asked by every
+request. Reading a repository shows its tickets, its pull requests, its runs with their
+state and cost, and the events about it, the questions and escalation reasons agents wrote
+included, since the forge's issue already shows them. What an agent wrote besides, its transcript
+and the messages it posted, may quote any repository it could read: it shows only to a person who
+reads the run's target and every mirror its manifest lists, its path compared whatever its case,
+as GitHub and GitLab both find a repository. A run that resumed a session starts
+from the engine state of an earlier run of its ticket, which may hold what runs before it read,
+so the mirrors of every earlier run of the ticket count too, as the ticket's manifests list them
+for the runner, whether or not the log saw them start. A run whose manifest cannot be read shows none
+of it, nor does a resumed run while an earlier run of its ticket has no manifest; such a run is
+asked of the artifact store again after thirty seconds, not by every request. A hidden transcript, its update stream included, answers 404 like one of
+a run that does not exist, and a hidden message is left out of the messages and of the events,
+while the run itself stays listed. A repository on
+a forge the person has not logged in to stays hidden, and so does a project with no repository
+the person reads, which answers 404 like one that does not exist. A project the person sees lists
+in `loginNeeded` the forges of its other repositories they could log in to, and `/session` gives
+the `loginUrl` of every forge with an OAuth client.
+
+The API proves a caller only by the session cookie: a request without one answers 401. Browsers
+on other origins may call `/api/v1` only from the exact origins of `--allowed-origin`, which get
+credentialed CORS and `Vary: Origin`; the login flow never answers CORS. `--auth none` shows
 everything to anyone, and is refused unless the UI listens on a loopback address. It then answers
 only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]`, with or without a port, and
 refuses any other with 421, so that a page whose domain an attacker points at 127.0.0.1 (DNS

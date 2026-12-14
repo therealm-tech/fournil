@@ -15,8 +15,11 @@ use aide::axum::ApiRouter;
 use aide::openapi::{OpenApi, SecurityScheme, Tag};
 use aide::transform::{TransformOpenApi, TransformOperation};
 use axum::Router;
+use axum::http::HeaderValue;
+use axum::http::header::CACHE_CONTROL;
+use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::AuthMode;
+use crate::auth::{SECURE_SESSION_COOKIE, SESSION_COOKIE};
 use crate::state::AppState;
 
 const TAG_SESSION: &str = "Session";
@@ -31,24 +34,26 @@ const TAG_COSTS: &str = "Costs";
 const TAG_RELEASES: &str = "Releases";
 const TAG_UPDATES: &str = "Updates";
 
-const SESSION_COOKIE: &str = "fournil_session";
 const SCHEME_SESSION: &str = "session";
-const SCHEME_FORGE_TOKEN: &str = "forgeToken";
 
-/// The UI's whole HTTP surface: the API under `/api/v1`, its reference, the login flow, and the
-/// single-page app.
+/// The UI as the gate of `state` alone serves it, with no login flow and no CORS.
+#[cfg(test)]
 pub fn router(state: AppState) -> Router {
-    let auth = state.auth();
-    let (api_router, api) = documented();
-    let router = api_router
-        .with_state(state)
+    crate::app::<crate::forge::tests::MockForge>(state, None, None)
+}
+
+/// The API under `/api/v1`, its routes passed through `wrap`, and its reference. No answer of
+/// the API is stored by a browser or a shared cache: each is for its caller only, and may
+/// change with what they may read.
+pub fn surface(state: AppState, wrap: impl FnOnce(ApiRouter) -> ApiRouter) -> Router {
+    let (routes, api) = documented();
+    let routes = wrap(routes.with_state(state)).layer(SetResponseHeaderLayer::overriding(
+        CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    ));
+    Router::new()
+        .nest_service("/api/v1", Router::from(routes))
         .merge(crate::docs::routes(&api))
-        .merge(crate::auth::routes())
-        .merge(crate::web::routes());
-    match auth {
-        AuthMode::None => router.layer(axum::middleware::from_fn(crate::host::loopback_only)),
-        AuthMode::Forge => router,
-    }
 }
 
 /// The API's `OpenAPI` document, as `/openapi.json` serves it.
@@ -57,7 +62,8 @@ pub fn openapi() -> OpenApi {
     documented().1
 }
 
-fn documented() -> (Router<AppState>, OpenApi) {
+/// The routes under `/api/v1`, and the document describing them there.
+fn documented() -> (ApiRouter<AppState>, OpenApi) {
     aide::generate::extract_schemas(true);
     let mut api = OpenApi::default();
     let routes = ApiRouter::new()
@@ -72,18 +78,17 @@ fn documented() -> (Router<AppState>, OpenApi) {
         .merge(costs::routes())
         .merge(releases::routes())
         .merge(updates::routes());
-    let versioned = ApiRouter::new()
-        .nest("/api/v1", routes)
+    let _documented = ApiRouter::<AppState>::new()
+        .nest("/api/v1", routes.clone())
         .finish_api_with(&mut api, describe);
-    (versioned, api)
+    (routes, api)
 }
 
 /// A read of data scoped to the repositories the caller can read on their forges.
 fn read(op: TransformOperation<'_>) -> TransformOperation<'_> {
     op.security_requirement(SCHEME_SESSION)
-        .security_requirement(SCHEME_FORGE_TOKEN)
         .response_with::<401, axum::Json<crate::error::ProblemResponse>, _>(|r| {
-            r.description("Neither a session nor a forge token.")
+            r.description("No session.")
         })
 }
 
@@ -110,25 +115,11 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
             SCHEME_SESSION,
             SecurityScheme::ApiKey {
                 location: aide::openapi::ApiKeyLocation::Cookie,
-                name: SESSION_COOKIE.into(),
-                description: Some(
-                    "Set by the login flow at `/auth/{forgeId}/login`, one identity per forge."
-                        .into(),
-                ),
-                extensions: Default::default(),
-            },
-        )
-        .security_scheme(
-            SCHEME_FORGE_TOKEN,
-            SecurityScheme::Http {
-                scheme: "bearer".into(),
-                bearer_format: None,
-                description: Some(
-                    "A token of the caller's own on a forge, with the forge's id in the \
-                     `Fournil-Forge` header. fournil reads only who it belongs to and keeps \
-                     nothing of it."
-                        .into(),
-                ),
+                name: SECURE_SESSION_COOKIE.into(),
+                description: Some(format!(
+                    "Set by the login flow at `/auth/{{forgeId}}/login`, one identity per forge. \
+                     Named `{SESSION_COOKIE}` when the UI is served over plain `http`."
+                )),
                 extensions: Default::default(),
             },
         );

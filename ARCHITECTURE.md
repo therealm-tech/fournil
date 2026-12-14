@@ -333,14 +333,62 @@ Files under `/assets/` are named after a hash of their content and cached for a 
 is revalidated on every load.
 
 People log in on their forge: GitHub through the user authorization flow of fournil's own App,
-GitLab through an OAuth application of the instance, both with `state` and PKCE. The login only
-says who the person is: the person's token is dropped once read, and fournil checks with its own
-credential which repositories that account can read, keeping the answer a few minutes. Reading a
-repository shows its tickets, runs and transcripts; a repository on a forge the person has not
-logged in to stays hidden. The session is a short-lived signed cookie holding one identity per
-forge. Another client calls the API with a token of its own forge account and the forge's id in
-the `Fournil-Forge` header, read the same way and kept only as long as the request. Browsers on
-other origins may call it only from the origins the operator allows. `--auth none` shows
+GitLab through an OAuth application of the instance with the `read_user` scope. The login only
+says who the person is:
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant U as fournil ui
+    participant F as Forge
+    B->>U: GET /auth/{forge}/login?returnTo=/path
+    U->>B: 303 to the forge, state and S256 challenge, login cookie
+    B->>F: authorize
+    F->>B: 303 to /auth/{forge}/callback with code and state
+    B->>U: GET /auth/{forge}/callback, login cookie
+    U->>F: code and PKCE verifier, client secret
+    F->>U: the person's token
+    U->>F: who is this token's account, with that token
+    U->>B: 303 to /path, session cookie
+```
+
+The login cookie holds the forge, a random `state`, the PKCE verifier and `returnTo`, signed and
+valid ten minutes, sent back only under `/auth/`; the callback refuses a `state` that does not
+match it, compared in constant time, and drops it whatever the outcome. `returnTo` is a path of
+the UI, one leading `/` and visible ASCII, which the callback puts after the public URL: the
+login never sends a browser to another site. The person's token is read once, for the account's
+id and login, and dropped: it is never stored, logged or put in a cookie. The session cookie,
+`fournil_session`, holds one identity per forge, each the forge's id, the account's id and login,
+and when it expires, eight hours after that login: a person working on a mixed project logs in to
+each forge. It is `HttpOnly`, `SameSite=Lax`, `Secure` when the public URL is `https`, and
+signed, not encrypted, since it holds nothing its person may not read. Each cookie is signed with
+HMAC-SHA256 under a key of its own, derived with HKDF-SHA256 from the session key: the
+`--session-key-file`, at least 32 bytes, or 32 bytes drawn from the operating system at start-up,
+so that a restart then logs everyone out. A tampered, foreign or expired cookie proves nothing.
+`DELETE /api/v1/session` drops the session cookie; a browser on another site cannot have it do
+so, since the cookie is `SameSite=Lax` and the request's `Origin` must be the UI's or an allowed
+one.
+
+What an identity may read is asked of its forge with fournil's own credential, never with the
+person's, through the forge port's `Accounts`, and kept five minutes per forge and account, so a
+person removed from a repository stops seeing it within that delay. On GitHub, anyone reads a
+public repository; for a private or internal one, the App reads the account's current login from
+its id, then its permission on the repository, which must be `read` or above. On GitLab, anyone
+reads a public project whose issues, code and merge requests are public too; otherwise the bot
+reads the account's membership, direct or inherited, which must be active and at least Reporter,
+since a Guest reads neither the code nor the merge requests of a private project. An internal
+project counts as private: fournil cannot tell the instance's external users. A repository the
+forge hides from fournil's credential, or a forge that cannot answer, shows nothing until the next
+request asks again. Reading a repository shows its tickets, runs and transcripts; a repository on
+a forge the person has not logged in to stays hidden, and a project with a repository on a forge
+with an OAuth client the person has not logged in to lists that forge in `loginNeeded`.
+
+Another client calls the API with a token of its own forge account in `Authorization: Bearer`
+and the forge's id in the `Fournil-Forge` header. The account it belongs to is read with that
+token and kept five minutes under the token's SHA-256, never the token itself; a missing header,
+an unknown forge or a token the forge refuses answers 401 without saying which. Browsers on other
+origins may call `/api/v1` only from the exact origins of `--allowed-origin`, which get
+credentialed CORS and `Vary: Origin`; the login flow never answers CORS. `--auth none` shows
 everything to anyone, and is refused unless the UI listens on a loopback address. It then answers
 only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]`, with or without a port, and
 refuses any other with 421, so that a page whose domain an attacker points at 127.0.0.1 (DNS

@@ -102,7 +102,9 @@ fn message(update: &UpdateResponse, cursor: Option<&Cursor>) -> Option<Event> {
 }
 
 /// One client's stream: what the log gains, the transcript of `run` while it runs, and a
-/// heartbeat when nothing else goes out. Ends when the client leaves or the UI stops.
+/// heartbeat when nothing else goes out. Ends when the client leaves, the UI stops, or the
+/// viewer expires: the client then reconnects with `Last-Event-ID`, and its request is
+/// authorized afresh.
 struct Follower {
     state: AppState,
     viewer: Viewer,
@@ -209,6 +211,11 @@ impl Follower {
     async fn follow(mut self) {
         let mut log = self.state.subscribe();
         let mut heartbeat = Instant::now() + HEARTBEAT;
+        let expiry = self.viewer.expires().map(|until| {
+            let left = Duration::try_from(until.duration_since(jiff::Timestamp::now()))
+                .unwrap_or_default();
+            Instant::now() + left
+        });
         loop {
             let Some(more) = self.send_events().await else {
                 return;
@@ -223,6 +230,10 @@ impl Follower {
             tokio::select! {
                 () = self.state.stopping().cancelled() => return,
                 () = self.sender.closed() => return,
+                () = sleep_until_some(expiry) => {
+                    tracing::debug!("update stream ended for its viewer to be authorized again");
+                    return;
+                }
                 changed = log.changed() => if changed.is_err() { return },
                 () = tokio::time::sleep(TRANSCRIPT_POLL), if polling => {}
                 () = tokio::time::sleep_until(heartbeat) => {
@@ -235,6 +246,14 @@ impl Follower {
                 }
             }
         }
+    }
+}
+
+/// Sleeps until `deadline`, or forever without one.
+async fn sleep_until_some(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
     }
 }
 

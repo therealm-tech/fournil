@@ -11,6 +11,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use domain::ports::forge::{Accounts, ForgeAccount};
 use domain::repo::{ForgeId, RepoRef};
+use jiff::Timestamp;
 
 use crate::auth::{ForgeAuth, Site};
 use crate::error::ApiError;
@@ -19,6 +20,8 @@ use crate::state::AppState;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Viewer {
     readable: Readable,
+    /// When what the viewer may read must be asked again.
+    until: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +42,7 @@ impl Viewer {
     pub fn everything() -> Self {
         Self {
             readable: Readable::Everything,
+            until: None,
         }
     }
 
@@ -56,7 +60,23 @@ impl Viewer {
                 repositories,
                 logins,
             },
+            until: None,
         }
+    }
+
+    /// The same viewer, to be asked again at `until`.
+    #[must_use]
+    pub fn until(self, until: Timestamp) -> Self {
+        Self {
+            until: Some(until),
+            ..self
+        }
+    }
+
+    /// When what the viewer may read must be asked again: a stream that serves them ends then.
+    #[must_use]
+    pub fn expires(&self) -> Option<Timestamp> {
+        self.until
     }
 
     #[must_use]

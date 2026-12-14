@@ -349,19 +349,25 @@ impl<F: Accounts> ForgeAuth<F> {
     /// [`ApiError::Unauthenticated`] for a forge token that proves nothing,
     /// [`ApiError::Forge`] when its forge cannot tell.
     pub async fn caller(&self, headers: &HeaderMap, now: Timestamp) -> Result<Caller, ApiError> {
-        let mut identities: BTreeMap<ForgeId, ForgeAccount> =
-            session_identities(headers, &self.keys, now)
-                .into_iter()
-                .filter(|(forge, _)| self.forges.contains(forge))
-                .map(|(forge, i)| {
-                    let account = ForgeAccount {
-                        forge: forge.clone(),
-                        id: i.id,
-                        login: i.login,
-                    };
-                    (forge, account)
-                })
-                .collect();
+        let session: BTreeMap<_, _> = session_identities(headers, &self.keys, now)
+            .into_iter()
+            .filter(|(forge, _)| self.forges.contains(forge))
+            .collect();
+        let until = session
+            .values()
+            .filter_map(|i| Timestamp::from_second(i.until).ok())
+            .fold(now + CACHE_LIFETIME, Timestamp::min);
+        let mut identities: BTreeMap<ForgeId, ForgeAccount> = session
+            .into_iter()
+            .map(|(forge, i)| {
+                let account = ForgeAccount {
+                    forge: forge.clone(),
+                    id: i.id,
+                    login: i.login,
+                };
+                (forge, account)
+            })
+            .collect();
         if let Some(account) = self.bearer(headers, now).await? {
             identities.insert(account.forge.clone(), account);
         }
@@ -373,7 +379,8 @@ impl<F: Accounts> ForgeAuth<F> {
             identities.keys().cloned().collect(),
             readable,
             self.site.logins.clone(),
-        );
+        )
+        .until(until);
         Ok(Caller {
             identities: identities.into_values().collect(),
             viewer,

@@ -804,3 +804,23 @@ async fn keeps_the_api_closed_to_every_origin_by_default() {
 
     assert_eq!(response.headers().get("access-control-allow-origin"), None);
 }
+
+/// Whether the body ends within `limit`, whatever it sent before.
+async fn ends_within(response: Response<Body>, limit: std::time::Duration) -> bool {
+    use tokio_stream::StreamExt as _;
+    let mut body = response.into_body().into_data_stream();
+    tokio::time::timeout(limit, async { while body.next().await.is_some() {} })
+        .await
+        .is_ok()
+}
+
+#[tokio::test]
+async fn ends_the_update_stream_once_the_session_expires() {
+    let ui = Ui::new(reading());
+    let session = sealed_session(&[ada()], Timestamp::now().as_second() + 2);
+
+    let response = ui.get("/api/v1/updates", Some(&session)).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(ends_within(response, std::time::Duration::from_secs(10)).await);
+}

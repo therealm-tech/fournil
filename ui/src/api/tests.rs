@@ -1440,3 +1440,26 @@ async fn refuses_an_anchor_on_an_unreadable_repository_as_if_it_were_no_event() 
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn ends_the_update_stream_once_its_viewer_must_be_authorized_again() {
+    let viewer = Viewer::only(
+        BTreeSet::from([ForgeId("github".into())]),
+        BTreeSet::from([RepoRef::new("github", "acme/shop")]),
+        BTreeSet::new(),
+    )
+    .until(jiff::Timestamp::now() + jiff::SignedDuration::from_millis(300));
+    let ui = Fixture::seen_by(Gate::As(viewer), Vec::new());
+    let response = router(ui.state.clone())
+        .oneshot(Request::get("/api/v1/updates").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let mut body = response.into_body().into_data_stream();
+
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while body.next().await.is_some() {}
+    })
+    .await;
+
+    assert!(ended.is_ok(), "the stream outlived its viewer");
+}

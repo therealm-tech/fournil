@@ -188,7 +188,8 @@ impl Shared {
     }
 
     /// Installs the tools of the workspace's mise configuration, with no more than the agent
-    /// may do, and returns the environment mise gives them.
+    /// may do, and returns the environment mise gives them, the workspace's trust included:
+    /// a run's home has no trust list, and mise's shims refuse a configuration not trusted.
     pub async fn mise(&self, workspace: &Path) -> PortResult<Env> {
         if !MISE_CONFIGS.iter().any(|c| workspace.join(c).exists()) {
             debug!(workspace = %workspace.display(), "no mise configuration");
@@ -196,12 +197,13 @@ impl Shared {
         }
         // Trusts this workspace's configuration for these two commands alone, rather than
         // recording it in the trust list of the account fournil runs as.
-        let mut env = BaseEnv::inherited();
-        env.extend(self.base_env.isolation());
-        env.push((
+        let trust = (
             "MISE_TRUSTED_CONFIG_PATHS".to_owned(),
             workspace.display().to_string(),
-        ));
+        );
+        let mut env = BaseEnv::inherited();
+        env.extend(self.base_env.isolation());
+        env.push(trust.clone());
         env.push(("MISE_YES".to_owned(), "1".to_owned()));
         self.run_mise(workspace, &env, "install", &["install"])
             .await?;
@@ -211,7 +213,7 @@ impl Shared {
         let vars: BTreeMap<String, String> =
             serde_json::from_str(&json).map_err(PrepareError::MiseEnv)?;
         debug!(workspace = %workspace.display(), vars = vars.len(), "mise installed");
-        Ok(vars.into_iter().collect())
+        Ok(vars.into_iter().chain([trust]).collect())
     }
 
     async fn run_mise(

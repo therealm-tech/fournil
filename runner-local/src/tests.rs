@@ -737,12 +737,14 @@ async fn installs_the_tools_of_the_ticket_repository_for_the_engine() {
     config.mise = fake_mise(fx.dir.path());
     let runner = fx.runner_with(
         config,
-        "echo \"$FROM_MISE\" > \"$STATE/mise\"; echo needs_input",
+        "echo \"$FROM_MISE\" > \"$STATE/mise\"; echo \"$MISE_TRUSTED_CONFIG_PATHS\" > \"$STATE/trust\"; echo needs_input",
     );
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
     assert_eq!(fx.read_state("r1", "mise").await, "yes");
+    let trusted = fx.read_state("r1", "trust").await;
+    assert!(trusted.ends_with("/runs/r1/workspace"), "{trusted}");
     let log = std::fs::read_to_string(fx.dir.path().join("mise.log")).unwrap();
     let calls: Vec<_> = log.lines().map(|l| l.split(' ').next().unwrap()).collect();
     assert_eq!(calls, ["install", "env"]);

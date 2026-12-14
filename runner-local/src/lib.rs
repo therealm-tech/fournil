@@ -51,12 +51,7 @@ fn tail(text: &str) -> String {
     text[start..].to_owned()
 }
 
-/// Who the commits made in a workspace are from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitIdentity {
-    pub name: String,
-    pub email: String,
-}
+pub use domain::config::GitIdentity;
 
 #[derive(Debug, Clone)]
 pub struct LocalRunnerConfig {
@@ -67,6 +62,10 @@ pub struct LocalRunnerConfig {
     /// The variables of fournil's environment the engine receives, its model provider's
     /// credentials among them.
     pub pass_env: Vec<String>,
+    /// The directory each run's home starts as a copy of; an empty home when unset.
+    pub home: Option<PathBuf>,
+    /// Variables every run's engine gets, over all the others.
+    pub env: Vec<(String, String)>,
     pub identity: GitIdentity,
     /// How long an engine asked to stop has before it is killed.
     pub stop_grace: Duration,
@@ -82,10 +81,9 @@ impl LocalRunnerConfig {
             git: PathBuf::from("git"),
             mise: PathBuf::from("mise"),
             pass_env: Vec::new(),
-            identity: GitIdentity {
-                name: "fournil".to_owned(),
-                email: "fournil@localhost".to_owned(),
-            },
+            home: None,
+            env: Vec::new(),
+            identity: GitIdentity::default(),
             stop_grace: Duration::from_secs(10),
             release_timeout: Duration::from_mins(30),
         }
@@ -332,7 +330,7 @@ where
         };
         self.artifacts.save_manifest(&manifest).await?;
         let home = run_dir.join(HOME);
-        tokio::fs::create_dir_all(&home)
+        tree::seed_home(shared.config.home.as_deref(), &home)
             .await
             .map_err(|e| PortError::Other(e.into()))?;
         let mut env = BaseEnv::inherited();
@@ -341,6 +339,7 @@ where
         env.extend(env::passed_through(&shared.config.pass_env));
         env.extend(shared.base_env.isolation());
         env.push(("HOME".to_owned(), home.display().to_string()));
+        env.extend(shared.config.env.iter().cloned());
         match EngineProcess::spawn(invocation, env, &workspace, &engine_state).await {
             Ok(process) => Ok(Launched {
                 process,

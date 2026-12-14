@@ -98,6 +98,12 @@ reviewer = { model = "claude-opus-5-5" }
 [engines.claude_code]
 pass_env = ["CLAUDE_CODE_OAUTH_TOKEN"]
 
+[runner]
+home = "/etc/fournil/agent-home"
+env = { UV_CACHE_DIR = "/var/cache/uv" }
+identity = { name = "fournil-bot", email = "bot@example.com" }
+stop_grace = "30s"
+
 [budgets]
 per_ticket = 10.0
 daily = 50.0
@@ -124,6 +130,9 @@ url_file = "/run/secrets/slack-webhook"
             config.engines.claude_code.pass_env,
             ["CLAUDE_CODE_OAUTH_TOKEN"]
         );
+        assert_eq!(config.runner.env["UV_CACHE_DIR"], "/var/cache/uv");
+        assert_eq!(config.runner.identity.name, "fournil-bot");
+        assert_eq!(config.runner.stop_grace, Duration::from_secs(30));
         assert_eq!(config.validate(), Ok(()));
     }
 

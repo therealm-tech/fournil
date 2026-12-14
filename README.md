@@ -98,6 +98,17 @@ reviewer = { model = "claude-opus-5-5" }
 # The variables of fournil's environment the agents receive: their only credential.
 pass_env = ["CLAUDE_CODE_OAUTH_TOKEN"]
 
+# Optional: what an agent works with. Each run gets a home of its own, empty unless `home`
+# names a directory to copy it from, never the home of the account fournil runs as.
+[runner]
+home = "/etc/fournil/agent-home"
+# Set in every run, over everything fournil sets.
+env = { UV_CACHE_DIR = "/var/cache/fournil/uv" }
+identity = { name = "fournil", email = "fournil@localhost" }
+git = "git"
+mise = "mise"
+stop_grace = "10s"
+
 [budgets]
 per_ticket = 10.0
 attempts = 3

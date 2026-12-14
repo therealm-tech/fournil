@@ -519,6 +519,41 @@ async fn gives_the_engine_a_home_of_its_own_and_mise_s_directories() {
 }
 
 #[tokio::test]
+async fn starts_each_home_as_a_copy_of_the_operator_s_template() {
+    let fx = Fixture::new();
+    let template = fx.dir.path().join("agent-home");
+    std::fs::create_dir_all(template.join(".config")).unwrap();
+    std::fs::write(template.join(".config/tool.toml"), "answer = 42\n").unwrap();
+    let mut config = fx.config();
+    config.home = Some(template);
+    let runner = fx.runner_with(
+        config,
+        "cp \"$HOME/.config/tool.toml\" \"$STATE/tool\"; echo needs_input",
+    );
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(fx.read_state("r1", "tool").await, "answer = 42");
+}
+
+#[tokio::test]
+async fn sets_the_operator_s_variables_over_its_own() {
+    let fx = Fixture::new();
+    let mut config = fx.config();
+    config.env = vec![
+        ("FOURNIL_IMAGE".into(), "custom".into()),
+        ("GIT_AUTHOR_NAME".into(), "agent".into()),
+    ];
+    let runner = fx.runner_with(config, "env > \"$STATE/env\"; echo needs_input");
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    let env = fx.read_state("r1", "env").await;
+    assert!(env.contains("FOURNIL_IMAGE=custom"), "{env}");
+    assert!(env.contains("GIT_AUTHOR_NAME=agent"), "{env}");
+}
+
+#[tokio::test]
 async fn hands_the_engine_its_input_on_standard_input() {
     let fx = Fixture::new();
     let runner = fx.runner("cat > \"$STATE/stdin\"; echo needs_input");

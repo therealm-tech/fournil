@@ -45,6 +45,8 @@ pub enum RunError {
     EventLog(#[source] std::io::Error),
     #[error(transparent)]
     Webhooks(#[from] notifier_webhook::LoadError),
+    #[error("the runs' home template `{}` is not a directory", .0.display())]
+    RunnerHome(PathBuf),
     #[error("cannot serve the broker on the loopback")]
     Broker(#[source] std::io::Error),
 }
@@ -92,10 +94,7 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
         read_events(&state_dir.join(JsonlEventLog::FILE_NAME)).map_err(RunError::EventLog)?;
     let (events, broker_server) = start_broker(&config, log, history).await?;
     let runner = LocalRunner::new(
-        LocalRunnerConfig {
-            pass_env: config.engines.claude_code.pass_env.clone(),
-            ..LocalRunnerConfig::new(state_dir.join("runner"))
-        },
+        runner_config(&config)?,
         ClaudeCode::new(&config.engines.claude_code),
         artifacts.clone(),
         events.clone(),
@@ -153,6 +152,26 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
         }
     }
     Ok(())
+}
+
+/// The runner's settings: the operator's `[runner]` section, and where it keeps its runs.
+fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError> {
+    let runner = &config.runner;
+    if let Some(home) = &runner.home
+        && !home.is_dir()
+    {
+        return Err(RunError::RunnerHome(home.clone()));
+    }
+    Ok(LocalRunnerConfig {
+        git: runner.git.clone(),
+        mise: runner.mise.clone(),
+        pass_env: config.engines.claude_code.pass_env.clone(),
+        home: runner.home.clone(),
+        env: runner.env.clone().into_iter().collect(),
+        identity: runner.identity.clone(),
+        stop_grace: runner.stop_grace,
+        ..LocalRunnerConfig::new(config.state_dir.join("runner"))
+    })
 }
 
 type BrokerServer = (CancellationToken, JoinHandle<std::io::Result<()>>);
@@ -265,6 +284,21 @@ mod tests {
             matches!(second, Err(RunError::AlreadyRunning(_))),
             "{second:?}"
         );
+    }
+
+    #[test]
+    fn refuses_a_home_template_that_is_not_a_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config: OperatorConfig = toml::from_str(&format!(
+            "state_dir = {:?}\nprojects = []\nforges = {{}}\n[roles]\nspec_check = {{ model = \"m\" }}\nauthor = {{ model = \"m\" }}\nreviewer = {{ model = \"m\" }}\n[budgets]\nper_ticket = 1.0\n",
+            dir.path()
+        ))
+        .unwrap();
+        config.runner.home = Some(dir.path().join("missing"));
+
+        let runner = runner_config(&config);
+
+        assert!(matches!(runner, Err(RunError::RunnerHome(_))), "{runner:?}");
     }
 
     #[test]

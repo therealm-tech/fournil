@@ -120,8 +120,11 @@ the engine state of the run that held it, its transcript included.
 The local process runner runs the engine as a child process in a process group of its own, with
 an emptied environment: `PATH`, the locale, what `mise` sets for the repository's tools and
 where mise keeps them, the variables the operator passes through, and the engine's own. Its
-`HOME` is an empty directory of the run's own, so nothing in the home of fournil's account, its
-git configuration, SSH keys or CLI logins, is in reach of the agent. Stopping a run stops the whole
+`HOME` is a directory of the run's own, so nothing in the home of fournil's account, its git
+configuration, SSH keys or CLI logins, is in reach of the agent. What a run starts with is the
+operator's: the home starts as a copy of a template directory, empty without one, and the
+variables the operator sets go over all the others, so an operator shapes the agents' machine
+without a change to fournil. Stopping a run stops the whole
 group, and so whatever the agent started. When fournil stops, it stops its children and leaves
 their manifests without an end: the next scheduler resumes their sessions. It keeps a bare cache
 of every repository it fetches; each run gets its own copy, from which the workspace is cloned,

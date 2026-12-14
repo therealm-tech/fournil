@@ -1,5 +1,5 @@
 //! Who is asking: the browser's login on each forge (OAuth with `state` and PKCE), the session
-//! cookie it leaves, the forge tokens of API clients, and what each identity may read. The
+//! cookie it leaves, and what each identity may read. The
 //! login flow redirects instead of answering JSON, so it stays out of the API's reference.
 
 pub mod cache;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, LOCATION, ORIGIN};
+use axum::http::header::{CACHE_CONTROL, LOCATION, ORIGIN};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -42,14 +42,12 @@ pub const SESSION_COOKIE: &str = "fournil_session";
 pub const SECURE_SESSION_COOKIE: &str = "__Host-fournil_session";
 const LOGIN_COOKIE: &str = "fournil_login";
 const SECURE_LOGIN_COOKIE: &str = "__Host-fournil_login";
-/// The header naming the forge of the bearer token.
-pub const FORGE_HEADER: &str = "fournil-forge";
 
 /// How long a login lasts before the person logs in again.
 const SESSION_LIFETIME: SignedDuration = SignedDuration::from_hours(8);
 /// How long the forge's authorization page may take.
 const LOGIN_LIFETIME: SignedDuration = SignedDuration::from_mins(10);
-/// How long a forge's answer about a token or an account's access holds: a person removed
+/// How long a forge's answer about an account's access holds: a person removed
 /// from a repository stops seeing it within this delay.
 const CACHE_LIFETIME: SignedDuration = SignedDuration::from_mins(5);
 /// The longest `returnTo` taken.
@@ -88,14 +86,6 @@ impl Revoked {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(id)
     }
-}
-
-/// An `Authorization: Bearer` token, the account it belongs to, and its SHA-256, which the
-/// caches are keyed by.
-struct Bearer {
-    account: ForgeAccount,
-    token: Secret,
-    digest: [u8; 32],
 }
 
 /// The session a request's cookie carries, and when its last identity expires.
@@ -322,8 +312,8 @@ struct Client {
     secret: Secret,
 }
 
-/// The `--auth forge` gate: the login flow, the session cookie, forge tokens, and what each
-/// identity may read, asked of `F` with fournil's own credentials and cached a few minutes.
+/// The `--auth forge` gate: the login flow, the session cookie, and what each identity may
+/// read, asked of `F` with fournil's own credentials and cached a few minutes.
 pub struct ForgeAuth<F> {
     forge_api: Arc<F>,
     site: Arc<Site>,
@@ -332,10 +322,6 @@ pub struct ForgeAuth<F> {
     forges: BTreeSet<ForgeId>,
     /// The managed repositories of each forge: all a person may be shown.
     repositories: BTreeMap<ForgeId, Vec<RepoRef>>,
-    /// By forge and SHA-256 of the token, never the token.
-    tokens: Cache<(ForgeId, [u8; 32]), ForgeAccount>,
-    /// What each token itself reads, by forge and SHA-256 of the token.
-    token_access: Cache<(ForgeId, [u8; 32]), BTreeSet<RepoRef>>,
     access: Cache<(ForgeId, u64), BTreeSet<RepoRef>>,
 }
 
@@ -407,8 +393,6 @@ impl<F: Accounts> ForgeAuth<F> {
             clients,
             forges: config.forges.keys().cloned().collect(),
             repositories,
-            tokens: Cache::new(CACHE_LIFETIME),
-            token_access: Cache::new(CACHE_LIFETIME),
             access: Cache::new(CACHE_LIFETIME),
         })
     }
@@ -418,14 +402,8 @@ impl<F: Accounts> ForgeAuth<F> {
         Arc::clone(&self.site)
     }
 
-    /// Who the request proves to be, from its session cookie and its forge token, and what
-    /// they may read.
-    ///
-    /// # Errors
-    ///
-    /// [`ApiError::Unauthenticated`] for a forge token that proves nothing,
-    /// [`ApiError::Forge`] when its forge cannot tell.
-    pub async fn caller(&self, headers: &HeaderMap, now: Timestamp) -> Result<Caller, ApiError> {
+    /// Who the request proves to be, from its session cookie, and what they may read.
+    pub async fn caller(&self, headers: &HeaderMap, now: Timestamp) -> Caller {
         let (session_id, session) = session(headers, &self.keys, &self.site, now).unzip();
         let session: BTreeMap<_, _> = session
             .unwrap_or_default()
@@ -436,7 +414,7 @@ impl<F: Accounts> ForgeAuth<F> {
             .values()
             .filter_map(|i| Timestamp::from_second(i.until).ok())
             .fold(now + CACHE_LIFETIME, Timestamp::min);
-        let mut identities: BTreeMap<ForgeId, ForgeAccount> = session
+        let identities: BTreeMap<ForgeId, ForgeAccount> = session
             .into_iter()
             .map(|(forge, i)| {
                 let account = ForgeAccount {
@@ -447,18 +425,9 @@ impl<F: Accounts> ForgeAuth<F> {
                 (forge, account)
             })
             .collect();
-        let bearer = self.bearer(headers, now).await?;
-        if let Some(bearer) = &bearer {
-            identities.insert(bearer.account.forge.clone(), bearer.account.clone());
-        }
         let mut readable = BTreeSet::new();
         for account in identities.values() {
-            let mut reads = self.readable(account, now).await;
-            if let Some(bearer) = bearer.as_ref().filter(|b| b.account.forge == account.forge) {
-                let token_reads = self.token_readable(bearer, now).await;
-                reads.retain(|r| token_reads.contains(r));
-            }
-            readable.extend(reads);
+            readable.extend(self.readable(account, now).await);
         }
         let viewer = Viewer::only(
             identities.keys().cloned().collect(),
@@ -466,68 +435,10 @@ impl<F: Accounts> ForgeAuth<F> {
             self.site.logins.clone(),
         )
         .until(until);
-        Ok(Caller {
+        Caller {
             identities: identities.into_values().collect(),
             viewer,
             session: session_id,
-        })
-    }
-
-    /// The account of the `Authorization: Bearer` token on the forge `Fournil-Forge` names,
-    /// `None` without an `Authorization` header.
-    async fn bearer(
-        &self,
-        headers: &HeaderMap,
-        now: Timestamp,
-    ) -> Result<Option<Bearer>, ApiError> {
-        let Some(authorization) = headers.get(AUTHORIZATION) else {
-            return Ok(None);
-        };
-        let token = authorization
-            .to_str()
-            .ok()
-            .and_then(|v| v.split_once(' '))
-            .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-            .map(|(_, token)| token.trim())
-            .filter(|token| !token.is_empty());
-        let Some(token) = token else {
-            debug!("refused an authorization that is not a bearer token");
-            return Err(ApiError::Unauthenticated);
-        };
-        let forge = headers
-            .get(FORGE_HEADER)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| ForgeId(v.to_owned()))
-            .filter(|f| self.forges.contains(f));
-        let Some(forge) = forge else {
-            debug!("refused a bearer token without a configured forge");
-            return Err(ApiError::Unauthenticated);
-        };
-        let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
-        let token = Secret::new(token);
-        let account = self
-            .tokens
-            .get_or_try((forge.clone(), digest), now, || {
-                self.forge_api.identify(&forge, &token)
-            })
-            .await;
-        match account {
-            Ok(account) if account.forge == forge => {
-                debug!(%forge, login = %account.login, "a forge token proved an identity");
-                Ok(Some(Bearer {
-                    account,
-                    token,
-                    digest,
-                }))
-            }
-            Ok(_) | Err(PortError::Denied(_) | PortError::NotFound(_)) => {
-                debug!(%forge, "the forge refused a bearer token");
-                Err(ApiError::Unauthenticated)
-            }
-            Err(error) => {
-                warn!(%forge, %error, "cannot ask the forge whose token it is");
-                Err(ApiError::Forge)
-            }
         }
     }
 
@@ -561,37 +472,6 @@ impl<F: Accounts> ForgeAuth<F> {
                 %error,
                 "cannot read an account's access, showing nothing of its forge"
             );
-            BTreeSet::new()
-        })
-    }
-
-    /// The managed repositories of its forge the bearer's token itself may read, asked with
-    /// that token: a token another application holds for the same account reads no more than
-    /// that application was granted. When the forge cannot tell, none: the next request asks
-    /// again.
-    async fn token_readable(&self, bearer: &Bearer, now: Timestamp) -> BTreeSet<RepoRef> {
-        let forge = &bearer.account.forge;
-        let managed = self.repositories.get(forge).map_or(&[][..], Vec::as_slice);
-        if managed.is_empty() {
-            return BTreeSet::new();
-        }
-        let readable = self
-            .token_access
-            .get_or_try((forge.clone(), bearer.digest), now, || async {
-                let readable = self
-                    .forge_api
-                    .readable_with(forge, &bearer.token, managed)
-                    .await?;
-                Ok::<_, PortError>(
-                    readable
-                        .into_iter()
-                        .filter(|r| managed.contains(r))
-                        .collect(),
-                )
-            })
-            .await;
-        readable.unwrap_or_else(|error| {
-            warn!(%forge, %error, "cannot read what a token may read, showing nothing of its forge");
             BTreeSet::new()
         })
     }

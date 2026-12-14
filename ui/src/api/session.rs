@@ -19,7 +19,7 @@ use crate::state::AppState;
 #[serde(rename_all = "camelCase")]
 pub struct SessionResponse {
     pub auth: AuthModeResponse,
-    /// One per forge the caller logged in to, or presented a token of.
+    /// One per forge the caller logged in to.
     pub identities: Vec<IdentityResponse>,
     pub forges: Vec<ForgeResponse>,
 }
@@ -135,10 +135,7 @@ pub fn routes() -> ApiRouter<AppState> {
         .merge(delete_with(log_out, |op| {
             op.tag(TAG_SESSION)
                 .summary("Log out of every forge")
-                .description(
-                    "Drops the session cookie. A request with a forge token has nothing to \
-                     log out of.",
-                )
+                .description("Drops the session cookie and revokes the session.")
                 .response::<204, ()>()
                 .response_with::<403, Json<crate::error::ProblemResponse>, _>(|r| {
                     r.description("A page of another site asked.")

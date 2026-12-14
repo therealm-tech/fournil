@@ -26,7 +26,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
-use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderName, HeaderValue, Method};
 use domain::config::OperatorConfig;
 use domain::ports::forge::Accounts;
@@ -36,7 +35,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::access::Gate;
 pub use crate::api::openapi;
-use crate::auth::{FORGE_HEADER, ForgeAuth, SiteError};
+use crate::auth::{ForgeAuth, SiteError};
 pub use crate::forge::ForgeReader;
 use crate::index::LogFile;
 use crate::state::AppState;
@@ -154,11 +153,7 @@ fn cors(origins: &BTreeSet<String>) -> Option<CorsLayer> {
             .allow_origin(AllowOrigin::list(origins))
             .allow_credentials(true)
             .allow_methods([Method::GET, Method::DELETE])
-            .allow_headers([
-                AUTHORIZATION,
-                HeaderName::from_static(FORGE_HEADER),
-                HeaderName::from_static("last-event-id"),
-            ])
+            .allow_headers([HeaderName::from_static("last-event-id")])
             .max_age(Duration::from_mins(10)),
     )
 }

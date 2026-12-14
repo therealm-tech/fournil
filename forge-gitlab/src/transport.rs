@@ -56,8 +56,6 @@ pub enum PersonalRequest {
     Redeem(Vec<(&'static str, Secret)>),
     /// `GET /api/v4/user` with the person's own token.
     CurrentUser(Secret),
-    /// `GET /api/v4/projects/:id` with the person's own token: whether that token reads it.
-    Project { path: String, token: Secret },
 }
 
 impl PersonalRequest {
@@ -67,7 +65,6 @@ impl PersonalRequest {
         match self {
             Self::Redeem(_) => "POST oauth/token",
             Self::CurrentUser(_) => "GET user",
-            Self::Project { .. } => "GET project",
         }
     }
 }
@@ -171,10 +168,6 @@ impl Transport for HttpTransport {
             PersonalRequest::CurrentUser(token) => self
                 .client
                 .get(format!("{}/user", self.api_url))
-                .bearer_auth(token.expose()),
-            PersonalRequest::Project { path, token } => self
-                .client
-                .get(format!("{}/{path}", self.api_url))
                 .bearer_auth(token.expose()),
         };
         into_response(builder.send().await?).await

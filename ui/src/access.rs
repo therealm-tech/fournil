@@ -8,7 +8,7 @@ use std::sync::Arc;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use domain::ports::forge::{Accounts, ForgeAccount};
 use domain::repo::{ForgeId, RepoRef};
 use jiff::Timestamp;
@@ -127,20 +127,15 @@ pub struct Caller {
     pub session: Option<SessionId>,
 }
 
-/// Reads the session cookie and the forge token of an API request into a [`Caller`], or
-/// answers 401 for a forge token that proves nothing.
+/// Reads the session cookie of an API request into a [`Caller`].
 pub async fn authenticate<F: Accounts + 'static>(
     State(auth): State<Arc<ForgeAuth<F>>>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    match auth.caller(request.headers(), jiff::Timestamp::now()).await {
-        Ok(caller) => {
-            request.extensions_mut().insert(caller);
-            next.run(request).await
-        }
-        Err(error) => error.into_response(),
-    }
+    let caller = auth.caller(request.headers(), jiff::Timestamp::now()).await;
+    request.extensions_mut().insert(caller);
+    next.run(request).await
 }
 
 impl FromRequestParts<AppState> for Viewer {

@@ -138,31 +138,6 @@ impl Accounts for GithubForge {
         );
         Ok(readable)
     }
-
-    async fn readable_with(
-        &self,
-        forge: &ForgeId,
-        token: &Secret,
-        repositories: &[RepoRef],
-    ) -> PortResult<Vec<RepoRef>> {
-        self.own(forge)?;
-        let mut readable = Vec::new();
-        for repo in repositories {
-            let at = self.locate(repo)?;
-            match self.api.get_as::<Repository>(&at.base, token).await {
-                Ok(_) => readable.push(repo.clone()),
-                Err(PortError::NotFound(_) | PortError::Denied(_)) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        debug!(
-            forge = %self.forge,
-            readable = readable.len(),
-            of = repositories.len(),
-            "read what a token may read"
-        );
-        Ok(readable)
-    }
 }
 
 #[cfg(test)]
@@ -338,46 +313,6 @@ mod tests {
         let result = forge.identify(&github(), &Secret::new("ghu_revoked")).await;
 
         assert!(matches!(result, Err(PortError::Denied(_))));
-    }
-
-    #[tokio::test]
-    async fn reads_a_repository_the_token_itself_reads() {
-        let (server, forge) = forge().await;
-        Mock::given(method("GET"))
-            .and(path(BASE))
-            .and(header("authorization", "Bearer github_pat_reader"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(
-                json!({ "full_name": "acme/shop", "default_branch": "main", "private": true }),
-            ))
-            .mount(&server)
-            .await;
-
-        let readable = forge
-            .readable_with(&github(), &Secret::new("github_pat_reader"), &[repo()])
-            .await
-            .unwrap();
-
-        assert_eq!(readable, [repo()]);
-    }
-
-    #[tokio::test]
-    async fn reads_nothing_with_a_token_the_repository_is_hidden_from() {
-        let (server, forge) = forge().await;
-        Mock::given(method("GET"))
-            .and(path(BASE))
-            .and(header("authorization", "Bearer ghu_other_app"))
-            .respond_with(
-                ResponseTemplate::new(404).set_body_json(json!({ "message": "Not Found" })),
-            )
-            .mount(&server)
-            .await;
-
-        let readable = forge
-            .readable_with(&github(), &Secret::new("ghu_other_app"), &[repo()])
-            .await
-            .unwrap();
-
-        assert_eq!(readable, Vec::<RepoRef>::new());
     }
 
     #[tokio::test]

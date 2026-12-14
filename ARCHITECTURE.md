@@ -393,17 +393,8 @@ the person reads, which answers 404 like one that does not exist. A project the 
 in `loginNeeded` the forges of its other repositories they could log in to, and `/session` gives
 the `loginUrl` of every forge with an OAuth client.
 
-Another client calls the API with a token of its own forge account in `Authorization: Bearer`
-and the forge's id in the `Fournil-Forge` header. The account it belongs to is read with that
-token and kept five minutes under the token's SHA-256, never the token itself; a missing header,
-an unknown forge or a token the forge refuses answers 401 without saying which. Such a token may
-have been issued to another application that the person granted less, so it reads a repository
-only when fournil's own check lets the account read it and the token itself can too: GitHub's
-`GET /repos/{owner}/{repo}` and GitLab's `GET /projects/:id`, asked with the token. GitLab needs
-`read_api` for that, the narrowest scope that reads a project through the API. What a token reads
-is kept five minutes under its SHA-256 as well; a token that reads nothing sees an empty view. A
-session cookie comes from fournil's own login, and is not asked again. Browsers on other
-origins may call `/api/v1` only from the exact origins of `--allowed-origin`, which get
+The API proves a caller only by the session cookie: a request without one answers 401. Browsers
+on other origins may call `/api/v1` only from the exact origins of `--allowed-origin`, which get
 credentialed CORS and `Vary: Origin`; the login flow never answers CORS. `--auth none` shows
 everything to anyone, and is refused unless the UI listens on a loopback address. It then answers
 only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]`, with or without a port, and

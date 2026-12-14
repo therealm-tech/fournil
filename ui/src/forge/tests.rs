@@ -62,7 +62,6 @@ mockall::mock! {
         fn redeem(&self, forge: &ForgeId, grant: &AuthorizationGrant) -> impl Future<Output = PortResult<Secret>> + Send;
         fn identify(&self, forge: &ForgeId, token: &Secret) -> impl Future<Output = PortResult<ForgeAccount>> + Send;
         fn readable(&self, account: &ForgeAccount, repositories: &[RepoRef]) -> impl Future<Output = PortResult<Vec<RepoRef>>> + Send;
-        fn readable_with(&self, forge: &ForgeId, token: &Secret, repositories: &[RepoRef]) -> impl Future<Output = PortResult<Vec<RepoRef>>> + Send;
     }
 }
 

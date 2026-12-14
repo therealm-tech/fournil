@@ -118,14 +118,6 @@ impl Ui {
         self.send(request.body(Body::empty()).unwrap()).await
     }
 
-    async fn get_with_token(&self, uri: &str, token: &str, forge: Option<&str>) -> Response<Body> {
-        let mut request = Request::get(uri).header("authorization", format!("Bearer {token}"));
-        if let Some(forge) = forge {
-            request = request.header("fournil-forge", forge);
-        }
-        self.send(request.body(Body::empty()).unwrap()).await
-    }
-
     async fn log_out(&self, origin: &str) -> Response<Body> {
         let request = Request::delete("/api/v1/session")
             .header("origin", origin)
@@ -232,7 +224,7 @@ fn session_of(accounts: &[ForgeAccount]) -> String {
     )
 }
 
-/// Ada's token, and her reading `acme/shop` only, which her token reads too.
+/// Ada's token, and her reading `acme/shop` only.
 fn reading_shop(mut accounts: MockAccounts) -> MockAccounts {
     accounts
         .expect_identify()
@@ -241,10 +233,6 @@ fn reading_shop(mut accounts: MockAccounts) -> MockAccounts {
     accounts
         .expect_readable()
         .returning(|_, _| Box::pin(async { Ok(vec![shop()]) }));
-    accounts
-        .expect_readable_with()
-        .withf(|_, token, _| token.expose() == TOKEN)
-        .returning(|_, _, _| Box::pin(async { Ok(vec![shop()]) }));
     accounts
 }
 
@@ -533,24 +521,6 @@ async fn keeps_the_token_out_of_the_logs_and_the_cookies() {
 }
 
 #[tokio::test]
-async fn keeps_a_bearer_token_out_of_the_logs() {
-    let (logs, _guard) = capture_logs();
-    let ui = Ui::new(reading());
-    ui.get_with_token("/api/v1/repositories", TOKEN, Some("github"))
-        .await;
-    listen_afresh(&logs);
-
-    let response = ui
-        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
-        .await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
-    assert!(logs.contains("a forge token proved an identity"), "{logs}");
-    assert!(!logs.contains(TOKEN), "{logs}");
-}
-
-#[tokio::test]
 async fn reads_only_what_the_forge_lets_the_session_read() {
     let ui = Ui::new(reading());
 
@@ -648,84 +618,6 @@ async fn refuses_an_expired_session_cookie() {
     let response = ui.get("/api/v1/repositories", Some(&expired)).await;
 
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn reads_with_a_forge_token_on_the_forge_it_names() {
-    let ui = Ui::new(reading());
-
-    let response = ui
-        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
-        .await;
-
-    assert_eq!(
-        repository_ids(&json_of(response).await),
-        ["github:acme/shop"]
-    );
-}
-
-#[tokio::test]
-async fn refuses_a_forge_token_without_its_forge() {
-    let ui = Ui::new(MockAccounts::new());
-
-    let response = ui.get_with_token("/api/v1/repositories", TOKEN, None).await;
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn refuses_a_forge_token_for_a_forge_it_does_not_know() {
-    let ui = Ui::new(MockAccounts::new());
-
-    let response = ui
-        .get_with_token("/api/v1/repositories", TOKEN, Some("elsewhere"))
-        .await;
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn refuses_a_forge_token_the_forge_refuses_without_saying_why() {
-    let mut accounts = MockAccounts::new();
-    accounts.expect_identify().returning(|_, _| {
-        Box::pin(async { Err(PortError::Denied("GET /user: Bad credentials".into())) })
-    });
-    let ui = Ui::new(accounts);
-
-    let response = ui
-        .get_with_token("/api/v1/repositories", "ghu_revoked", Some("github"))
-        .await;
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    let body = json_of(response).await;
-    assert_eq!(body["type"], "unauthenticated");
-    assert_eq!(body.get("detail"), None);
-}
-
-#[tokio::test]
-async fn asks_the_forge_once_about_a_token_used_twice() {
-    let mut accounts = MockAccounts::new();
-    accounts
-        .expect_identify()
-        .times(1)
-        .returning(|_, _| Box::pin(async { Ok(ada()) }));
-    accounts
-        .expect_readable()
-        .times(1)
-        .returning(|_, _| Box::pin(async { Ok(vec![shop()]) }));
-    accounts
-        .expect_readable_with()
-        .times(1)
-        .returning(|_, _, _| Box::pin(async { Ok(vec![shop()]) }));
-    let ui = Ui::new(accounts);
-    ui.get_with_token("/api/v1/repositories", TOKEN, Some("github"))
-        .await;
-
-    let response = ui
-        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
-        .await;
-
-    assert_eq!(response.status(), StatusCode::OK);
 }
 
 #[tokio::test]
@@ -902,39 +794,4 @@ async fn gives_a_new_session_a_random_id() {
         .unwrap();
     let payload: Value = serde_json::from_slice(&payload).unwrap();
     assert_eq!(payload["id"].as_str().map(str::len), Some(43), "{payload}");
-}
-
-#[tokio::test]
-async fn shows_nothing_to_a_token_that_reads_no_repository_itself() {
-    let mut accounts = MockAccounts::new();
-    accounts
-        .expect_identify()
-        .returning(|_, _| Box::pin(async { Ok(ada()) }));
-    accounts
-        .expect_readable()
-        .returning(|_, _| Box::pin(async { Ok(vec![shop()]) }));
-    accounts
-        .expect_readable_with()
-        .returning(|_, _, _| Box::pin(async { Ok(Vec::new()) }));
-    let ui = Ui::new(accounts);
-
-    let response = ui
-        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
-        .await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(json_of(response).await["total"], 0);
-}
-
-#[tokio::test]
-async fn shows_a_token_the_repositories_both_it_and_its_account_read() {
-    let ui = Ui::new(reading());
-
-    let response = ui
-        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
-        .await;
-
-    let page = json_of(response).await;
-    assert_eq!(page["total"], 1, "{page}");
-    assert_eq!(page["items"][0]["id"], "github:acme/shop");
 }

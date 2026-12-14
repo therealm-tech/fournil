@@ -35,7 +35,6 @@ const TAG_RELEASES: &str = "Releases";
 const TAG_UPDATES: &str = "Updates";
 
 const SCHEME_SESSION: &str = "session";
-const SCHEME_FORGE_TOKEN: &str = "forgeToken";
 
 /// The UI as the gate of `state` alone serves it, with no login flow and no CORS.
 #[cfg(test)]
@@ -88,9 +87,8 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
 /// A read of data scoped to the repositories the caller can read on their forges.
 fn read(op: TransformOperation<'_>) -> TransformOperation<'_> {
     op.security_requirement(SCHEME_SESSION)
-        .security_requirement(SCHEME_FORGE_TOKEN)
         .response_with::<401, axum::Json<crate::error::ProblemResponse>, _>(|r| {
-            r.description("Neither a session nor a forge token.")
+            r.description("No session.")
         })
 }
 
@@ -122,20 +120,6 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
                     "Set by the login flow at `/auth/{{forgeId}}/login`, one identity per forge. \
                      Named `{SESSION_COOKIE}` when the UI is served over plain `http`."
                 )),
-                extensions: Default::default(),
-            },
-        )
-        .security_scheme(
-            SCHEME_FORGE_TOKEN,
-            SecurityScheme::Http {
-                scheme: "bearer".into(),
-                bearer_format: None,
-                description: Some(
-                    "A token of the caller's own on a forge, with the forge's id in the \
-                     `Fournil-Forge` header. fournil reads only who it belongs to and keeps \
-                     nothing of it."
-                        .into(),
-                ),
                 extensions: Default::default(),
             },
         );

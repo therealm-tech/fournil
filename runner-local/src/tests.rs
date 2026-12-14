@@ -504,6 +504,56 @@ async fn gives_the_engine_only_the_environment_it_needs() {
 }
 
 #[tokio::test]
+async fn gives_the_engine_a_home_of_its_own_and_mise_s_directories() {
+    let fx = Fixture::new();
+    let runner = fx.runner(
+        "echo \"$HOME\" > \"$STATE/home\"; echo \"$MISE_DATA_DIR\" > \"$STATE/mise\"; echo needs_input",
+    );
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    let home = fx.read_state("r1", "home").await;
+    assert!(home.trim_end().ends_with("/r1/home"), "{home}");
+    assert_ne!(Some(home.trim_end()), std::env::var("HOME").ok().as_deref());
+    assert_ne!(fx.read_state("r1", "mise").await.trim(), "");
+}
+
+#[tokio::test]
+async fn starts_each_home_as_a_copy_of_the_operator_s_template() {
+    let fx = Fixture::new();
+    let template = fx.dir.path().join("agent-home");
+    std::fs::create_dir_all(template.join(".config")).unwrap();
+    std::fs::write(template.join(".config/tool.toml"), "answer = 42\n").unwrap();
+    let mut config = fx.config();
+    config.home = Some(template);
+    let runner = fx.runner_with(
+        config,
+        "cp \"$HOME/.config/tool.toml\" \"$STATE/tool\"; echo needs_input",
+    );
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(fx.read_state("r1", "tool").await, "answer = 42");
+}
+
+#[tokio::test]
+async fn sets_the_operator_s_variables_over_its_own() {
+    let fx = Fixture::new();
+    let mut config = fx.config();
+    config.env = vec![
+        ("FOURNIL_IMAGE".into(), "custom".into()),
+        ("GIT_AUTHOR_NAME".into(), "agent".into()),
+    ];
+    let runner = fx.runner_with(config, "env > \"$STATE/env\"; echo needs_input");
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    let env = fx.read_state("r1", "env").await;
+    assert!(env.contains("FOURNIL_IMAGE=custom"), "{env}");
+    assert!(env.contains("GIT_AUTHOR_NAME=agent"), "{env}");
+}
+
+#[tokio::test]
 async fn hands_the_engine_its_input_on_standard_input() {
     let fx = Fixture::new();
     let runner = fx.runner("cat > \"$STATE/stdin\"; echo needs_input");
@@ -687,12 +737,17 @@ async fn installs_the_tools_of_the_ticket_repository_for_the_engine() {
     config.mise = fake_mise(fx.dir.path());
     let runner = fx.runner_with(
         config,
-        "echo \"$FROM_MISE\" > \"$STATE/mise\"; echo needs_input",
+        "echo \"$FROM_MISE\" > \"$STATE/mise\"; echo \"$MISE_TRUSTED_CONFIG_PATHS\" > \"$STATE/trust\"; echo needs_input",
     );
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
     assert_eq!(fx.read_state("r1", "mise").await, "yes");
+    let config_paths = fx.read_state("r1", "trust").await;
+    assert!(
+        config_paths.ends_with("/runs/r1/workspace"),
+        "{config_paths}"
+    );
     let log = std::fs::read_to_string(fx.dir.path().join("mise.log")).unwrap();
     let calls: Vec<_> = log.lines().map(|l| l.split(' ').next().unwrap()).collect();
     assert_eq!(calls, ["install", "env"]);
@@ -881,6 +936,17 @@ async fn keeps_the_releasers_transcript_and_removes_its_workspace() {
 
     assert_eq!(fx.read_state("rel1", "transcript").await, "kept");
     assert!(!fx.dir.path().join("runner/runs/rel1").exists());
+}
+
+#[tokio::test]
+async fn gives_the_releaser_a_home_of_its_own_too() {
+    let (fx, _) = release_fixture();
+    let runner = fx.runner(&format!("echo \"$HOME\" > \"$STATE/home\"; {RELEASER}"));
+
+    runner.release(release_spec(&fx)).await.unwrap();
+
+    let home = fx.read_state("rel1", "home").await;
+    assert!(home.ends_with("/rel1/home"), "{home}");
 }
 
 /// A broker admitting the run `r1` of ticket 7 in the project `shop`, once.

@@ -51,6 +51,19 @@ tasks:
     cmds:
       - cargo test --package engine-claude-code --locked -- --ignored {{.CLI_ARGS}}
 
+  test:e2e:
+    desc: Run fournil end to end on the sandbox repositories with the real claude CLI, which costs money
+    vars:
+      PERSON_TOKEN:
+        sh: printf %s "${FOURNIL_E2E_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}"
+    env:
+      FOURNIL_SANDBOX_GITHUB_REPO: '{{.FOURNIL_SANDBOX_GITHUB_REPO | default "therealm-tech/fournil-sandbox"}}'
+      FOURNIL_SANDBOX_GITHUB_APP_ID: '{{.FOURNIL_SANDBOX_GITHUB_APP_ID | default "6196204"}}'
+      FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE: '{{.FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE | default (print .HOME "/.config/fournil/github-app.pem")}}'
+      FOURNIL_E2E_GITHUB_TOKEN: '{{.PERSON_TOKEN}}'
+    cmds:
+      - cargo test -p fournil --test e2e --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
+
   coverage:
     desc: Run the tests and measure their line and region coverage
     cmds:

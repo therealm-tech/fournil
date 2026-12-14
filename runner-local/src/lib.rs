@@ -35,6 +35,9 @@ use crate::process::EngineProcess;
 
 const RUNS: &str = "runs";
 const BUNDLE: &str = "bundle";
+/// The run's home: the agent's shell commands lose `GIT_CONFIG_GLOBAL` to Claude Code's
+/// environment scrub, and would read the git configuration of fournil's account from its own.
+const HOME: &str = "home";
 /// How much of a failing command's output a reason keeps.
 const TAIL_BYTES: usize = 2000;
 
@@ -48,12 +51,7 @@ fn tail(text: &str) -> String {
     text[start..].to_owned()
 }
 
-/// Who the commits made in a workspace are from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitIdentity {
-    pub name: String,
-    pub email: String,
-}
+pub use domain::config::GitIdentity;
 
 #[derive(Debug, Clone)]
 pub struct LocalRunnerConfig {
@@ -64,6 +62,10 @@ pub struct LocalRunnerConfig {
     /// The variables of fournil's environment the engine receives, its model provider's
     /// credentials among them.
     pub pass_env: Vec<String>,
+    /// The directory each run's home starts as a copy of; an empty home when unset.
+    pub home: Option<PathBuf>,
+    /// Variables every run's engine gets, over all the others.
+    pub env: Vec<(String, String)>,
     pub identity: GitIdentity,
     /// How long an engine asked to stop has before it is killed.
     pub stop_grace: Duration,
@@ -79,10 +81,9 @@ impl LocalRunnerConfig {
             git: PathBuf::from("git"),
             mise: PathBuf::from("mise"),
             pass_env: Vec::new(),
-            identity: GitIdentity {
-                name: "fournil".to_owned(),
-                email: "fournil@localhost".to_owned(),
-            },
+            home: None,
+            env: Vec::new(),
+            identity: GitIdentity::default(),
             stop_grace: Duration::from_secs(10),
             release_timeout: Duration::from_mins(30),
         }
@@ -100,6 +101,23 @@ struct Shared {
 impl Shared {
     fn run_dir(&self, run: &RunId) -> PortResult<PathBuf> {
         tree::run_dir(&self.config.root.join(RUNS), &run.0)
+    }
+
+    /// The engine's environment, in a home of the run's own, `mise_env` giving the
+    /// repository's tools, the operator's variables over everything else.
+    async fn engine_env(&self, run_dir: &Path, mise_env: env::Env) -> PortResult<env::Env> {
+        let home = run_dir.join(HOME);
+        tree::seed_home(self.config.home.as_deref(), &home)
+            .await
+            .map_err(|e| PortError::Other(e.into()))?;
+        let mut env = BaseEnv::inherited();
+        env.extend(env::mise_dirs());
+        env.extend(mise_env);
+        env.extend(env::passed_through(&self.config.pass_env));
+        env.extend(self.base_env.isolation());
+        env.push(("HOME".to_owned(), home.display().to_string()));
+        env.extend(self.config.env.iter().cloned());
+        Ok(env)
     }
 }
 
@@ -328,10 +346,7 @@ where
             bundle: None,
         };
         self.artifacts.save_manifest(&manifest).await?;
-        let mut env = BaseEnv::inherited();
-        env.extend(mise_env);
-        env.extend(env::passed_through(&shared.config.pass_env));
-        env.extend(shared.base_env.isolation());
+        let env = shared.engine_env(run_dir, mise_env).await?;
         match EngineProcess::spawn(invocation, env, &workspace, &engine_state).await {
             Ok(process) => Ok(Launched {
                 process,

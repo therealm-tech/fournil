@@ -118,8 +118,13 @@ and the reviewer get their commit detached. A run that resumes a session starts 
 the engine state of the run that held it, its transcript included.
 
 The local process runner runs the engine as a child process in a process group of its own, with
-an emptied environment: `PATH`, `HOME`, the locale, what `mise` sets for the repository's tools,
-the variables the operator passes through, and the engine's own. Stopping a run stops the whole
+an emptied environment: `PATH`, the locale, what `mise` sets for the repository's tools and
+where mise keeps them, the variables the operator passes through, and the engine's own. Its
+`HOME` is a directory of the run's own, so nothing in the home of fournil's account, its git
+configuration, SSH keys or CLI logins, is in reach of the agent. What a run starts with is the
+operator's: the home starts as a copy of a template directory, empty without one, and the
+variables the operator sets go over all the others, so an operator shapes the agents' machine
+without a change to fournil. Stopping a run stops the whole
 group, and so whatever the agent started. When fournil stops, it stops its children and leaves
 their manifests without an end: the next scheduler resumes their sessions. It keeps a bare cache
 of every repository it fetches; each run gets its own copy, from which the workspace is cloned,
@@ -127,7 +132,9 @@ and its directory is removed once the manifest is written. The fetch reads the o
 credential from its own environment, through a credential helper given on its command line, so
 the token is written to no git configuration and no command line. Git runs without the
 configuration of fournil's account, which keeps its credential helpers, signing keys and hooks
-away from the agent, and commits under the runner's own identity.
+away from the agent, and commits under the runner's own identity: through `GIT_CONFIG_GLOBAL`
+for fournil's own git commands, through the run's home for the agent's, whose shell loses that
+variable to Claude Code's environment scrub.
 
 The runner also keeps a local mirror of every repository the run's project reads: its managed
 repositories and its context, the context's patterns resolved against what the operator's
@@ -164,7 +171,9 @@ a person. Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, w
 transcript lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the
 agent's shell commands. The message goes on standard input; the role's instructions go through
 `--append-system-prompt`, which Claude Code keeps for the whole session. The spec check and the
-reviewer get the read-only tools only: `Read`, `Grep` and `Glob`. A resumed session reports the
+reviewer get the read-only tools only: `Read`, `Grep` and `Glob`. The scrub makes Claude Code fall
+back from `auto` to its default permission mode, so the author's tools that change the workspace
+(`Bash`, `Edit`, `Write`, `NotebookEdit`) are allowed by name through `--allowedTools`. A resumed session reports the
 cost of all its runs: the engine records what the run itself spent. With a configuration of its
 own, Claude Code reads no login of the operator's account: its credential comes through the
 variables the operator passes through. The engine and the model are set per role; the releaser
@@ -760,7 +769,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   to an earlier version or work on two versions at once. Lifting this takes maintenance branches
   per version.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
-  ticket.
+  ticket. `fournil run` locks its state directory, which keeps a second instance off that
+  directory, not off another machine or another state directory.
 - **The local process runner is not a security boundary.** The agent runs as the same user as
   fournil and can read what that user can read, the other runs' broker tokens included; isolating
   it takes a runner that sandboxes.

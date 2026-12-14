@@ -42,6 +42,17 @@ pub fn run_dir(base: &Path, run: &str) -> Result<PathBuf, PortError> {
     }
 }
 
+/// Creates the run's home at `home`, as a copy of `template` when there is one.
+pub async fn seed_home(template: Option<&Path>, home: &Path) -> io::Result<()> {
+    let (template, home) = (template.map(Path::to_owned), home.to_owned());
+    tokio::task::spawn_blocking(move || match template {
+        Some(template) => copy(&template, &home),
+        None => fs::create_dir_all(&home),
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
 pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {

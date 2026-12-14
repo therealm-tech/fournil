@@ -19,6 +19,8 @@ pub struct OperatorConfig {
     pub roles: Roles,
     #[serde(default)]
     pub engines: Engines,
+    #[serde(default)]
+    pub runner: RunnerConfig,
     pub budgets: Budgets,
     #[serde(default)]
     pub timing: Timing,
@@ -376,6 +378,71 @@ impl Default for ClaudeCodeConfig {
 
 fn claude_program() -> PathBuf {
     PathBuf::from("claude")
+}
+
+/// What a run's agent works with, beyond its workspace: the operator's image of a run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerConfig {
+    /// The directory each run's home starts as a copy of, the agents' own dotfiles; an empty
+    /// home when unset. The home of the account fournil runs as is never the agent's.
+    #[serde(default)]
+    pub home: Option<PathBuf>,
+    /// Variables every run gets, over all those fournil sets.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "git_program")]
+    pub git: PathBuf,
+    #[serde(default = "mise_program")]
+    pub mise: PathBuf,
+    /// Who the agents' commits are from.
+    #[serde(default)]
+    pub identity: GitIdentity,
+    /// How long an engine asked to stop has before it is killed.
+    #[serde(default = "stop_grace", with = "humantime_serde")]
+    pub stop_grace: Duration,
+}
+
+impl Default for RunnerConfig {
+    fn default() -> Self {
+        Self {
+            home: None,
+            env: BTreeMap::new(),
+            git: git_program(),
+            mise: mise_program(),
+            identity: GitIdentity::default(),
+            stop_grace: stop_grace(),
+        }
+    }
+}
+
+fn git_program() -> PathBuf {
+    PathBuf::from("git")
+}
+
+fn mise_program() -> PathBuf {
+    PathBuf::from("mise")
+}
+
+fn stop_grace() -> Duration {
+    Duration::from_secs(10)
+}
+
+/// Who the commits made in a workspace are from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitIdentity {
+    pub name: String,
+    pub email: String,
+}
+
+impl Default for GitIdentity {
+    fn default() -> Self {
+        Self {
+            name: "fournil".to_owned(),
+            email: "fournil@localhost".to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

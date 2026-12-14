@@ -75,6 +75,24 @@ pub fn tools(role: Role) -> Option<&'static str> {
     }
 }
 
+/// The tools the role uses without asking. Claude Code drops `--permission-mode auto` to
+/// `default` when `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` is set, and with no one to prompt, an
+/// author denied `Write` and `Bash` can change nothing.
+pub fn allowed(role: Role) -> &'static [&'static str] {
+    match role {
+        Role::SpecCheck | Role::Reviewer => &[],
+        Role::Author | Role::Releaser => &[
+            "Bash",
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "Read",
+            "Grep",
+            "Glob",
+        ],
+    }
+}
+
 fn string() -> Value {
     json!({"type": "string"})
 }
@@ -125,50 +143,72 @@ fn note_schema() -> Value {
     })
 }
 
-/// The schema of the role's outcome: one flat object, read back into the domain's outcome
-/// types, which check that the fields an outcome needs are there.
-pub fn schema(role: Role) -> Value {
-    let (outcomes, fields) = match role {
-        Role::SpecCheck => (
-            json!(["ready", "needs_input"]),
-            json!({"questions": strings()}),
-        ),
-        Role::Author => (
-            json!(["done", "needs_input", "nothing_to_do", "flaky", "failed"]),
-            json!({"summary": string(), "questions": strings(), "reason": string()}),
-        ),
-        Role::Reviewer => (
-            json!(["approve", "request_changes", "needs_human"]),
-            json!({
-                "comments": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "path": {"type": ["string", "null"]},
-                            "line": {"type": ["integer", "null"], "minimum": 1},
-                            "body": string(),
-                        },
-                        "required": ["body"],
-                        "additionalProperties": false,
-                    },
-                },
-                "reason": string(),
-            }),
-        ),
-        Role::Releaser => (
-            json!(["done", "failed"]),
-            json!({"note": note_schema(), "reason": string()}),
-        ),
-    };
-    let mut properties = json!({"outcome": {"type": "string", "enum": outcomes}});
+/// One outcome of a role, with the fields it needs and nothing else.
+fn variant(outcome: &str, fields: Value) -> Value {
+    let mut properties = json!({"outcome": {"type": "string", "enum": [outcome]}});
+    let mut required = vec![json!("outcome")];
     if let (Some(all), Value::Object(fields)) = (properties.as_object_mut(), fields) {
+        required.extend(fields.keys().map(|k| json!(k)));
         all.extend(fields);
     }
     json!({
         "type": "object",
         "properties": properties,
-        "required": ["outcome"],
+        "required": required,
+        "additionalProperties": false,
+    })
+}
+
+/// The property the outcome comes in: the API takes no `anyOf` at the top of a schema.
+pub const OUTCOME: &str = "result";
+
+/// The schema of the role's outcome: one object per outcome, so that the outcome the model picks
+/// constrains the fields it gives, read back into the domain's outcome types.
+pub fn schema(role: Role) -> Value {
+    let reason = || json!({"reason": string()});
+    let variants = match role {
+        Role::SpecCheck => vec![
+            variant("ready", json!({})),
+            variant("needs_input", json!({"questions": strings()})),
+        ],
+        Role::Author => vec![
+            variant("done", json!({"summary": string()})),
+            variant("needs_input", json!({"questions": strings()})),
+            variant("nothing_to_do", reason()),
+            variant("flaky", reason()),
+            variant("failed", reason()),
+        ],
+        Role::Reviewer => vec![
+            variant("approve", json!({})),
+            variant(
+                "request_changes",
+                json!({
+                    "comments": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": ["string", "null"]},
+                                "line": {"type": ["integer", "null"], "minimum": 1},
+                                "body": string(),
+                            },
+                            "required": ["body"],
+                            "additionalProperties": false,
+                        },
+                    },
+                }),
+            ),
+            variant("needs_human", reason()),
+        ],
+        Role::Releaser => vec![
+            variant("done", json!({"note": note_schema()})),
+            variant("failed", reason()),
+        ],
+    };
+    json!({
+        "type": "object",
+        "properties": {OUTCOME: {"anyOf": variants}},
+        "required": [OUTCOME],
         "additionalProperties": false,
     })
 }

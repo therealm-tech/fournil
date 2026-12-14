@@ -14,9 +14,8 @@ use domain::run::{Bundle, ReleaseRun, ReleaseSpec, RunEnd, Usd};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::env::BaseEnv;
 use crate::process::EngineProcess;
-use crate::{Inner, RunError, env, remove_dir};
+use crate::{Inner, RunError, remove_dir};
 
 /// Why a releaser crashed, as its run's end gives it.
 #[derive(Debug, thiserror::Error)]
@@ -101,10 +100,7 @@ where
     };
     let engine_state = inner.artifacts.engine_state_dir(&spec.run).await?;
     let invocation = inner.engine.release_invocation(spec, &engine_state);
-    let mut env = BaseEnv::inherited();
-    env.extend(mise_env);
-    env.extend(env::passed_through(&shared.config.pass_env));
-    env.extend(shared.base_env.isolation());
+    let env = shared.engine_env(run_dir, mise_env).await?;
     let started_at = jiff::Timestamp::now();
     let process = EngineProcess::spawn(invocation, env, &workspace, &engine_state)
         .await

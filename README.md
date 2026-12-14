@@ -29,9 +29,136 @@ fournil runs that loop. The human work is deciding what to build.
 
 ## Getting started
 
+### Prerequisites
+
+- Git, and [mise](https://mise.jdx.dev/getting-started.html), which installs each managed
+  repository's own tools from its `mise.toml` before an agent runs.
+- The [Claude Code](https://code.claude.com/docs/en/setup) CLI, `claude`, and a model provider
+  credential for it in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`
+  prints one).
+- On GitHub, a GitHub App installed on every owner whose repositories fournil reads or manages,
+  with read and write access to contents, issues, pull requests, actions and workflows, and read
+  access to checks, commit statuses and metadata. Its private key is a PEM file.
+- On GitLab, an access token with the `api` scope and the Maintainer role on the managed projects,
+  in a file.
+- A Rust toolchain to build fournil.
+
+### Installation
+
+```sh
+cargo install --locked --git https://github.com/therealm-tech/fournil fournil
+```
+
+### Configuration
+
+fournil reads its settings from a TOML file, `fournil.toml` in the current directory unless told
+otherwise. Credentials stay in files the configuration points to, never in the file itself.
+
+```toml
+# Holds the event log, the artifact store, the runner's workspaces and the publisher's clones.
+state_dir = "/var/lib/fournil"
+
+[forges.github]
+kind = "github"
+app_id = 123456
+private_key_file = "/run/secrets/github-app.pem"
+
+[forges.corp]
+kind = "gitlab"
+url = "https://gitlab.example.com"
+token_file = "/run/secrets/gitlab-token"
+
+[[projects]]
+name = "shop"
+# Lets the project's author runs share facts while their tickets advance in parallel.
+broker = true
+# Repositories the agents read, never work on: listed, or `group/*`, `group/**`.
+context = [{ forge = "corp", path = "platform/libs/**" }]
+
+[[projects.repositories]]
+forge = "github"
+path = "acme/shop"
+concurrency = 2
+auto_merge = true
+auto_release = { enabled = true, grace = "1h" }
+# allowed_authors = ["ada"]
+# sensitive_paths = ["infra/**"]
+# max_diff_lines = 1000
+
+[[projects.repositories]]
+forge = "corp"
+path = "platform/auth"
+
+[roles]
+spec_check = { model = "claude-haiku-5-5" }
+author = { model = "claude-opus-5-5" }
+reviewer = { model = "claude-opus-5-5" }
+# Makes the release commit and its note; the author's settings when unset.
+releaser = { model = "claude-sonnet-5-5" }
+
+[engines.claude_code]
+# The variables of fournil's environment the agents receive: their only credential.
+pass_env = ["CLAUDE_CODE_OAUTH_TOKEN"]
+
+# Optional: what an agent works with. Each run gets a home of its own, empty unless `home`
+# names a directory to copy it from, never the home of the account fournil runs as.
+[runner]
+home = "/etc/fournil/agent-home"
+# Set in every run, over everything fournil sets.
+env = { UV_CACHE_DIR = "/var/cache/fournil/uv" }
+identity = { name = "fournil", email = "fournil@localhost" }
+git = "git"
+mise = "mise"
+stop_grace = "10s"
+
+[budgets]
+per_ticket = 10.0
+# Covers one release run.
+per_release = 5.0
+attempts = 3
+daily = 50.0
+per_milestone = 200.0
+
+[timing]
+poll_interval = "1m"
+ci_timeout = "1h"
+reminder_interval = "24h"
+# close_unanswered_after = "14d"
+stuck_after = "7d"
+
+[[webhooks]]
+kind = "slack" # or "discord", "teams"
+url_file = "/run/secrets/slack-webhook"
+```
+
+Only `state_dir`, `forges`, `projects`, `roles` and `budgets.per_ticket` are required; the example
+shows the other settings at their defaults or with typical values. An unknown setting is refused.
+
+The command line takes these options, each also set by its environment variable:
+
+| Variable | Option | Default | Description |
+| --- | --- | --- | --- |
+| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The configuration file |
+| `FOURNIL_LOG_FILTER` | `--log-filter` | `info` | A `tracing` filter directive, such as `info,scheduler=debug` |
+| `FOURNIL_LOG_FORMAT` | `--log-format` | `text` | `text` or `json`, written to standard error |
+
+### Running fournil
+
+```sh
+fournil run
+```
+
+It polls the forges every `poll_interval` and moves each ticket a step further. A maintainer starts
+a ticket by labelling an issue that has a milestone `fournil::ready`; the label then shows where
+the ticket stands. Only one `fournil run` works on a state directory at a time.
+
+`SIGTERM` or `SIGINT` stops it once the current tick has ended: it stops the agents still running,
+and the next `fournil run` resumes their sessions.
+
 ### Writing tickets from your agent
 
-`fournil mcp` serves ticket creation to your own coding agent over MCP, on stdio. The ticket format
+`fournil mcp` serves ticket creation to your own coding agent over MCP, on stdio, in the projects
+of the same configuration file. The ticket format
 it expects is the [fournil-tickets](skills/fournil-tickets/SKILL.md) skill, which the server sends
 to every client as its instructions.
 

@@ -1348,9 +1348,17 @@ fn shop_unreadable() -> Fixture {
             run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z"),
             run_ended("e2", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
             posted("e3", 1, "the cart total is computed server-side"),
+            release_pull_request_opened(
+                "e4",
+                "1.2.0",
+                9,
+                &json!({"source": "releaser"}),
+                "2026-12-13T11:00:00Z",
+            ),
         ],
     )
     .forge(tracked(vec![issue(1, "Fix the cart", TicketState::Ready)]))
+    .forge(|forge| forge.set_milestones(shop(), vec![milestone(3, "1.3.0", false)]))
 }
 
 #[tokio::test]
@@ -1363,6 +1371,7 @@ async fn leaves_an_unreadable_repository_out_of_every_list() {
         "/api/v1/events",
         "/api/v1/costs?groupBy=day",
         "/api/v1/projects/shop/milestones",
+        "/api/v1/releases",
     ];
 
     for uri in lists {

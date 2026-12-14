@@ -222,6 +222,10 @@ pub struct Compare {
 pub struct Release {
     #[serde(rename = "_links")]
     pub links: ReleaseLinks,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub released_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

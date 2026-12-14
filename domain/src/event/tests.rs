@@ -159,6 +159,45 @@ fn every_type_has_a_contract_fixture_that_still_reads_as_that_type() {
 }
 
 #[test]
+fn reads_a_release_pull_request_opened_before_its_note_source_was_recorded() {
+    let mut json: serde_json::Value = serde_json::from_str(&fixture(
+        "tech.therealm.fournil.release_pull_request.opened",
+    ))
+    .unwrap();
+    json["data"].as_object_mut().unwrap().remove("note");
+
+    let event: Event = serde_json::from_value(json).unwrap();
+
+    assert!(
+        matches!(
+            &event.payload,
+            Payload::Known(EventKind::ReleasePullRequestOpened(
+                ReleasePullRequestOpened { note: None, .. }
+            ))
+        ),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn reads_why_a_release_pull_request_lists_its_pull_requests_by_title() {
+    let line = fixture("tech.therealm.fournil.release_pull_request.opened");
+
+    let event: Event = serde_json::from_str(&line).unwrap();
+
+    assert!(
+        matches!(
+            &event.payload,
+            Payload::Known(EventKind::ReleasePullRequestOpened(ReleasePullRequestOpened {
+                note: Some(ReleaseNoteSource::Titles { reason }),
+                ..
+            })) if reason == "the note cites #41, which is not in the release"
+        ),
+        "{event:?}"
+    );
+}
+
+#[test]
 fn every_contract_fixture_names_the_subject_its_data_gives() {
     for type_name in EventKind::TYPES {
         let event: Event = serde_json::from_str(&fixture(type_name)).unwrap();

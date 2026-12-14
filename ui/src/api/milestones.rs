@@ -2,11 +2,13 @@ use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use domain::config::{ForgeConfig, ProjectConfig};
-use domain::release::Version;
+use domain::ports::forge::CiStatus;
+use domain::release::{self, Version};
 use domain::repo::{ForgeKind, RepoRef};
 use domain::ticket::Milestone;
 use schemars::JsonSchema;
@@ -69,7 +71,8 @@ pub struct MilestoneRepositoryResponse {
     pub open: bool,
     pub open_tickets: u32,
     pub closed_tickets: u32,
-    /// While it is open: what stands between it and its release.
+    /// While it is the open milestone fournil works on, the one of the lowest version: what
+    /// stands between it and its release.
     pub next_release: Option<ReleaseReadinessResponse>,
 }
 
@@ -145,6 +148,81 @@ fn encode(text: &str) -> String {
         .collect()
 }
 
+/// "45 s", "14 min", "3 h", "2 d".
+fn span(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min", seconds.div_ceil(60)),
+        3600..172_800 => format!("{} h", seconds.div_ceil(3600)),
+        _ => format!("{} d", seconds.div_ceil(86_400)),
+    }
+}
+
+/// What stands between `milestone`, the active one of `repo`, and its release, by the rules
+/// `fournil run` closes it on. The grace delay counts from the poll that first found it
+/// complete, as `fournil run` counts it from its own tick.
+fn readiness(
+    view: &View<'_>,
+    repo: &RepoRef,
+    milestone: &Milestone,
+) -> Option<ReleaseReadinessResponse> {
+    let (_, active) = release::active(view.forge.milestones(repo))?;
+    if active.id != milestone.id {
+        return None;
+    }
+    let auto_release = view.config.repository(repo)?.auto_release.clone();
+    let check = |check, passed, detail: Option<String>| ReleaseCheckResponse {
+        check,
+        passed,
+        detail,
+    };
+    let ci = view.forge.default_ci(repo);
+    let mut checks = vec![
+        check(
+            ReleaseCheck::ClosedTicket,
+            milestone.closed_issues > 0,
+            Some(format!("{} closed", milestone.closed_issues)),
+        ),
+        check(
+            ReleaseCheck::NoOpenTicket,
+            milestone.open_issues == 0,
+            (milestone.open_issues > 0).then(|| format!("{} open", milestone.open_issues)),
+        ),
+        check(
+            ReleaseCheck::DefaultBranchGreen,
+            matches!(ci, Some(CiStatus::Green | CiStatus::None)),
+            match ci {
+                None => Some("not read yet".to_owned()),
+                Some(CiStatus::None) => Some("no CI".to_owned()),
+                Some(CiStatus::Green) => None,
+                Some(CiStatus::Pending { .. }) => Some("pending".to_owned()),
+                Some(CiStatus::Red) => Some("red".to_owned()),
+            },
+        ),
+    ];
+    if auto_release.enabled {
+        let waited = view
+            .forge
+            .complete_since(repo, milestone.id)
+            .map(|since| view.now.duration_since(since).unsigned_abs());
+        let left = waited.map(|w| auto_release.grace.saturating_sub(w));
+        checks.push(check(
+            ReleaseCheck::GraceElapsed,
+            left.is_some_and(|l| l.is_zero()),
+            match left {
+                None => Some(span(auto_release.grace)),
+                Some(left) if left.is_zero() => None,
+                Some(left) => Some(format!("{} left", span(left))),
+            },
+        ));
+    }
+    Some(ReleaseReadinessResponse {
+        auto_release: auto_release.enabled,
+        checks,
+    })
+}
+
 /// The titles of the milestones of `project` the forge lists in a repository the caller can
 /// read.
 fn titles<'a>(view: &View<'a>, project: &'a ProjectConfig) -> BTreeSet<&'a str> {
@@ -214,7 +292,7 @@ fn milestone(view: &View<'_>, project: &ProjectConfig, title: &str) -> Option<Mi
                 open: m.open,
                 open_tickets: m.open_issues,
                 closed_tickets: m.closed_issues,
-                next_release: None,
+                next_release: readiness(view, repo, m),
             })
             .collect(),
         tickets: MilestoneTicketsResponse {

@@ -20,10 +20,6 @@ const LABELS: [(SectionKind, &[&str]); 4] = [
 
 const NOTHING_MERGED: &str = "No pull request was merged since the previous release.\n";
 
-/// Where the note starts and ends in the body of the release pull request.
-pub const START: &str = "<!-- fournil:release-note -->";
-pub const END: &str = "<!-- /fournil:release-note -->";
-
 fn section(pull_request: &MergedPullRequest) -> SectionKind {
     LABELS
         .iter()
@@ -101,15 +97,6 @@ pub fn render_note(note: &ReleaseNote, pull_requests: &[MergedPullRequest]) -> S
             })
             .collect(),
     )
-}
-
-/// The note between the markers of a pull request's body, `None` once a person removed them.
-#[must_use]
-pub fn extract(body: &str) -> Option<String> {
-    let body = body.replace("\r\n", "\n");
-    let (_, rest) = body.split_once(START)?;
-    let (note, _) = rest.split_once(END)?;
-    Some(format!("{}\n", note.trim()))
 }
 
 #[cfg(test)]
@@ -203,28 +190,6 @@ mod tests {
              - Shoppers can fill a cart. (https://github.com/acme/shop/pull/8, \
              https://github.com/acme/shop/pull/9)\n"
         );
-    }
-
-    #[test]
-    fn takes_the_note_from_between_the_markers_of_an_edited_body() {
-        let body = format!(
-            "Releases 1.2.0.\r\n\r\n{START}\r\n## Fixes\r\n\r\n- Edited by hand\r\n{END}\r\nfooter"
-        );
-
-        let note = extract(&body);
-
-        assert_eq!(note.as_deref(), Some("## Fixes\n\n- Edited by hand\n"));
-    }
-
-    #[test]
-    fn finds_no_note_once_a_marker_is_gone() {
-        let bodies = [format!("{START}\n- a line"), format!("- a line\n{END}")];
-
-        for body in bodies {
-            let note = extract(&body);
-
-            assert_eq!(note, None, "{body}");
-        }
     }
 
     #[test]

@@ -7,6 +7,7 @@ import type {
   Page,
   ProblemResponse,
   ProjectResponse,
+  ReleaseResponse,
   RepositoryResponse,
   RunResponse,
   RunSummaryResponse,
@@ -220,6 +221,22 @@ export function createHandlers(data: FakeData) {
           ? []
           : [{ key: new Date().toISOString().slice(0, 10), cost: costOf(runs), runs: runs.length }];
       return HttpResponse.json<Page<CostGroupResponse>>(paginate(items, url));
+    }),
+
+    http.get("/api/v1/releases", ({ request }) => {
+      const url = new URL(request.url);
+      const inProject = repositoryIds(url.searchParams.get("projectName"));
+      const repositories = oneOf(url, "repositoryId");
+      const states = oneOf(url, "state");
+      const version = url.searchParams.get("version");
+      const releases = data.releases.filter(
+        (r) =>
+          inProject.includes(r.repositoryId) &&
+          repositories(r.repositoryId) &&
+          states(r.state) &&
+          (version === null || r.version === version),
+      );
+      return HttpResponse.json<Page<ReleaseResponse>>(paginate(releases, url));
     }),
 
     http.delete("/api/v1/session", () => new HttpResponse(null, { status: 204 })),

@@ -12,6 +12,7 @@ import { Board } from "./pages/Board";
 import { History } from "./pages/History";
 import { Messages } from "./pages/Messages";
 import { Milestone } from "./pages/Milestone";
+import { Releases } from "./pages/Releases";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
 import { Ticket } from "./pages/Ticket";
@@ -66,6 +67,7 @@ export function AppRoutes() {
         <Route path="tickets/:ticketId" element={<Ticket />} />
         <Route path="messages" element={<Messages />} />
         <Route path="history" element={<History />} />
+        <Route path="releases" element={<Releases />} />
         <Route path="projects/:projectName/milestones/:milestoneTitle" element={<Milestone />} />
         <Route path="*" element={<NotFound />} />
       </Route>

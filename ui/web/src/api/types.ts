@@ -20,6 +20,10 @@ export type MessageDirection = z.infer<typeof schemas.zMessageDirection>;
 export type EventResponse = z.infer<typeof schemas.zEventResponse>;
 export type CostResponse = z.infer<typeof schemas.zCostResponse>;
 export type CostGroupResponse = z.infer<typeof schemas.zCostGroupResponse>;
+export type ReleaseResponse = z.infer<typeof schemas.zReleaseResponse>;
+export type ReleaseStateResponse = z.infer<typeof schemas.zReleaseStateResponse>;
+export type ReleaseCheckResponse = z.infer<typeof schemas.zReleaseCheckResponse>;
+export type MilestoneRepositoryResponse = z.infer<typeof schemas.zMilestoneRepositoryResponse>;
 export type ProblemResponse = z.infer<typeof schemas.zProblemResponse>;
 export type UpdateResponse = z.infer<typeof schemas.zUpdateResponse>;
 
@@ -28,6 +32,7 @@ export type RunsQuery = z.input<typeof schemas.zGetApiV1RunsQuery>;
 export type MessagesQuery = z.input<typeof schemas.zGetApiV1MessagesQuery>;
 export type EventsQuery = z.input<typeof schemas.zGetApiV1EventsQuery>;
 export type CostsQuery = z.input<typeof schemas.zGetApiV1CostsQuery>;
+export type ReleasesQuery = z.input<typeof schemas.zGetApiV1ReleasesQuery>;
 
 /** One page of any collection. */
 export type Page<Item> = Omit<z.infer<typeof schemas.zPage>, "items"> & { items: Item[] };

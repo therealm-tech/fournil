@@ -291,6 +291,20 @@ impl ReleaseNote {
     }
 }
 
+/// Where the note starts and ends in the body of the release pull request.
+pub const NOTE_START: &str = "<!-- fournil:release-note -->";
+pub const NOTE_END: &str = "<!-- /fournil:release-note -->";
+
+/// The note between the markers of a release pull request's body, `None` once a person removed
+/// them.
+#[must_use]
+pub fn note_in(body: &str) -> Option<String> {
+    let body = body.replace("\r\n", "\n");
+    let (_, rest) = body.split_once(NOTE_START)?;
+    let (note, _) = rest.split_once(NOTE_END)?;
+    Some(format!("{}\n", note.trim()))
+}
+
 /// What the forge says about a closed milestone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReleaseView {
@@ -427,6 +441,31 @@ pub fn auto_close(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_the_note_from_between_the_markers_of_an_edited_body() {
+        let body = format!(
+            "Releases 1.2.0.\r\n\r\n{NOTE_START}\r\n## Fixes\r\n\r\n- Edited by hand\r\n{NOTE_END}\r\nfooter"
+        );
+
+        let note = note_in(&body);
+
+        assert_eq!(note.as_deref(), Some("## Fixes\n\n- Edited by hand\n"));
+    }
+
+    #[test]
+    fn finds_no_note_once_a_marker_is_gone() {
+        let bodies = [
+            format!("{NOTE_START}\n- a line"),
+            format!("- a line\n{NOTE_END}"),
+        ];
+
+        for body in bodies {
+            let note = note_in(&body);
+
+            assert_eq!(note, None, "{body}");
+        }
+    }
 
     fn version(s: &str) -> Version {
         s.parse().unwrap()

@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use domain::config::{AutoRelease, RepositoryConfig};
 use domain::event::{
-    Cause, MilestoneClosed, MilestoneStuck, ReleasePublished, ReleasePullRequestOpened, RunEnded,
+    Cause, MilestoneClosed, MilestoneStuck, ReleaseNoteSource, ReleasePublished,
+    ReleasePullRequestOpened, RunEnded,
 };
 use domain::outcome::{Outcome, ReleaserOutcome};
 use domain::ports::artifacts::ArtifactStore;
@@ -43,7 +44,7 @@ where
     E: EventLog,
 {
     /// Pushes the commit of a release run to the release branch and opens the release pull
-    /// request with `body`, for a person to merge.
+    /// request with `body`, whose note comes from `note`, for a person to merge.
     ///
     /// # Errors
     ///
@@ -55,6 +56,7 @@ where
         run: &RunId,
         bundle: &Bundle,
         body: String,
+        note: ReleaseNoteSource,
         cause: &Cause,
     ) -> PortResult<PullRequest> {
         let _guard = self.lock(&release.repo).await;
@@ -81,6 +83,7 @@ where
                 run_id: run.0.clone(),
                 pull_request: pull_request.id.number,
                 url: pull_request.url.clone(),
+                note: Some(note),
             },
         ))
         .await?;
@@ -106,7 +109,7 @@ where
             .forge()
             .pull_request_body(&release_pull_request.id)
             .await?;
-        let notes = if let Some(notes) = notes::extract(&body) {
+        let notes = if let Some(notes) = release::note_in(&body) {
             notes
         } else {
             warn!(%release, "the release pull request has lost its note markers");
@@ -163,7 +166,12 @@ fn release_body(release: &Release, notes: &str, set_aside: Option<&str>) -> Stri
              their titles.\n\n"
         );
     }
-    let _ = write!(body, "{}\n{notes}{}\n", notes::START, notes::END);
+    let _ = write!(
+        body,
+        "{}\n{notes}{}\n",
+        release::NOTE_START,
+        release::NOTE_END
+    );
     body
 }
 
@@ -515,23 +523,30 @@ where
             Err(reason) => return self.fail(release, milestone, reason.clone(), cause).await,
         };
         let numbers: Vec<u64> = prepared.pull_requests.iter().map(|pr| pr.number).collect();
-        let body = match note.check(&numbers) {
-            Ok(()) => release_body(
-                release,
-                &notes::render_note(note, &prepared.pull_requests),
-                None,
+        let (body, source) = match note.check(&numbers) {
+            Ok(()) => (
+                release_body(
+                    release,
+                    &notes::render_note(note, &prepared.pull_requests),
+                    None,
+                ),
+                ReleaseNoteSource::Releaser,
             ),
             Err(error) => {
                 warn!(%release, %error, "the releaser's note does not check out");
-                release_body(
-                    release,
-                    &notes::render(&prepared.pull_requests),
-                    Some(&error.to_string()),
+                let reason = error.to_string();
+                (
+                    release_body(
+                        release,
+                        &notes::render(&prepared.pull_requests),
+                        Some(&reason),
+                    ),
+                    ReleaseNoteSource::Titles { reason },
                 )
             }
         };
         self.publisher
-            .open_release_pull_request(release, &prepared.run, bundle, body, cause)
+            .open_release_pull_request(release, &prepared.run, bundle, body, source, cause)
             .await?;
         self.memory().prepared.remove(release);
         Ok(())

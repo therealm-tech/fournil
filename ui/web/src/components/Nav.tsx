@@ -14,6 +14,7 @@ const TABS = [
   { label: "Runs", path: "/runs", matches: ["/runs/"] },
   { label: "Messages", path: "/messages", matches: [] },
   { label: "History", path: "/history", matches: [] },
+  { label: "Releases", path: "/releases", matches: [] },
 ] as const;
 
 function Freshness() {

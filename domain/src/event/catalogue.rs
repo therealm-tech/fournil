@@ -604,6 +604,19 @@ pub struct ReleasePullRequestOpened {
     pub run_id: String,
     pub pull_request: u64,
     pub url: String,
+    /// How the note in its body was written; absent from the events of a fournil that did not
+    /// record it.
+    pub note: Option<ReleaseNoteSource>,
+}
+
+/// Where the note a release pull request opened with comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum ReleaseNoteSource {
+    /// The releaser's note, checked against the release's pull requests.
+    Releaser,
+    /// The pull requests by title, the releaser's note set aside for `reason`.
+    Titles { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

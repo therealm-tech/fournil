@@ -31,6 +31,16 @@ describe("Attention", () => {
     );
   });
 
+  it("lists a release pull request to merge with where its note comes from", async () => {
+    renderAt("/attention");
+
+    const section = await screen.findByRole("region", { name: "To merge" });
+
+    const link = within(section).getByRole("link", { name: "#214 release 0.3.2" });
+    expect(link).toHaveAttribute("href", "https://github.com/acme/api/pull/214");
+    expect(link.closest("td")).toHaveTextContent("Note by the releaser");
+  });
+
   it("shows a question as text, never as markup", async () => {
     const data = sampleData();
     data.tickets = [

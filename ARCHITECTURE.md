@@ -280,7 +280,8 @@ and the repository, ticket and run its data names. Beside it the index keeps wha
 need: each run from its `run.started` and its latest `run.ended`, which a restarted scheduler may
 record twice; for each ticket the state its latest move left it in, its questions, the reason it
 was handed to a person, its branch and pull request; who read each broker message; when each
-milestone closed. A query filters references to that memory and builds the answer of the page
+milestone closed; and for each release, its pull request with how its note was written, its
+publication, and why it was last reported stuck. A query filters references to that memory and builds the answer of the page
 it returns only; a page of events stays put while the log grows by naming the newest event it
 counts. A run's cost is the one its end recorded, and a cost is partial while a run it counts
 goes on or when a run ended before its engine reported what it spent. A `releaser` run has no
@@ -291,8 +292,16 @@ The forges are read with fournil's own credentials through the same adapters, ev
 `timing.poll_interval`, never for an API request: the tracked issues and the milestones of each
 managed repository, the pull request of each tracked ticket that opened one, and for a ticket the
 log knows that the forge no longer tracks, whether its issue merged, closed or merely lost its
-label, until it is closed, with its pull request until that settles. A forge that rate-limits
-the UI is left alone until the next poll. A title read stays known while the UI runs, so a
+label, until it is closed, with its pull request until that settles. For the releases, the
+poll reads the body of each release pull request waiting for a merge, for the note between its
+markers as a person may have edited it; the forge's release of each version the log says is
+published, once, for its notes; the closed milestones above the latest version the forge
+published, highest first until it finds one, which are the releases still to come; and the CI
+of the default branch of each repository with an open milestone. A release's state comes from
+the log, its releaser runs' spend from their `run.ended`. The checks of the next release are
+the rules `fournil run` closes a milestone on, the grace delay counted from the poll that first
+found the milestone complete. A forge that rate-limits the UI is left alone until the next
+poll. A title read stays known while the UI runs, so a
 merged ticket shows its title until a restart. A transcript is read from the run's engine state,
 `runs/<run>/engine/projects/*/<session>.jsonl` with the session its manifest names, and every
 line becomes the input, the agent's text, a tool call or a tool result, as text the UI never
@@ -317,6 +326,9 @@ arrive and carries the transcript of the run a page follows. Filters live in the
 view is a link. The app's pages carry a strict Content Security Policy, `default-src 'self'` with no
 inline script, and its fonts are embedded, so it loads nothing from another origin. What agents and
 people wrote (transcripts, messages, questions, titles) is rendered as text only, never as markup.
+A release note is the one exception, read as Markdown by a renderer of the app's own that builds
+headings, lists, paragraphs, code, bold and links as React elements, never HTML, and makes a link
+only of an `http` or `https` URL: the few constructs a note uses, with no dependency to trust.
 Files under `/assets/` are named after a hash of their content and cached for a year; `index.html`
 is revalidated on every load.
 
@@ -531,7 +543,8 @@ sequenceDiagram
    cited. It then renders the note itself, each line followed by the links of its pull requests.
    A note that does not check out is set aside for one listing the pull requests by title,
    under the section of their labels, and the pull request says why: the note never stops a
-   release.
+   release. The `release_pull_request.opened` event records which note it was and why, since a
+   person may edit the body.
 3. The publisher pushes the commit to `fournil/release-<version>` and opens the release pull
    request, the note in its body between two markers. It goes through CI and the forge's own
    rules like any pull request; fournil never enables auto-merge on it, and a person reviews the

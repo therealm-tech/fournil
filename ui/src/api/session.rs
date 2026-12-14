@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::TAG_SESSION;
 use crate::AuthMode;
-use crate::access::{Gate, Identities};
+use crate::access::{Gate, Identities, Session};
 use crate::auth::cookie;
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -101,10 +101,12 @@ async fn session(
     }))
 }
 
-/// Drops the session cookie, unless a page of another site asks: `SameSite=Lax` keeps the
-/// cookie off such a request already, and the `Origin` check holds where it does not.
+/// Revokes the session and drops its cookie, unless a page of another site asks:
+/// `SameSite=Lax` keeps the cookie off such a request already, and the `Origin` check holds
+/// where it does not.
 async fn log_out(
     State(state): State<AppState>,
+    Session(session): Session,
     headers: HeaderMap,
 ) -> Result<(StatusCode, HeaderMap), ApiError> {
     let mut cleared = HeaderMap::new();
@@ -112,6 +114,9 @@ async fn log_out(
         if !site.same_site(&headers) {
             tracing::info!("refused a logout from another site");
             return Err(ApiError::CrossSite);
+        }
+        if let Some(session) = &session {
+            site.revoke(session);
         }
         cookie::clear(&mut cleared, site.session_scope());
         tracing::debug!("logged out");

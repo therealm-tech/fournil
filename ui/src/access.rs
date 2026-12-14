@@ -13,7 +13,7 @@ use domain::ports::forge::{Accounts, ForgeAccount};
 use domain::repo::{ForgeId, RepoRef};
 use jiff::Timestamp;
 
-use crate::auth::{ForgeAuth, Site};
+use crate::auth::{ForgeAuth, SessionId, Site};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -123,6 +123,8 @@ pub enum Gate {
 pub struct Caller {
     pub identities: Vec<ForgeAccount>,
     pub viewer: Viewer,
+    /// The session of the request's cookie, which logging out revokes.
+    pub session: Option<SessionId>,
 }
 
 /// Reads the session cookie and the forge token of an API request into a [`Caller`], or
@@ -185,6 +187,27 @@ impl<S: Send + Sync> FromRequestParts<S> for Identities {
 }
 
 impl aide::OperationInput for Identities {}
+
+/// The session of the request's cookie, if any.
+#[derive(Debug, Clone, Default)]
+pub struct Session(pub Option<SessionId>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Session {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let session = parts
+            .extensions
+            .get::<Caller>()
+            .and_then(|c| c.session.clone());
+        std::future::ready(Ok(Self(session)))
+    }
+}
+
+impl aide::OperationInput for Session {}
 
 #[cfg(test)]
 mod tests {

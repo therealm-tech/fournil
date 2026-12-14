@@ -202,7 +202,12 @@ fn keys() -> Keys {
 }
 
 fn sealed_session(accounts: &[ForgeAccount], until: i64) -> String {
+    sealed_session_named("s1", accounts, until)
+}
+
+fn sealed_session_named(id: &str, accounts: &[ForgeAccount], until: i64) -> String {
     let session = SessionCookie {
+        id: id.into(),
         identities: accounts
             .iter()
             .map(|a| SessionIdentity {
@@ -609,6 +614,7 @@ async fn refuses_a_tampered_session_cookie() {
 async fn refuses_a_session_cookie_signed_with_another_key() {
     let ui = Ui::new(MockAccounts::new());
     let session = SessionCookie {
+        id: "s1".into(),
         identities: vec![SessionIdentity {
             forge: "github".into(),
             id: 42,
@@ -849,4 +855,43 @@ async fn ends_the_update_stream_once_the_session_expires() {
 
     assert_eq!(response.status(), StatusCode::OK);
     assert!(ends_within(response, std::time::Duration::from_secs(10)).await);
+}
+
+#[tokio::test]
+async fn refuses_a_session_once_logged_out_of() {
+    let ui = Ui::new(reading());
+    ui.log_out(PUBLIC_URL).await;
+
+    let response = ui
+        .get("/api/v1/repositories", Some(&session_of(&[ada()])))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn keeps_another_session_of_the_same_person_after_a_logout() {
+    let ui = Ui::new(reading());
+    ui.log_out(PUBLIC_URL).await;
+    let until = (Timestamp::now() + SignedDuration::from_hours(1)).as_second();
+    let other = sealed_session_named("s2", &[ada()], until);
+
+    let response = ui.get("/api/v1/repositories", Some(&other)).await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn gives_a_new_session_a_random_id() {
+    let ui = Ui::new(forge_logging_in());
+    let (login, state) = ui.start_login().await;
+
+    let response = ui.callback(&login, &state).await;
+
+    let session = set_cookie(&response, SECURE_SESSION_COOKIE).unwrap();
+    let payload = URL_SAFE_NO_PAD
+        .decode(session.split_once('.').unwrap().0)
+        .unwrap();
+    let payload: Value = serde_json::from_slice(&payload).unwrap();
+    assert_eq!(payload["id"].as_str().map(str::len), Some(43), "{payload}");
 }

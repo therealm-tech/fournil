@@ -370,9 +370,11 @@ signed, not encrypted, since it holds nothing its person may not read. Each cook
 HMAC-SHA256 under a key of its own, derived with HKDF-SHA256 from the session key: the
 `--session-key-file`, at least 32 bytes, or 32 bytes drawn from the operating system at start-up,
 so that a restart then logs everyone out. A tampered, foreign or expired cookie proves nothing.
-`DELETE /api/v1/session` drops the session cookie; a browser on another site cannot have it do
-so, since the cookie is `SameSite=Lax` and the request's `Origin` must be the UI's or an allowed
-one.
+Each session carries a random id. `DELETE /api/v1/session` drops the session cookie and revokes
+its id, kept in memory until the cookie would have expired, so that a copy of the cookie proves
+nothing either; a restart forgets the revocations, and without `--session-key-file` it drops
+every session anyway. A browser on another site cannot log a person out, since the cookie is
+`SameSite=Lax` and the request's `Origin` must be the UI's or an allowed one.
 
 What an identity may read is asked of its forge with fournil's own credential, never with the
 person's, through the forge port's `Accounts`, and kept five minutes per forge and account, so a

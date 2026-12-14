@@ -64,6 +64,37 @@ pub struct Site {
     origins: BTreeSet<String>,
     /// The forges with an OAuth client, which a person can log in to.
     logins: BTreeSet<ForgeId>,
+    revoked: Revoked,
+}
+
+/// The sessions logged out of, by id, each until its cookie would have expired anyway. Held in
+/// memory: a restart forgets it.
+#[derive(Debug, Default)]
+struct Revoked(std::sync::Mutex<BTreeMap<String, i64>>);
+
+impl Revoked {
+    fn add(&self, session: &SessionId, now: Timestamp) {
+        let mut revoked = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        revoked.retain(|_, until| *until > now.as_second());
+        revoked.insert(session.id.clone(), session.until);
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(id)
+    }
+}
+
+/// The session a request's cookie carries, and when its last identity expires.
+#[derive(Debug, Clone)]
+pub struct SessionId {
+    id: String,
+    until: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -119,7 +150,14 @@ impl Site {
             public_url: url,
             origins,
             logins,
+            revoked: Revoked::default(),
         })
+    }
+
+    /// Refuses the session from now on, wherever its cookie is still held.
+    pub fn revoke(&self, session: &SessionId) {
+        self.revoked.add(session, Timestamp::now());
+        debug!("revoked a session");
     }
 
     /// The public URL with `segments` appended to its path.
@@ -201,6 +239,8 @@ struct SessionIdentity {
 
 #[derive(Debug, Serialize, Deserialize)]
 struct SessionCookie {
+    /// Random, so that logging out revokes this session and no other.
+    id: String,
     identities: Vec<SessionIdentity>,
 }
 
@@ -214,23 +254,31 @@ struct LoginCookie {
     until: i64,
 }
 
-/// The identities of the session cookie still valid at `now`, one per forge.
-fn session_identities(
+/// The session of the request's cookie, and its identities still valid at `now`, one per
+/// forge; `None` without a valid cookie, or for a session logged out of.
+fn session(
     headers: &HeaderMap,
     keys: &Keys,
-    scope: Scope,
+    site: &Site,
     now: Timestamp,
-) -> BTreeMap<ForgeId, SessionIdentity> {
-    cookie::values(headers, scope.name)
+) -> Option<(SessionId, BTreeMap<ForgeId, SessionIdentity>)> {
+    let session = cookie::values(headers, site.session_scope().name)
         .find_map(|value| cookie::open::<SessionCookie>(&keys.session, value))
-        .map_or_else(BTreeMap::new, |session| {
-            session
-                .identities
-                .into_iter()
-                .filter(|i| i.until > now.as_second())
-                .map(|i| (ForgeId(i.forge.clone()), i))
-                .collect()
-        })
+        .filter(|session| !site.revoked.contains(&session.id))?;
+    let until = session.identities.iter().map(|i| i.until).max()?;
+    let identities = session
+        .identities
+        .into_iter()
+        .filter(|i| i.until > now.as_second())
+        .map(|i| (ForgeId(i.forge.clone()), i))
+        .collect();
+    Some((
+        SessionId {
+            id: session.id,
+            until,
+        },
+        identities,
+    ))
 }
 
 /// `returnTo` when it is a path of the UI: one leading `/`, then visible ASCII with no
@@ -367,11 +415,12 @@ impl<F: Accounts> ForgeAuth<F> {
     /// [`ApiError::Unauthenticated`] for a forge token that proves nothing,
     /// [`ApiError::Forge`] when its forge cannot tell.
     pub async fn caller(&self, headers: &HeaderMap, now: Timestamp) -> Result<Caller, ApiError> {
-        let session: BTreeMap<_, _> =
-            session_identities(headers, &self.keys, self.site.session_scope(), now)
-                .into_iter()
-                .filter(|(forge, _)| self.forges.contains(forge))
-                .collect();
+        let (session_id, session) = session(headers, &self.keys, &self.site, now).unzip();
+        let session: BTreeMap<_, _> = session
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(forge, _)| self.forges.contains(forge))
+            .collect();
         let until = session
             .values()
             .filter_map(|i| Timestamp::from_second(i.until).ok())
@@ -403,6 +452,7 @@ impl<F: Accounts> ForgeAuth<F> {
         Ok(Caller {
             identities: identities.into_values().collect(),
             viewer,
+            session: session_id,
         })
     }
 
@@ -584,8 +634,10 @@ async fn callback<F: Accounts>(
     let mut response = match complete(&auth, &forge, query, &headers).await {
         Ok((account, return_to)) => {
             let now = Timestamp::now();
-            let mut identities =
-                session_identities(&headers, &auth.keys, auth.site.session_scope(), now);
+            let (id, mut identities) = session(&headers, &auth.keys, &auth.site, now).map_or_else(
+                || (cookie::random_token(32), BTreeMap::new()),
+                |(s, i)| (s.id, i),
+            );
             identities.insert(
                 forge.clone(),
                 SessionIdentity {
@@ -601,6 +653,7 @@ async fn callback<F: Accounts>(
                 .max()
                 .unwrap_or_default();
             let session = SessionCookie {
+                id,
                 identities: identities.into_values().collect(),
             };
             let mut set = HeaderMap::new();

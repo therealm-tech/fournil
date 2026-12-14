@@ -249,9 +249,39 @@ mod tests {
 
         let schema: serde_json::Value =
             serde_json::from_str(option(&invocation, "--json-schema").unwrap()).unwrap();
+        let outcomes: Vec<_> = schema["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["properties"]["outcome"]["enum"][0].clone())
+            .collect();
         assert_eq!(
-            schema["properties"]["outcome"]["enum"],
-            serde_json::json!(["approve", "request_changes", "needs_human"])
+            outcomes,
+            ["approve", "request_changes", "needs_human"].map(serde_json::Value::from)
+        );
+    }
+
+    #[test]
+    fn requires_of_each_author_outcome_the_field_it_is_read_with() {
+        let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs(), None);
+
+        let schema: serde_json::Value =
+            serde_json::from_str(option(&invocation, "--json-schema").unwrap()).unwrap();
+        let required: Vec<_> = schema["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["required"].clone())
+            .collect();
+        assert_eq!(
+            required,
+            [
+                serde_json::json!(["outcome", "summary"]),
+                serde_json::json!(["outcome", "questions"]),
+                serde_json::json!(["outcome", "reason"]),
+                serde_json::json!(["outcome", "reason"]),
+                serde_json::json!(["outcome", "reason"]),
+            ]
         );
     }
 
@@ -603,11 +633,10 @@ mod tests {
 
         let schema: serde_json::Value =
             serde_json::from_str(option(&invocation, "--json-schema").unwrap()).unwrap();
-        let section = &schema["properties"]["note"]["properties"]["sections"]["items"];
-        assert_eq!(
-            schema["properties"]["outcome"]["enum"],
-            serde_json::json!(["done", "failed"])
-        );
+        let [done, failed] = [0, 1].map(|i| &schema["anyOf"][i]);
+        let section = &done["properties"]["note"]["properties"]["sections"]["items"];
+        assert_eq!(done["required"], serde_json::json!(["outcome", "note"]));
+        assert_eq!(failed["required"], serde_json::json!(["outcome", "reason"]));
         assert_eq!(
             section["properties"]["section"]["enum"],
             serde_json::json!([

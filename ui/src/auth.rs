@@ -251,7 +251,7 @@ struct Client {
 /// The `--auth forge` gate: the login flow, the session cookie, forge tokens, and what each
 /// identity may read, asked of `F` with fournil's own credentials and cached a few minutes.
 pub struct ForgeAuth<F> {
-    accounts: Arc<F>,
+    forge_api: Arc<F>,
     site: Arc<Site>,
     keys: Keys,
     clients: BTreeMap<ForgeId, Client>,
@@ -271,7 +271,7 @@ impl<F: Accounts> ForgeAuth<F> {
     /// A public URL [`Site::new`] refuses, a session key file that cannot be read or is too
     /// short, a client secret file that cannot be read.
     pub fn new(
-        accounts: Arc<F>,
+        forge_api: Arc<F>,
         config: &OperatorConfig,
         public_url: &str,
         allowed_origins: &BTreeSet<String>,
@@ -325,7 +325,7 @@ impl<F: Accounts> ForgeAuth<F> {
             clients.keys().cloned().collect(),
         )?;
         Ok(Self {
-            accounts,
+            forge_api,
             site: Arc::new(site),
             keys,
             clients,
@@ -415,7 +415,7 @@ impl<F: Accounts> ForgeAuth<F> {
         let account = self
             .tokens
             .get_or_try((forge.clone(), digest), now, || {
-                self.accounts.identify(&forge, &token)
+                self.forge_api.identify(&forge, &token)
             })
             .await;
         match account {
@@ -448,7 +448,7 @@ impl<F: Accounts> ForgeAuth<F> {
         let readable = self
             .access
             .get_or_try(key, now, || async {
-                let readable = self.accounts.readable(account, managed).await?;
+                let readable = self.forge_api.readable(account, managed).await?;
                 Ok::<_, PortError>(
                     readable
                         .into_iter()
@@ -513,7 +513,7 @@ async fn log_in<F: Accounts>(
     let state = cookie::random_token(32);
     let verifier = cookie::random_token(32);
     let url = auth
-        .accounts
+        .forge_api
         .authorization_url(
             &forge,
             &AuthorizationRequest {
@@ -639,14 +639,18 @@ async fn complete<F: Accounts>(
         redirect_uri: auth.site.callback_url(forge),
         code_verifier: Secret::new(login.verifier),
     };
-    let token = auth.accounts.redeem(forge, &grant).await.map_err(|error| {
-        warn!(%forge, %error, "the forge did not trade the login's code");
-        match error {
-            PortError::Denied(_) => ApiError::BadRequest("the forge refused the login".into()),
-            _ => ApiError::Forge,
-        }
-    })?;
-    let account = auth.accounts.identify(forge, &token).await;
+    let token = auth
+        .forge_api
+        .redeem(forge, &grant)
+        .await
+        .map_err(|error| {
+            warn!(%forge, %error, "the forge did not trade the login's code");
+            match error {
+                PortError::Denied(_) => ApiError::BadRequest("the forge refused the login".into()),
+                _ => ApiError::Forge,
+            }
+        })?;
+    let account = auth.forge_api.identify(forge, &token).await;
     drop(token);
     let account = account.map_err(|error| {
         warn!(%forge, %error, "cannot read whose token the login gave");

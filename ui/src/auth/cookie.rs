@@ -54,10 +54,10 @@ impl Keys {
         }
         let hkdf = Hkdf::<Sha256>::new(None, master);
         let expand = |info: &[u8]| {
-            let mut key = [0; KEY_LEN];
+            let mut key = sha2::digest::Output::<Sha256>::default();
             hkdf.expand(info, &mut key)
                 .expect("32 bytes is within what HKDF-SHA256 expands to");
-            Key(key)
+            Key(key.into())
         };
         Ok(Self {
             session: expand(b"fournil ui session cookie"),

@@ -483,8 +483,13 @@ async fn keeps_the_token_out_of_the_logs_and_the_cookies() {
 
     let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
     assert!(logs.contains("logged in"), "{logs}");
-    for secret in [TOKEN, CODE, CLIENT_SECRET, &state] {
-        assert!(!logs.contains(secret), "{secret} logged: {logs}");
+    for (name, value) in [
+        ("token", TOKEN),
+        ("code", CODE),
+        ("client secret", CLIENT_SECRET),
+        ("state", &state),
+    ] {
+        assert!(!logs.contains(value), "the {name} was logged");
     }
     let session = set_cookie(&response, SESSION_COOKIE).unwrap();
     let payload = URL_SAFE_NO_PAD

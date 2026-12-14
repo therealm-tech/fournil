@@ -214,8 +214,19 @@ fn milestone(id: u64, title: &str, open: bool) -> Milestone {
 }
 
 async fn save_manifest(ui: &Fixture, run: &str, session: Option<&str>, mirrors: &[&str]) {
+    save_manifest_at(ui, run, session, mirrors, "2026-12-13T10:00:00Z").await;
+}
+
+async fn save_manifest_at(
+    ui: &Fixture,
+    run: &str,
+    session: Option<&str>,
+    mirrors: &[&str],
+    started_at: &str,
+) {
     let mirrors: Vec<RepoRef> = mirrors.iter().map(|p| RepoRef::new("github", p)).collect();
-    let manifest = crate::testing::manifest(run, session, &mirrors);
+    let mut manifest = crate::testing::manifest(run, session, &mirrors);
+    manifest.started_at = started_at.parse().unwrap();
     ui.state.artifacts().save_manifest(&manifest).await.unwrap();
 }
 
@@ -1740,4 +1751,44 @@ async fn reads_the_manifest_of_a_run_that_posted_a_message_once() {
     let page = ui.body("/api/v1/messages").await;
 
     assert_eq!(ids(&page, "id"), ["m1"]);
+}
+
+#[tokio::test]
+async fn hides_the_transcript_of_a_resumed_run_whose_session_began_in_a_run_the_log_never_saw() {
+    let ui = Fixture::seen_by(
+        only(&["acme/shop"]),
+        vec![
+            resumed("e2", "r2", "s-1", "2026-12-13T11:00:00Z"),
+            resumed("e3", "r3", "s-1", "2026-12-13T12:00:00Z"),
+        ],
+    );
+    save_manifest_at(
+        &ui,
+        "r1",
+        Some("s-1"),
+        &["acme/shop", "acme/secret"],
+        "2026-12-13T10:00:00Z",
+    )
+    .await;
+    save_manifest_at(
+        &ui,
+        "r2",
+        Some("s-1"),
+        &["acme/shop"],
+        "2026-12-13T11:00:00Z",
+    )
+    .await;
+    save_manifest_at(
+        &ui,
+        "r3",
+        Some("s-1"),
+        &["acme/shop"],
+        "2026-12-13T12:00:00Z",
+    )
+    .await;
+    write_transcript(&ui, "r3", "s-1", &[agent_says("The secret says cents.")]);
+
+    let (status, _, _) = ui.get("/api/v1/runs/r3/transcript").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

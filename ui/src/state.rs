@@ -115,50 +115,53 @@ impl AppState {
     /// Every repository the work of `run` may quote: those its manifest lists and, when it
     /// resumed a session, those of the earlier runs of its ticket that carried the session,
     /// since it starts from their engine state, the sessions they resumed in turn included.
-    /// `None` when the index does not know the run, or a manifest of it or of an earlier run
-    /// of its ticket cannot be read: those runs may have carried the session.
+    /// The earlier runs are those of the ticket's manifests, as the runner seeds from them,
+    /// and what each resumed is the index's. `None` when the index does not know the run, its
+    /// manifests cannot be read, or an earlier run the index knows has no manifest: it may
+    /// have carried the session.
     async fn work_mirrors(&self, run: &str) -> Option<Vec<RepoRef>> {
-        let (resumed, earlier) = {
-            let index = self.index();
-            let this = index.run(run)?;
-            let earlier: Vec<String> = this
-                .ticket
-                .as_ref()
-                .and_then(|t| index.ticket(t))
-                .map_or_else(Vec::new, |h| {
-                    h.runs
-                        .iter()
-                        .filter(|id| {
-                            index.run(id).is_some_and(|r| {
-                                (r.started_at, &r.id) < (this.started_at, &this.id)
-                            })
-                        })
-                        .cloned()
-                        .collect()
-                });
-            (this.resumed_session.clone(), earlier)
-        };
+        let resumed = self.index().run(run)?.resumed_session.clone();
         let own = self.manifest(run).await?;
-        let mut mirrors: BTreeSet<RepoRef> = own.mirrors.into_iter().map(|m| m.repo).collect();
+        let mut mirrors: BTreeSet<RepoRef> = own.mirrors.iter().map(|m| m.repo.clone()).collect();
         let Some(resumed) = resumed else {
             return Some(mirrors.into_iter().collect());
         };
-        let mut previous = Vec::with_capacity(earlier.len());
-        for id in earlier {
-            let Some(manifest) = self.manifest(&id).await else {
+        let manifests = match self.0.artifacts.manifests(&own.ticket).await {
+            Ok(manifests) => manifests,
+            Err(error) => {
+                tracing::warn!(run, %error, "cannot read the manifests of a resumed run's ticket");
+                return None;
+            }
+        };
+        let before = |at: jiff::Timestamp, id: &str| (at, id) < (own.started_at, run);
+        let previous: Vec<_> = manifests
+            .into_iter()
+            .filter(|m| before(m.started_at, &m.run.0))
+            .collect();
+        let previous: Vec<_> = {
+            let index = self.index();
+            let without_manifest = index
+                .ticket(&own.ticket)
+                .into_iter()
+                .flat_map(|h| &h.runs)
+                .filter_map(|id| index.run(id))
+                .find(|r| before(r.started_at, &r.id) && !previous.iter().any(|m| m.run.0 == r.id));
+            if let Some(earlier) = without_manifest {
                 tracing::debug!(
                     run,
-                    earlier = id,
+                    earlier = earlier.id,
                     "an earlier run of a resumed run has no manifest"
                 );
                 return None;
-            };
-            let resumed = self
-                .index()
-                .run(&id)
-                .and_then(|r| r.resumed_session.clone());
-            previous.push((manifest, resumed));
-        }
+            }
+            previous
+                .into_iter()
+                .map(|m| {
+                    let resumed = index.run(&m.run.0).and_then(|r| r.resumed_session.clone());
+                    (m, resumed)
+                })
+                .collect()
+        };
         let mut sessions = BTreeSet::from([resumed]);
         let mut carriers = BTreeSet::new();
         loop {

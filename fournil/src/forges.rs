@@ -252,6 +252,15 @@ impl Accounts for Forges {
     ) -> PortResult<Vec<RepoRef>> {
         route!(self, &account.forge, |f| f.readable(account, repositories))
     }
+
+    async fn readable_with(
+        &self,
+        forge: &ForgeId,
+        token: &Secret,
+        repositories: &[RepoRef],
+    ) -> PortResult<Vec<RepoRef>> {
+        route!(self, forge, |f| f.readable_with(forge, token, repositories))
+    }
 }
 
 impl Releases for Forges {

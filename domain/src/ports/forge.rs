@@ -347,6 +347,16 @@ pub trait Accounts: Send + Sync {
         account: &ForgeAccount,
         repositories: &[RepoRef],
     ) -> impl Future<Output = PortResult<Vec<RepoRef>>> + Send;
+
+    /// Which of `repositories`, all on `forge`, `token` itself may read, asked with that
+    /// token: a token issued to another application for the same account reads only what it
+    /// was granted. A repository the forge hides from the token counts as unreadable.
+    fn readable_with(
+        &self,
+        forge: &ForgeId,
+        token: &Secret,
+        repositories: &[RepoRef],
+    ) -> impl Future<Output = PortResult<Vec<RepoRef>>> + Send;
 }
 
 /// A forge behind the verbs fournil needs. Every argument names its forge in a [`RepoRef`]:

@@ -236,7 +236,10 @@ last eight hours. Draw a session key so that a restart keeps people logged in:
 openssl rand -out /run/secrets/fournil-session.key 32
 ```
 
-API clients send a token of their own forge account instead of logging in:
+API clients send a token of their own forge account instead of logging in. It shows the
+repositories that both the account and the token itself may read, so the token needs read access
+to them: on GitHub, a fine-grained personal access token with *Metadata* and *Contents* read on
+those repositories; on GitLab, a token with the `read_api` scope.
 
 ```sh
 curl -H "Authorization: Bearer $GITHUB_TOKEN" -H "Fournil-Forge: github" \

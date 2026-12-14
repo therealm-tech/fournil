@@ -90,6 +90,14 @@ impl Revoked {
     }
 }
 
+/// An `Authorization: Bearer` token, the account it belongs to, and its SHA-256, which the
+/// caches are keyed by.
+struct Bearer {
+    account: ForgeAccount,
+    token: Secret,
+    digest: [u8; 32],
+}
+
 /// The session a request's cookie carries, and when its last identity expires.
 #[derive(Debug, Clone)]
 pub struct SessionId {
@@ -326,6 +334,8 @@ pub struct ForgeAuth<F> {
     repositories: BTreeMap<ForgeId, Vec<RepoRef>>,
     /// By forge and SHA-256 of the token, never the token.
     tokens: Cache<(ForgeId, [u8; 32]), ForgeAccount>,
+    /// What each token itself reads, by forge and SHA-256 of the token.
+    token_access: Cache<(ForgeId, [u8; 32]), BTreeSet<RepoRef>>,
     access: Cache<(ForgeId, u64), BTreeSet<RepoRef>>,
 }
 
@@ -398,6 +408,7 @@ impl<F: Accounts> ForgeAuth<F> {
             forges: config.forges.keys().cloned().collect(),
             repositories,
             tokens: Cache::new(CACHE_LIFETIME),
+            token_access: Cache::new(CACHE_LIFETIME),
             access: Cache::new(CACHE_LIFETIME),
         })
     }
@@ -436,12 +447,18 @@ impl<F: Accounts> ForgeAuth<F> {
                 (forge, account)
             })
             .collect();
-        if let Some(account) = self.bearer(headers, now).await? {
-            identities.insert(account.forge.clone(), account);
+        let bearer = self.bearer(headers, now).await?;
+        if let Some(bearer) = &bearer {
+            identities.insert(bearer.account.forge.clone(), bearer.account.clone());
         }
         let mut readable = BTreeSet::new();
         for account in identities.values() {
-            readable.extend(self.readable(account, now).await);
+            let mut reads = self.readable(account, now).await;
+            if let Some(bearer) = bearer.as_ref().filter(|b| b.account.forge == account.forge) {
+                let token_reads = self.token_readable(bearer, now).await;
+                reads.retain(|r| token_reads.contains(r));
+            }
+            readable.extend(reads);
         }
         let viewer = Viewer::only(
             identities.keys().cloned().collect(),
@@ -462,7 +479,7 @@ impl<F: Accounts> ForgeAuth<F> {
         &self,
         headers: &HeaderMap,
         now: Timestamp,
-    ) -> Result<Option<ForgeAccount>, ApiError> {
+    ) -> Result<Option<Bearer>, ApiError> {
         let Some(authorization) = headers.get(AUTHORIZATION) else {
             return Ok(None);
         };
@@ -497,7 +514,11 @@ impl<F: Accounts> ForgeAuth<F> {
         match account {
             Ok(account) if account.forge == forge => {
                 debug!(%forge, login = %account.login, "a forge token proved an identity");
-                Ok(Some(account))
+                Ok(Some(Bearer {
+                    account,
+                    token,
+                    digest,
+                }))
             }
             Ok(_) | Err(PortError::Denied(_) | PortError::NotFound(_)) => {
                 debug!(%forge, "the forge refused a bearer token");
@@ -540,6 +561,37 @@ impl<F: Accounts> ForgeAuth<F> {
                 %error,
                 "cannot read an account's access, showing nothing of its forge"
             );
+            BTreeSet::new()
+        })
+    }
+
+    /// The managed repositories of its forge the bearer's token itself may read, asked with
+    /// that token: a token another application holds for the same account reads no more than
+    /// that application was granted. When the forge cannot tell, none: the next request asks
+    /// again.
+    async fn token_readable(&self, bearer: &Bearer, now: Timestamp) -> BTreeSet<RepoRef> {
+        let forge = &bearer.account.forge;
+        let managed = self.repositories.get(forge).map_or(&[][..], Vec::as_slice);
+        if managed.is_empty() {
+            return BTreeSet::new();
+        }
+        let readable = self
+            .token_access
+            .get_or_try((forge.clone(), bearer.digest), now, || async {
+                let readable = self
+                    .forge_api
+                    .readable_with(forge, &bearer.token, managed)
+                    .await?;
+                Ok::<_, PortError>(
+                    readable
+                        .into_iter()
+                        .filter(|r| managed.contains(r))
+                        .collect(),
+                )
+            })
+            .await;
+        readable.unwrap_or_else(|error| {
+            warn!(%forge, %error, "cannot read what a token may read, showing nothing of its forge");
             BTreeSet::new()
         })
     }

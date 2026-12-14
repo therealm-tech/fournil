@@ -232,7 +232,7 @@ fn session_of(accounts: &[ForgeAccount]) -> String {
     )
 }
 
-/// Ada's token, and her reading `acme/shop` only.
+/// Ada's token, and her reading `acme/shop` only, which her token reads too.
 fn reading_shop(mut accounts: MockAccounts) -> MockAccounts {
     accounts
         .expect_identify()
@@ -241,6 +241,10 @@ fn reading_shop(mut accounts: MockAccounts) -> MockAccounts {
     accounts
         .expect_readable()
         .returning(|_, _| Box::pin(async { Ok(vec![shop()]) }));
+    accounts
+        .expect_readable_with()
+        .withf(|_, token, _| token.expose() == TOKEN)
+        .returning(|_, _, _| Box::pin(async { Ok(vec![shop()]) }));
     accounts
 }
 
@@ -709,6 +713,10 @@ async fn asks_the_forge_once_about_a_token_used_twice() {
         .expect_readable()
         .times(1)
         .returning(|_, _| Box::pin(async { Ok(vec![shop()]) }));
+    accounts
+        .expect_readable_with()
+        .times(1)
+        .returning(|_, _, _| Box::pin(async { Ok(vec![shop()]) }));
     let ui = Ui::new(accounts);
     ui.get_with_token("/api/v1/repositories", TOKEN, Some("github"))
         .await;
@@ -894,4 +902,39 @@ async fn gives_a_new_session_a_random_id() {
         .unwrap();
     let payload: Value = serde_json::from_slice(&payload).unwrap();
     assert_eq!(payload["id"].as_str().map(str::len), Some(43), "{payload}");
+}
+
+#[tokio::test]
+async fn shows_nothing_to_a_token_that_reads_no_repository_itself() {
+    let mut accounts = MockAccounts::new();
+    accounts
+        .expect_identify()
+        .returning(|_, _| Box::pin(async { Ok(ada()) }));
+    accounts
+        .expect_readable()
+        .returning(|_, _| Box::pin(async { Ok(vec![shop()]) }));
+    accounts
+        .expect_readable_with()
+        .returning(|_, _, _| Box::pin(async { Ok(Vec::new()) }));
+    let ui = Ui::new(accounts);
+
+    let response = ui
+        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_of(response).await["total"], 0);
+}
+
+#[tokio::test]
+async fn shows_a_token_the_repositories_both_it_and_its_account_read() {
+    let ui = Ui::new(reading());
+
+    let response = ui
+        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
+        .await;
+
+    let page = json_of(response).await;
+    assert_eq!(page["total"], 1, "{page}");
+    assert_eq!(page["items"][0]["id"], "github:acme/shop");
 }

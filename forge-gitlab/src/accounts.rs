@@ -147,6 +147,36 @@ impl<T: Transport> Accounts for GitlabForge<T> {
         );
         Ok(readable)
     }
+
+    /// Reading the project with the token needs the `read_api` scope: `read_user` and
+    /// `read_repository` alone read no project through the API.
+    async fn readable_with(
+        &self,
+        forge: &ForgeId,
+        token: &Secret,
+        repositories: &[RepoRef],
+    ) -> PortResult<Vec<RepoRef>> {
+        self.own(forge)?;
+        let mut readable = Vec::new();
+        for repo in repositories {
+            let request = PersonalRequest::Project {
+                path: self.project(repo)?,
+                token: token.clone(),
+            };
+            match self.api.personal(request).await {
+                Ok(_) => readable.push(repo.clone()),
+                Err(PortError::NotFound(_) | PortError::Denied(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        debug!(
+            forge = %self.forge,
+            readable = readable.len(),
+            of = repositories.len(),
+            "read what a token may read"
+        );
+        Ok(readable)
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +319,37 @@ mod tests {
             .unwrap();
 
         assert_eq!(account, ada());
+    }
+
+    #[tokio::test]
+    async fn reads_a_project_the_token_itself_reads() {
+        let forge = answering_personally(
+            |r| {
+                matches!(r, PersonalRequest::Project { path, token }
+                    if path == "projects/acme%2Fshop" && token.expose() == "glpat-reader")
+            },
+            200,
+            &json!({"id": 1, "path_with_namespace": "acme/shop"}),
+        );
+
+        let readable = forge
+            .readable_with(&corp(), &Secret::new("glpat-reader"), &[shop()])
+            .await
+            .unwrap();
+
+        assert_eq!(readable, [shop()]);
+    }
+
+    #[tokio::test]
+    async fn reads_nothing_with_a_token_without_the_scope_to_read_projects() {
+        let forge = answering_personally(|_| true, 403, &json!({"error": "insufficient_scope"}));
+
+        let readable = forge
+            .readable_with(&corp(), &Secret::new("oauth-read-user"), &[shop()])
+            .await
+            .unwrap();
+
+        assert_eq!(readable, Vec::<RepoRef>::new());
     }
 
     #[tokio::test]

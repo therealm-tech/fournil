@@ -1121,3 +1121,75 @@ fieldset.field legend {
   padding: 0;
   margin-bottom: var(--space-1);
 }
+
+/* Releases */
+
+.boxes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-5);
+  align-items: flex-start;
+}
+
+.boxes > .grow {
+  flex: 1 1 420px;
+}
+
+.box h2,
+.box h3 {
+  margin: 0;
+}
+
+.checks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.checks > li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: var(--space-3);
+  align-items: start;
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.checks > li:where(:first-child) {
+  border-top: 0;
+}
+
+.check-met {
+  fill: var(--ship-bg);
+}
+
+.check-tick {
+  stroke: var(--ship-ink);
+}
+
+.check-unmet {
+  stroke: var(--hover-line);
+}
+
+.markdown {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.markdown h3 {
+  margin: 0;
+  font-size: var(--text-m);
+  font-weight: 600;
+}
+
+.markdown ul,
+.markdown p {
+  margin: 0;
+}
+
+.markdown ul {
+  padding-left: var(--space-5);
+}

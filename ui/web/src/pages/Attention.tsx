@@ -1,13 +1,25 @@
 import { Link } from "react-router";
-import { MAX_PAGE, useMilestones, useRepositoryIndex, useTicketPages } from "../api/queries";
-import type { AttentionReason, MilestoneResponse, TicketSummaryResponse } from "../api/types";
+import {
+  MAX_PAGE,
+  useMilestones,
+  useReleases,
+  useRepositoryIndex,
+  useTicketPages,
+} from "../api/queries";
+import type {
+  AttentionReason,
+  MilestoneResponse,
+  ReleaseResponse,
+  TicketSummaryResponse,
+} from "../api/types";
 import { useNow } from "../clock";
 import { Chip } from "../components/chips";
 import { LoginNeeded } from "../components/LoginNeeded";
 import { RepoPicker } from "../components/RepoPicker";
 import { ticketPath } from "../components/refs";
+import { NoteSource, ReleaseNote } from "../components/release";
 import { Empty, Failure, Loading } from "../components/states";
-import { joinList, splitList, useFilters } from "../filters";
+import { href, joinList, splitList, useFilters } from "../filters";
 import { ago, inFuture, repositoryName, usd, when } from "../format";
 import { useProject } from "../project";
 
@@ -65,24 +77,70 @@ function What({ ticket }: { ticket: TicketSummaryResponse }) {
   }
 }
 
+/** A release pull request, which a person merges once they have read its note. */
+function ReleaseRow({
+  release,
+  projectName,
+  repository,
+  now,
+}: {
+  release: ReleaseResponse;
+  projectName: string | undefined;
+  repository: ReturnType<typeof useRepositoryIndex>;
+  now: Date;
+}) {
+  const pullRequest = release.pullRequest;
+  return (
+    <tr>
+      <th scope="row">
+        <div className="stack">
+          <Link to={href("/releases", { project: projectName })}>Release {release.version}</Link>
+          <span className="mono meta">release</span>
+        </div>
+      </th>
+      <td>{repositoryName(repository(release.repositoryId), release.repositoryId)}</td>
+      <td>
+        <div className="stack">
+          {pullRequest && (
+            <a href={pullRequest.url}>
+              #{pullRequest.number} release {release.version}
+            </a>
+          )}
+          <NoteSource release={release} />
+          <details className="detail">
+            <summary>Release note</summary>
+            <ReleaseNote release={release} />
+          </details>
+        </div>
+      </td>
+      <td className="right num">{pullRequest && ago(pullRequest.openedAt, now)}</td>
+    </tr>
+  );
+}
+
 function Section({
   reason,
   tickets,
+  releases = [],
+  projectName,
   repository,
 }: {
   reason: AttentionReason;
   tickets: TicketSummaryResponse[];
+  releases?: ReleaseResponse[];
+  projectName: string | undefined;
   repository: ReturnType<typeof useRepositoryIndex>;
 }) {
   const section = SECTIONS[reason];
   const now = useNow(30_000);
+  const count = tickets.length + releases.length;
   return (
     <section className="section" aria-label={section.label}>
       <h2>
         <Chip tone="person">{section.chip}</Chip> {section.label}{" "}
-        <span className="meta-l">{tickets.length}</span>
+        <span className="meta-l">{count}</span>
       </h2>
-      {tickets.length === 0 ? (
+      {count === 0 ? (
         <Empty>None.</Empty>
       ) : (
         <div className="scroll">
@@ -138,6 +196,15 @@ function Section({
                     )}
                   </td>
                 </tr>
+              ))}
+              {releases.map((release) => (
+                <ReleaseRow
+                  key={`${release.repositoryId}@${release.version}`}
+                  release={release}
+                  projectName={projectName}
+                  repository={repository}
+                  now={now}
+                />
               ))}
             </tbody>
           </table>
@@ -206,6 +273,14 @@ export function Attention() {
     MAX_PAGE,
     project !== undefined,
   );
+  const releases = useReleases(
+    {
+      projectName: project?.name,
+      state: "awaiting_merge",
+      ...(repositoryId ? { repositoryId } : {}),
+    },
+    project !== undefined,
+  );
   const repository = useRepositoryIndex(project?.name);
   const tickets = pages.data?.pages.flatMap((page) => page.items) ?? [];
 
@@ -237,6 +312,8 @@ export function Attention() {
             key={reason}
             reason={reason}
             tickets={tickets.filter((ticket) => ticket.attention?.reason === reason)}
+            {...(reason === "to_merge" ? { releases: releases.data ?? [] } : {})}
+            projectName={project?.name}
             repository={repository}
           />
         ))

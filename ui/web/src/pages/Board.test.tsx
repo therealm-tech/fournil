@@ -21,7 +21,7 @@ describe("Board", () => {
   it("marks a milestone cost as partial while a run it counts goes on", async () => {
     renderAt("/");
 
-    const stat = await screen.findByText("Estimated cost of v0.4.0");
+    const stat = await screen.findByText("Estimated cost of 0.4.0");
 
     expect(stat.closest(".stat")).toHaveTextContent("$64.10partial");
   });

@@ -168,9 +168,12 @@ export function Milestone() {
             </div>
             <Stats projectName={current.projectName} milestone={current} />
             <section className="section" aria-label="Tickets">
-              <h2>
-                Tickets <span className="meta-l">{pages.data ? total : ""}</span>
-              </h2>
+              <div className="spread">
+                <h2>
+                  Tickets <span className="meta-l">{pages.data ? total : ""}</span>
+                </h2>
+                <Link to={href("/releases", { project: current.projectName })}>Releases</Link>
+              </div>
               {pages.error ? (
                 <Failure error={pages.error} />
               ) : pages.isPending ? (

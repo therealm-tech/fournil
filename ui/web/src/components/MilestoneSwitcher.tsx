@@ -5,7 +5,10 @@ import { href } from "../filters";
 import { date } from "../format";
 import { Chip } from "./chips";
 
-export function milestonePath(projectName: string, milestone: MilestoneResponse): string {
+export function milestonePath(
+  projectName: string,
+  milestone: Pick<MilestoneResponse, "title" | "state">,
+): string {
   return milestone.state === "open"
     ? href("/", { project: projectName, milestone: milestone.title })
     : `/projects/${encodeURIComponent(projectName)}/milestones/${encodeURIComponent(milestone.title)}`;

@@ -8,6 +8,7 @@ import {
   zGetApiV1ProjectsByProjectNameMilestonesByMilestoneTitleResponse,
   zGetApiV1ProjectsByProjectNameMilestonesResponse,
   zGetApiV1ProjectsResponse,
+  zGetApiV1ReleasesResponse,
   zGetApiV1RepositoriesByRepositoryIdResponse,
   zGetApiV1RepositoriesResponse,
   zGetApiV1RunsByRunIdResponse,
@@ -22,6 +23,7 @@ import type {
   EventsQuery,
   MessagesQuery,
   Page,
+  ReleasesQuery,
   RepositoryResponse,
   RunsQuery,
   TicketsQuery,
@@ -43,6 +45,7 @@ export const LIVE_KEYS = [
   "messages",
   "events",
   "costs",
+  "releases",
 ] as const;
 
 function nextPage<Item>(last: Page<Item>): number | undefined {
@@ -289,5 +292,19 @@ export function useCosts(query: CostsQuery, enabled = true) {
         signal,
       ),
     enabled,
+  });
+}
+
+/**
+ * Every release of the query. A person may edit a release note on the forge, which no event
+ * announces: they are read again every minute.
+ */
+export function useReleases(query: ReleasesQuery, enabled = true) {
+  return useQuery({
+    queryKey: ["releases", query],
+    queryFn: ({ signal }) =>
+      allPages(apiPath("releases"), query, zGetApiV1ReleasesResponse, signal),
+    enabled,
+    refetchInterval: 60_000,
   });
 }

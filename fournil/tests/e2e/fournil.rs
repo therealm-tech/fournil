@@ -124,6 +124,24 @@ ci_timeout = "30m"
     }
 
     /// Fails the scenario when fournil exited on its own.
+    /// Why the runs that crashed did, from their manifests: a crash leaves no event.
+    pub fn crashes(&self) -> Vec<String> {
+        let runs = self.state_dir.join("artifacts/runs");
+        std::fs::read_dir(runs)
+            .into_iter()
+            .flatten()
+            .filter_map(|run| std::fs::read_to_string(run.ok()?.path().join("manifest.json")).ok())
+            .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(|manifest| manifest["end"]["end"] == "crashed")
+            .map(|manifest| {
+                manifest["end"]["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+
     pub async fn assert_running(&self) {
         if let Some(status) = self.child.lock().await.try_wait().unwrap() {
             panic!("fournil exited on its own: {status}");

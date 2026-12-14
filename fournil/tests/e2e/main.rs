@@ -32,6 +32,8 @@ impl<S: Sandbox> Ticket<S> {
     /// Fails the scenario when the ticket was handed to a human, or fournil died.
     async fn watch(&self) -> IssueView {
         self.fournil.assert_running().await;
+        let crashes = self.fournil.crashes();
+        assert!(crashes.len() < 2, "the runs keep crashing: {crashes:#?}");
         let issue = self.sandbox.issue(self.issue).await;
         assert_ne!(
             issue.state(),

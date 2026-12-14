@@ -66,10 +66,10 @@ fn documented() -> (Router<AppState>, OpenApi) {
         .merge(costs::routes())
         .merge(releases::routes())
         .merge(updates::routes());
-    let router = ApiRouter::new()
+    let versioned = ApiRouter::new()
         .nest("/api/v1", routes)
         .finish_api_with(&mut api, describe);
-    (router, api)
+    (versioned, api)
 }
 
 /// A read of data scoped to the repositories the caller can read on their forges.

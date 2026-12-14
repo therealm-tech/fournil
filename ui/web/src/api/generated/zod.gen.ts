@@ -652,58 +652,15 @@ export const zUpdatesQuery = z.object({
     runId: z.string().nullish()
 });
 
-export const zGetApiV1CostsQuery = z.object({
-    groupBy: zCostGrouping,
-    milestoneTitle: z.string().optional(),
-    projectName: z.string().optional(),
-    repositoryId: z.string().optional(),
-    since: zTime.optional(),
-    ticketId: z.string().optional(),
-    until: zTime.optional(),
-    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
-    perPage: z.int().gte(1).lte(100).optional()
-});
+/**
+ * no content
+ */
+export const zDeleteApiV1SessionResponse = z.void();
 
 /**
- * One page of a collection.
+ * Who the caller is on each forge, and where they can log in to see more.
  */
-export const zGetApiV1CostsResponse = zPage9;
-
-export const zGetApiV1EventsQuery = z.object({
-    milestoneTitle: z.string().optional(),
-    needsAttention: z.boolean().optional(),
-    projectName: z.string().optional(),
-    repositoryId: z.string().optional(),
-    runId: z.string().optional(),
-    since: zTime.optional(),
-    ticketId: z.string().optional(),
-    type: z.string().optional(),
-    untilId: z.string().optional(),
-    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
-    perPage: z.int().gte(1).lte(100).optional()
-});
-
-/**
- * One page of a collection.
- */
-export const zGetApiV1EventsResponse = zPage8;
-
-export const zGetApiV1MessagesQuery = z.object({
-    direction: zMessageDirection.optional(),
-    milestoneTitle: z.string().optional(),
-    projectName: z.string().optional(),
-    q: z.string().optional(),
-    repositoryId: z.string().optional(),
-    runId: z.string().optional(),
-    ticketId: z.string().optional(),
-    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
-    perPage: z.int().gte(1).lte(100).optional()
-});
-
-/**
- * One page of a collection.
- */
-export const zGetApiV1MessagesResponse = zPage7;
+export const zGetApiV1SessionResponse = zSessionResponse;
 
 export const zGetApiV1ProjectsQuery = z.object({
     page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
@@ -723,6 +680,27 @@ export const zGetApiV1ProjectsByProjectNamePath = z.object({
  * A project the caller can read at least one repository of.
  */
 export const zGetApiV1ProjectsByProjectNameResponse = zProjectResponse;
+
+export const zGetApiV1RepositoriesQuery = z.object({
+    projectName: z.string().optional(),
+    q: z.string().optional(),
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1RepositoriesResponse = zPage2;
+
+export const zGetApiV1RepositoriesByRepositoryIdPath = z.object({
+    repositoryId: z.string()
+});
+
+/**
+ * A repository fournil manages, which the caller can read.
+ */
+export const zGetApiV1RepositoriesByRepositoryIdResponse = zRepositoryResponse;
 
 export const zGetApiV1ProjectsByProjectNameMilestonesPath = z.object({
     projectName: z.string()
@@ -749,23 +727,13 @@ export const zGetApiV1ProjectsByProjectNameMilestonesByMilestoneTitlePath = z.ob
  */
 export const zGetApiV1ProjectsByProjectNameMilestonesByMilestoneTitleResponse = zMilestoneResponse;
 
-export const zGetApiV1ReleasesQuery = z.object({
-    projectName: z.string().optional(),
-    repositoryId: z.string().optional(),
-    state: z.string().optional(),
-    version: z.string().optional(),
-    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
-    perPage: z.int().gte(1).lte(100).optional()
-});
-
-/**
- * One page of a collection.
- */
-export const zGetApiV1ReleasesResponse = zPage10;
-
-export const zGetApiV1RepositoriesQuery = z.object({
+export const zGetApiV1TicketsQuery = z.object({
+    attention: z.boolean().optional(),
+    milestoneTitle: z.string().optional(),
     projectName: z.string().optional(),
     q: z.string().optional(),
+    repositoryId: z.string().optional(),
+    state: z.string().optional(),
     page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
     perPage: z.int().gte(1).lte(100).optional()
 });
@@ -773,16 +741,16 @@ export const zGetApiV1RepositoriesQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1RepositoriesResponse = zPage2;
+export const zGetApiV1TicketsResponse = zPage4;
 
-export const zGetApiV1RepositoriesByRepositoryIdPath = z.object({
-    repositoryId: z.string()
+export const zGetApiV1TicketsByTicketIdPath = z.object({
+    ticketId: z.string()
 });
 
 /**
- * A repository fournil manages, which the caller can read.
+ * A ticket, with what only its own page shows.
  */
-export const zGetApiV1RepositoriesByRepositoryIdResponse = zRepositoryResponse;
+export const zGetApiV1TicketsByTicketIdResponse = zTicketResponse;
 
 export const zGetApiV1RunsQuery = z.object({
     active: z.boolean().optional(),
@@ -823,23 +791,14 @@ export const zGetApiV1RunsByRunIdTranscriptQuery = z.object({
  */
 export const zGetApiV1RunsByRunIdTranscriptResponse = zPage6;
 
-/**
- * no content
- */
-export const zDeleteApiV1SessionResponse = z.void();
-
-/**
- * Who the caller is on each forge, and where they can log in to see more.
- */
-export const zGetApiV1SessionResponse = zSessionResponse;
-
-export const zGetApiV1TicketsQuery = z.object({
-    attention: z.boolean().optional(),
+export const zGetApiV1MessagesQuery = z.object({
+    direction: zMessageDirection.optional(),
     milestoneTitle: z.string().optional(),
     projectName: z.string().optional(),
     q: z.string().optional(),
     repositoryId: z.string().optional(),
-    state: z.string().optional(),
+    runId: z.string().optional(),
+    ticketId: z.string().optional(),
     page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
     perPage: z.int().gte(1).lte(100).optional()
 });
@@ -847,16 +806,57 @@ export const zGetApiV1TicketsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1TicketsResponse = zPage4;
+export const zGetApiV1MessagesResponse = zPage7;
 
-export const zGetApiV1TicketsByTicketIdPath = z.object({
-    ticketId: z.string()
+export const zGetApiV1EventsQuery = z.object({
+    milestoneTitle: z.string().optional(),
+    needsAttention: z.boolean().optional(),
+    projectName: z.string().optional(),
+    repositoryId: z.string().optional(),
+    runId: z.string().optional(),
+    since: zTime.optional(),
+    ticketId: z.string().optional(),
+    type: z.string().optional(),
+    untilId: z.string().optional(),
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
 });
 
 /**
- * A ticket, with what only its own page shows.
+ * One page of a collection.
  */
-export const zGetApiV1TicketsByTicketIdResponse = zTicketResponse;
+export const zGetApiV1EventsResponse = zPage8;
+
+export const zGetApiV1CostsQuery = z.object({
+    groupBy: zCostGrouping,
+    milestoneTitle: z.string().optional(),
+    projectName: z.string().optional(),
+    repositoryId: z.string().optional(),
+    since: zTime.optional(),
+    ticketId: z.string().optional(),
+    until: zTime.optional(),
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1CostsResponse = zPage9;
+
+export const zGetApiV1ReleasesQuery = z.object({
+    projectName: z.string().optional(),
+    repositoryId: z.string().optional(),
+    state: z.string().optional(),
+    version: z.string().optional(),
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1ReleasesResponse = zPage10;
 
 export const zGetApiV1UpdatesQuery = z.object({
     runId: z.string().optional()

@@ -5,33 +5,87 @@ import { FakeEventSource } from "../../test/event-source";
 import { renderAt } from "../../test/render";
 import { makeTicket, sampleData } from "../fake/data";
 
-function column(name: string) {
-  return screen.getByRole("region", { name: new RegExp(`^${name}`) });
+async function rowOf(title: string) {
+  const link = await screen.findByRole("link", { name: title });
+  const row = link.closest("tr");
+  if (row === null) throw new Error(`${title} is not in a row`);
+  return row;
+}
+
+function tile(label: string) {
+  const term = screen.getByText(label, { selector: "dt" });
+  const tile = term.closest(".tile");
+  if (tile === null) throw new Error(`${label} is not a tile`);
+  return tile;
 }
 
 describe("Board", () => {
-  it("shows each ticket of the open milestone in the column of its state", async () => {
+  it("lists each ticket of the open milestone with its state", async () => {
     renderAt("/");
 
-    const card = await screen.findByText("Webhook delivery table");
+    const row = await rowOf("Webhook delivery table");
 
-    expect(within(column("Running")).getByText("Webhook delivery table")).toBe(card);
+    expect(within(row).getByText("Running")).toBeInTheDocument();
   });
 
   it("marks a milestone cost as partial while a run it counts goes on", async () => {
     renderAt("/");
 
-    const stat = await screen.findByText("Estimated cost of 0.4.0");
+    await screen.findByText("Milestone spend");
 
-    expect(stat.closest(".stat")).toHaveTextContent("$64.10partial");
+    expect(tile("Milestone spend")).toHaveTextContent("$64.10partial");
   });
 
   it("names the ticket a blocked one waits on by its issue number", async () => {
     renderAt("/");
 
-    const card = await screen.findByText("Retry failed webhooks with backoff");
+    const row = await rowOf("Retry failed webhooks with backoff");
 
-    await waitFor(() => expect(card.closest("a")).toHaveTextContent("needs #147"));
+    await waitFor(() => expect(row).toHaveTextContent("by #147"));
+  });
+
+  it("counts the tickets of each state", async () => {
+    renderAt("/");
+
+    const person = await screen.findByRole("button", { name: "Needs a person 3" });
+
+    expect(person).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "All 11" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps only the tickets of the state picked", async () => {
+    const user = userEvent.setup();
+    renderAt("/");
+
+    await user.click(await screen.findByRole("button", { name: "Build 2" }));
+
+    const table = screen.getByRole("region", { name: "Tickets" });
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+    expect(within(table).queryByText("Currency per customer")).not.toBeInTheDocument();
+  });
+
+  it("counts today's runs and the live ones", async () => {
+    const data = sampleData();
+    data.runs = data.runs.map((run) => ({ ...run, startedAt: new Date().toISOString() }));
+    renderAt("/", data);
+
+    await waitFor(() => expect(tile("Runs today")).toHaveTextContent("Runs today42 live"));
+  });
+
+  it("says how long the oldest ticket has waited on a person", async () => {
+    renderAt("/");
+
+    await screen.findByText("Milestone spend");
+
+    await waitFor(() => expect(tile("Needs a person")).toHaveTextContent("3oldest 17"));
+  });
+
+  it("shows each repository's slots in use", async () => {
+    renderAt("/");
+
+    const slots = await screen.findByRole("region", { name: /^Slots/ });
+
+    await waitFor(() => expect(slots).toHaveTextContent("Slots 2 / 7api1/3web0/2"));
   });
 
   it("keeps only the picked repositories' tickets", async () => {

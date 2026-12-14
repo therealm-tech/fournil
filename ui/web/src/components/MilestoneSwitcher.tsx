@@ -19,15 +19,76 @@ function stateLabel(milestone: MilestoneResponse): string {
   return milestone.closedAt ? `closed ${date(milestone.closedAt)}` : "closed";
 }
 
-/** The milestone's title, opening the list of the project's other milestones. */
+function Chevron() {
+  return (
+    <svg
+      width="14"
+      height="14"
+      viewBox="0 0 12 12"
+      aria-hidden="true"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M2.5 4.5L6 8l3.5-3.5" />
+    </svg>
+  );
+}
+
+function Others({
+  projectName,
+  current,
+  alignEnd = false,
+}: {
+  projectName: string;
+  current: string;
+  alignEnd?: boolean;
+}) {
+  const { data } = useMilestones(projectName);
+  return (
+    <ul className={alignEnd ? "align-end" : undefined}>
+      {data?.items.map((other) => (
+        <li key={other.title}>
+          <Link
+            to={milestonePath(projectName, other)}
+            aria-current={other.title === current ? "page" : undefined}
+          >
+            <span className="mono">{other.title}</span>
+            <span className="meta">{stateLabel(other)}</span>
+          </Link>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/**
+ * The milestone's title, opening the list of the project's other milestones: as the page's
+ * title, or as a `compact` button beside it.
+ */
 export function MilestoneSwitcher({
   projectName,
   milestone,
+  compact = false,
 }: {
   projectName: string;
   milestone: MilestoneResponse;
+  compact?: boolean;
 }) {
-  const { data } = useMilestones(projectName);
+  if (compact) {
+    return (
+      <details className="switcher">
+        <summary className="button medium">
+          <span className="mono">{milestone.title}</span>
+          <Chevron />
+          <span className="visually-hidden">Other milestones</span>
+        </summary>
+        <Others projectName={projectName} current={milestone.title} alignEnd />
+      </details>
+    );
+  }
   return (
     <div className="page-title">
       <span className="meta">Milestone</span>
@@ -35,34 +96,10 @@ export function MilestoneSwitcher({
         <summary>
           <h1>{milestone.title}</h1>
           <Chip tone={milestone.state === "open" ? "run" : "ship"}>{milestone.state}</Chip>
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 12 12"
-            aria-hidden="true"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          >
-            <path d="M2.5 4.5L6 8l3.5-3.5" />
-          </svg>
+          <Chevron />
           <span className="visually-hidden">Other milestones</span>
         </summary>
-        <ul>
-          {data?.items.map((other) => (
-            <li key={other.title}>
-              <Link
-                to={milestonePath(projectName, other)}
-                aria-current={other.title === milestone.title ? "page" : undefined}
-              >
-                <span className="mono">{other.title}</span>
-                <span className="meta">{stateLabel(other)}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <Others projectName={projectName} current={milestone.title} />
       </details>
     </div>
   );

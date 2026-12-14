@@ -396,8 +396,10 @@ request. Reading a repository shows its tickets, its pull requests, its runs wit
 state and cost, and the events about it, the questions and escalation reasons agents wrote
 included, since the forge's issue already shows them. What an agent wrote besides, its transcript
 and the messages it posted, may quote any repository it could read: it shows only to a person who
-reads the run's target and every mirror its manifest lists, and a run whose manifest cannot be
-read shows none of it. A hidden transcript, its update stream included, answers 404 like one of
+reads the run's target and every mirror its manifest lists. A run that resumed a session starts
+from the engine state of the earlier runs of its ticket that carried it, so their mirrors count
+too, through every session they resumed in turn. A run whose manifest cannot be read shows none
+of it, nor does a resumed run while an earlier run of its ticket has no manifest. A hidden transcript, its update stream included, answers 404 like one of
 a run that does not exist, and a hidden message is left out of the messages and of the events,
 while the run itself stays listed. A repository on
 a forge the person has not logged in to stays hidden, and so does a project with no repository

@@ -88,8 +88,8 @@ impl AppState {
         }
     }
 
-    /// Reads the mirrors of those of `runs` not known yet. A run whose manifest cannot be read
-    /// stays unknown, and is asked again the next time.
+    /// Reads the mirrors of those of `runs` not known yet, as [`Self::work_mirrors`] finds
+    /// them. A run they cannot be told of stays unknown, and is asked again the next time.
     pub async fn learn_mirrors(&self, runs: impl IntoIterator<Item = String>) {
         let unknown: BTreeSet<String> = {
             let known = self
@@ -102,14 +102,92 @@ impl AppState {
                 .collect()
         };
         for run in unknown {
-            if let Some(manifest) = self.manifest(&run).await {
-                let mirrors = manifest.mirrors.into_iter().map(|m| m.repo).collect();
+            if let Some(mirrors) = self.work_mirrors(&run).await {
                 self.0
                     .mirrors
                     .write()
                     .unwrap_or_else(PoisonError::into_inner)
                     .insert(run, mirrors);
             }
+        }
+    }
+
+    /// Every repository the work of `run` may quote: those its manifest lists and, when it
+    /// resumed a session, those of the earlier runs of its ticket that carried the session,
+    /// since it starts from their engine state, the sessions they resumed in turn included.
+    /// `None` when the index does not know the run, or a manifest of it or of an earlier run
+    /// of its ticket cannot be read: those runs may have carried the session.
+    async fn work_mirrors(&self, run: &str) -> Option<Vec<RepoRef>> {
+        let (resumed, earlier) = {
+            let index = self.index();
+            let this = index.run(run)?;
+            let earlier: Vec<String> = this
+                .ticket
+                .as_ref()
+                .and_then(|t| index.ticket(t))
+                .map_or_else(Vec::new, |h| {
+                    h.runs
+                        .iter()
+                        .filter(|id| {
+                            index.run(id).is_some_and(|r| {
+                                (r.started_at, &r.id) < (this.started_at, &this.id)
+                            })
+                        })
+                        .cloned()
+                        .collect()
+                });
+            (this.resumed_session.clone(), earlier)
+        };
+        let own = self.manifest(run).await?;
+        let mut mirrors: BTreeSet<RepoRef> = own.mirrors.into_iter().map(|m| m.repo).collect();
+        let Some(resumed) = resumed else {
+            return Some(mirrors.into_iter().collect());
+        };
+        let mut previous = Vec::with_capacity(earlier.len());
+        for id in earlier {
+            let Some(manifest) = self.manifest(&id).await else {
+                tracing::debug!(
+                    run,
+                    earlier = id,
+                    "an earlier run of a resumed run has no manifest"
+                );
+                return None;
+            };
+            let resumed = self
+                .index()
+                .run(&id)
+                .and_then(|r| r.resumed_session.clone());
+            previous.push((manifest, resumed));
+        }
+        let mut sessions = BTreeSet::from([resumed]);
+        let mut carriers = BTreeSet::new();
+        loop {
+            let known = sessions.len();
+            for (manifest, resumed) in &previous {
+                if manifest
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| sessions.contains(&s.0))
+                    && carriers.insert(manifest.run.0.clone())
+                {
+                    mirrors.extend(manifest.mirrors.iter().map(|m| m.repo.clone()));
+                    sessions.extend(resumed.clone());
+                }
+            }
+            if sessions.len() == known {
+                break;
+            }
+        }
+        let carried: BTreeSet<&str> = previous
+            .iter()
+            .filter(|(m, _)| carriers.contains(&m.run.0))
+            .filter_map(|(m, _)| m.session.as_ref().map(|s| s.0.as_str()))
+            .collect();
+        if sessions.iter().all(|s| carried.contains(s.as_str())) {
+            Some(mirrors.into_iter().collect())
+        } else {
+            tracing::debug!(run, "no earlier run carries the session the run resumed");
+            None
         }
     }
 

@@ -161,6 +161,15 @@ export function useTicketPages(query: TicketsQuery, perPage: number, enabled = t
   });
 }
 
+/** Every ticket of the query: only for one a milestone or a state keeps small. */
+export function useAllTickets(query: TicketsQuery, enabled = true) {
+  return useQuery({
+    queryKey: ["tickets", query, "all"],
+    queryFn: ({ signal }) => allPages(apiPath("tickets"), query, zGetApiV1TicketsResponse, signal),
+    enabled,
+  });
+}
+
 export function useTicket(ticketId: string | undefined) {
   return useQuery({
     queryKey: ["ticket", ticketId],

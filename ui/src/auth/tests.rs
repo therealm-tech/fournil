@@ -45,6 +45,10 @@ impl Ui {
     }
 
     fn allowing(accounts: MockAccounts, origins: &[&str]) -> Self {
+        Self::at(accounts, origins, PUBLIC_URL)
+    }
+
+    fn at(accounts: MockAccounts, origins: &[&str], public_url: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let secret = dir.path().join("client-secret");
         std::fs::write(&secret, format!("{CLIENT_SECRET}\n")).unwrap();
@@ -83,7 +87,7 @@ impl Ui {
             ForgeAuth::new(
                 Arc::new(accounts),
                 &config,
-                PUBLIC_URL,
+                public_url,
                 &origins,
                 Some(&key),
             )
@@ -138,8 +142,8 @@ impl Ui {
             .await;
         let location = header(&response, LOCATION);
         let state = query_param(&location, "state");
-        let login = set_cookie(&response, LOGIN_COOKIE).unwrap();
-        (format!("{LOGIN_COOKIE}={login}"), state)
+        let login = set_cookie(&response, SECURE_LOGIN_COOKIE).unwrap();
+        (format!("{SECURE_LOGIN_COOKIE}={login}"), state)
     }
 
     async fn callback(&self, cookie: &str, state: &str) -> Response<Body> {
@@ -210,7 +214,7 @@ fn sealed_session(accounts: &[ForgeAccount], until: i64) -> String {
             .collect(),
     };
     format!(
-        "{SESSION_COOKIE}={}",
+        "{SECURE_SESSION_COOKIE}={}",
         cookie::seal(&keys().session, &session)
     )
 }
@@ -347,9 +351,23 @@ async fn starts_a_login_with_a_short_lived_cookie_scripts_cannot_read() {
     assert_eq!(response.status(), StatusCode::SEE_OTHER);
     assert!(header(&response, LOCATION).starts_with("https://github.com/login/oauth/authorize"));
     let cookie = set_cookies(&response).pop().unwrap();
+    assert!(cookie.starts_with("__Host-fournil_login="), "{cookie}");
+    assert!(
+        cookie.ends_with("; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure"),
+        "{cookie}"
+    );
+}
+
+#[tokio::test]
+async fn names_the_login_cookie_without_the_host_prefix_over_plain_http() {
+    let ui = Ui::at(forge_logging_in(), &[], "http://localhost:8080/fournil");
+
+    let response = ui.get("/auth/github/login", None).await;
+
+    let cookie = set_cookies(&response).pop().unwrap();
     assert!(cookie.starts_with("fournil_login="), "{cookie}");
     assert!(
-        cookie.ends_with("; Path=/auth/; Max-Age=600; HttpOnly; SameSite=Lax; Secure"),
+        cookie.ends_with("; Path=/; Max-Age=600; HttpOnly; SameSite=Lax"),
         "{cookie}"
     );
 }
@@ -377,14 +395,16 @@ async fn logs_in_and_returns_to_the_page_asked_for() {
     );
     let cookies = set_cookies(&response);
     assert!(
-        cookies.iter().any(|c| c.starts_with("fournil_session=")
-            && c.ends_with("; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax; Secure")),
+        cookies
+            .iter()
+            .any(|c| c.starts_with("__Host-fournil_session=")
+                && c.ends_with("; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax; Secure")),
         "{cookies:?}"
     );
     assert!(
         cookies
             .iter()
-            .any(|c| c.starts_with("fournil_login=; Path=/auth/; Max-Age=0")),
+            .any(|c| c.starts_with("__Host-fournil_login=; Path=/; Max-Age=0")),
         "{cookies:?}"
     );
 }
@@ -435,7 +455,7 @@ async fn refuses_a_callback_whose_state_does_not_match() {
     let response = ui.callback(&login, "forged-state").await;
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(set_cookie(&response, SESSION_COOKIE), None);
+    assert_eq!(set_cookie(&response, SECURE_SESSION_COOKIE), None);
 }
 
 #[tokio::test]
@@ -463,7 +483,10 @@ async fn refuses_an_expired_login_cookie() {
         return_to: "/".into(),
         until: (Timestamp::now() - SignedDuration::from_mins(1)).as_second(),
     };
-    let cookie = format!("{LOGIN_COOKIE}={}", cookie::seal(&keys().login, &login));
+    let cookie = format!(
+        "{SECURE_LOGIN_COOKIE}={}",
+        cookie::seal(&keys().login, &login)
+    );
 
     let response = ui.callback(&cookie, "s").await;
 
@@ -491,7 +514,7 @@ async fn keeps_the_token_out_of_the_logs_and_the_cookies() {
     ] {
         assert!(!logs.contains(value), "the {name} was logged");
     }
-    let session = set_cookie(&response, SESSION_COOKIE).unwrap();
+    let session = set_cookie(&response, SECURE_SESSION_COOKIE).unwrap();
     let payload = URL_SAFE_NO_PAD
         .decode(session.split_once('.').unwrap().0)
         .unwrap();
@@ -595,7 +618,7 @@ async fn refuses_a_session_cookie_signed_with_another_key() {
     };
     let foreign = Keys::derive(&[1; 32]).unwrap();
     let cookie = format!(
-        "{SESSION_COOKIE}={}",
+        "{SECURE_SESSION_COOKIE}={}",
         cookie::seal(&foreign.session, &session)
     );
 
@@ -744,7 +767,10 @@ async fn logs_out_when_the_ui_asks() {
     let response = ui.log_out(PUBLIC_URL).await;
 
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    assert_eq!(set_cookie(&response, SESSION_COOKIE).as_deref(), Some(""));
+    assert_eq!(
+        set_cookie(&response, SECURE_SESSION_COOKIE).as_deref(),
+        Some("")
+    );
 }
 
 #[tokio::test]
@@ -754,7 +780,7 @@ async fn refuses_a_logout_a_page_of_another_site_asks_for() {
     let response = ui.log_out("https://evil.example").await;
 
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(set_cookie(&response, SESSION_COOKIE), None);
+    assert_eq!(set_cookie(&response, SECURE_SESSION_COOKIE), None);
 }
 
 #[tokio::test]

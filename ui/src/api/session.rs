@@ -10,7 +10,7 @@ use serde::Serialize;
 use super::TAG_SESSION;
 use crate::AuthMode;
 use crate::access::{Gate, Identities};
-use crate::auth::{SESSION_COOKIE, cookie};
+use crate::auth::cookie;
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -113,7 +113,7 @@ async fn log_out(
             tracing::info!("refused a logout from another site");
             return Err(ApiError::CrossSite);
         }
-        cookie::clear(&mut cleared, SESSION_COOKIE, site.session_scope());
+        cookie::clear(&mut cleared, site.session_scope());
         tracing::debug!("logged out");
     }
     Ok((StatusCode::NO_CONTENT, cleared))

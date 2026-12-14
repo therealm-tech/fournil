@@ -122,20 +122,21 @@ pub fn values<'a>(headers: &'a HeaderMap, name: &'a str) -> impl Iterator<Item =
         })
 }
 
-/// Where a cookie is sent back, and whether only over HTTPS.
+/// A cookie's name, where it is sent back, and whether only over HTTPS.
 #[derive(Debug, Clone, Copy)]
 pub struct Scope {
+    pub name: &'static str,
     pub path: &'static str,
     pub secure: bool,
 }
 
 /// A `Set-Cookie` the page's scripts cannot read, sent back on a top-level navigation from
 /// another site (the forge's redirect) but on no other cross-site request.
-pub fn set(headers: &mut HeaderMap, name: &str, value: &str, max_age: i64, scope: Scope) {
+pub fn set(headers: &mut HeaderMap, scope: Scope, value: &str, max_age: i64) {
     let secure = if scope.secure { "; Secure" } else { "" };
     let cookie = format!(
-        "{name}={value}; Path={}; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}",
-        scope.path
+        "{}={value}; Path={}; Max-Age={max_age}; HttpOnly; SameSite=Lax{secure}",
+        scope.name, scope.path
     );
     headers.append(
         SET_COOKIE,
@@ -144,8 +145,8 @@ pub fn set(headers: &mut HeaderMap, name: &str, value: &str, max_age: i64, scope
 }
 
 /// Drops the cookie from the browser.
-pub fn clear(headers: &mut HeaderMap, name: &str, scope: Scope) {
-    set(headers, name, "", 0, scope);
+pub fn clear(headers: &mut HeaderMap, scope: Scope) {
+    set(headers, scope, "", 0);
 }
 
 #[cfg(test)]
@@ -248,13 +249,13 @@ mod tests {
 
         set(
             &mut headers,
-            "fournil_session",
-            "x.y",
-            60,
             Scope {
+                name: "fournil_session",
                 path: "/",
                 secure: true,
             },
+            "x.y",
+            60,
         );
 
         assert_eq!(

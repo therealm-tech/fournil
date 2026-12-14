@@ -19,7 +19,7 @@ use axum::http::HeaderValue;
 use axum::http::header::CACHE_CONTROL;
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::auth::SESSION_COOKIE;
+use crate::auth::{SECURE_SESSION_COOKIE, SESSION_COOKIE};
 use crate::state::AppState;
 
 const TAG_SESSION: &str = "Session";
@@ -117,11 +117,11 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
             SCHEME_SESSION,
             SecurityScheme::ApiKey {
                 location: aide::openapi::ApiKeyLocation::Cookie,
-                name: SESSION_COOKIE.into(),
-                description: Some(
-                    "Set by the login flow at `/auth/{forgeId}/login`, one identity per forge."
-                        .into(),
-                ),
+                name: SECURE_SESSION_COOKIE.into(),
+                description: Some(format!(
+                    "Set by the login flow at `/auth/{{forgeId}}/login`, one identity per forge. \
+                     Named `{SESSION_COOKIE}` when the UI is served over plain `http`."
+                )),
                 extensions: Default::default(),
             },
         )

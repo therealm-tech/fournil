@@ -354,14 +354,18 @@ sequenceDiagram
 ```
 
 The login cookie holds the forge, a random `state`, the PKCE verifier and `returnTo`, signed and
-valid ten minutes, sent back only under `/auth/`; the callback refuses a `state` that does not
+valid ten minutes; the callback refuses a `state` that does not
 match it, compared in constant time, and drops it whatever the outcome. `returnTo` is a path of
 the UI, one leading `/` and visible ASCII, which the callback puts after the public URL: the
 login never sends a browser to another site. The person's token is read once, for the account's
-id and login, and dropped: it is never stored, logged or put in a cookie. The session cookie,
-`fournil_session`, holds one identity per forge, each the forge's id, the account's id and login,
+id and login, and dropped: it is never stored, logged or put in a cookie. The session cookie
+holds one identity per forge, each the forge's id, the account's id and login,
 and when it expires, eight hours after that login: a person working on a mixed project logs in to
-each forge. It is `HttpOnly`, `SameSite=Lax`, `Secure` when the public URL is `https`, and
+each forge. Both cookies are `HttpOnly`, `SameSite=Lax` and `Path=/`, whatever path the public
+URL has. When the public URL is `https`, they are `Secure` and named `__Host-fournil_session` and
+`__Host-fournil_login`: the browser then refuses a cookie of that name set by a sibling
+subdomain, which could otherwise log a person in as someone else. Over plain `http` they are
+`fournil_session` and `fournil_login`. The session cookie is
 signed, not encrypted, since it holds nothing its person may not read. Each cookie is signed with
 HMAC-SHA256 under a key of its own, derived with HKDF-SHA256 from the session key: the
 `--session-key-file`, at least 32 bytes, or 32 bytes drawn from the operating system at start-up,

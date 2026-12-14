@@ -34,8 +34,14 @@ use self::cookie::{Keys, Scope};
 use crate::access::{Caller, Viewer};
 use crate::error::ApiError;
 
+/// The session cookie's name when the public URL is `http`.
 pub const SESSION_COOKIE: &str = "fournil_session";
+/// The session cookie's name when the public URL is `https`: the `__Host-` prefix makes the
+/// browser refuse it unless it is `Secure`, for `Path=/` and with no `Domain`, so a sibling
+/// subdomain cannot set one of its own over it.
+pub const SECURE_SESSION_COOKIE: &str = "__Host-fournil_session";
 const LOGIN_COOKIE: &str = "fournil_login";
+const SECURE_LOGIN_COOKIE: &str = "__Host-fournil_login";
 /// The header naming the forge of the bearer token.
 pub const FORGE_HEADER: &str = "fournil-forge";
 
@@ -145,14 +151,25 @@ impl Site {
     #[must_use]
     pub fn session_scope(&self) -> Scope {
         Scope {
+            name: if self.secure {
+                SECURE_SESSION_COOKIE
+            } else {
+                SESSION_COOKIE
+            },
             path: "/",
             secure: self.secure,
         }
     }
 
+    /// `Path=/` like the session's: the UI may be served under a path of its public URL.
     fn login_scope(&self) -> Scope {
         Scope {
-            path: "/auth/",
+            name: if self.secure {
+                SECURE_LOGIN_COOKIE
+            } else {
+                LOGIN_COOKIE
+            },
+            path: "/",
             secure: self.secure,
         }
     }
@@ -201,9 +218,10 @@ struct LoginCookie {
 fn session_identities(
     headers: &HeaderMap,
     keys: &Keys,
+    scope: Scope,
     now: Timestamp,
 ) -> BTreeMap<ForgeId, SessionIdentity> {
-    cookie::values(headers, SESSION_COOKIE)
+    cookie::values(headers, scope.name)
         .find_map(|value| cookie::open::<SessionCookie>(&keys.session, value))
         .map_or_else(BTreeMap::new, |session| {
             session
@@ -349,10 +367,11 @@ impl<F: Accounts> ForgeAuth<F> {
     /// [`ApiError::Unauthenticated`] for a forge token that proves nothing,
     /// [`ApiError::Forge`] when its forge cannot tell.
     pub async fn caller(&self, headers: &HeaderMap, now: Timestamp) -> Result<Caller, ApiError> {
-        let session: BTreeMap<_, _> = session_identities(headers, &self.keys, now)
-            .into_iter()
-            .filter(|(forge, _)| self.forges.contains(forge))
-            .collect();
+        let session: BTreeMap<_, _> =
+            session_identities(headers, &self.keys, self.site.session_scope(), now)
+                .into_iter()
+                .filter(|(forge, _)| self.forges.contains(forge))
+                .collect();
         let until = session
             .values()
             .filter_map(|i| Timestamp::from_second(i.until).ok())
@@ -544,10 +563,9 @@ async fn log_in<F: Accounts>(
     let mut headers = HeaderMap::new();
     cookie::set(
         &mut headers,
-        LOGIN_COOKIE,
+        auth.site.login_scope(),
         &cookie::seal(&auth.keys.login, &login),
         LOGIN_LIFETIME.as_secs(),
-        auth.site.login_scope(),
     );
     info!(%forge, "login started");
     Ok(redirect(&url, headers))
@@ -566,7 +584,8 @@ async fn callback<F: Accounts>(
     let mut response = match complete(&auth, &forge, query, &headers).await {
         Ok((account, return_to)) => {
             let now = Timestamp::now();
-            let mut identities = session_identities(&headers, &auth.keys, now);
+            let mut identities =
+                session_identities(&headers, &auth.keys, auth.site.session_scope(), now);
             identities.insert(
                 forge.clone(),
                 SessionIdentity {
@@ -587,21 +606,16 @@ async fn callback<F: Accounts>(
             let mut set = HeaderMap::new();
             cookie::set(
                 &mut set,
-                SESSION_COOKIE,
+                auth.site.session_scope(),
                 &cookie::seal(&auth.keys.session, &session),
                 max_age,
-                auth.site.session_scope(),
             );
             info!(%forge, login = %account.login, "logged in");
             redirect(&auth.site.page(&return_to), set)
         }
         Err(error) => error.into_response(),
     };
-    cookie::clear(
-        response.headers_mut(),
-        LOGIN_COOKIE,
-        auth.site.login_scope(),
-    );
+    cookie::clear(response.headers_mut(), auth.site.login_scope());
     response
 }
 
@@ -615,7 +629,7 @@ async fn complete<F: Accounts>(
 ) -> Result<(ForgeAccount, String), ApiError> {
     let client = auth.client(forge)?;
     let now = Timestamp::now().as_second();
-    let login = cookie::values(headers, LOGIN_COOKIE)
+    let login = cookie::values(headers, auth.site.login_scope().name)
         .filter_map(|value| cookie::open::<LoginCookie>(&auth.keys.login, value))
         .find(|l| l.forge == forge.0 && l.until > now);
     let Some(login) = login else {

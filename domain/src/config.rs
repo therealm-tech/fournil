@@ -149,7 +149,6 @@ pub const DEFAULT_SENSITIVE_PATHS: &[&str] = &[
     "**/AGENTS.md",
     "mise.toml",
     "mise.lock",
-    "pollen.yaml",
     "scripts/release.sh",
 ];
 

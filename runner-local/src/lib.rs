@@ -102,6 +102,23 @@ impl Shared {
     fn run_dir(&self, run: &RunId) -> PortResult<PathBuf> {
         tree::run_dir(&self.config.root.join(RUNS), &run.0)
     }
+
+    /// The engine's environment, in a home of the run's own, `mise_env` giving the
+    /// repository's tools, the operator's variables over everything else.
+    async fn engine_env(&self, run_dir: &Path, mise_env: env::Env) -> PortResult<env::Env> {
+        let home = run_dir.join(HOME);
+        tree::seed_home(self.config.home.as_deref(), &home)
+            .await
+            .map_err(|e| PortError::Other(e.into()))?;
+        let mut env = BaseEnv::inherited();
+        env.extend(env::mise_dirs());
+        env.extend(mise_env);
+        env.extend(env::passed_through(&self.config.pass_env));
+        env.extend(self.base_env.isolation());
+        env.push(("HOME".to_owned(), home.display().to_string()));
+        env.extend(self.config.env.iter().cloned());
+        Ok(env)
+    }
 }
 
 async fn remove_dir(dir: PathBuf) {
@@ -329,17 +346,7 @@ where
             bundle: None,
         };
         self.artifacts.save_manifest(&manifest).await?;
-        let home = run_dir.join(HOME);
-        tree::seed_home(shared.config.home.as_deref(), &home)
-            .await
-            .map_err(|e| PortError::Other(e.into()))?;
-        let mut env = BaseEnv::inherited();
-        env.extend(env::mise_dirs());
-        env.extend(mise_env);
-        env.extend(env::passed_through(&shared.config.pass_env));
-        env.extend(shared.base_env.isolation());
-        env.push(("HOME".to_owned(), home.display().to_string()));
-        env.extend(shared.config.env.iter().cloned());
+        let env = shared.engine_env(run_dir, mise_env).await?;
         match EngineProcess::spawn(invocation, env, &workspace, &engine_state).await {
             Ok(process) => Ok(Launched {
                 process,

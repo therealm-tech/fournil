@@ -935,6 +935,17 @@ async fn keeps_the_releasers_transcript_and_removes_its_workspace() {
     assert!(!fx.dir.path().join("runner/runs/rel1").exists());
 }
 
+#[tokio::test]
+async fn gives_the_releaser_a_home_of_its_own_too() {
+    let (fx, _) = release_fixture();
+    let runner = fx.runner(&format!("echo \"$HOME\" > \"$STATE/home\"; {RELEASER}"));
+
+    runner.release(release_spec(&fx)).await.unwrap();
+
+    let home = fx.read_state("rel1", "home").await;
+    assert!(home.ends_with("/rel1/home"), "{home}");
+}
+
 /// A broker admitting the run `r1` of ticket 7 in the project `shop`, once.
 fn broker_admitting_r1() -> MockBroker {
     let mut broker = MockBroker::new();

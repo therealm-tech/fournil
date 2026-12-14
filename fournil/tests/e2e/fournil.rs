@@ -56,6 +56,7 @@ pass_env = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
 
 [budgets]
 per_ticket = {budget}
+per_release = {budget}
 attempts = 2
 daily = 5.0
 

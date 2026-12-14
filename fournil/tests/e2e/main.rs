@@ -26,6 +26,8 @@ struct Ticket<S> {
     sandbox: Arc<S>,
     fournil: Arc<Fournil>,
     issue: u64,
+    /// The title of the issue's milestone.
+    version: String,
 }
 
 impl<S: Sandbox> Ticket<S> {
@@ -40,6 +42,20 @@ impl<S: Sandbox> Ticket<S> {
             self.fournil.ticket_events("questions.posted", self.issue)
         );
         issue
+    }
+
+    /// Fails the scenario when the release is stuck, its runs keep crashing, or fournil died.
+    async fn release_going(&self) {
+        self.fournil.assert_running().await;
+        let crashes = self.fournil.crashes();
+        assert!(crashes.len() < 2, "the runs keep crashing: {crashes:#?}");
+        let stuck: Vec<_> = self
+            .fournil
+            .events()
+            .into_iter()
+            .filter(|e| e["type"] == "tech.therealm.fournil.milestone.stuck")
+            .collect();
+        assert!(stuck.is_empty(), "the release is stuck: {stuck:?}");
     }
 
     /// Fails the scenario when the ticket was handed to a human, or fournil died.
@@ -102,6 +118,7 @@ async fn scenario<S, Fut>(
         sandbox: Arc::clone(&sandbox),
         fournil: Arc::clone(&fournil),
         issue,
+        version,
     };
     sandbox.add_label(issue, "fournil::ready").await;
 
@@ -134,8 +151,8 @@ nothing else.
 - The existing tests still pass.";
 
 /// The ticket goes through the spec check, the author, CI and the reviewer, then merges and
-/// closes its issue.
-async fn merges_a_ticket_through_ci_and_review<S: Sandbox>(ticket: Ticket<S>) {
+/// closes its issue; its milestone, complete, is then released.
+async fn merges_and_releases_a_ticket<S: Sandbox>(ticket: Ticket<S>) {
     let branch = format!("fournil/{}", ticket.issue);
     let deadline = Deadline::new("the pull request", TICKET_DEADLINE);
     let pull = loop {
@@ -172,6 +189,43 @@ async fn merges_a_ticket_through_ci_and_review<S: Sandbox>(ticket: Ticket<S>) {
     while ticket.watch().await.open {
         deadline.next().await;
     }
+
+    releases_the_milestone(&ticket, pull.number).await;
+}
+
+/// fournil closes the complete milestone and opens the releaser's pull request; once a person
+/// merges it, fournil tags the version and publishes the release with a note citing `merged`.
+async fn releases_the_milestone<S: Sandbox>(ticket: &Ticket<S>, merged: u64) {
+    let branch = format!("fournil/release-{}", ticket.version);
+    let deadline = Deadline::new("the release pull request", TICKET_DEADLINE);
+    let release = loop {
+        ticket.release_going().await;
+        if let Some(pull) = ticket.sandbox.pull_request(&branch).await {
+            break pull;
+        }
+        deadline.next().await;
+    };
+
+    let deadline = Deadline::new("the release pull request to merge", TICKET_DEADLINE);
+    while ticket.sandbox.pull_request(&branch).await.map(|p| p.state) != Some(PullState::Merged) {
+        ticket.release_going().await;
+        ticket.sandbox.try_merge(release.number).await;
+        deadline.next().await;
+    }
+
+    let tag = format!("v{}", ticket.version);
+    let deadline = Deadline::new("the release", STEP_DEADLINE);
+    let note = loop {
+        ticket.release_going().await;
+        if let Some(note) = ticket.sandbox.release(&tag).await {
+            break note;
+        }
+        deadline.next().await;
+    };
+    assert!(
+        note.contains(&merged.to_string()),
+        "the note does not cite #{merged}: {note}"
+    );
 }
 
 const RED_CI_TICKET: &str = "Add `tests/test_e2e.py` with one test, `test_runs_outside_ci`, \
@@ -237,10 +291,10 @@ async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
     ticket.sandbox.remove_labels(ticket.issue).await;
 }
 
-/// Merges the ticket's pull request once every gate passes.
-const AUTO_MERGE: Repository = Repository {
+/// Merges the ticket's pull request once every gate passes, and releases its milestone.
+const RELEASED: Repository = Repository {
     auto_merge: true,
-    auto_release: false,
+    auto_release: true,
 };
 
 /// Leaves the pull request to a person and the milestone open.
@@ -251,13 +305,13 @@ const MANUAL: Repository = Repository {
 
 #[tokio::test]
 #[ignore = "drives a real claude on a real forge: `task test:e2e`"]
-async fn e2e_github_merges_a_ticket_through_ci_and_review() {
+async fn e2e_github_merges_and_releases_a_ticket() {
     scenario(
         Github::from_env(),
-        AUTO_MERGE,
+        RELEASED,
         "Set the e2e marker",
         MARKER_TICKET,
-        merges_a_ticket_through_ci_and_review,
+        merges_and_releases_a_ticket,
     )
     .await;
 }
@@ -290,13 +344,13 @@ async fn e2e_github_resumes_a_question_with_the_reply() {
 
 #[tokio::test]
 #[ignore = "drives a real claude on a real forge: `task test:e2e`"]
-async fn e2e_gitlab_merges_a_ticket_through_ci_and_review() {
+async fn e2e_gitlab_merges_and_releases_a_ticket() {
     scenario(
         Gitlab::from_env(),
-        AUTO_MERGE,
+        RELEASED,
         "Set the e2e marker",
         MARKER_TICKET,
-        merges_a_ticket_through_ci_and_review,
+        merges_and_releases_a_ticket,
     )
     .await;
 }

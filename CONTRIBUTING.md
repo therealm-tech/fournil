@@ -91,11 +91,12 @@ task test:engine
 The end-to-end tests run `fournil run` on both sandboxes with the real `claude` CLI, so they cost
 money too and `task test` leaves them out. Each one files a ticket in a milestone of its own,
 labels it `fournil::ready` as a person, and follows it: on each forge, a ticket goes through the
-spec check, the author, CI and the reviewer to a merged pull request; a test that passes for the
-author but fails in CI goes back to the author; and a question the spec check asks is answered and
-the ticket resumes. Each test then stops fournil with `SIGTERM` and removes the milestones, issues,
-pull requests and branches it created, failed or not; the commits merged on a sandbox's default
-branch stay. They need, beside the settings of the adapter tests above:
+spec check, the author, CI and the reviewer to a merged pull request, then its milestone is
+released: the releaser's pull request, merged as a person, gets its tag and its forge release; a
+test that passes for the author but fails in CI goes back to the author; and a question the spec
+check asks is answered and the ticket resumes. Each test then stops fournil with `SIGTERM` and
+removes the milestones, issues, pull requests, branches, releases and tags it created, failed or
+not; the commits merged on a sandbox's default branch stay. They need, beside the settings of the adapter tests above:
 
 - a model provider credential in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, which fournil
   passes to the agents;
@@ -104,9 +105,9 @@ branch stay. They need, beside the settings of the adapter tests above:
 - `git`, `mise` and `claude` on the `PATH`.
 
 The agents run on `claude-haiku-5-5` unless `FOURNIL_E2E_MODEL` names another model, with a budget
-of one dollar per ticket unless `FOURNIL_E2E_TICKET_BUDGET` sets another. A test waits for agents
-and CI runs, from ten minutes to half an hour; one that fails keeps fournil's state directory, its
-`fournil.log` included, and prints where:
+of one dollar per ticket and per release unless `FOURNIL_E2E_TICKET_BUDGET` sets another. A test
+waits for agents and CI runs, from ten minutes to half an hour; one that fails keeps fournil's
+state directory, `fournil.log` included, and prints where:
 
 ```sh
 task test:e2e

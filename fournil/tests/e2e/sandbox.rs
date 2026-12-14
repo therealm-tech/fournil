@@ -72,6 +72,9 @@ pub trait Sandbox: Send + Sync + 'static {
     /// it back.
     fn try_merge(&self, number: u64) -> impl Future<Output = bool> + Send;
 
+    /// The description of the release of `tag`, once there is one.
+    fn release(&self, tag: &str) -> impl Future<Output = Option<String>> + Send;
+
     /// Removes or closes everything the scenario created, ignoring what is already gone. The
     /// commits merged on the default branch stay: it takes a pull request to change it.
     fn clean_up(&self) -> impl Future<Output = ()> + Send;
@@ -123,7 +126,12 @@ pub fn setting_or(name: &str, default: &str) -> String {
 pub enum Created {
     Milestone(u64),
     Issue(u64),
-    Pull { number: u64, branch: String },
+    Pull {
+        number: u64,
+        branch: String,
+    },
+    /// A release and its tag.
+    Release(String),
 }
 
 #[derive(Default)]

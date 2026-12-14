@@ -93,6 +93,8 @@ path = "platform/auth"
 spec_check = { model = "claude-haiku-5-5" }
 author = { model = "claude-opus-5-5" }
 reviewer = { model = "claude-opus-5-5" }
+# Makes the release commit and its note; the author's settings when unset.
+releaser = { model = "claude-sonnet-5-5" }
 
 [engines.claude_code]
 # The variables of fournil's environment the agents receive: their only credential.
@@ -111,6 +113,8 @@ stop_grace = "10s"
 
 [budgets]
 per_ticket = 10.0
+# Covers one release run.
+per_release = 5.0
 attempts = 3
 daily = 50.0
 per_milestone = 200.0

@@ -199,6 +199,17 @@ impl Sandbox for Github {
         }
     }
 
+    async fn release(&self, tag: &str) -> Option<String> {
+        let (status, release) = self
+            .call(Method::GET, &format!("releases/tags/{tag}"), None)
+            .await;
+        if !status.is_success() {
+            return None;
+        }
+        self.created.record(Created::Release(tag.to_owned()));
+        Some(release["body"].as_str().unwrap_or_default().to_owned())
+    }
+
     async fn clean_up(&self) {
         for created in self.created.take().into_iter().rev() {
             match created {
@@ -231,6 +242,17 @@ impl Sandbox for Github {
                 }
                 Created::Milestone(number) => {
                     self.call(Method::DELETE, &format!("milestones/{number}"), None)
+                        .await;
+                }
+                Created::Release(tag) => {
+                    let (_, release) = self
+                        .call(Method::GET, &format!("releases/tags/{tag}"), None)
+                        .await;
+                    if let Some(id) = release["id"].as_u64() {
+                        self.call(Method::DELETE, &format!("releases/{id}"), None)
+                            .await;
+                    }
+                    self.call(Method::DELETE, &format!("git/refs/tags/{tag}"), None)
                         .await;
                 }
             }

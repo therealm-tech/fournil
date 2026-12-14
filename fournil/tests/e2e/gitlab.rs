@@ -218,6 +218,22 @@ impl Sandbox for Gitlab {
         }
     }
 
+    async fn release(&self, tag: &str) -> Option<String> {
+        let (status, release) = self
+            .call(Method::GET, &format!("releases/{}", encode(tag)), None)
+            .await;
+        if !status.is_success() {
+            return None;
+        }
+        self.created.record(Created::Release(tag.to_owned()));
+        Some(
+            release["description"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    }
+
     async fn clean_up(&self) {
         for created in self.created.take().into_iter().rev() {
             match created {
@@ -244,6 +260,16 @@ impl Sandbox for Gitlab {
                 Created::Milestone(id) => {
                     self.call(Method::DELETE, &format!("milestones/{id}"), None)
                         .await;
+                }
+                Created::Release(tag) => {
+                    self.call(Method::DELETE, &format!("releases/{}", encode(&tag)), None)
+                        .await;
+                    self.call(
+                        Method::DELETE,
+                        &format!("repository/tags/{}", encode(&tag)),
+                        None,
+                    )
+                    .await;
                 }
             }
         }

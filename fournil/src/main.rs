@@ -6,9 +6,12 @@ mod messages;
 mod ports;
 mod run;
 
-use std::path::PathBuf;
+use std::error::Error;
+use std::future::Future;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use artifact_store_local::LocalArtifactStore;
 use clap::{Parser, Subcommand, ValueEnum};
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -86,7 +89,7 @@ async fn main() -> ExitCode {
 }
 
 /// Each subcommand fails with errors of its own types, reported alike.
-async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
+async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Run => run::run(config::load(&cli.config_file)?, run::stop_on_signal()).await?,
         Command::Mcp => mcp::serve(&config::load(&cli.config_file)?).await?,
@@ -95,13 +98,35 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 .map_err(|error| format!("cannot read the event log: {error}"))?;
             print!("{text}");
         }
-        Command::Ui(_) => Err("fournil ui is not implemented")?,
+        Command::Ui(args) => {
+            let shutdown = run::stop_on_signal().cancelled_owned();
+            serve_ui(&cli.config_file, args, shutdown).await?;
+        }
     }
     Ok(())
 }
 
+/// Serves the UI from what `fournil run` keeps in the state directory, until `shutdown`.
+async fn serve_ui(
+    config_file: &Path,
+    args: ui::Args,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), Box<dyn Error>> {
+    let config = config::load(config_file)?;
+    let forges = forges::Forges::from_config(&config)?;
+    let artifacts_dir = config.state_dir.join("artifacts");
+    let artifacts = LocalArtifactStore::new(&artifacts_dir).map_err(|error| {
+        format!(
+            "cannot open the artifact store {}: {error}",
+            artifacts_dir.display()
+        )
+    })?;
+    ui::serve(args, config, forges, artifacts, shutdown).await?;
+    Ok(())
+}
+
 /// Reports why fournil stops, with every cause in the chain.
-fn fail(error: &dyn std::error::Error) -> ExitCode {
+fn fail(error: &dyn Error) -> ExitCode {
     let mut message = error.to_string();
     let mut source = error.source();
     while let Some(cause) = source {
@@ -170,5 +195,69 @@ mod tests {
         };
         assert_eq!(ui.listen.port(), 9000);
         assert_eq!(ui.auth, ui::AuthMode::None);
+    }
+
+    #[test]
+    fn parses_the_ui_subcommand_without_logins_on_its_default_address() {
+        let cli = Cli::try_parse_from(["fournil", "ui", "--auth", "none"]).unwrap();
+
+        let Command::Ui(ui) = cli.command else {
+            panic!("not the ui subcommand: {:?}", cli.command);
+        };
+        assert_eq!(ui.auth, ui::AuthMode::None);
+        assert!(ui.listen.ip().is_loopback());
+    }
+
+    #[tokio::test]
+    async fn serves_the_ui_on_the_loopback_until_shutdown() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_file = dir.path().join("fournil.toml");
+        std::fs::write(
+            &config_file,
+            format!(
+                "state_dir = {:?}\nprojects = []\nforges = {{}}\n[roles]\nspec_check = {{ model = \"m\" }}\nauthor = {{ model = \"m\" }}\nreviewer = {{ model = \"m\" }}\n[budgets]\nper_ticket = 1.0\n",
+                dir.path()
+            ),
+        )
+        .unwrap();
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = free.local_addr().unwrap();
+        drop(free);
+        let cli = Cli::try_parse_from([
+            "fournil",
+            "ui",
+            "--auth",
+            "none",
+            "--listen",
+            &address.to_string(),
+        ])
+        .unwrap();
+        let Command::Ui(args) = cli.command else {
+            panic!("not the ui subcommand: {:?}", cli.command);
+        };
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+
+        let ask = async {
+            let url = format!("http://{address}/api/v1/projects");
+            let mut answer = None;
+            for _ in 0..100 {
+                if let Ok(response) = reqwest::get(&url).await {
+                    answer = Some(response.status());
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            stop.send(()).unwrap();
+            answer
+        };
+        let (served, answer) = tokio::join!(
+            serve_ui(&config_file, args, async {
+                stopped.await.ok();
+            }),
+            ask
+        );
+
+        assert!(served.is_ok(), "{served:?}");
+        assert_eq!(answer, Some(reqwest::StatusCode::OK));
     }
 }

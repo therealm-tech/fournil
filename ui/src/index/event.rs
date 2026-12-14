@@ -98,11 +98,11 @@ mod tests {
 
     #[test]
     fn keeps_a_type_it_does_not_know_with_its_data() {
-        let line = RUN_ENDED.as_bytes();
+        let line = RUN_ENDED.replace("run.ended", "run.paused");
 
-        let event = LoggedEvent::parse(line).unwrap();
+        let event = LoggedEvent::parse(line.as_bytes()).unwrap();
 
-        assert_eq!(event.kind, "tech.therealm.fournil.run.ended");
+        assert_eq!(event.kind, "tech.therealm.fournil.run.paused");
         assert_eq!(event.data["costUsd"], 1.375);
     }
 

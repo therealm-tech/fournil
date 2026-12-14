@@ -81,6 +81,16 @@ impl LocalArtifactStore {
         }
     }
 
+    /// Where the engine keeps the run's state, created by nothing: what a reader of the store
+    /// looks into, such as `fournil ui` reading a transcript.
+    ///
+    /// # Errors
+    ///
+    /// A run id that is not a single path segment of letters, digits, `-`, `_` and `.`.
+    pub fn engine_state_path(&self, run: &RunId) -> PortResult<PathBuf> {
+        Ok(self.run_dir(run)?.join(ENGINE))
+    }
+
     async fn created_run_dir(&self, run: &RunId) -> PortResult<PathBuf> {
         let dir = self.run_dir(run)?;
         tokio::fs::create_dir_all(&dir)
@@ -384,6 +394,25 @@ mod tests {
         assert!(state.is_dir());
         assert!(state.is_absolute());
         assert!(state.starts_with(dir.path()));
+    }
+
+    #[test]
+    fn names_the_engine_state_of_a_run_without_creating_it() {
+        let (dir, store) = store();
+
+        let state = store.engine_state_path(&RunId("r1".into())).unwrap();
+
+        assert_eq!(state, dir.path().join("runs/r1/engine"));
+        assert!(!state.exists());
+    }
+
+    #[test]
+    fn refuses_to_name_the_engine_state_outside_the_store() {
+        let (_dir, store) = store();
+
+        let state = store.engine_state_path(&RunId("../escape".into()));
+
+        assert!(matches!(state, Err(PortError::Other(_))));
     }
 
     #[tokio::test]

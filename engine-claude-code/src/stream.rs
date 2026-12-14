@@ -175,7 +175,10 @@ fn finished(role: Role, value: Value) -> PortResult<EngineEvent> {
             cost,
         });
     }
-    let output = result.structured_output.ok_or(StreamError::NoOutcome)?;
+    let output = result
+        .structured_output
+        .and_then(|mut output| output.get_mut(crate::prompt::OUTCOME).map(Value::take))
+        .ok_or(StreamError::NoOutcome)?;
     Ok(EngineEvent::Finished {
         outcome: outcome(role, output)?,
         session: session.ok_or(StreamError::NoSession)?,
@@ -285,8 +288,9 @@ mod tests {
 
     #[test]
     fn reads_an_authors_outcome_with_its_session_and_cost() {
-        let line =
-            result(&json!({"structured_output": {"outcome": "done", "summary": "Adds the flag."}}));
+        let line = result(
+            &json!({"structured_output": {"result": {"outcome": "done", "summary": "Adds the flag."}}}),
+        );
 
         let event = read_line(Role::Author, &line);
 
@@ -310,7 +314,7 @@ mod tests {
                 "claude-opus-5-5": {"costUSD": 0.25},
                 "claude-haiku-5-5": {"costUSD": 0.125},
             },
-            "structured_output": {"outcome": "failed", "reason": "no network"},
+            "structured_output": {"result": {"outcome": "failed", "reason": "no network"}},
         }));
 
         let event = read_line(Role::Author, &line).unwrap();
@@ -324,7 +328,7 @@ mod tests {
     #[test]
     fn reads_a_spec_checks_questions() {
         let line = result(
-            &json!({"structured_output": {"outcome": "needs_input", "questions": ["Which currency?"]}}),
+            &json!({"structured_output": {"result": {"outcome": "needs_input", "questions": ["Which currency?"]}}}),
         );
 
         let event = read_line(Role::SpecCheck, &line).unwrap();
@@ -372,10 +376,10 @@ mod tests {
     #[test]
     fn reads_a_reviewers_comments_with_or_without_a_location() {
         let line = result(
-            &json!({"structured_output": {"outcome": "request_changes", "comments": [
+            &json!({"structured_output": {"result": {"outcome": "request_changes", "comments": [
                 {"path": "src/lib.rs", "line": 12, "body": "Handle the error."},
                 {"body": "Add a test."},
-            ]}}),
+            ]}}}),
         );
 
         let event = read_line(Role::Reviewer, &line).unwrap();
@@ -406,7 +410,7 @@ mod tests {
 
     #[test]
     fn refuses_an_outcome_missing_the_field_it_needs() {
-        let line = result(&json!({"structured_output": {"outcome": "done"}}));
+        let line = result(&json!({"structured_output": {"result": {"outcome": "done"}}}));
 
         let event = read_line(Role::Author, &line);
 
@@ -415,7 +419,7 @@ mod tests {
 
     #[test]
     fn refuses_an_outcome_of_another_role() {
-        let line = result(&json!({"structured_output": {"outcome": "approve"}}));
+        let line = result(&json!({"structured_output": {"result": {"outcome": "approve"}}}));
 
         let event = read_line(Role::Author, &line);
 

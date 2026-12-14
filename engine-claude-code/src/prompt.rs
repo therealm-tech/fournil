@@ -159,6 +159,9 @@ fn variant(outcome: &str, fields: Value) -> Value {
     })
 }
 
+/// The property the outcome comes in: the API takes no `anyOf` at the top of a schema.
+pub const OUTCOME: &str = "result";
+
 /// The schema of the role's outcome: one object per outcome, so that the outcome the model picks
 /// constrains the fields it gives, read back into the domain's outcome types.
 pub fn schema(role: Role) -> Value {
@@ -202,7 +205,12 @@ pub fn schema(role: Role) -> Value {
             variant("failed", reason()),
         ],
     };
-    json!({"anyOf": variants})
+    json!({
+        "type": "object",
+        "properties": {OUTCOME: {"anyOf": variants}},
+        "required": [OUTCOME],
+        "additionalProperties": false,
+    })
 }
 
 /// The message the run starts with, given on standard input.

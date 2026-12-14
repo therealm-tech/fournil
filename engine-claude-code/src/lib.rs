@@ -249,7 +249,7 @@ mod tests {
 
         let schema: serde_json::Value =
             serde_json::from_str(option(&invocation, "--json-schema").unwrap()).unwrap();
-        let outcomes: Vec<_> = schema["anyOf"]
+        let outcomes: Vec<_> = schema["properties"]["result"]["anyOf"]
             .as_array()
             .unwrap()
             .iter()
@@ -267,7 +267,7 @@ mod tests {
 
         let schema: serde_json::Value =
             serde_json::from_str(option(&invocation, "--json-schema").unwrap()).unwrap();
-        let required: Vec<_> = schema["anyOf"]
+        let required: Vec<_> = schema["properties"]["result"]["anyOf"]
             .as_array()
             .unwrap()
             .iter()

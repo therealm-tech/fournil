@@ -1723,3 +1723,21 @@ async fn hides_the_transcript_of_a_run_resumed_through_two_sessions_from_a_calle
 
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn reads_the_manifest_of_a_run_that_posted_a_message_once() {
+    let ui = Fixture::seen_by(
+        only(&["acme/shop"]),
+        vec![
+            run_started("e0", "r1", 1, "author", "2026-12-13T09:00:00Z"),
+            posted("m1", 1, "amounts are in cents"),
+        ],
+    );
+    save_manifest(&ui, "r1", None, &["acme/shop"]).await;
+    ui.body("/api/v1/messages").await;
+    std::fs::remove_file(ui.dir.path().join("artifacts/runs/r1/manifest.json")).unwrap();
+
+    let page = ui.body("/api/v1/messages").await;
+
+    assert_eq!(ids(&page, "id"), ["m1"]);
+}

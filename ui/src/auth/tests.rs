@@ -37,6 +37,7 @@ fn shop() -> RepoRef {
 struct Ui {
     _dir: tempfile::TempDir,
     app: axum::Router,
+    auth: Arc<ForgeAuth<MockAccounts>>,
 }
 
 impl Ui {
@@ -102,8 +103,12 @@ impl Ui {
             artifacts,
             tokio_util::sync::CancellationToken::new(),
         );
-        let app = crate::app(state, Some(auth), crate::cors(&origins));
-        Self { _dir: dir, app }
+        let app = crate::app(state, Some(Arc::clone(&auth)), crate::cors(&origins));
+        Self {
+            _dir: dir,
+            app,
+            auth,
+        }
     }
 
     async fn send(&self, request: Request<Body>) -> Response<Body> {
@@ -794,4 +799,23 @@ async fn gives_a_new_session_a_random_id() {
         .unwrap();
     let payload: Value = serde_json::from_slice(&payload).unwrap();
     assert_eq!(payload["id"].as_str().map(str::len), Some(43), "{payload}");
+}
+
+#[tokio::test]
+async fn asks_again_when_the_access_it_was_shown_expires() {
+    let ui = Ui::new(reading());
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("cookie", session_of(&[ada()]).parse().unwrap());
+    let first = Timestamp::now();
+    ui.auth.caller(&headers, first).await;
+
+    let caller = ui
+        .auth
+        .caller(&headers, first + SignedDuration::from_mins(4))
+        .await;
+
+    assert_eq!(
+        caller.viewer.expires(),
+        Some(first + SignedDuration::from_mins(5))
+    );
 }

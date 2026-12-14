@@ -378,8 +378,8 @@ every session anyway. A browser on another site cannot log a person out, since t
 
 What an identity may read is asked of its forge with fournil's own credential, never with the
 person's, through the forge port's `Accounts`, and kept five minutes per forge and account, so a
-person removed from a repository stops seeing it within that delay. An update stream ends after that delay too, or sooner when the
-session does, and the browser reconnects with its `Last-Event-ID` to be authorized again. On GitHub, anyone reads a
+person removed from a repository stops seeing it within that delay. An update stream ends when
+the answer it was authorized on expires, or sooner when the session does, and the browser reconnects with its `Last-Event-ID` to be authorized again. On GitHub, anyone reads a
 public repository; for a private or internal one, the App reads the account's current login from
 its id, then its permission on the repository, which must be `read` or above. On GitLab, anyone
 reads a public project whose issues, code and merge requests are public too; otherwise the bot

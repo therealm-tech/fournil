@@ -410,7 +410,7 @@ impl<F: Accounts> ForgeAuth<F> {
             .into_iter()
             .filter(|(forge, _)| self.forges.contains(forge))
             .collect();
-        let until = session
+        let mut until = session
             .values()
             .filter_map(|i| Timestamp::from_second(i.until).ok())
             .fold(now + CACHE_LIFETIME, Timestamp::min);
@@ -427,7 +427,9 @@ impl<F: Accounts> ForgeAuth<F> {
             .collect();
         let mut readable = BTreeSet::new();
         for account in identities.values() {
-            readable.extend(self.readable(account, now).await);
+            let (reads, expires) = self.readable(account, now).await;
+            readable.extend(reads);
+            until = until.min(expires);
         }
         let viewer = Viewer::only(
             identities.keys().cloned().collect(),
@@ -442,15 +444,19 @@ impl<F: Accounts> ForgeAuth<F> {
         }
     }
 
-    /// The managed repositories `account` may read on its forge. When the forge cannot tell,
-    /// none: the next request asks again.
-    async fn readable(&self, account: &ForgeAccount, now: Timestamp) -> BTreeSet<RepoRef> {
+    /// The managed repositories `account` may read on its forge, and when that answer
+    /// expires. When the forge cannot tell, none: the next request asks again.
+    async fn readable(
+        &self,
+        account: &ForgeAccount,
+        now: Timestamp,
+    ) -> (BTreeSet<RepoRef>, Timestamp) {
         let managed = self
             .repositories
             .get(&account.forge)
             .map_or(&[][..], Vec::as_slice);
         if managed.is_empty() {
-            return BTreeSet::new();
+            return (BTreeSet::new(), now + CACHE_LIFETIME);
         }
         let key = (account.forge.clone(), account.id);
         let readable = self
@@ -472,7 +478,7 @@ impl<F: Accounts> ForgeAuth<F> {
                 %error,
                 "cannot read an account's access, showing nothing of its forge"
             );
-            BTreeSet::new()
+            (BTreeSet::new(), now)
         })
     }
 

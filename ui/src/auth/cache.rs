@@ -23,13 +23,14 @@ impl<K: Eq + Hash, V: Clone> Cache<K, V> {
         }
     }
 
-    /// The value of `key` fetched less than `ttl` before `now`, or what `fetch` answers.
+    /// The value of `key` fetched less than `ttl` before `now`, or what `fetch` answers, with
+    /// when the value served expires.
     pub async fn get_or_try<E, F: Future<Output = Result<V, E>>>(
         &self,
         key: K,
         now: Timestamp,
         fetch: impl FnOnce() -> F,
-    ) -> Result<V, E> {
+    ) -> Result<(V, Timestamp), E> {
         let slot = {
             let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
             // A slot being fetched is locked, and stays.
@@ -43,11 +44,12 @@ impl<K: Eq + Hash, V: Clone> Cache<K, V> {
         if let Some((value, until)) = slot.as_ref()
             && *until > now
         {
-            return Ok(value.clone());
+            return Ok((value.clone(), *until));
         }
         let value = fetch().await?;
-        *slot = Some((value.clone(), now + self.ttl));
-        Ok(value)
+        let until = now + self.ttl;
+        *slot = Some((value.clone(), until));
+        Ok((value, until))
     }
 
     #[cfg(test)]
@@ -82,6 +84,7 @@ mod tests {
             })
             .await
             .unwrap()
+            .0
     }
 
     #[tokio::test]
@@ -93,6 +96,19 @@ mod tests {
         let value = fetch_counting(&cache, &calls, at(4)).await;
 
         assert_eq!(value, 1);
+    }
+
+    #[tokio::test]
+    async fn tells_when_the_value_served_expires() {
+        let cache = Cache::new(TTL);
+        let calls = AtomicU32::new(0);
+        fetch_counting(&cache, &calls, at(0)).await;
+
+        let served = cache
+            .get_or_try("k", at(4), || async { Ok::<_, ()>(0) })
+            .await;
+
+        assert_eq!(served, Ok((1, at(5))));
     }
 
     #[tokio::test]

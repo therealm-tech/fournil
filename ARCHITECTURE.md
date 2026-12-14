@@ -307,6 +307,19 @@ leaves out what the viewer may not read, and a resource they may not read answer
 that does not exist. An event about no repository, such as a spent daily budget, shows to every
 viewer. `--auth none` makes every request a viewer of everything.
 
+The single-page app lives in [ui/web/](ui/web/): React and TypeScript, built by Vite into
+`ui/web/dist`, which [ui/build.rs](ui/build.rs) embeds in the crate and
+[ui/src/web.rs](ui/src/web.rs) serves for every path the API and the login flow do not answer,
+`index.html` standing in for the client-side routes. Its types and zod schemas are generated from
+the OpenAPI document, so every response is checked against the contract where it enters the app.
+TanStack Query caches the reads; one `EventSource` on `/api/v1/updates` invalidates them as events
+arrive and carries the transcript of the run a page follows. Filters live in the URL query, so a
+view is a link. The app's pages carry a strict Content Security Policy, `default-src 'self'` with no
+inline script, and its fonts are embedded, so it loads nothing from another origin. What agents and
+people wrote (transcripts, messages, questions, titles) is rendered as text only, never as markup.
+Files under `/assets/` are named after a hash of their content and cached for a year; `index.html`
+is revalidated on every load.
+
 People log in on their forge: GitHub through the user authorization flow of fournil's own App,
 GitLab through an OAuth application of the instance, both with `state` and PKCE. The login only
 says who the person is: the person's token is dropped once read, and fournil checks with its own

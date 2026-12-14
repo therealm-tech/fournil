@@ -213,6 +213,17 @@ async fn refuses_every_token_that_proves_nothing_with_one_answer() {
 }
 
 #[tokio::test]
+async fn refuses_a_token_offered_as_a_session_cookie() {
+    let ui = ui_reading(&[shop()]);
+    let token = ui.token_of(&[ada()]);
+    let cookie = format!("{SECURE_SESSION_COOKIE}={}", &token[PREFIX.len()..]);
+
+    let response = ui.get("/api/v1/repositories", Some(&cookie)).await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn refuses_a_token_when_the_ui_runs_without_a_session_key_file() {
     let ui = Ui::built(
         forge_reading(&[shop()]),

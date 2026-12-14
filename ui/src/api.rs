@@ -16,7 +16,7 @@ use aide::openapi::{OpenApi, SecurityScheme, Tag};
 use aide::transform::{TransformOpenApi, TransformOperation};
 use axum::Router;
 
-use crate::AuthMode;
+use crate::auth::SESSION_COOKIE;
 use crate::state::AppState;
 
 const TAG_SESSION: &str = "Session";
@@ -31,24 +31,21 @@ const TAG_COSTS: &str = "Costs";
 const TAG_RELEASES: &str = "Releases";
 const TAG_UPDATES: &str = "Updates";
 
-const SESSION_COOKIE: &str = "fournil_session";
 const SCHEME_SESSION: &str = "session";
 const SCHEME_FORGE_TOKEN: &str = "forgeToken";
 
-/// The UI's whole HTTP surface: the API under `/api/v1`, its reference, the login flow, and the
-/// single-page app.
+/// The UI as the gate of `state` alone serves it, with no login flow and no CORS.
+#[cfg(test)]
 pub fn router(state: AppState) -> Router {
-    let auth = state.auth();
-    let (api_router, api) = documented();
-    let router = api_router
-        .with_state(state)
+    crate::app::<domain::ports::forge::MockAccounts>(state, None, None)
+}
+
+/// The API under `/api/v1`, its routes passed through `wrap`, and its reference.
+pub fn surface(state: AppState, wrap: impl FnOnce(ApiRouter) -> ApiRouter) -> Router {
+    let (routes, api) = documented();
+    Router::new()
+        .nest_service("/api/v1", Router::from(wrap(routes.with_state(state))))
         .merge(crate::docs::routes(&api))
-        .merge(crate::auth::routes())
-        .merge(crate::web::routes());
-    match auth {
-        AuthMode::None => router.layer(axum::middleware::from_fn(crate::host::loopback_only)),
-        AuthMode::Forge => router,
-    }
 }
 
 /// The API's `OpenAPI` document, as `/openapi.json` serves it.
@@ -57,7 +54,8 @@ pub fn openapi() -> OpenApi {
     documented().1
 }
 
-fn documented() -> (Router<AppState>, OpenApi) {
+/// The routes under `/api/v1`, and the document describing them there.
+fn documented() -> (ApiRouter<AppState>, OpenApi) {
     aide::generate::extract_schemas(true);
     let mut api = OpenApi::default();
     let routes = ApiRouter::new()
@@ -72,10 +70,10 @@ fn documented() -> (Router<AppState>, OpenApi) {
         .merge(costs::routes())
         .merge(releases::routes())
         .merge(updates::routes());
-    let versioned = ApiRouter::new()
-        .nest("/api/v1", routes)
+    let _documented = ApiRouter::<AppState>::new()
+        .nest("/api/v1", routes.clone())
         .finish_api_with(&mut api, describe);
-    (versioned, api)
+    (routes, api)
 }
 
 /// A read of data scoped to the repositories the caller can read on their forges.

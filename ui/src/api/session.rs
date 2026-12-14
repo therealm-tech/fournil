@@ -2,12 +2,15 @@ use aide::axum::ApiRouter;
 use aide::axum::routing::{delete_with, get_with};
 use axum::Json;
 use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
 use domain::repo::ForgeKind;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::TAG_SESSION;
 use crate::AuthMode;
+use crate::access::{Gate, Identities};
+use crate::auth::{SESSION_COOKIE, cookie};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -56,7 +59,16 @@ pub enum ForgeKindResponse {
     Gitlab,
 }
 
-async fn session(State(state): State<AppState>) -> Result<Json<SessionResponse>, ApiError> {
+async fn session(
+    State(state): State<AppState>,
+    Identities(identities): Identities,
+) -> Result<Json<SessionResponse>, ApiError> {
+    let site = match state.gate() {
+        Gate::Forge(site) => Some(site),
+        #[cfg(test)]
+        Gate::As(_) => None,
+        Gate::Open => None,
+    };
     let forges = state
         .config()
         .forges
@@ -68,22 +80,43 @@ async fn session(State(state): State<AppState>) -> Result<Json<SessionResponse>,
                 ForgeKind::Gitlab => ForgeKindResponse::Gitlab,
             },
             url: forge.web_url().to_owned(),
-            login_url: None,
+            login_url: site.and_then(|s| s.login_url(id)),
         })
         .collect();
     let auth = match state.auth() {
         AuthMode::Forge => AuthModeResponse::Forge,
         AuthMode::None => AuthModeResponse::None,
     };
+    let identities = identities
+        .into_iter()
+        .map(|i| IdentityResponse {
+            forge_id: i.forge.0,
+            login: i.login,
+        })
+        .collect();
     Ok(Json(SessionResponse {
         auth,
-        identities: Vec::new(),
+        identities,
         forges,
     }))
 }
 
-async fn log_out() -> Result<axum::http::StatusCode, ApiError> {
-    Err(ApiError::NotImplemented)
+/// Drops the session cookie, unless a page of another site asks: `SameSite=Lax` keeps the
+/// cookie off such a request already, and the `Origin` check holds where it does not.
+async fn log_out(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, HeaderMap), ApiError> {
+    let mut cleared = HeaderMap::new();
+    if let Gate::Forge(site) = state.gate() {
+        if !site.same_site(&headers) {
+            tracing::info!("refused a logout from another site");
+            return Err(ApiError::CrossSite);
+        }
+        cookie::clear(&mut cleared, SESSION_COOKIE, site.session_scope());
+        tracing::debug!("logged out");
+    }
+    Ok((StatusCode::NO_CONTENT, cleared))
 }
 
 pub fn routes() -> ApiRouter<AppState> {
@@ -102,6 +135,9 @@ pub fn routes() -> ApiRouter<AppState> {
                      log out of.",
                 )
                 .response::<204, ()>()
+                .response_with::<403, Json<crate::error::ProblemResponse>, _>(|r| {
+                    r.description("A page of another site asked.")
+                })
         })),
     )
 }

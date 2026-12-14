@@ -156,6 +156,7 @@ fn only(repositories: &[&str]) -> Gate {
             .iter()
             .map(|p| RepoRef::new("github", p))
             .collect(),
+        BTreeSet::from([ForgeId("github".into())]),
     ))
 }
 
@@ -1341,4 +1342,56 @@ async fn leaves_the_host_unchecked_under_forge_logins() {
         .await;
 
     assert_eq!(status, StatusCode::OK);
+}
+
+/// A UI whose every event and tracked issue is of `acme/shop`, seen by a caller who reads
+/// only `acme/billing`.
+fn shop_unreadable() -> Fixture {
+    Fixture::seen_by(
+        only(&["acme/billing"]),
+        vec![
+            run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z"),
+            run_ended("e2", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
+            posted("e3", 1, "the cart total is computed server-side"),
+        ],
+    )
+    .forge(tracked(vec![issue(1, "Fix the cart", TicketState::Ready)]))
+}
+
+#[tokio::test]
+async fn leaves_an_unreadable_repository_out_of_every_list() {
+    let ui = shop_unreadable();
+    let lists = [
+        "/api/v1/tickets",
+        "/api/v1/runs",
+        "/api/v1/messages",
+        "/api/v1/events",
+        "/api/v1/costs?groupBy=day",
+        "/api/v1/projects/shop/milestones",
+    ];
+
+    for uri in lists {
+        let (status, _, page) = ui.get(uri).await;
+
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        assert_eq!(page["total"], 0, "{uri}: {page}");
+    }
+}
+
+#[tokio::test]
+async fn answers_not_found_for_every_resource_of_an_unreadable_repository() {
+    let ui = shop_unreadable();
+    let resources = [
+        "/api/v1/repositories/github%3Aacme%2Fshop",
+        "/api/v1/tickets/github%3Aacme%2Fshop%231",
+        "/api/v1/runs/r1",
+        "/api/v1/runs/r1/transcript",
+        "/api/v1/projects/shop/milestones/1.2.0",
+    ];
+
+    for uri in resources {
+        let (status, _, _) = ui.get(uri).await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+    }
 }

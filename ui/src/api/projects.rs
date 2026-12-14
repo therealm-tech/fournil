@@ -16,7 +16,7 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use crate::view::View;
 
-/// A project the caller can read at least one repository of.
+/// A project the caller can read a repository of, or could once logged in to one more forge.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectResponse {
@@ -45,12 +45,10 @@ pub struct ProjectPath {
     pub project_name: String,
 }
 
-/// The project, when the caller can read one of its repositories.
+/// The project, when the caller can read one of its repositories, or log in to the forge of
+/// one: so that a project held on forges the caller has not logged in to shows, asking for it.
 fn project(view: &View<'_>, project: &ProjectConfig) -> Option<ProjectResponse> {
     let readable = view.repositories_of(project).count();
-    if readable == 0 {
-        return None;
-    }
     let login_needed: BTreeSet<_> = project
         .repositories
         .iter()
@@ -58,6 +56,9 @@ fn project(view: &View<'_>, project: &ProjectConfig) -> Option<ProjectResponse> 
         .filter(|f| view.viewer.needs_login(f))
         .map(|f| f.0.clone())
         .collect();
+    if readable == 0 && login_needed.is_empty() {
+        return None;
+    }
     let budgets = &view.config.budgets;
     Some(ProjectResponse {
         name: project.name.clone(),

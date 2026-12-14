@@ -3,11 +3,16 @@
 //! one.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use domain::ports::forge::{Accounts, ForgeAccount};
 use domain::repo::{ForgeId, RepoRef};
 
+use crate::auth::{ForgeAuth, Site};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -24,6 +29,8 @@ enum Readable {
     Only {
         forges: BTreeSet<ForgeId>,
         repositories: BTreeSet<RepoRef>,
+        /// The forges a person can log in to.
+        logins: BTreeSet<ForgeId>,
     },
 }
 
@@ -35,20 +42,19 @@ impl Viewer {
         }
     }
 
-    /// A caller with an identity on each of `forges`, who may read `repositories` there.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "only a gate that checks access on the forge narrows a viewer"
-        )
-    )]
+    /// A caller with an identity on each of `forges`, who may read `repositories` there, and
+    /// could log in to `logins`.
     #[must_use]
-    pub fn only(forges: BTreeSet<ForgeId>, repositories: BTreeSet<RepoRef>) -> Self {
+    pub fn only(
+        forges: BTreeSet<ForgeId>,
+        repositories: BTreeSet<RepoRef>,
+        logins: BTreeSet<ForgeId>,
+    ) -> Self {
         Self {
             readable: Readable::Only {
                 forges,
                 repositories,
+                logins,
             },
         }
     }
@@ -61,12 +67,15 @@ impl Viewer {
         }
     }
 
-    /// Whether the repositories of `forge` stay hidden until the caller logs in to it.
+    /// Whether the repositories of `forge` stay hidden until the caller logs in to it: a
+    /// forge with an OAuth client the caller has no identity on.
     #[must_use]
     pub fn needs_login(&self, forge: &ForgeId) -> bool {
         match &self.readable {
             Readable::Everything => false,
-            Readable::Only { forges, .. } => !forges.contains(forge),
+            Readable::Only { forges, logins, .. } => {
+                logins.contains(forge) && !forges.contains(forge)
+            }
         }
     }
 }
@@ -76,26 +85,33 @@ impl Viewer {
 pub enum Gate {
     /// `--auth none`, on loopback only: every request reads everything.
     Open,
+    /// `--auth forge`: [`authenticate`] reads who the request proves to be.
+    Forge(Arc<Site>),
     /// Every request reads as this viewer.
     #[cfg(test)]
     As(Viewer),
 }
 
-impl Gate {
-    /// # Errors
-    ///
-    /// [`ApiError::Unauthenticated`] for a request that proves no identity, once a gate asks
-    /// for one.
-    #[allow(
-        clippy::unnecessary_wraps,
-        reason = "a gate that reads a session or a forge token refuses a request without one"
-    )]
-    pub fn viewer(&self, _parts: &Parts) -> Result<Viewer, ApiError> {
-        match self {
-            Self::Open => Ok(Viewer::everything()),
-            #[cfg(test)]
-            Self::As(viewer) => Ok(viewer.clone()),
+/// Who a request proved to be under `--auth forge`, and what they may read.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    pub identities: Vec<ForgeAccount>,
+    pub viewer: Viewer,
+}
+
+/// Reads the session cookie and the forge token of an API request into a [`Caller`], or
+/// answers 401 for a forge token that proves nothing.
+pub async fn authenticate<F: Accounts + 'static>(
+    State(auth): State<Arc<ForgeAuth<F>>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    match auth.caller(request.headers(), jiff::Timestamp::now()).await {
+        Ok(caller) => {
+            request.extensions_mut().insert(caller);
+            next.run(request).await
         }
+        Err(error) => error.into_response(),
     }
 }
 
@@ -106,8 +122,71 @@ impl FromRequestParts<AppState> for Viewer {
         parts: &mut Parts,
         state: &AppState,
     ) -> impl Future<Output = Result<Self, ApiError>> + Send {
-        std::future::ready(state.gate().viewer(parts))
+        let viewer = match state.gate() {
+            Gate::Open => Ok(Self::everything()),
+            Gate::Forge(_) => parts
+                .extensions
+                .get::<Caller>()
+                .filter(|c| !c.identities.is_empty())
+                .map(|c| c.viewer.clone())
+                .ok_or(ApiError::Unauthenticated),
+            #[cfg(test)]
+            Gate::As(viewer) => Ok(viewer.clone()),
+        };
+        std::future::ready(viewer)
     }
 }
 
 impl aide::OperationInput for Viewer {}
+
+/// The identities a request proved, none at all included.
+#[derive(Debug, Clone, Default)]
+pub struct Identities(pub Vec<ForgeAccount>);
+
+impl<S: Send + Sync> FromRequestParts<S> for Identities {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let identities = parts
+            .extensions
+            .get::<Caller>()
+            .map_or_else(Self::default, |c| Self(c.identities.clone()));
+        std::future::ready(Ok(identities))
+    }
+}
+
+impl aide::OperationInput for Identities {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forges(ids: &[&str]) -> BTreeSet<ForgeId> {
+        ids.iter().map(|f| ForgeId((*f).to_owned())).collect()
+    }
+
+    #[test]
+    fn asks_to_log_in_to_a_forge_with_an_oauth_client() {
+        let viewer = Viewer::only(
+            forges(&["github"]),
+            BTreeSet::new(),
+            forges(&["github", "corp"]),
+        );
+
+        let needed = viewer.needs_login(&ForgeId("corp".into()));
+
+        assert!(needed);
+    }
+
+    #[test]
+    fn asks_no_login_to_a_forge_without_an_oauth_client() {
+        let viewer = Viewer::only(forges(&["github"]), BTreeSet::new(), forges(&["github"]));
+
+        let needed = viewer.needs_login(&ForgeId("corp".into()));
+
+        assert!(!needed);
+    }
+}

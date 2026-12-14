@@ -1,0 +1,770 @@
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::http::header::{LOCATION, SET_COOKIE};
+use axum::http::{Request, Response, StatusCode};
+use domain::config::{ForgeConfig, OAuthClient, ProjectConfig, RepositoryConfig};
+use domain::ports::forge::MockAccounts;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+use super::*;
+use crate::AuthMode;
+use crate::access::Gate;
+use crate::state::AppState;
+
+const PUBLIC_URL: &str = "https://ui.example";
+const MASTER_KEY: [u8; 32] = [9; 32];
+const TOKEN: &str = "ghu_person_token";
+const CODE: &str = "the-forge-code";
+const CLIENT_SECRET: &str = "the-client-secret";
+
+fn ada() -> ForgeAccount {
+    ForgeAccount {
+        forge: ForgeId("github".into()),
+        id: 42,
+        login: "ada".into(),
+    }
+}
+
+fn shop() -> RepoRef {
+    RepoRef::new("github", "acme/shop")
+}
+
+/// The UI under `--auth forge`, with OAuth clients on `github` and on `corp`, a GitLab forge
+/// holding the project `infra`.
+struct Ui {
+    _dir: tempfile::TempDir,
+    app: axum::Router,
+}
+
+impl Ui {
+    fn new(accounts: MockAccounts) -> Self {
+        Self::allowing(accounts, &[])
+    }
+
+    fn allowing(accounts: MockAccounts, origins: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("client-secret");
+        std::fs::write(&secret, format!("{CLIENT_SECRET}\n")).unwrap();
+        let key = dir.path().join("session.key");
+        std::fs::write(&key, MASTER_KEY).unwrap();
+        let mut config = crate::testing::config(dir.path());
+        config.forges.insert(
+            ForgeId("corp".into()),
+            ForgeConfig::Gitlab {
+                url: "https://gitlab.corp.example".into(),
+                token_file: "/t".into(),
+            },
+        );
+        config.projects.push(ProjectConfig {
+            name: "infra".into(),
+            repositories: vec![
+                serde_json::from_value::<RepositoryConfig>(
+                    json!({"forge": "corp", "path": "ops/infra"}),
+                )
+                .unwrap(),
+            ],
+            context: Vec::new(),
+            broker: false,
+        });
+        for forge in ["github", "corp"] {
+            config.ui.oauth.insert(
+                ForgeId(forge.into()),
+                OAuthClient {
+                    client_id: format!("{forge}-client"),
+                    client_secret_file: secret.clone(),
+                },
+            );
+        }
+        let origins: BTreeSet<String> = origins.iter().map(|o| (*o).to_owned()).collect();
+        let auth = Arc::new(
+            ForgeAuth::new(
+                Arc::new(accounts),
+                &config,
+                PUBLIC_URL,
+                &origins,
+                Some(&key),
+            )
+            .unwrap(),
+        );
+        let artifacts =
+            artifact_store_local::LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
+        let state = AppState::new(
+            config,
+            AuthMode::Forge,
+            Gate::Forge(auth.site()),
+            artifacts,
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let app = crate::app(state, Some(auth), crate::cors(&origins));
+        Self { _dir: dir, app }
+    }
+
+    async fn send(&self, request: Request<Body>) -> Response<Body> {
+        self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    async fn get(&self, uri: &str, cookie: Option<&str>) -> Response<Body> {
+        let mut request = Request::get(uri);
+        if let Some(cookie) = cookie {
+            request = request.header("cookie", cookie);
+        }
+        self.send(request.body(Body::empty()).unwrap()).await
+    }
+
+    async fn get_with_token(&self, uri: &str, token: &str, forge: Option<&str>) -> Response<Body> {
+        let mut request = Request::get(uri).header("authorization", format!("Bearer {token}"));
+        if let Some(forge) = forge {
+            request = request.header("fournil-forge", forge);
+        }
+        self.send(request.body(Body::empty()).unwrap()).await
+    }
+
+    async fn log_out(&self, origin: &str) -> Response<Body> {
+        let request = Request::delete("/api/v1/session")
+            .header("origin", origin)
+            .header("cookie", session_of(&[ada()]))
+            .body(Body::empty())
+            .unwrap();
+        self.send(request).await
+    }
+
+    /// Starts a login, and answers the login cookie and the `state` the forge was sent.
+    async fn start_login(&self) -> (String, String) {
+        let response = self
+            .get("/auth/github/login?returnTo=/projects/shop", None)
+            .await;
+        let location = header(&response, LOCATION);
+        let state = query_param(&location, "state");
+        let login = set_cookie(&response, LOGIN_COOKIE).unwrap();
+        (format!("{LOGIN_COOKIE}={login}"), state)
+    }
+
+    async fn callback(&self, cookie: &str, state: &str) -> Response<Body> {
+        self.get(
+            &format!("/auth/github/callback?code={CODE}&state={state}"),
+            Some(cookie),
+        )
+        .await
+    }
+}
+
+fn header(response: &Response<Body>, name: axum::http::HeaderName) -> String {
+    response.headers()[name].to_str().unwrap().to_owned()
+}
+
+fn set_cookies(response: &Response<Body>) -> Vec<String> {
+    response
+        .headers()
+        .get_all(SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The value the response sets the cookie `name` to.
+fn set_cookie(response: &Response<Body>, name: &str) -> Option<String> {
+    set_cookies(response).into_iter().find_map(|c| {
+        c.strip_prefix(&format!("{name}="))
+            .and_then(|rest| rest.split(';').next())
+            .map(str::to_owned)
+    })
+}
+
+fn query_param(url: &str, name: &str) -> String {
+    Url::parse(url)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
+        .unwrap()
+}
+
+fn urlencode(value: &str) -> String {
+    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+async fn json_of(response: Response<Body>) -> Value {
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+}
+
+fn keys() -> Keys {
+    Keys::derive(&MASTER_KEY).unwrap()
+}
+
+fn sealed_session(accounts: &[ForgeAccount], until: i64) -> String {
+    let session = SessionCookie {
+        identities: accounts
+            .iter()
+            .map(|a| SessionIdentity {
+                forge: a.forge.0.clone(),
+                id: a.id,
+                login: a.login.clone(),
+                until,
+            })
+            .collect(),
+    };
+    format!(
+        "{SESSION_COOKIE}={}",
+        cookie::seal(&keys().session, &session)
+    )
+}
+
+/// A session cookie of `accounts`, valid for an hour.
+fn session_of(accounts: &[ForgeAccount]) -> String {
+    sealed_session(
+        accounts,
+        (Timestamp::now() + SignedDuration::from_hours(1)).as_second(),
+    )
+}
+
+/// Ada's token, and her reading `acme/shop` only.
+fn reading_shop(mut accounts: MockAccounts) -> MockAccounts {
+    accounts
+        .expect_identify()
+        .withf(|_, token| token.expose() == TOKEN)
+        .returning(|_, _| Box::pin(async { Ok(ada()) }));
+    accounts
+        .expect_readable()
+        .returning(|_, _| Box::pin(async { Ok(vec![shop()]) }));
+    accounts
+}
+
+fn reading() -> MockAccounts {
+    reading_shop(MockAccounts::new())
+}
+
+/// The forge's side of a login whose code trades for [`TOKEN`]: its authorization page
+/// carries the request's `state`.
+fn forge_logging_in() -> MockAccounts {
+    let mut accounts = MockAccounts::new();
+    accounts.expect_authorization_url().returning(|_, request| {
+        Ok(format!(
+            "https://github.com/login/oauth/authorize?state={}",
+            request.state
+        ))
+    });
+    accounts
+        .expect_redeem()
+        .returning(|_, _| Box::pin(async { Ok(Secret::new(TOKEN)) }));
+    reading_shop(accounts)
+}
+
+fn repository_ids(page: &Value) -> Vec<&str> {
+    page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect()
+}
+
+struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLogs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+async fn preflight(ui: &Ui, uri: &str, origin: &str) -> Response<Body> {
+    let request = Request::options(uri)
+        .header("origin", origin)
+        .header("access-control-request-method", "GET")
+        .body(Body::empty())
+        .unwrap();
+    ui.send(request).await
+}
+
+#[test]
+fn takes_a_path_of_the_ui_to_return_to() {
+    let path = return_path(Some("/projects/shop?tab=runs#top"));
+
+    assert_eq!(path.unwrap(), "/projects/shop?tab=runs#top");
+}
+
+#[tokio::test]
+async fn refuses_to_return_anywhere_but_a_path_of_the_ui() {
+    let ui = Ui::new(MockAccounts::new());
+    let elsewhere = [
+        "https://evil.example/",
+        "//evil.example",
+        "/\\evil.example",
+        "evil.example",
+        "@evil.example",
+        "/a\r\nSet-Cookie:x",
+        "/a b",
+    ];
+
+    for target in elsewhere {
+        let uri = format!("/auth/github/login?returnTo={}", urlencode(target));
+
+        let response = ui.get(&uri, None).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{target}");
+    }
+}
+
+#[tokio::test]
+async fn starts_a_login_with_a_short_lived_cookie_scripts_cannot_read() {
+    let ui = Ui::new(forge_logging_in());
+
+    let response = ui
+        .get("/auth/github/login?returnTo=/projects/shop", None)
+        .await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert!(header(&response, LOCATION).starts_with("https://github.com/login/oauth/authorize"));
+    let cookie = set_cookies(&response).pop().unwrap();
+    assert!(cookie.starts_with("fournil_login="), "{cookie}");
+    assert!(
+        cookie.ends_with("; Path=/auth/; Max-Age=600; HttpOnly; SameSite=Lax; Secure"),
+        "{cookie}"
+    );
+}
+
+#[tokio::test]
+async fn answers_not_found_for_a_forge_without_an_oauth_client() {
+    let ui = Ui::new(MockAccounts::new());
+
+    let response = ui.get("/auth/elsewhere/login", None).await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn logs_in_and_returns_to_the_page_asked_for() {
+    let ui = Ui::new(forge_logging_in());
+    let (login, state) = ui.start_login().await;
+
+    let response = ui.callback(&login, &state).await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        header(&response, LOCATION),
+        "https://ui.example/projects/shop"
+    );
+    let cookies = set_cookies(&response);
+    assert!(
+        cookies.iter().any(|c| c.starts_with("fournil_session=")
+            && c.ends_with("; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax; Secure")),
+        "{cookies:?}"
+    );
+    assert!(
+        cookies
+            .iter()
+            .any(|c| c.starts_with("fournil_login=; Path=/auth/; Max-Age=0")),
+        "{cookies:?}"
+    );
+}
+
+#[tokio::test]
+async fn trades_the_code_with_the_verifier_of_the_challenge_sent() {
+    let challenges: Arc<Mutex<Vec<String>>> = Arc::default();
+    let mut accounts = MockAccounts::new();
+    let kept = Arc::clone(&challenges);
+    accounts
+        .expect_authorization_url()
+        .returning(move |_, request| {
+            kept.lock().unwrap().push(request.code_challenge.clone());
+            Ok(format!(
+                "https://github.com/login/oauth/authorize?state={}",
+                request.state
+            ))
+        });
+    let sent = Arc::clone(&challenges);
+    accounts
+        .expect_redeem()
+        .withf(move |_, grant| {
+            sent.lock().unwrap().first() == Some(&challenge(grant.code_verifier.expose()))
+                && grant.code.expose() == CODE
+                && grant.client_secret.expose() == CLIENT_SECRET
+                && grant.redirect_uri == "https://ui.example/auth/github/callback"
+        })
+        .times(1)
+        .returning(|_, _| Box::pin(async { Ok(Secret::new(TOKEN)) }));
+    let ui = Ui::new(reading_shop(accounts));
+    let (login, state) = ui.start_login().await;
+
+    let response = ui.callback(&login, &state).await;
+
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn refuses_a_callback_whose_state_does_not_match() {
+    let mut accounts = MockAccounts::new();
+    accounts
+        .expect_authorization_url()
+        .returning(|_, r| Ok(format!("https://github.com/?state={}", r.state)));
+    accounts.expect_redeem().never();
+    let ui = Ui::new(accounts);
+    let (login, _) = ui.start_login().await;
+
+    let response = ui.callback(&login, "forged-state").await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(set_cookie(&response, SESSION_COOKIE), None);
+}
+
+#[tokio::test]
+async fn refuses_a_callback_in_a_browser_that_did_not_start_the_login() {
+    let ui = Ui::new(forge_logging_in());
+    let (_, state) = ui.start_login().await;
+
+    let response = ui
+        .get(
+            &format!("/auth/github/callback?code={CODE}&state={state}"),
+            None,
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn refuses_an_expired_login_cookie() {
+    let ui = Ui::new(MockAccounts::new());
+    let login = LoginCookie {
+        forge: "github".into(),
+        state: "s".into(),
+        verifier: "v".into(),
+        return_to: "/".into(),
+        until: (Timestamp::now() - SignedDuration::from_mins(1)).as_second(),
+    };
+    let cookie = format!("{LOGIN_COOKIE}={}", cookie::seal(&keys().login, &login));
+
+    let response = ui.callback(&cookie, "s").await;
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn keeps_the_token_out_of_the_logs_and_the_cookies() {
+    let logs = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let writer = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || CapturedLogs(Arc::clone(&writer)))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let ui = Ui::new(forge_logging_in());
+    let (login, state) = ui.start_login().await;
+
+    let response = ui.callback(&login, &state).await;
+
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("logged in"), "{logs}");
+    for secret in [TOKEN, CODE, CLIENT_SECRET, &state] {
+        assert!(!logs.contains(secret), "{secret} logged: {logs}");
+    }
+    let session = set_cookie(&response, SESSION_COOKIE).unwrap();
+    let payload = URL_SAFE_NO_PAD
+        .decode(session.split_once('.').unwrap().0)
+        .unwrap();
+    let payload = String::from_utf8(payload).unwrap();
+    assert!(payload.contains("\"login\":\"ada\""), "{payload}");
+    assert!(!format!("{:?}{payload}", set_cookies(&response)).contains(TOKEN));
+}
+
+#[tokio::test]
+async fn keeps_a_bearer_token_out_of_the_logs() {
+    let logs = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let writer = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || CapturedLogs(Arc::clone(&writer)))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let ui = Ui::new(reading());
+
+    let response = ui
+        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+    assert!(logs.contains("a forge token proved an identity"), "{logs}");
+    assert!(!logs.contains(TOKEN), "{logs}");
+}
+
+#[tokio::test]
+async fn reads_only_what_the_forge_lets_the_session_read() {
+    let ui = Ui::new(reading());
+
+    let response = ui
+        .get("/api/v1/repositories", Some(&session_of(&[ada()])))
+        .await;
+
+    assert_eq!(
+        repository_ids(&json_of(response).await),
+        ["github:acme/shop"]
+    );
+}
+
+#[tokio::test]
+async fn answers_not_found_for_a_repository_the_forge_does_not_let_the_session_read() {
+    let ui = Ui::new(reading());
+
+    let response = ui
+        .get(
+            "/api/v1/repositories/github%3Aacme%2Fbilling",
+            Some(&session_of(&[ada()])),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn shows_nothing_of_a_forge_that_cannot_tell_what_the_account_reads() {
+    let mut accounts = MockAccounts::new();
+    accounts
+        .expect_readable()
+        .returning(|_, _| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
+    let ui = Ui::new(accounts);
+
+    let response = ui
+        .get("/api/v1/repositories", Some(&session_of(&[ada()])))
+        .await;
+
+    assert_eq!(repository_ids(&json_of(response).await), Vec::<&str>::new());
+}
+
+#[tokio::test]
+async fn refuses_a_read_with_no_identity() {
+    let ui = Ui::new(MockAccounts::new());
+
+    let response = ui.get("/api/v1/repositories", None).await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn refuses_a_tampered_session_cookie() {
+    let ui = Ui::new(MockAccounts::new());
+    let genuine = session_of(&[ada()]);
+    let (body, tag) = genuine.split_once('.').unwrap();
+    let tampered = format!("{body}A.{tag}");
+
+    let response = ui.get("/api/v1/repositories", Some(&tampered)).await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn refuses_a_session_cookie_signed_with_another_key() {
+    let ui = Ui::new(MockAccounts::new());
+    let session = SessionCookie {
+        identities: vec![SessionIdentity {
+            forge: "github".into(),
+            id: 42,
+            login: "ada".into(),
+            until: i64::MAX,
+        }],
+    };
+    let foreign = Keys::derive(&[1; 32]).unwrap();
+    let cookie = format!(
+        "{SESSION_COOKIE}={}",
+        cookie::seal(&foreign.session, &session)
+    );
+
+    let response = ui.get("/api/v1/repositories", Some(&cookie)).await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn refuses_an_expired_session_cookie() {
+    let ui = Ui::new(MockAccounts::new());
+    let expired = sealed_session(
+        &[ada()],
+        (Timestamp::now() - SignedDuration::from_secs(1)).as_second(),
+    );
+
+    let response = ui.get("/api/v1/repositories", Some(&expired)).await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn reads_with_a_forge_token_on_the_forge_it_names() {
+    let ui = Ui::new(reading());
+
+    let response = ui
+        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
+        .await;
+
+    assert_eq!(
+        repository_ids(&json_of(response).await),
+        ["github:acme/shop"]
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_forge_token_without_its_forge() {
+    let ui = Ui::new(MockAccounts::new());
+
+    let response = ui.get_with_token("/api/v1/repositories", TOKEN, None).await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn refuses_a_forge_token_for_a_forge_it_does_not_know() {
+    let ui = Ui::new(MockAccounts::new());
+
+    let response = ui
+        .get_with_token("/api/v1/repositories", TOKEN, Some("elsewhere"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn refuses_a_forge_token_the_forge_refuses_without_saying_why() {
+    let mut accounts = MockAccounts::new();
+    accounts.expect_identify().returning(|_, _| {
+        Box::pin(async { Err(PortError::Denied("GET /user: Bad credentials".into())) })
+    });
+    let ui = Ui::new(accounts);
+
+    let response = ui
+        .get_with_token("/api/v1/repositories", "ghu_revoked", Some("github"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let body = json_of(response).await;
+    assert_eq!(body["type"], "unauthenticated");
+    assert_eq!(body.get("detail"), None);
+}
+
+#[tokio::test]
+async fn asks_the_forge_once_about_a_token_used_twice() {
+    let mut accounts = MockAccounts::new();
+    accounts
+        .expect_identify()
+        .times(1)
+        .returning(|_, _| Box::pin(async { Ok(ada()) }));
+    accounts
+        .expect_readable()
+        .times(1)
+        .returning(|_, _| Box::pin(async { Ok(vec![shop()]) }));
+    let ui = Ui::new(accounts);
+    ui.get_with_token("/api/v1/repositories", TOKEN, Some("github"))
+        .await;
+
+    let response = ui
+        .get_with_token("/api/v1/repositories", TOKEN, Some("github"))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn lists_a_project_held_on_a_forge_the_caller_can_still_log_in_to() {
+    let ui = Ui::new(reading());
+
+    let response = ui
+        .get("/api/v1/projects/infra", Some(&session_of(&[ada()])))
+        .await;
+
+    let project = json_of(response).await;
+    assert_eq!(project["repositories"], 0);
+    assert_eq!(project["loginNeeded"], json!(["corp"]));
+}
+
+#[tokio::test]
+async fn tells_who_the_caller_is_and_where_to_log_in() {
+    let ui = Ui::new(reading());
+
+    let response = ui.get("/api/v1/session", Some(&session_of(&[ada()]))).await;
+
+    let session = json_of(response).await;
+    assert_eq!(session["auth"], "forge");
+    assert_eq!(
+        session["identities"],
+        json!([{"forgeId": "github", "login": "ada"}])
+    );
+    assert_eq!(
+        session["forges"][0]["loginUrl"],
+        "https://ui.example/auth/corp/login"
+    );
+}
+
+#[tokio::test]
+async fn logs_out_when_the_ui_asks() {
+    let ui = Ui::new(reading());
+
+    let response = ui.log_out(PUBLIC_URL).await;
+
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(set_cookie(&response, SESSION_COOKIE).as_deref(), Some(""));
+}
+
+#[tokio::test]
+async fn refuses_a_logout_a_page_of_another_site_asks_for() {
+    let ui = Ui::new(reading());
+
+    let response = ui.log_out("https://evil.example").await;
+
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(set_cookie(&response, SESSION_COOKIE), None);
+}
+
+#[tokio::test]
+async fn opens_the_api_to_an_allowed_origin_with_credentials() {
+    let ui = Ui::allowing(MockAccounts::new(), &["https://dash.example"]);
+
+    let response = preflight(&ui, "/api/v1/projects", "https://dash.example").await;
+
+    let headers = response.headers();
+    assert_eq!(
+        headers["access-control-allow-origin"],
+        "https://dash.example"
+    );
+    assert_eq!(headers["access-control-allow-credentials"], "true");
+    assert!(
+        headers
+            .get_all("vary")
+            .iter()
+            .any(|v| v.to_str().unwrap().contains("origin")),
+        "{headers:?}"
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_api_closed_to_another_origin() {
+    let ui = Ui::allowing(MockAccounts::new(), &["https://dash.example"]);
+
+    let response = preflight(&ui, "/api/v1/projects", "https://evil.example").await;
+
+    assert_eq!(response.headers().get("access-control-allow-origin"), None);
+}
+
+#[tokio::test]
+async fn keeps_the_login_flow_out_of_cors() {
+    let ui = Ui::allowing(MockAccounts::new(), &["https://dash.example"]);
+
+    let response = preflight(&ui, "/auth/github/login", "https://dash.example").await;
+
+    assert_eq!(response.headers().get("access-control-allow-origin"), None);
+}
+
+#[tokio::test]
+async fn keeps_the_api_closed_to_every_origin_by_default() {
+    let ui = Ui::new(MockAccounts::new());
+
+    let response = preflight(&ui, "/api/v1/projects", PUBLIC_URL).await;
+
+    assert_eq!(response.headers().get("access-control-allow-origin"), None);
+}

@@ -252,7 +252,7 @@ fn discord_escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use domain::event::{AutoMergeEnabled, Repository};
+    use domain::event::{AutoMergeEnabled, ReleaseNoteSource, Repository};
     use domain::repo::{ForgeId, ForgeKind};
 
     use super::*;
@@ -426,6 +426,7 @@ mod tests {
             run_id: "run-a".into(),
             pull_request: 9,
             url: "https://github.com/acme/shop/pull/9".into(),
+            note: Some(ReleaseNoteSource::Releaser),
         };
 
         let message = message(kind);

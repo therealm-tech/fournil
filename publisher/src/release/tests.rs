@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use domain::config::{AutoRelease, RepositoryConfig};
 use domain::event::{
-    EventKind, MilestoneClosed, MilestoneStuck, ReleasePublished, ReleasePullRequestOpened,
-    RunEnded,
+    EventKind, MilestoneClosed, MilestoneStuck, ReleaseNoteSource, ReleasePublished,
+    ReleasePullRequestOpened, RunEnded,
 };
 use domain::outcome::{Outcome, ReleaserOutcome};
 use domain::ports::PortError;
@@ -22,8 +22,8 @@ use domain::ticket::Milestone;
 
 use super::{ReleaseCircuit, ReleaserSettings};
 use crate::Publisher;
-use crate::notes::{END, START};
 use crate::testing::{Kept, MockForge, Origin, cause, pull_request, recorded_events, shop};
+use domain::release::{NOTE_END as END, NOTE_START as START};
 
 type Circuit = ReleaseCircuit<MockForge, MockArtifactStore, MockEventLog, MockRunner>;
 
@@ -260,7 +260,7 @@ async fn opens_the_release_pull_request_with_the_releasers_note() {
     assert!(matches!(
         events.lock().unwrap().last(),
         Some(EventKind::ReleasePullRequestOpened(ReleasePullRequestOpened {
-            repository, version, pull_request: 9, url, ..
+            repository, version, pull_request: 9, url, note: Some(ReleaseNoteSource::Releaser), ..
         })) if repository.repo() == shop() && version == "1.2.0" && url == "https://github.com/acme/shop/pull/9"
     ));
 }
@@ -290,6 +290,29 @@ async fn falls_back_on_the_titles_when_the_releasers_note_does_not_check_out() {
          - cart totals (https://github.com/acme/shop/pull/9)\n{END}"
     )));
     assert!(!body.contains("pony"));
+}
+
+#[tokio::test]
+async fn records_why_the_releasers_note_was_set_aside() {
+    let origin = Origin::new();
+    let invented = ReleaseNote {
+        sections: vec![NoteSection {
+            section: SectionKind::Features,
+            lines: vec![line("Carts, and a free pony.", &[8, 41])],
+        }],
+    };
+    let (runner, _, path) = releasing(&origin, invented);
+    let (forge, _) = opening_release_pull_request(&origin);
+    let (circuit, events) = circuit(&origin, forge, artifacts_holding(&path), runner);
+
+    release_run_then_tick(&circuit).await;
+
+    assert!(matches!(
+        events.lock().unwrap().last(),
+        Some(EventKind::ReleasePullRequestOpened(ReleasePullRequestOpened {
+            note: Some(ReleaseNoteSource::Titles { reason }), ..
+        })) if reason == "the note cites #41, which is not in the release"
+    ));
 }
 
 #[tokio::test]

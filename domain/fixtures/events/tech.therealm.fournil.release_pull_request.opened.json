@@ -8,5 +8,5 @@
   "correlationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
   "causationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
   "datacontenttype": "application/json",
-  "data": {"forge": "github", "repository": "acme/shop", "version": "1.2.0", "runId": "0193c1f0-0000-7000-8000-000000000000", "pullRequest": 8, "url": "https://github.com/acme/shop/pull/8"}
+  "data": {"forge": "github", "repository": "acme/shop", "version": "1.2.0", "runId": "0193c1f0-0000-7000-8000-000000000000", "pullRequest": 8, "url": "https://github.com/acme/shop/pull/8", "note": {"source": "titles", "reason": "the note cites #41, which is not in the release"}}
 }

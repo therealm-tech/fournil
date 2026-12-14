@@ -4,12 +4,26 @@
 use std::future::Future;
 use std::time::Duration;
 
-/// The sandbox's forge section and repository, as fournil's configuration names them.
+use domain::config::ForgeConfig;
+use domain::event::Ticket;
+use domain::repo::ForgeId;
+
+/// The sandbox's forge and repository, as fournil's configuration names them.
 pub struct ForgeSection {
-    pub id: &'static str,
-    /// The `[forges.<id>]` table, without its header.
-    pub table: String,
+    pub id: ForgeId,
+    pub config: ForgeConfig,
     pub path: String,
+}
+
+impl ForgeSection {
+    /// The issue `issue` of the sandbox, as the events name it.
+    pub fn ticket(&self, issue: u64) -> Ticket {
+        Ticket {
+            forge: self.id.0.clone(),
+            repository: self.path.clone(),
+            issue,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,30 +96,24 @@ pub trait Sandbox: Send + Sync + 'static {
 
 pub const POLL: Duration = Duration::from_secs(15);
 
-/// How long a scenario waits for one thing, polling the forge every [`POLL`].
-pub struct Deadline {
-    what: &'static str,
+/// Polls `condition` every [`POLL`] until it gives a value, and fails the scenario once `limit`
+/// has passed without one.
+pub async fn wait_until<T, Fut>(
+    what: &str,
     limit: Duration,
-    start: tokio::time::Instant,
-}
-
-impl Deadline {
-    pub fn new(what: &'static str, limit: Duration) -> Self {
-        Self {
-            what,
-            limit,
-            start: tokio::time::Instant::now(),
+    mut condition: impl FnMut() -> Fut,
+) -> T
+where
+    Fut: Future<Output = Option<T>>,
+{
+    let start = tokio::time::Instant::now();
+    loop {
+        if let Some(value) = condition().await {
+            return value;
         }
-    }
-
-    /// Fails the scenario once the deadline has passed, and otherwise waits for the next
-    /// poll.
-    pub async fn next(&self) {
         assert!(
-            self.start.elapsed() < self.limit,
-            "gave up after {:?} waiting for {}",
-            self.limit,
-            self.what
+            start.elapsed() < limit,
+            "gave up after {limit:?} waiting for {what}"
         );
         tokio::time::sleep(POLL).await;
     }

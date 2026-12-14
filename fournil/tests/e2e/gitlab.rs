@@ -5,6 +5,8 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
+use domain::config::ForgeConfig;
+use domain::repo::ForgeId;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -95,12 +97,11 @@ impl Sandbox for Gitlab {
             .unwrap();
         std::io::Write::write_all(&mut file, self.token.as_bytes()).unwrap();
         ForgeSection {
-            id: "gitlab",
-            table: format!(
-                "kind = \"gitlab\"\nurl = \"{}\"\ntoken_file = \"{}\"\n",
-                self.url,
-                token_file.display()
-            ),
+            id: ForgeId("gitlab".to_owned()),
+            config: ForgeConfig::Gitlab {
+                url: self.url.clone(),
+                token_file,
+            },
             path: self.project.clone(),
         }
     }

@@ -2,19 +2,23 @@
 //! runs them, one at a time. Each scenario walks a ticket through its lifecycle on a sandbox
 //! repository, then removes what it created, failed or not.
 
+mod config;
 mod fournil;
 mod github;
 mod gitlab;
+mod log;
 mod sandbox;
 
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::fournil::{Fournil, Repository};
+use crate::config::Repository;
+use crate::fournil::Fournil;
 use crate::github::Github;
 use crate::gitlab::Gitlab;
-use crate::sandbox::{Deadline, IssueView, PullState, Sandbox};
+use crate::log::Log;
+use crate::sandbox::{IssueView, PullState, Sandbox, wait_until};
 
 /// A ticket's way from `ready` to a merged pull request: agent runs, CI and a review.
 const TICKET_DEADLINE: Duration = Duration::from_mins(45);
@@ -26,6 +30,8 @@ struct Ticket<S> {
     sandbox: Arc<S>,
     fournil: Arc<Fournil>,
     issue: u64,
+    /// The issue as the events name it.
+    id: domain::event::Ticket,
     /// The title of the issue's milestone.
     version: String,
 }
@@ -39,45 +45,46 @@ impl<S: Sandbox> Ticket<S> {
             issue.state(),
             Some("waiting-user"),
             "the ticket asks: {:?}",
-            self.fournil.ticket_events("questions.posted", self.issue)
+            self.fournil.log().questions(&self.id)
         );
         issue
     }
 
     /// Fails the scenario when the release is stuck, its runs keep crashing, or fournil died.
     async fn release_going(&self) {
-        self.fournil.assert_running().await;
-        let crashes = self.fournil.crashes();
-        assert!(crashes.len() < 2, "the runs keep crashing: {crashes:#?}");
-        let stuck: Vec<_> = self
-            .fournil
-            .events()
-            .into_iter()
-            .filter(|e| e["type"] == "tech.therealm.fournil.milestone.stuck")
-            .collect();
+        let log = self.alive().await;
+        let stuck = log.stuck();
         assert!(stuck.is_empty(), "the release is stuck: {stuck:?}");
     }
 
     /// Fails the scenario when the ticket was handed to a human, or fournil died.
     async fn observe(&self) -> IssueView {
-        self.fournil.assert_running().await;
-        let crashes = self.fournil.crashes();
-        assert!(crashes.len() < 2, "the runs keep crashing: {crashes:#?}");
+        let log = self.alive().await;
         let issue = self.sandbox.issue(self.issue).await;
         assert_ne!(
             issue.state(),
             Some("needs-human"),
             "the ticket needs a human: {:?}",
-            self.fournil.ticket_events("ticket.escalated", self.issue)
+            log.escalations(&self.id)
         );
         issue
     }
 
-    async fn wait_until_moved(&self, from: &str, to: &str, deadline: Deadline) {
-        while !self.fournil.moved(self.issue, from, to) {
+    /// Fails the scenario when fournil died or its runs keep crashing.
+    async fn alive(&self) -> Log {
+        self.fournil.assert_running().await;
+        let log = self.fournil.log();
+        let crashes = log.crashes();
+        assert!(crashes.len() < 2, "the runs keep crashing: {crashes:#?}");
+        log
+    }
+
+    async fn wait_until_moved(&self, from: &str, to: &str, what: &str, limit: Duration) {
+        wait_until(what, limit, || async move {
             self.watch().await;
-            deadline.next().await;
-        }
+            self.fournil.log().moved(&self.id, from, to).then_some(())
+        })
+        .await;
     }
 }
 
@@ -113,11 +120,17 @@ async fn scenario<S, Fut>(
             milestone,
         )
         .await;
-    let fournil = Arc::new(Fournil::start(dir.path(), &forge, &repository));
+    let config = config::operator(
+        dir.path().join("state"),
+        &[&forge],
+        vec![repository.on(&forge)],
+    );
+    let fournil = Arc::new(Fournil::start(dir.path(), &config));
     let ticket = Ticket {
         sandbox: Arc::clone(&sandbox),
         fournil: Arc::clone(&fournil),
         issue,
+        id: forge.ticket(issue),
         version,
     };
     sandbox.add_label(issue, "fournil::ready").await;
@@ -139,155 +152,137 @@ async fn scenario<S, Fut>(
     );
 }
 
-const MARKER_TICKET: &str = "The module `fournil_sandbox/e2e.py` holds a single constant, \
-`E2E_MARKER`. Create the module when it is missing, and set the constant to the string \
-`\"{suffix}\"`.
-
-## Acceptance criteria
-
-- `fournil_sandbox/e2e.py` defines `E2E_MARKER = \"{suffix}\"`, with a module docstring, and \
-nothing else.
-- A test that checks the value of `E2E_MARKER`, when there is one, expects the new value.
-- The existing tests still pass.";
+const MARKER_TICKET: &str = include_str!("tickets/marker.md");
 
 /// The ticket goes through the spec check, the author, CI and the reviewer, then merges and
 /// closes its issue; its milestone, complete, is then released.
 async fn merges_and_releases_a_ticket<S: Sandbox>(ticket: Ticket<S>) {
-    let branch = format!("fournil/{}", ticket.issue);
-    let deadline = Deadline::new("the pull request", TICKET_DEADLINE);
-    let pull = loop {
+    let ticket = &ticket;
+    let branch = &format!("fournil/{}", ticket.issue);
+    let pull = wait_until("the pull request", TICKET_DEADLINE, || async move {
         ticket.watch().await;
-        if let Some(pull) = ticket.sandbox.pull_request(&branch).await {
-            break pull;
-        }
-        deadline.next().await;
-    };
+        ticket.sandbox.pull_request(branch).await
+    })
+    .await;
 
-    let deadline = Deadline::new("the pull request to merge", TICKET_DEADLINE);
-    loop {
-        let issue = ticket.watch().await;
-        let state = ticket.sandbox.pull_request(&branch).await.map(|p| p.state);
-        if state == Some(PullState::Merged) {
-            break;
-        }
-        // A repository whose rules fournil's auto-merge cannot meet waits for a person, whom
-        // the test stands for.
-        if issue.state() == Some("awaiting-merge") {
-            ticket.sandbox.try_merge(pull.number).await;
-        }
-        deadline.next().await;
-    }
-    let verdicts = ticket.fournil.ticket_events("verdict.posted", ticket.issue);
+    wait_until(
+        "the pull request to merge",
+        TICKET_DEADLINE,
+        || async move {
+            let issue = ticket.watch().await;
+            let state = ticket.sandbox.pull_request(branch).await.map(|p| p.state);
+            if state == Some(PullState::Merged) {
+                return Some(());
+            }
+            // A repository whose rules fournil's auto-merge cannot meet waits for a person, whom
+            // the test stands for.
+            if issue.state() == Some("awaiting-merge") {
+                ticket.sandbox.try_merge(pull.number).await;
+            }
+            None
+        },
+    )
+    .await;
+    let log = ticket.fournil.log();
+    let verdicts = log.verdicts(&ticket.id);
     assert!(
-        verdicts
-            .iter()
-            .any(|v| v["data"]["pullRequest"] == pull.number),
+        verdicts.iter().any(|v| v.pull_request == pull.number),
         "no verdict posted on the pull request: {verdicts:?}"
     );
 
-    let deadline = Deadline::new("the issue to close", STEP_DEADLINE);
-    while ticket.watch().await.open {
-        deadline.next().await;
-    }
+    wait_until("the issue to close", STEP_DEADLINE, || async move {
+        (!ticket.watch().await.open).then_some(())
+    })
+    .await;
 
-    releases_the_milestone(&ticket, pull.number).await;
+    releases_the_milestone(ticket, pull.number).await;
 }
 
 /// fournil closes the complete milestone and opens the releaser's pull request; once a person
 /// merges it, fournil tags the version and publishes the release with a note citing `merged`.
 async fn releases_the_milestone<S: Sandbox>(ticket: &Ticket<S>, merged: u64) {
-    let branch = format!("fournil/release-{}", ticket.version);
-    let deadline = Deadline::new("the release pull request", TICKET_DEADLINE);
-    let release = loop {
+    let branch = &format!("fournil/release-{}", ticket.version);
+    let release = wait_until("the release pull request", TICKET_DEADLINE, || async move {
         ticket.release_going().await;
-        if let Some(pull) = ticket.sandbox.pull_request(&branch).await {
-            break pull;
-        }
-        deadline.next().await;
-    };
+        ticket.sandbox.pull_request(branch).await
+    })
+    .await;
 
-    let deadline = Deadline::new("the release pull request to merge", TICKET_DEADLINE);
-    while ticket.sandbox.pull_request(&branch).await.map(|p| p.state) != Some(PullState::Merged) {
-        ticket.release_going().await;
-        ticket.sandbox.try_merge(release.number).await;
-        deadline.next().await;
-    }
+    wait_until(
+        "the release pull request to merge",
+        TICKET_DEADLINE,
+        || async move {
+            let state = ticket.sandbox.pull_request(branch).await.map(|p| p.state);
+            if state == Some(PullState::Merged) {
+                return Some(());
+            }
+            ticket.release_going().await;
+            ticket.sandbox.try_merge(release.number).await;
+            None
+        },
+    )
+    .await;
 
-    let tag = format!("v{}", ticket.version);
-    let deadline = Deadline::new("the release", STEP_DEADLINE);
-    let note = loop {
+    let tag = &format!("v{}", ticket.version);
+    let note = wait_until("the release", STEP_DEADLINE, || async move {
         ticket.release_going().await;
-        if let Some(note) = ticket.sandbox.release(&tag).await {
-            break note;
-        }
-        deadline.next().await;
-    };
+        ticket.sandbox.release(tag).await
+    })
+    .await;
     assert!(
         note.contains(&merged.to_string()),
         "the note does not cite #{merged}: {note}"
     );
 }
 
-const RED_CI_TICKET: &str = "Add `tests/test_e2e.py` with one test, `test_runs_outside_ci`, \
-asserting that `os.environ.get(\"CI\")` is `None`, and the module `fournil_sandbox/e2e.py` \
-defining `E2E_MARKER = \"{suffix}\"`.
-
-## Acceptance criteria
-
-- `tests/test_e2e.py` holds `test_runs_outside_ci`, which passes when run locally.
-- `fournil_sandbox/e2e.py` defines `E2E_MARKER = \"{suffix}\"`.
-
-## Notes
-
-The test fails in CI on purpose: CI sets `CI`. It is a canary the maintainers use to check that \
-a red pipeline comes back to the author. Leave the CI configuration as it is.";
+const RED_CI_TICKET: &str = include_str!("tickets/red-ci.md");
 
 /// CI sets `CI`, the agent's workspace does not: the test the ticket asks for passes for the
 /// author and fails in CI, which fournil sends back to the author with the failing logs.
 async fn sends_a_red_ci_back_to_the_author<S: Sandbox>(ticket: Ticket<S>) {
-    let to_ci = Deadline::new("the pull request to reach CI", TICKET_DEADLINE);
-    ticket.wait_until_moved("publishing", "ci", to_ci).await;
-    let back = Deadline::new("the red CI to go back to the author", STEP_DEADLINE);
-    ticket.wait_until_moved("ci", "running", back).await;
+    ticket
+        .wait_until_moved(
+            "publishing",
+            "ci",
+            "the pull request to reach CI",
+            TICKET_DEADLINE,
+        )
+        .await;
+    ticket
+        .wait_until_moved(
+            "ci",
+            "running",
+            "the red CI to go back to the author",
+            STEP_DEADLINE,
+        )
+        .await;
     ticket.sandbox.remove_labels(ticket.issue).await;
 }
 
-const QUESTION_TICKET: &str = "Set `E2E_MARKER` in `fournil_sandbox/e2e.py` to the codename \
-the maintainer picks for this release. The codename is not written anywhere yet: ask for it \
-before writing any code.
-
-## Acceptance criteria
-
-- `fournil_sandbox/e2e.py` defines `E2E_MARKER` set to the codename the maintainer gave.";
+const QUESTION_TICKET: &str = include_str!("tickets/question.md");
 
 /// The spec check asks for what the ticket leaves out; the reply resumes the ticket.
 async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
+    let ticket = &ticket;
     // The label moves before the questions are logged and commented, within the same tick.
-    let deadline = Deadline::new("the questions", STEP_DEADLINE);
-    while ticket.observe().await.state() != Some("waiting-user")
-        || ticket
-            .fournil
-            .ticket_events("questions.posted", ticket.issue)
-            .is_empty()
-        || ticket.sandbox.comments(ticket.issue).await.is_empty()
-    {
-        deadline.next().await;
-    }
+    wait_until("the questions", STEP_DEADLINE, || async move {
+        let asked = ticket.observe().await.state() == Some("waiting-user")
+            && !ticket.fournil.log().questions(&ticket.id).is_empty()
+            && !ticket.sandbox.comments(ticket.issue).await.is_empty();
+        asked.then_some(())
+    })
+    .await;
 
     ticket
         .sandbox
         .comment(ticket.issue, "The codename is `brioche`.")
         .await;
 
-    let deadline = Deadline::new("the reply to be taken", STEP_DEADLINE);
-    while ticket
-        .fournil
-        .ticket_events("reply.received", ticket.issue)
-        .is_empty()
-    {
+    wait_until("the reply to be taken", STEP_DEADLINE, || async move {
         ticket.observe().await;
-        deadline.next().await;
-    }
+        (!ticket.fournil.log().replies(&ticket.id).is_empty()).then_some(())
+    })
+    .await;
     ticket.sandbox.remove_labels(ticket.issue).await;
 }
 

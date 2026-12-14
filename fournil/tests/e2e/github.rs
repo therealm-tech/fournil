@@ -1,8 +1,10 @@
 //! The GitHub sandbox: fournil acts as the GitHub App, the person through their own token.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use domain::config::ForgeConfig;
+use domain::repo::ForgeId;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
@@ -14,8 +16,8 @@ pub struct Github {
     http: reqwest::Client,
     token: String,
     repo: String,
-    app_id: String,
-    private_key_file: String,
+    app_id: u64,
+    private_key_file: PathBuf,
     created: Ledger,
 }
 
@@ -32,8 +34,10 @@ impl Github {
                 "FOURNIL_SANDBOX_GITHUB_REPO",
                 "therealm-tech/fournil-sandbox",
             ),
-            app_id: setting("FOURNIL_SANDBOX_GITHUB_APP_ID"),
-            private_key_file: setting("FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE"),
+            app_id: setting("FOURNIL_SANDBOX_GITHUB_APP_ID")
+                .parse()
+                .expect("FOURNIL_SANDBOX_GITHUB_APP_ID is not a number"),
+            private_key_file: setting("FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE").into(),
             created: Ledger::default(),
         }
     }
@@ -79,11 +83,13 @@ impl Github {
 impl Sandbox for Github {
     fn forge(&self, _secrets: &Path) -> ForgeSection {
         ForgeSection {
-            id: "github",
-            table: format!(
-                "kind = \"github\"\napp_id = {}\nprivate_key_file = \"{}\"\n",
-                self.app_id, self.private_key_file
-            ),
+            id: ForgeId("github".to_owned()),
+            config: ForgeConfig::Github {
+                url: "https://github.com".to_owned(),
+                api_url: "https://api.github.com".to_owned(),
+                app_id: self.app_id,
+                private_key_file: self.private_key_file.clone(),
+            },
             path: self.repo.clone(),
         }
     }

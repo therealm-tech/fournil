@@ -390,8 +390,9 @@ Guest reads neither the code nor the merge requests of a private project. The me
 its account's, which must be active; `membership_state`, which only Premium and Ultimate return,
 must be active too, not awaiting an approval. An internal
 project counts as private: fournil cannot tell the instance's external users. A repository the
-forge hides from fournil's credential, or a forge that cannot answer, shows nothing until the next
-request asks again. Reading a repository shows its tickets, its pull requests, its runs with their
+forge hides from fournil's credential shows nothing; a forge that cannot answer shows nothing
+either, and is asked again after thirty seconds, so that a forge down is not asked by every
+request. Reading a repository shows its tickets, its pull requests, its runs with their
 state and cost, and the events about it, the questions and escalation reasons agents wrote
 included, since the forge's issue already shows them. What an agent wrote besides, its transcript
 and the messages it posted, may quote any repository it could read: it shows only to a person who

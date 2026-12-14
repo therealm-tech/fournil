@@ -31,7 +31,7 @@ use subtle::ConstantTimeEq as _;
 use tracing::{debug, info, warn};
 use url::Url;
 
-use self::cache::Cache;
+use self::cache::{Cache, Miss};
 use self::cookie::{Keys, Scope};
 use crate::access::{Caller, Viewer};
 use crate::error::ApiError;
@@ -52,6 +52,9 @@ const LOGIN_LIFETIME: SignedDuration = SignedDuration::from_mins(10);
 /// How long a forge's answer about an account's access holds: a person removed
 /// from a repository stops seeing it within this delay.
 const CACHE_LIFETIME: SignedDuration = SignedDuration::from_mins(5);
+/// How long a forge that failed to answer is not asked again: what it would have told stays
+/// hidden meanwhile.
+const FAILURE_LIFETIME: SignedDuration = SignedDuration::from_secs(30);
 /// The longest `returnTo` taken.
 const RETURN_TO_LIMIT: usize = 2048;
 
@@ -414,8 +417,8 @@ impl<F: AccessForge> ForgeAuth<F> {
             forges: config.forges.keys().cloned().collect(),
             repositories,
             context,
-            contexts: Cache::new(CACHE_LIFETIME),
-            access: Cache::new(CACHE_LIFETIME),
+            contexts: Cache::new(CACHE_LIFETIME, FAILURE_LIFETIME),
+            access: Cache::new(CACHE_LIFETIME, FAILURE_LIFETIME),
         })
     }
 
@@ -467,7 +470,7 @@ impl<F: AccessForge> ForgeAuth<F> {
     }
 
     /// The managed and context repositories `account` may read on its forge, and when that
-    /// answer expires. When the forge cannot tell, none: the next request asks again.
+    /// answer expires. When the forge cannot tell, none, and it is not asked again for a while.
     async fn readable(
         &self,
         account: &ForgeAccount,
@@ -491,14 +494,20 @@ impl<F: AccessForge> ForgeAuth<F> {
                 Ok::<_, PortError>(readable.into_iter().filter(|r| asked.contains(r)).collect())
             })
             .await;
-        readable.unwrap_or_else(|error| {
-            warn!(
-                forge = %account.forge,
-                login = %account.login,
-                %error,
-                "cannot read an account's access, showing nothing of its forge"
-            );
-            (BTreeSet::new(), now)
+        readable.unwrap_or_else(|miss| match miss {
+            Miss::Failed(error) => {
+                warn!(
+                    forge = %account.forge,
+                    login = %account.login,
+                    %error,
+                    "cannot read an account's access, showing nothing of its forge"
+                );
+                (BTreeSet::new(), now + FAILURE_LIFETIME)
+            }
+            Miss::Recently { until } => {
+                debug!(forge = %account.forge, login = %account.login, "the forge failed moments ago, showing nothing of it");
+                (BTreeSet::new(), until)
+            }
         })
     }
 
@@ -532,7 +541,13 @@ impl<F: AccessForge> ForgeAuth<F> {
                 }
                 Ok::<_, PortError>(repositories.into_iter().collect())
             })
-            .await?;
+            .await
+            .map_err(|miss| match miss {
+                Miss::Failed(error) => error,
+                Miss::Recently { .. } => {
+                    PortError::Transient("resolving the context failed moments ago".into())
+                }
+            })?;
         Ok(repositories)
     }
 

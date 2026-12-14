@@ -588,6 +588,31 @@ async fn shows_nothing_of_a_forge_that_cannot_tell_what_the_account_reads() {
 }
 
 #[tokio::test]
+async fn asks_a_forge_that_failed_no_more_for_a_while_and_shows_nothing_of_it_meanwhile() {
+    let mut accounts = MockForge::new();
+    accounts
+        .expect_readable()
+        .times(1)
+        .returning(|_, _| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
+    let ui = Ui::new(accounts);
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert("cookie", session_of(&[ada()]).parse().unwrap());
+    let first = Timestamp::now();
+    ui.auth.caller(&headers, first).await;
+
+    let caller = ui
+        .auth
+        .caller(&headers, first + SignedDuration::from_secs(20))
+        .await;
+
+    assert!(!caller.viewer.can_read(&shop()));
+    assert_eq!(
+        caller.viewer.expires(),
+        Some(first + SignedDuration::from_secs(30))
+    );
+}
+
+#[tokio::test]
 async fn refuses_a_read_with_no_identity() {
     let ui = Ui::new(MockForge::new());
 

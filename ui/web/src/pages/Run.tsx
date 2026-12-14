@@ -11,9 +11,11 @@ import {
 import type { RunResponse, TranscriptEntryResponse } from "../api/types";
 import { useLiveTranscript, useUpdates } from "../api/updates";
 import { useNow } from "../clock";
+import { BackLink } from "../components/BackLink";
 import { RoleChip } from "../components/chips";
 import { Cost } from "../components/cost";
 import { ticketPath } from "../components/refs";
+import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href } from "../filters";
 import { between, duration, shortId, usd, when } from "../format";
@@ -148,7 +150,9 @@ function Aside({ run }: { run: RunResponse }) {
             </>
           )}
           <dt>Repository</dt>
-          <dd>{repository ? <a href={repository.url}>{repository.path}</a> : run.repositoryId}</dd>
+          <dd>
+            <RepositoryName id={run.repositoryId} repository={repository} full link />
+          </dd>
           <dt>Model</dt>
           <dd className="mono">{run.model}</dd>
           <dt>Base commit</dt>
@@ -213,8 +217,10 @@ function Head({ run }: { run: RunResponse }) {
 export function Run() {
   const { runId } = useParams();
   const run = useRun(runId);
+  const { data: repository } = useRepository(run.data?.repositoryId);
   return (
     <main className="page">
+      <BackLink parent={href("/runs", { project: repository?.projectName })} parentLabel="Runs" />
       <Loaded query={run}>
         {(current) => (
           <>

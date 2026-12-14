@@ -19,6 +19,7 @@ afterEach(() => {
   server.resetHandlers();
   FakeEventSource.instances = [];
   resetAuth();
+  window.history.replaceState(null, "", "/");
 });
 
 afterAll(() => {

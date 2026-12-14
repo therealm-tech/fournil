@@ -7,14 +7,16 @@ import {
   useTicketPages,
 } from "../api/queries";
 import type { MilestoneResponse, TicketSummaryResponse } from "../api/types";
+import { BackLink } from "../components/BackLink";
 import { Cost } from "../components/cost";
 import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
 import { RepoPicker } from "../components/RepoPicker";
 import { ticketPath } from "../components/refs";
+import { RepositoryName } from "../components/repository";
 import { Stat } from "../components/stat";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { between, date, duration, plural, repositoryName, usd } from "../format";
+import { between, date, duration, plural, usd } from "../format";
 
 function Stats({ projectName, milestone }: { projectName: string; milestone: MilestoneResponse }) {
   const messages = useMessageCount({ projectName, milestoneTitle: milestone.title });
@@ -96,7 +98,12 @@ function Tickets({
                   <span className="mono">#{ticket.issue}</span> {ticket.title ?? ""}
                 </Link>
               </th>
-              <td>{repositoryName(repository(ticket.repositoryId), ticket.repositoryId)}</td>
+              <td>
+                <RepositoryName
+                  id={ticket.repositoryId}
+                  repository={repository(ticket.repositoryId)}
+                />
+              </td>
               <td className="right num">{ticket.attempts.used}</td>
               <td className="right">
                 <Cost cost={ticket.cost} bare />
@@ -153,6 +160,7 @@ export function Milestone() {
 
   return (
     <main className="page">
+      <BackLink parent={href("/", { project: projectName })} parentLabel="Board" />
       <Loaded query={milestone}>
         {(current) => (
           <>

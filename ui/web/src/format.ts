@@ -79,6 +79,12 @@ export function repositoryName(repository: RepositoryResponse | undefined, id: s
   return path.slice(path.lastIndexOf("/") + 1);
 }
 
+/** A repository's name and forge as text, where a label takes no markup. */
+export function repositoryText(repository: RepositoryResponse | undefined, id: string): string {
+  const name = repositoryName(repository, id);
+  return repository ? `${name} on ${repository.forgeId}` : name;
+}
+
 export function plural(count: number, one: string, many = `${one}s`): string {
   return `${count}${NBSP}${count === 1 ? one : many}`;
 }

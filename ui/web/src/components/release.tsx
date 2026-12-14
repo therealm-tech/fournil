@@ -1,11 +1,12 @@
 import { Link } from "react-router";
 import type { ReleaseResponse, ReleaseStateResponse, RepositoryResponse } from "../api/types";
 import { useNow } from "../clock";
-import { repositoryName, when } from "../format";
+import { repositoryText, when } from "../format";
 import { Chip } from "./chips";
 import { Cost } from "./cost";
 import { Markdown } from "./Markdown";
 import { runPath } from "./refs";
+import { RepositoryName } from "./repository";
 
 const STATES: Record<ReleaseStateResponse, { label: string; tone: "run" | "person" | "done" }> = {
   preparing: { label: "preparing", tone: "run" },
@@ -64,12 +65,16 @@ export function ReleaseInProgress({
   repository: (id: string) => RepositoryResponse | undefined;
 }) {
   const now = useNow(30_000);
-  const name = repositoryName(repository(release.repositoryId), release.repositoryId);
+  const target = repository(release.repositoryId);
   return (
-    <section className="box" aria-label={`${release.version} in ${name}`}>
+    <section
+      className="box"
+      aria-label={`${release.version} in ${repositoryText(target, release.repositoryId)}`}
+    >
       <div className="spread">
         <h3 className="row">
-          <span className="mono">{release.version}</span> {name}
+          <span className="mono">{release.version}</span>
+          <RepositoryName id={release.repositoryId} repository={target} />
           <ReleaseStateChip state={release.state} />
         </h3>
         {release.pullRequest && (

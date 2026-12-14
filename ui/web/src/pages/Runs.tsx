@@ -6,10 +6,11 @@ import { Cost } from "../components/cost";
 import { LoginNeeded } from "../components/LoginNeeded";
 import { RepoPicker } from "../components/RepoPicker";
 import { RunLink, TicketLink } from "../components/refs";
+import { RepositoryName } from "../components/repository";
 import { Stat } from "../components/stat";
 import { Empty, Failure, Loaded } from "../components/states";
 import { joinList, splitList, useFilters } from "../filters";
-import { bareUsd, between, duration, plural, repositoryName, startOfToday, usd } from "../format";
+import { bareUsd, between, duration, plural, startOfToday, usd } from "../format";
 import { useProject } from "../project";
 
 const FINISHED_PAGE = 10;
@@ -71,7 +72,9 @@ function ActiveRuns({
                 <td>
                   <RunSubject run={run} />
                 </td>
-                <td>{repositoryName(repo, run.repositoryId)}</td>
+                <td>
+                  <RepositoryName id={run.repositoryId} repository={repo} />
+                </td>
                 <td className="right num">
                   {repo ? `${repo.activeRuns} of ${repo.concurrency}` : ""}
                 </td>
@@ -129,7 +132,9 @@ function FinishedRuns({
               <td>
                 <RunSubject run={run} />
               </td>
-              <td>{repositoryName(repository(run.repositoryId), run.repositoryId)}</td>
+              <td>
+                <RepositoryName id={run.repositoryId} repository={repository(run.repositoryId)} />
+              </td>
               <td>
                 <RoleChip role={run.role} />
               </td>

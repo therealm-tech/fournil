@@ -1,7 +1,12 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { useAllTickets, useMilestone, useMilestones, useRepositories } from "../api/queries";
-import type { MilestoneResponse, ProjectResponse, TicketSummaryResponse } from "../api/types";
+import type {
+  MilestoneResponse,
+  ProjectResponse,
+  RepositoryResponse,
+  TicketSummaryResponse,
+} from "../api/types";
 import { useNow } from "../clock";
 import { Cost } from "../components/cost";
 import { LoginNeeded } from "../components/LoginNeeded";
@@ -9,10 +14,11 @@ import { LogoArt } from "../components/logo";
 import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, runPath, ticketPath } from "../components/refs";
+import { RepositoryName } from "../components/repository";
 import { Failure, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
 import { type Flow as FlowModel, type Lane, liveFlow } from "../flow";
-import { plural, repositoryName } from "../format";
+import { plural } from "../format";
 import { useProject } from "../project";
 
 const QUEUE_SHOWN = 8;
@@ -23,7 +29,7 @@ const CI_LABELS = { none: "", pending: "running", green: "green", red: "red" } a
 /** Names a ticket: its repository too, when the flow spans several. */
 interface Naming {
   manyRepositories: boolean;
-  repositoryOf: (ticket: TicketSummaryResponse) => string;
+  repositoryOf: (ticket: TicketSummaryResponse) => RepositoryResponse | undefined;
   issueOf: (ticketId: string) => number | undefined;
 }
 
@@ -86,7 +92,6 @@ function TicketItem({
   naming: Naming;
   children: ReactNode;
 }) {
-  const repository = naming.repositoryOf(ticket);
   return (
     <li>
       <Link
@@ -95,7 +100,11 @@ function TicketItem({
         title={ticket.title ?? undefined}
       >
         <b>#{ticket.issue}</b> {children}
-        {naming.manyRepositories && <span className="meta">{repository}</span>}
+        {naming.manyRepositories && (
+          <span className="meta">
+            <RepositoryName id={ticket.repositoryId} repository={naming.repositoryOf(ticket)} />
+          </span>
+        )}
       </Link>
     </li>
   );
@@ -187,12 +196,11 @@ function FreeSlot() {
 }
 
 function LaneSlots({ lane }: { lane: Lane }) {
-  const name = repositoryName(lane.repository, lane.repository.id);
   const headingId = `lane-${lane.repository.id.replace(/\W+/g, "-")}`;
   return (
     <section className="lane" aria-labelledby={headingId}>
       <h3 id={headingId}>
-        <span title={lane.repository.path}>{name}</span>{" "}
+        <RepositoryName id={lane.repository.id} repository={lane.repository} />{" "}
         <span className="meta">
           {lane.running.length} of {lane.repository.concurrency} in use
         </span>
@@ -427,10 +435,7 @@ function LiveFlow({
   const naming: Naming = {
     manyRepositories: shown.length > 1,
     repositoryOf: (ticket) =>
-      repositoryName(
-        repositories.data.find((repository) => repository.id === ticket.repositoryId),
-        ticket.repositoryId,
-      ),
+      repositories.data.find((repository) => repository.id === ticket.repositoryId),
     issueOf: (id) => byId.get(id),
   };
   const board = href("/", { project: project.name, milestone: milestone.title, repositoryId });

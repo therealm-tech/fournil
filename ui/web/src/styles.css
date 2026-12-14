@@ -62,6 +62,7 @@
   --done-bg: #f0efec;
   --out-bg: #f3f6fc;
   --out-line: #b8c9e8;
+  --gitlab: #d4561e;
 
   --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
@@ -678,6 +679,54 @@ button {
   background: var(--todo-bg);
   color: var(--ink-2);
   white-space: nowrap;
+}
+
+.back {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: var(--space-1);
+}
+
+.repository {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.repository + .repository {
+  margin-left: var(--space-2);
+}
+
+.forge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0 var(--space-1);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  font: 400 var(--text-s) var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.forge::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hover-line);
+}
+
+.forge.github::before {
+  background: var(--ink);
+}
+
+.forge.gitlab::before {
+  background: var(--gitlab);
 }
 
 .chip.run {
@@ -1539,9 +1588,9 @@ fieldset.field legend {
       [queue] minmax(10rem, 1fr) [a1] 2.5rem [build] minmax(14rem, 1.6fr) [a2] 2.5rem
       [ci] minmax(7rem, 0.8fr) [a3] 2.5rem [review] minmax(7rem, 0.8fr) [a4] 2.5rem
       [decision] minmax(11rem, 1.2fr) [a5] 2.5rem [ship] minmax(9rem, 1fr) [end];
-    grid-template-rows: [labels] auto [loop-top] var(--space-7) [main] auto [loop-bottom] var(
-        --space-7
-      );
+    grid-template-rows:
+      [labels] auto [loop-top] minmax(var(--space-7), auto) [main] auto
+      [loop-bottom] minmax(var(--space-7), auto);
   }
 
   .stage-label {
@@ -1806,9 +1855,11 @@ fieldset.field legend {
     bottom: var(--space-3);
   }
 
+  /* The caption's margin on the line's side is wider than the line's inset, so the row grows
+   * rather than let the line cross the text. */
   .loop-caption {
     grid-row: 1;
-    grid-column: 2 / -2;
+    grid-column: 1 / -1;
     justify-self: center;
     max-width: 24rem;
     text-align: center;
@@ -1816,12 +1867,12 @@ fieldset.field legend {
 
   .loop-review .loop-caption {
     align-self: end;
-    margin-bottom: var(--space-2);
+    margin: var(--space-5) 0 var(--space-2);
   }
 
   .loop-person .loop-caption {
     align-self: start;
-    margin-top: var(--space-2);
+    margin: var(--space-2) 0 var(--space-5);
   }
 
   .loop-to {

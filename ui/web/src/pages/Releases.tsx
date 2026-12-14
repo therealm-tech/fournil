@@ -12,9 +12,10 @@ import { LoginNeeded } from "../components/LoginNeeded";
 import { milestonePath } from "../components/MilestoneSwitcher";
 import { RepoPicker } from "../components/RepoPicker";
 import { ReleaseInProgress, ReleaseNote } from "../components/release";
+import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
 import { joinList, splitList, useFilters } from "../filters";
-import { date, repositoryName, when } from "../format";
+import { date, when } from "../format";
 import { useProject } from "../project";
 
 type RepositoryIndex = ReturnType<typeof useRepositoryIndex>;
@@ -82,7 +83,9 @@ function NextRelease({
       {repositories.map((r) => (
         <div key={r.repositoryId} className="stack">
           <div className="spread">
-            <h3>{repositoryName(repository(r.repositoryId), r.repositoryId)}</h3>
+            <h3>
+              <RepositoryName id={r.repositoryId} repository={repository(r.repositoryId)} />
+            </h3>
             <span className="meta-l">Auto-release {r.nextRelease?.autoRelease ? "on" : "off"}</span>
           </div>
           <Checks repository={r} />
@@ -115,7 +118,12 @@ function LatestNotes({
       {releases.map((release) => (
         <div key={release.repositoryId} className="stack">
           {several && (
-            <h3>{repositoryName(repository(release.repositoryId), release.repositoryId)}</h3>
+            <h3>
+              <RepositoryName
+                id={release.repositoryId}
+                repository={repository(release.repositoryId)}
+              />
+            </h3>
           )}
           <ReleaseNote release={release} />
           {release.url && <a href={release.url}>Release on the forge</a>}
@@ -195,9 +203,13 @@ function Published({
                     </th>
                     <td className="num">{published ? when(published, now) : ""}</td>
                     <td>
-                      {releases
-                        .map((r) => repositoryName(repository(r.repositoryId), r.repositoryId))
-                        .join(", ")}
+                      {releases.map((r) => (
+                        <RepositoryName
+                          key={r.repositoryId}
+                          id={r.repositoryId}
+                          repository={repository(r.repositoryId)}
+                        />
+                      ))}
                     </td>
                     <td className="right">
                       <Cost cost={sum(releases, (r) => r.cost)} bare />

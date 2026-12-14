@@ -778,12 +778,7 @@ async fn hides_the_events_of_a_repository_the_caller_cannot_read() {
         only(&["acme/billing"]),
         vec![
             run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z"),
-            event(
-                "e2",
-                "daily_budget.exceeded",
-                "2026-12-13T10:01:00Z",
-                &json!({"day": "2026-12-13", "spentUsd": 50.0, "limitUsd": 50.0}),
-            ),
+            read_by("e2", "acme/billing", 4, "r2", &[]),
         ],
     );
 
@@ -1407,4 +1402,41 @@ async fn leaves_a_dependency_on_an_unreadable_repository_out_of_a_ticket() {
     let ticket = ui.body("/api/v1/tickets/github%3Aacme%2Fbilling%235").await;
 
     assert_eq!(ticket["dependsOn"], json!([]), "{ticket}");
+}
+
+fn budget_exceeded(id: &str) -> LoggedEvent {
+    event(
+        id,
+        "daily_budget.exceeded",
+        "2026-12-13T11:00:00Z",
+        &json!({"day": "2026-12-13", "spentUsd": 50.0, "limitUsd": 50.0}),
+    )
+}
+
+#[tokio::test]
+async fn hides_an_operator_wide_event_from_a_caller_who_reads_only_some_repositories() {
+    let ui = shop_unreadable();
+    ui.append(vec![budget_exceeded("e4")]);
+
+    let page = ui.body("/api/v1/events").await;
+
+    assert_eq!(page["total"], 0, "{page}");
+}
+
+#[tokio::test]
+async fn shows_an_operator_wide_event_without_login() {
+    let ui = Fixture::new(vec![budget_exceeded("e1")]);
+
+    let page = ui.body("/api/v1/events").await;
+
+    assert_eq!(ids(&page, "id"), ["e1"]);
+}
+
+#[tokio::test]
+async fn refuses_an_anchor_on_an_unreadable_repository_as_if_it_were_no_event() {
+    let ui = shop_unreadable();
+
+    let (status, _, _) = ui.get("/api/v1/events?untilId=e1").await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

@@ -67,6 +67,12 @@ impl Viewer {
         }
     }
 
+    /// Whether the caller reads everything, operator-wide data included: `--auth none` only.
+    #[must_use]
+    pub fn reads_everything(&self) -> bool {
+        matches!(self.readable, Readable::Everything)
+    }
+
     /// Whether the repositories of `forge` stay hidden until the caller logs in to it: a
     /// forge with an OAuth client the caller has no identity on.
     #[must_use]

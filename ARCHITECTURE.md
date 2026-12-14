@@ -313,8 +313,9 @@ is.
 Every handler answers for a viewer, which the authentication of the request builds: the
 repositories the viewer may read, and the forges they proved an identity on. A collection
 leaves out what the viewer may not read, and a resource they may not read answers 404 like one
-that does not exist. An event about no repository, such as a spent daily budget, shows to every
-viewer. `--auth none` makes every request a viewer of everything.
+that does not exist; an event they may not read is no anchor for `untilId` either. An event about
+no repository, such as a spent daily budget, is operator-wide: only a viewer of everything sees
+it. `--auth none` makes every request a viewer of everything.
 
 The single-page app lives in [ui/web/](ui/web/): React and TypeScript, built by Vite into
 `ui/web/dist`, which [ui/build.rs](ui/build.rs) embeds in the crate and

@@ -78,12 +78,14 @@ impl EventResponse {
     }
 }
 
-/// Whether the event is about a managed repository the caller can read, or about none.
+/// Whether the event is about a managed repository the caller can read, or about none and the
+/// caller reads everything: an event of no repository, such as the operator's spend, is
+/// operator-wide.
 pub fn shows(view: &View<'_>, event: &LoggedEvent) -> bool {
-    event
-        .repository
-        .as_ref()
-        .is_none_or(|repo| view.repository(repo).is_some())
+    event.repository.as_ref().map_or_else(
+        || view.viewer.reads_everything(),
+        |repo| view.repository(repo).is_some(),
+    )
 }
 
 async fn list_events(
@@ -101,6 +103,7 @@ async fn list_events(
             Some(id) => view
                 .index
                 .position(id)
+                .filter(|p| shows(view, &events[*p]))
                 .map(|p| p + 1)
                 .ok_or_else(|| ApiError::BadRequest(format!("no event has the id `{id}`")))?,
             None => events.len(),

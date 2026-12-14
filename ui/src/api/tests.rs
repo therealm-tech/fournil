@@ -1463,3 +1463,21 @@ async fn ends_the_update_stream_once_its_viewer_must_be_authorized_again() {
 
     assert!(ended.is_ok(), "the stream outlived its viewer");
 }
+
+#[tokio::test]
+async fn keeps_every_api_answer_out_of_caches() {
+    let ui = Fixture::new(Vec::new());
+
+    for uri in ["/api/v1/tickets", "/api/v1/tickets/nope", "/api/v1/updates"] {
+        let response = router(ui.state.clone())
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            response.headers()["cache-control"],
+            "private, no-store",
+            "{uri}"
+        );
+    }
+}

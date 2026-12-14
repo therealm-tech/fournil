@@ -15,6 +15,9 @@ use aide::axum::ApiRouter;
 use aide::openapi::{OpenApi, SecurityScheme, Tag};
 use aide::transform::{TransformOpenApi, TransformOperation};
 use axum::Router;
+use axum::http::HeaderValue;
+use axum::http::header::CACHE_CONTROL;
+use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::auth::SESSION_COOKIE;
 use crate::state::AppState;
@@ -40,11 +43,17 @@ pub fn router(state: AppState) -> Router {
     crate::app::<domain::ports::forge::MockAccounts>(state, None, None)
 }
 
-/// The API under `/api/v1`, its routes passed through `wrap`, and its reference.
+/// The API under `/api/v1`, its routes passed through `wrap`, and its reference. No answer of
+/// the API is stored by a browser or a shared cache: each is for its caller only, and may
+/// change with what they may read.
 pub fn surface(state: AppState, wrap: impl FnOnce(ApiRouter) -> ApiRouter) -> Router {
     let (routes, api) = documented();
+    let routes = wrap(routes.with_state(state)).layer(SetResponseHeaderLayer::overriding(
+        CACHE_CONTROL,
+        HeaderValue::from_static("private, no-store"),
+    ));
     Router::new()
-        .nest_service("/api/v1", Router::from(wrap(routes.with_state(state))))
+        .nest_service("/api/v1", Router::from(routes))
         .merge(crate::docs::routes(&api))
 }
 

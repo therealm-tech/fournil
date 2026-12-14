@@ -288,7 +288,13 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
             .rev()
             .find(|r| r.is_active())
             .map(|r| r.id.clone()),
-        depends_on: issue.map_or_default(|i| i.depends_on.iter().map(ticket_id).collect()),
+        depends_on: issue.map_or_default(|i| {
+            i.depends_on
+                .iter()
+                .filter(|t| view.viewer.can_read(&t.repo))
+                .map(ticket_id)
+                .collect()
+        }),
         attention: attention(view, ticket, standing, since),
     }
 }

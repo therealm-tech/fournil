@@ -1395,3 +1395,16 @@ async fn answers_not_found_for_every_resource_of_an_unreadable_repository() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
 }
+
+#[tokio::test]
+async fn leaves_a_dependency_on_an_unreadable_repository_out_of_a_ticket() {
+    let billing = RepoRef::new("github", "acme/billing");
+    let mut invoice = issue(5, "Send the invoice", TicketState::Ready);
+    invoice.ticket.repo = billing.clone();
+    invoice.depends_on = vec![crate::forge::tests::ticket(1)];
+    let ui = shop_unreadable().forge(|forge| forge.set_tracked(&billing, vec![invoice]));
+
+    let ticket = ui.body("/api/v1/tickets/github%3Aacme%2Fbilling%235").await;
+
+    assert_eq!(ticket["dependsOn"], json!([]), "{ticket}");
+}

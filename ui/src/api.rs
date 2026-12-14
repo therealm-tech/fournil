@@ -34,8 +34,24 @@ const SESSION_COOKIE: &str = "fournil_session";
 const SCHEME_SESSION: &str = "session";
 const SCHEME_FORGE_TOKEN: &str = "forgeToken";
 
-/// The UI's whole HTTP surface: the API under `/api/v1`, its reference, and the login flow.
+/// The UI's whole HTTP surface: the API under `/api/v1`, its reference, the login flow, and the
+/// single-page app.
 pub fn router(state: AppState) -> Router {
+    let (api_router, api) = documented();
+    api_router
+        .with_state(state)
+        .merge(crate::docs::routes(&api))
+        .merge(crate::auth::routes())
+        .merge(crate::web::routes())
+}
+
+/// The API's `OpenAPI` document, as `/openapi.json` serves it.
+#[must_use]
+pub fn openapi() -> OpenApi {
+    documented().1
+}
+
+fn documented() -> (Router<AppState>, OpenApi) {
     aide::generate::extract_schemas(true);
     let mut api = OpenApi::default();
     let routes = ApiRouter::new()
@@ -50,12 +66,10 @@ pub fn router(state: AppState) -> Router {
         .merge(costs::routes())
         .merge(releases::routes())
         .merge(updates::routes());
-    let api_router = ApiRouter::new()
-        .nest_api_service("/api/v1", routes.with_state(state))
+    let versioned = ApiRouter::new()
+        .nest("/api/v1", routes)
         .finish_api_with(&mut api, describe);
-    api_router
-        .merge(crate::docs::routes(&api))
-        .merge(crate::auth::routes())
+    (versioned, api)
 }
 
 /// A read of data scoped to the repositories the caller can read on their forges.

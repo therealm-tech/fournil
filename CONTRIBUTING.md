@@ -30,6 +30,35 @@ The setup works when the hooks pass on the whole repository:
 task lint
 ```
 
+### The web UI
+
+The single-page app is in [ui/web/](ui/web/), with its dependencies pinned in
+[package-lock.json](ui/web/package-lock.json); `task setup` installs them. To work on it with hot
+reload, against a fake API serving the sample data of [ui/web/src/fake/](ui/web/src/fake/):
+
+```sh
+task web:dev
+```
+
+To work on it against a running `fournil ui`, at `FOURNIL_UI_URL` or `http://127.0.0.1:8080`:
+
+```sh
+task web:dev:proxy
+```
+
+Its API types and response schemas, in [ui/web/src/api/generated/](ui/web/src/api/generated/), are
+generated from the OpenAPI document of the `ui` crate and committed, so a change to the contract
+shows in the diff and the front-end checks run without building the Rust code. After changing a
+DTO, regenerate them:
+
+```sh
+task web:types
+```
+
+`task build` builds the UI into `ui/web/dist`, then the binary with it embedded, and fails if the
+UI is missing. A plain `cargo build` without `ui/web/dist` still compiles: its UI is a page saying
+it was not built.
+
 ## Running the tests
 
 The code is a Cargo workspace: one crate per directory at the root, listed in
@@ -48,7 +77,14 @@ The tests whose path matches a filter:
 task test -- lifecycle
 ```
 
-The coverage, with its HTML report in `target/llvm-cov/html/`:
+`task test` runs the web UI's tests too, with Vitest and Testing Library against the fake API. Those
+whose name matches a filter:
+
+```sh
+task web:test -- -t "partial"
+```
+
+The coverage, with the HTML reports in `target/llvm-cov/html/` and `ui/web/coverage/`:
 
 ```sh
 task coverage
@@ -139,6 +175,12 @@ task lint
 pre-commit run cargo-clippy --all-files
 ```
 
+| Hook | Checks | Fix |
+| --- | --- | --- |
+| `biome` | the web UI's formatting and lint rules | `npm --prefix ui/web run lint -- --write` |
+| `tsc` | the web UI's types | the reported errors |
+| `web-types` | that the web UI's generated types match the API | commit the files it regenerated |
+
 `--no-verify` and `SKIP=` are not the fix: a red hook is a real finding. If a rule is wrong for this
 repository, change its configuration in the same pull request and say why.
 
@@ -146,7 +188,7 @@ repository, change its configuration in the same pull request and say why.
 
 | Workflow | Purpose | Reproduce locally |
 | --- | --- | --- |
-| [quality](.github/workflows/quality.yaml) | the hooks and the tests | `task lint`, `task test` |
+| [quality](.github/workflows/quality.yaml) | the hooks, the tests, and the binary built with its web UI | `task lint`, `task test`, `task build` |
 | [coverage](.github/workflows/coverage.yaml) | test coverage report, not required | `task coverage` |
 | [security](.github/workflows/security.yaml) | vulnerabilities and secrets in the code and the lockfiles, also daily | `trivy fs .` |
 | [scorecard](.github/workflows/scorecard.yaml) | publishes the OpenSSF Scorecard results, never on a pull request | — |

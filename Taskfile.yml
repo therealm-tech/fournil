@@ -13,8 +13,9 @@ tasks:
     silent: true
 
   setup:
-    desc: Install the git hooks
+    desc: Install the web UI's dependencies and the git hooks
     cmds:
+      - task: web:install
       - pre-commit install
 
   lint:
@@ -23,14 +24,18 @@ tasks:
       - pre-commit run --all-files {{.CLI_ARGS}}
 
   build:
-    desc: Build every crate of the workspace
+    desc: Build the web UI, then every crate of the workspace with the UI embedded
+    env:
+      FOURNIL_UI_REQUIRE_WEB: '1'
     cmds:
+      - task: web:build
       - cargo build --workspace --locked {{.CLI_ARGS}}
 
   test:
-    desc: Run the test suite
+    desc: Run the Rust and the web UI test suites
     cmds:
       - cargo test --workspace --all-features --locked {{.CLI_ARGS}}
+      - task: web:test
 
   test:sandbox:github:
     desc: Run the GitHub adapter against the sandbox repository, which the tests clean up after
@@ -69,8 +74,82 @@ tasks:
     cmds:
       - cargo llvm-cov --workspace --all-targets --all-features --locked {{.CLI_ARGS}}
       - cargo llvm-cov report --html
+      - task: web:coverage
 
   coverage:summary:
     desc: Print the summary of the last coverage run
     cmds:
       - cargo llvm-cov report
+      - task: web:coverage:summary
+
+  web:install:
+    desc: Install the web UI's dependencies from its lockfile
+    dir: ui/web
+    sources:
+      - package.json
+      - package-lock.json
+    generates:
+      - node_modules/.package-lock.json
+    cmds:
+      - npm ci --no-fund --no-audit
+
+  web:types:
+    desc: Regenerate the web UI's API types from the OpenAPI document of the ui crate
+    cmds:
+      - cargo run --quiet --package ui --example openapi --locked > ui/web/openapi.json
+      - npm --prefix ui/web run --silent generate
+
+  web:dev:
+    desc: Serve the web UI with hot reload, against a fake API
+    dir: ui/web
+    deps:
+      - web:install
+    cmds:
+      - npm run dev -- {{.CLI_ARGS}}
+
+  web:dev:proxy:
+    desc: Serve the web UI with hot reload, against the fournil ui at FOURNIL_UI_URL
+    dir: ui/web
+    deps:
+      - web:install
+    cmds:
+      - npm run dev -- --mode proxy {{.CLI_ARGS}}
+
+  web:build:
+    desc: Build the web UI into ui/web/dist, which the ui crate embeds
+    dir: ui/web
+    sources:
+      - index.html
+      - package-lock.json
+      - public/**/*
+      - src/**/*
+      - tsconfig.json
+      - vite.config.ts
+    generates:
+      - dist/index.html
+    deps:
+      - web:install
+    cmds:
+      - npm run build
+
+  web:test:
+    desc: Run the web UI's tests
+    dir: ui/web
+    deps:
+      - web:install
+    cmds:
+      - npx vitest run {{.CLI_ARGS}}
+
+  web:coverage:
+    desc: Run the web UI's tests and measure their coverage
+    dir: ui/web
+    deps:
+      - web:install
+    cmds:
+      - npx vitest run --coverage {{.CLI_ARGS}}
+
+  web:coverage:summary:
+    desc: Print the summary of the web UI's last coverage run
+    dir: ui/web
+    cmds:
+      - cat coverage/summary.txt

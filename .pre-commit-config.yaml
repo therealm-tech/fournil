@@ -14,7 +14,7 @@ repos:
       - id: check-toml
       - id: check-json
       - id: check-added-large-files
-        exclude: ^Cargo\.lock$
+        exclude: ^(.*/)?(package-lock\.json|Cargo\.lock)$
       - id: check-merge-conflict
       - id: detect-private-key
 
@@ -60,6 +60,24 @@ repos:
         entry: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
         language: system
         files: (\.rs|(^|/)Cargo\.(toml|lock))$
+        pass_filenames: false
+      - id: biome
+        name: biome
+        entry: npm --prefix ui/web run --silent lint
+        language: system
+        files: ^ui/web/
+        pass_filenames: false
+      - id: tsc
+        name: tsc
+        entry: npm --prefix ui/web run --silent typecheck
+        language: system
+        files: ^ui/web/.*\.(ts|tsx|json)$
+        pass_filenames: false
+      - id: web-types
+        name: web UI types match the API
+        entry: task web:types
+        language: system
+        files: ^ui/(src/.*\.rs|examples/.*\.rs|web/openapi-ts\.config\.ts|web/package-lock\.json)$
         pass_filenames: false
       - id: mise-fmt
         name: mise fmt

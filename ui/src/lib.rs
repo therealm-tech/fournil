@@ -16,6 +16,7 @@ mod state;
 mod testing;
 mod transcript;
 mod view;
+mod web;
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -28,6 +29,7 @@ use event_log_jsonl::JsonlEventLog;
 use tokio_util::sync::CancellationToken;
 
 use crate::access::Gate;
+pub use crate::api::openapi;
 pub use crate::forge::ForgeReader;
 use crate::index::LogFile;
 use crate::state::AppState;

@@ -1,0 +1,78 @@
+import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Outlet, Route, Routes } from "react-router";
+import { markLoggedOut, useLoggedOut } from "./api/auth";
+import { ApiError } from "./api/client";
+import { UpdatesProvider } from "./api/updates";
+import { Login } from "./components/Login";
+import { Nav } from "./components/Nav";
+import { Empty } from "./components/states";
+import { Attention } from "./pages/Attention";
+import { Board } from "./pages/Board";
+import { History } from "./pages/History";
+import { Messages } from "./pages/Messages";
+import { Milestone } from "./pages/Milestone";
+import { Run } from "./pages/Run";
+import { Runs } from "./pages/Runs";
+import { Ticket } from "./pages/Ticket";
+
+const MAX_RETRIES = 2;
+
+export function createQueryClient(): QueryClient {
+  return new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error) => {
+        if (error instanceof ApiError && error.status === 401) markLoggedOut();
+      },
+    }),
+    defaultOptions: {
+      queries: {
+        staleTime: 10_000,
+        retry: (failures, error) =>
+          !(error instanceof ApiError && error.status < 500) && failures < MAX_RETRIES,
+      },
+    },
+  });
+}
+
+function Layout() {
+  const loggedOut = useLoggedOut();
+  if (loggedOut) return <Login />;
+  return (
+    <UpdatesProvider>
+      <Nav />
+      <Outlet />
+    </UpdatesProvider>
+  );
+}
+
+function NotFound() {
+  return (
+    <main className="page">
+      <h1>Not found</h1>
+      <Empty>No page at this address.</Empty>
+    </main>
+  );
+}
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<Board />} />
+        <Route path="attention" element={<Attention />} />
+        <Route path="runs" element={<Runs />} />
+        <Route path="runs/:runId" element={<Run />} />
+        <Route path="tickets/:ticketId" element={<Ticket />} />
+        <Route path="messages" element={<Messages />} />
+        <Route path="history" element={<History />} />
+        <Route path="projects/:projectName/milestones/:milestoneTitle" element={<Milestone />} />
+        <Route path="*" element={<NotFound />} />
+      </Route>
+    </Routes>
+  );
+}
+
+export function Providers({ client, children }: { client: QueryClient; children: ReactNode }) {
+  return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+}

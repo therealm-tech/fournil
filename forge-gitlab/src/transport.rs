@@ -90,10 +90,11 @@ pub trait Transport: Send + Sync {
     ) -> impl Future<Output = Result<Response, BoxError>> + Send;
 }
 
+const API_PATH: &str = "/api/v4";
+
 /// The REST API of one GitLab instance, authenticated with an access token.
 pub struct HttpTransport {
     client: reqwest::Client,
-    web_url: String,
     api_url: String,
     token: Secret,
 }
@@ -122,11 +123,9 @@ impl HttpTransport {
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_mins(1))
             .build()?;
-        let web_url = web_url.trim_end_matches('/').to_owned();
         Ok(Self {
             client,
-            api_url: format!("{web_url}/api/v4"),
-            web_url,
+            api_url: format!("{}{API_PATH}", web_url.trim_end_matches('/')),
             token,
         })
     }
@@ -159,7 +158,10 @@ impl Transport for HttpTransport {
             PersonalRequest::Redeem(form) => {
                 let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.expose())).collect();
                 self.client
-                    .post(format!("{}/oauth/token", self.web_url))
+                    .post(format!(
+                        "{}/oauth/token",
+                        self.api_url.trim_end_matches(API_PATH)
+                    ))
                     .header(reqwest::header::ACCEPT, "application/json")
                     .form(&form)
             }

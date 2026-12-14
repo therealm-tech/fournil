@@ -1527,9 +1527,9 @@ fieldset.field legend {
       [queue] minmax(10rem, 1fr) [a1] 2.5rem [build] minmax(14rem, 1.6fr) [a2] 2.5rem
       [ci] minmax(7rem, 0.8fr) [a3] 2.5rem [review] minmax(7rem, 0.8fr) [a4] 2.5rem
       [decision] minmax(11rem, 1.2fr) [a5] 2.5rem [ship] minmax(9rem, 1fr) [end];
-    grid-template-rows: [labels] auto [loop-top] var(--space-7) [main] auto [loop-bottom] var(
-        --space-7
-      );
+    grid-template-rows:
+      [labels] auto [loop-top] minmax(var(--space-7), auto) [main] auto
+      [loop-bottom] minmax(var(--space-7), auto);
   }
 
   .stage-label {
@@ -1794,9 +1794,11 @@ fieldset.field legend {
     bottom: var(--space-3);
   }
 
+  /* The caption's margin on the line's side is wider than the line's inset, so the row grows
+   * rather than let the line cross the text. */
   .loop-caption {
     grid-row: 1;
-    grid-column: 2 / -2;
+    grid-column: 1 / -1;
     justify-self: center;
     max-width: 24rem;
     text-align: center;
@@ -1804,12 +1806,12 @@ fieldset.field legend {
 
   .loop-review .loop-caption {
     align-self: end;
-    margin-bottom: var(--space-2);
+    margin: var(--space-5) 0 var(--space-2);
   }
 
   .loop-person .loop-caption {
     align-self: start;
-    margin-top: var(--space-2);
+    margin: var(--space-2) 0 var(--space-5);
   }
 
   .loop-to {

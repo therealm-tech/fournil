@@ -137,6 +137,7 @@ async fn list_messages(
     let repositories = list(query.repository_id.as_deref());
     let direction = query.direction.as_ref().unwrap_or(&MessageDirection::All);
     let needle = query.q.as_deref().map(str::to_lowercase);
+    state.learn_mirrors_of_messages(&viewer).await;
     let answer = state.with_view(&viewer, |view| {
         let messages: Vec<_> = view
             .index
@@ -144,7 +145,7 @@ async fn list_messages(
             .rev()
             .filter_map(|posted| {
                 let ticket = posted.ticket()?;
-                if !view.viewer.can_read(&ticket.repo)
+                if !view.shows_work(posted.run_id.as_deref()?, &ticket.repo)
                     || query
                         .project_name
                         .as_ref()

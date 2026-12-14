@@ -126,6 +126,7 @@ impl Follower {
     /// Sends the events the index gained, up to a batch; `None` once the client left, else
     /// whether a whole batch went out, so that more may wait.
     async fn send_events(&mut self) -> Option<bool> {
+        self.state.learn_mirrors_of_messages(&self.viewer).await;
         let (updates, next, last) = self.state.with_view(&self.viewer, |view| {
             let events = view.index.events();
             let end = events.len().min(self.next + BATCH);
@@ -283,7 +284,7 @@ async fn stream_updates(
     Query(query): Query<UpdatesQuery>,
 ) -> Result<axum::response::Response, ApiError> {
     if let Some(run) = &query.run_id {
-        runs::visible(&state, &viewer, run)?;
+        runs::with_work(&state, &viewer, run).await?;
     }
     let resumed = headers
         .get("last-event-id")
@@ -362,7 +363,8 @@ pub fn routes() -> ApiRouter<AppState> {
                     .summary("Follow what changes")
                     .description(
                         "The events the log gains from now on, and the transcript of one \
-                         running run, as server-sent events.",
+                         running run, as server-sent events. Not found when the caller may not \
+                         read that transcript.",
                     )
                     .with(|mut op| {
                         aide::generate::in_context(|ctx| {

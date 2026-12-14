@@ -9,11 +9,11 @@ use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::Response;
-use domain::ports::forge::{Accounts, ForgeAccount};
+use domain::ports::forge::ForgeAccount;
 use domain::repo::{ForgeId, RepoRef};
 use jiff::Timestamp;
 
-use crate::auth::{ForgeAuth, SessionId, Site};
+use crate::auth::{AccessForge, ForgeAuth, SessionId, Site};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -28,7 +28,8 @@ pub struct Viewer {
 enum Readable {
     /// `--auth none`: everything shows.
     Everything,
-    /// The forges the caller proved an identity on, and the repositories each lets them read.
+    /// The forges the caller proved an identity on, and the repositories each lets them read:
+    /// managed ones, and those of a project's context.
     Only {
         forges: BTreeSet<ForgeId>,
         repositories: BTreeSet<RepoRef>,
@@ -128,7 +129,7 @@ pub struct Caller {
 }
 
 /// Reads the session cookie of an API request into a [`Caller`].
-pub async fn authenticate<F: Accounts + 'static>(
+pub async fn authenticate<F: AccessForge + 'static>(
     State(auth): State<Arc<ForgeAuth<F>>>,
     mut request: Request,
     next: Next,

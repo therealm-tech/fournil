@@ -213,22 +213,9 @@ fn milestone(id: u64, title: &str, open: bool) -> Milestone {
     }
 }
 
-async fn save_manifest(ui: &Fixture, run: &str, session: Option<&str>) {
-    let manifest: domain::run::Manifest = serde_json::from_value(json!({
-        "run": run,
-        "ticket": {"repo": {"forge": "github", "path": "acme/shop"}, "issue": 1},
-        "role": "author",
-        "model": "claude-opus-5-5",
-        "base": "abc123",
-        "mirrors": [],
-        "session": session,
-        "cost": 0.0,
-        "started_at": "2026-12-13T10:00:00Z",
-        "ended_at": null,
-        "end": null,
-        "bundle": null,
-    }))
-    .unwrap();
+async fn save_manifest(ui: &Fixture, run: &str, session: Option<&str>, mirrors: &[&str]) {
+    let mirrors: Vec<RepoRef> = mirrors.iter().map(|p| RepoRef::new("github", p)).collect();
+    let manifest = crate::testing::manifest(run, session, &mirrors);
     ui.state.artifacts().save_manifest(&manifest).await.unwrap();
 }
 
@@ -603,7 +590,7 @@ async fn reads_a_runs_session_from_its_manifest() {
         "author",
         "2026-12-13T10:00:00Z",
     )]);
-    save_manifest(&ui, "r1", Some("s-1")).await;
+    save_manifest(&ui, "r1", Some("s-1"), &[]).await;
 
     let run = ui.body("/api/v1/runs/r1").await;
 
@@ -620,7 +607,7 @@ async fn reads_a_runs_transcript_from_its_engine_state() {
         "author",
         "2026-12-13T10:00:00Z",
     )]);
-    save_manifest(&ui, "r1", Some("s-1")).await;
+    save_manifest(&ui, "r1", Some("s-1"), &[]).await;
     write_transcript(
         &ui,
         "r1",
@@ -834,6 +821,7 @@ async fn leaves_out_the_reads_of_a_repository_the_caller_cannot_read() {
             read_by("e2", "acme/billing", 2, "r2", &["m1"]),
         ],
     );
+    save_manifest(&ui, "r1", None, &["acme/shop"]).await;
 
     let page = ui.body("/api/v1/messages").await;
 
@@ -946,7 +934,7 @@ async fn streams_the_steps_a_running_session_adds_to_its_transcript() {
         "author",
         "2026-12-13T10:00:00Z",
     )]);
-    save_manifest(&ui, "r1", Some("s-1")).await;
+    save_manifest(&ui, "r1", Some("s-1"), &[]).await;
     let path = write_transcript(&ui, "r1", "s-1", &[agent_says("Reading the CLI.")]);
     let mut updates = ui.updates("/api/v1/updates?runId=r1", None).await;
     std::fs::write(
@@ -1500,4 +1488,145 @@ async fn keeps_every_api_answer_out_of_caches() {
             "{uri}"
         );
     }
+}
+
+/// A run on `acme/shop` whose agent also read `acme/specs`, its transcript written, seen by
+/// a caller who reads `readable`.
+async fn run_reading_specs(readable: &[&str]) -> Fixture {
+    let ui = Fixture::seen_by(
+        only(readable),
+        vec![run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z")],
+    );
+    save_manifest(&ui, "r1", Some("s-1"), &["acme/shop", "acme/specs"]).await;
+    write_transcript(&ui, "r1", "s-1", &[agent_says("The spec says cents.")]);
+    ui
+}
+
+#[tokio::test]
+async fn hides_the_transcript_of_a_run_that_read_a_repository_the_caller_cannot() {
+    let ui = run_reading_specs(&["acme/shop"]).await;
+
+    let (status, _, body) = ui.get("/api/v1/runs/r1/transcript").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(!body.to_string().contains("specs"));
+}
+
+#[tokio::test]
+async fn keeps_listing_a_run_whose_transcript_is_hidden() {
+    let ui = run_reading_specs(&["acme/shop"]).await;
+
+    let (status, _, _) = ui.get("/api/v1/runs/r1").await;
+
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn shows_the_transcript_of_a_run_to_a_caller_who_reads_all_it_read() {
+    let ui = run_reading_specs(&["acme/shop", "acme/specs"]).await;
+
+    let page = ui.body("/api/v1/runs/r1/transcript").await;
+
+    assert_eq!(page["items"][0]["text"], "The spec says cents.");
+}
+
+#[tokio::test]
+async fn hides_the_transcript_of_a_run_whose_manifest_cannot_be_read() {
+    let ui = Fixture::seen_by(
+        only(&["acme/shop"]),
+        vec![run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z")],
+    );
+
+    let (status, _, _) = ui.get("/api/v1/runs/r1/transcript").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn refuses_to_stream_the_transcript_of_a_run_that_read_a_repository_the_caller_cannot() {
+    let ui = run_reading_specs(&["acme/shop"]).await;
+
+    let (status, _, _) = ui.get("/api/v1/updates?runId=r1").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn streams_the_transcript_of_a_run_to_a_caller_who_reads_all_it_read() {
+    let ui = run_reading_specs(&["acme/shop", "acme/specs"]).await;
+
+    let mut updates = ui.updates("/api/v1/updates?runId=r1", Some("e1.0")).await;
+
+    let (name, _, data) = updates.next().await;
+    assert_eq!(name, "transcript");
+    assert_eq!(data["entry"]["text"], "The spec says cents.");
+}
+
+/// A message `r1` posted on `acme/shop`, its agent having also read `acme/specs`, seen by a
+/// caller who reads `acme/shop` only.
+async fn message_of_a_run_reading_specs() -> Fixture {
+    let ui = Fixture::seen_by(
+        only(&["acme/shop"]),
+        vec![posted("m1", 1, "the spec says cents")],
+    );
+    save_manifest(&ui, "r1", None, &["acme/shop", "acme/specs"]).await;
+    ui
+}
+
+#[tokio::test]
+async fn leaves_out_the_messages_of_a_run_that_read_a_repository_the_caller_cannot() {
+    let ui = message_of_a_run_reading_specs().await;
+
+    let page = ui.body("/api/v1/messages").await;
+
+    assert_eq!(page["items"], json!([]));
+}
+
+#[tokio::test]
+async fn leaves_out_the_messages_a_ticket_received_from_a_run_that_read_a_repository_the_caller_cannot()
+ {
+    let ui = message_of_a_run_reading_specs().await;
+    ui.append(vec![read_by("e2", "acme/shop", 2, "r2", &["m1"])]);
+
+    let page = ui
+        .body("/api/v1/messages?ticketId=github%3Aacme%2Fshop%232&direction=received")
+        .await;
+
+    assert_eq!(page["items"], json!([]));
+}
+
+#[tokio::test]
+async fn leaves_out_the_message_events_of_a_run_that_read_a_repository_the_caller_cannot() {
+    let ui = message_of_a_run_reading_specs().await;
+
+    let page = ui.body("/api/v1/events").await;
+
+    assert_eq!(page["items"], json!([]));
+}
+
+#[tokio::test]
+async fn streams_no_message_of_a_run_that_read_a_repository_the_caller_cannot() {
+    let ui = message_of_a_run_reading_specs().await;
+    let mut updates = ui.updates("/api/v1/updates", None).await;
+    ui.append(vec![
+        posted("m2", 1, "amounts are integers"),
+        run_started("e3", "r2", 1, "author", "2026-12-13T10:01:00Z"),
+    ]);
+
+    let (_, _, data) = updates.next().await;
+
+    assert_eq!(data["id"], "e3");
+}
+
+#[tokio::test]
+async fn shows_the_messages_of_a_run_to_a_caller_who_reads_all_it_read() {
+    let ui = Fixture::seen_by(
+        only(&["acme/shop", "acme/specs"]),
+        vec![posted("m1", 1, "the spec says cents")],
+    );
+    save_manifest(&ui, "r1", None, &["acme/shop", "acme/specs"]).await;
+
+    let page = ui.body("/api/v1/messages").await;
+
+    assert_eq!(page["items"][0]["text"], "the spec says cents");
 }

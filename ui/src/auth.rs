@@ -19,8 +19,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use domain::config::OperatorConfig;
 use domain::ports::PortError;
-use domain::ports::forge::{Accounts, AuthorizationGrant, AuthorizationRequest, ForgeAccount};
-use domain::repo::{ForgeId, RepoRef};
+use domain::ports::forge::{
+    Accounts, AuthorizationGrant, AuthorizationRequest, ForgeAccount, Repositories,
+};
+use domain::repo::{ForgeId, RepoPattern, RepoRef};
 use domain::secret::Secret;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
@@ -312,6 +314,13 @@ struct Client {
     secret: Secret,
 }
 
+/// What the gate asks a forge, with fournil's own credentials but for the token a person's
+/// login trades: who people are, what they may read, and which repositories a project's
+/// context names.
+pub trait AccessForge: Accounts + Repositories {}
+
+impl<T: Accounts + Repositories> AccessForge for T {}
+
 /// The `--auth forge` gate: the login flow, the session cookie, and what each identity may
 /// read, asked of `F` with fournil's own credentials and cached a few minutes.
 pub struct ForgeAuth<F> {
@@ -322,10 +331,14 @@ pub struct ForgeAuth<F> {
     forges: BTreeSet<ForgeId>,
     /// The managed repositories of each forge: all a person may be shown.
     repositories: BTreeMap<ForgeId, Vec<RepoRef>>,
+    /// The patterns of the projects' context on each forge: what their agents read besides.
+    context: BTreeMap<ForgeId, Vec<RepoPattern>>,
+    /// The context repositories of each forge, its patterns resolved.
+    contexts: Cache<ForgeId, Vec<RepoRef>>,
     access: Cache<(ForgeId, u64), BTreeSet<RepoRef>>,
 }
 
-impl<F: Accounts> ForgeAuth<F> {
+impl<F: AccessForge> ForgeAuth<F> {
     /// Reads the session key and the OAuth client secrets the configuration names.
     ///
     /// # Errors
@@ -381,6 +394,13 @@ impl<F: Accounts> ForgeAuth<F> {
                 .or_default()
                 .push(repo);
         }
+        let mut context: BTreeMap<ForgeId, Vec<RepoPattern>> = BTreeMap::new();
+        for pattern in config.projects.iter().flat_map(|p| &p.context) {
+            context
+                .entry(pattern.forge.clone())
+                .or_default()
+                .push(pattern.clone());
+        }
         let site = Site::new(
             public_url,
             allowed_origins,
@@ -393,6 +413,8 @@ impl<F: Accounts> ForgeAuth<F> {
             clients,
             forges: config.forges.keys().cloned().collect(),
             repositories,
+            context,
+            contexts: Cache::new(CACHE_LIFETIME),
             access: Cache::new(CACHE_LIFETIME),
         })
     }
@@ -444,8 +466,8 @@ impl<F: Accounts> ForgeAuth<F> {
         }
     }
 
-    /// The managed repositories `account` may read on its forge, and when that answer
-    /// expires. When the forge cannot tell, none: the next request asks again.
+    /// The managed and context repositories `account` may read on its forge, and when that
+    /// answer expires. When the forge cannot tell, none: the next request asks again.
     async fn readable(
         &self,
         account: &ForgeAccount,
@@ -455,20 +477,18 @@ impl<F: Accounts> ForgeAuth<F> {
             .repositories
             .get(&account.forge)
             .map_or(&[][..], Vec::as_slice);
-        if managed.is_empty() {
+        if managed.is_empty() && !self.context.contains_key(&account.forge) {
             return (BTreeSet::new(), now + CACHE_LIFETIME);
         }
         let key = (account.forge.clone(), account.id);
         let readable = self
             .access
             .get_or_try(key, now, || async {
-                let readable = self.forge_api.readable(account, managed).await?;
-                Ok::<_, PortError>(
-                    readable
-                        .into_iter()
-                        .filter(|r| managed.contains(r))
-                        .collect(),
-                )
+                let mut asked: BTreeSet<RepoRef> = managed.iter().cloned().collect();
+                asked.extend(self.context(&account.forge, now).await?);
+                let asked: Vec<RepoRef> = asked.into_iter().collect();
+                let readable = self.forge_api.readable(account, &asked).await?;
+                Ok::<_, PortError>(readable.into_iter().filter(|r| asked.contains(r)).collect())
             })
             .await;
         readable.unwrap_or_else(|error| {
@@ -480,6 +500,40 @@ impl<F: Accounts> ForgeAuth<F> {
             );
             (BTreeSet::new(), now)
         })
+    }
+
+    /// The repositories the context patterns on `forge` name, resolved as a run resolves
+    /// them, with fournil's credential.
+    async fn context(&self, forge: &ForgeId, now: Timestamp) -> Result<Vec<RepoRef>, PortError> {
+        let Some(patterns) = self.context.get(forge) else {
+            return Ok(Vec::new());
+        };
+        let (repositories, _) = self
+            .contexts
+            .get_or_try(forge.clone(), now, || async {
+                let mut repositories = BTreeSet::new();
+                for pattern in patterns {
+                    let namespace = pattern
+                        .path
+                        .strip_suffix("/**")
+                        .or_else(|| pattern.path.strip_suffix("/*"));
+                    let Some(namespace) = namespace else {
+                        repositories.insert(RepoRef {
+                            forge: forge.clone(),
+                            path: pattern.path.clone(),
+                        });
+                        continue;
+                    };
+                    for info in self.forge_api.repositories(forge, namespace).await? {
+                        if pattern.matches(&info.repo) {
+                            repositories.insert(info.repo);
+                        }
+                    }
+                }
+                Ok::<_, PortError>(repositories.into_iter().collect())
+            })
+            .await?;
+        Ok(repositories)
     }
 
     fn client(&self, forge: &ForgeId) -> Result<&Client, ApiError> {
@@ -516,7 +570,7 @@ fn redirect(to: &str, headers: HeaderMap) -> Response {
 
 /// Redirects to the forge's authorization page, the login's `state` and PKCE verifier kept in
 /// a signed cookie of the browser.
-async fn log_in<F: Accounts>(
+async fn log_in<F: AccessForge>(
     State(auth): State<Arc<ForgeAuth<F>>>,
     Path(forge): Path<String>,
     Query(query): Query<LoginQuery>,
@@ -562,7 +616,7 @@ async fn log_in<F: Accounts>(
 /// Where the forge sends the browser back: checks the `state`, trades the code with the PKCE
 /// verifier, reads whose token it is and drops the token, adds the identity to the session
 /// cookie, then redirects to `returnTo`. The login cookie goes, whatever the outcome.
-async fn callback<F: Accounts>(
+async fn callback<F: AccessForge>(
     State(auth): State<Arc<ForgeAuth<F>>>,
     Path(forge): Path<String>,
     Query(query): Query<CallbackQuery>,
@@ -612,7 +666,7 @@ async fn callback<F: Accounts>(
 
 const START_AGAIN: &str = "the login expired or did not start in this browser: start again";
 
-async fn complete<F: Accounts>(
+async fn complete<F: AccessForge>(
     auth: &ForgeAuth<F>,
     forge: &ForgeId,
     query: CallbackQuery,
@@ -674,7 +728,7 @@ async fn complete<F: Accounts>(
     Ok((account, login.return_to))
 }
 
-pub fn routes<F: Accounts + 'static>(auth: Arc<ForgeAuth<F>>) -> Router {
+pub fn routes<F: AccessForge + 'static>(auth: Arc<ForgeAuth<F>>) -> Router {
     Router::new()
         .route("/auth/{forgeId}/login", get(log_in::<F>))
         .route("/auth/{forgeId}/callback", get(callback::<F>))

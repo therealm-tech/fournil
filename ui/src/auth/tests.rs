@@ -5,13 +5,15 @@ use axum::body::Body;
 use axum::http::header::{LOCATION, SET_COOKIE};
 use axum::http::{Request, Response, StatusCode};
 use domain::config::{ForgeConfig, OAuthClient, ProjectConfig, RepositoryConfig};
-use domain::ports::forge::MockAccounts;
+use domain::ports::artifacts::ArtifactStore as _;
+use domain::ports::forge::RepositoryInfo;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 use super::*;
 use crate::AuthMode;
 use crate::access::Gate;
+use crate::forge::tests::MockForge;
 use crate::state::AppState;
 
 const PUBLIC_URL: &str = "https://ui.example";
@@ -35,27 +37,39 @@ fn shop() -> RepoRef {
 /// The UI under `--auth forge`, with OAuth clients on `github` and on `corp`, a GitLab forge
 /// holding the project `infra`.
 struct Ui {
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
     app: axum::Router,
-    auth: Arc<ForgeAuth<MockAccounts>>,
+    auth: Arc<ForgeAuth<MockForge>>,
+    state: AppState,
 }
 
 impl Ui {
-    fn new(accounts: MockAccounts) -> Self {
+    fn new(accounts: MockForge) -> Self {
         Self::allowing(accounts, &[])
     }
 
-    fn allowing(accounts: MockAccounts, origins: &[&str]) -> Self {
+    fn allowing(accounts: MockForge, origins: &[&str]) -> Self {
         Self::at(accounts, origins, PUBLIC_URL)
     }
 
-    fn at(accounts: MockAccounts, origins: &[&str], public_url: &str) -> Self {
+    fn at(accounts: MockForge, origins: &[&str], public_url: &str) -> Self {
+        Self::reading_context(accounts, origins, public_url, Vec::new())
+    }
+
+    /// The UI, the project `shop` reading `context` besides its repositories.
+    fn reading_context(
+        accounts: MockForge,
+        origins: &[&str],
+        public_url: &str,
+        context: Vec<RepoPattern>,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let secret = dir.path().join("client-secret");
         std::fs::write(&secret, format!("{CLIENT_SECRET}\n")).unwrap();
         let key = dir.path().join("session.key");
         std::fs::write(&key, MASTER_KEY).unwrap();
         let mut config = crate::testing::config(dir.path());
+        config.projects[0].context = context;
         config.forges.insert(
             ForgeId("corp".into()),
             ForgeConfig::Gitlab {
@@ -103,11 +117,16 @@ impl Ui {
             artifacts,
             tokio_util::sync::CancellationToken::new(),
         );
-        let app = crate::app(state, Some(Arc::clone(&auth)), crate::cors(&origins));
+        let app = crate::app(
+            state.clone(),
+            Some(Arc::clone(&auth)),
+            crate::cors(&origins),
+        );
         Self {
-            _dir: dir,
+            dir,
             app,
             auth,
+            state,
         }
     }
 
@@ -230,7 +249,7 @@ fn session_of(accounts: &[ForgeAccount]) -> String {
 }
 
 /// Ada's token, and her reading `acme/shop` only.
-fn reading_shop(mut accounts: MockAccounts) -> MockAccounts {
+fn reading_shop(mut accounts: MockForge) -> MockForge {
     accounts
         .expect_identify()
         .withf(|_, token| token.expose() == TOKEN)
@@ -241,14 +260,14 @@ fn reading_shop(mut accounts: MockAccounts) -> MockAccounts {
     accounts
 }
 
-fn reading() -> MockAccounts {
-    reading_shop(MockAccounts::new())
+fn reading() -> MockForge {
+    reading_shop(MockForge::new())
 }
 
 /// The forge's side of a login whose code trades for [`TOKEN`]: its authorization page
 /// carries the request's `state`.
-fn forge_logging_in() -> MockAccounts {
-    let mut accounts = MockAccounts::new();
+fn forge_logging_in() -> MockForge {
+    let mut accounts = MockForge::new();
     accounts.expect_authorization_url().returning(|_, request| {
         Ok(format!(
             "https://github.com/login/oauth/authorize?state={}",
@@ -322,7 +341,7 @@ fn takes_a_path_of_the_ui_to_return_to() {
 
 #[tokio::test]
 async fn refuses_to_return_anywhere_but_a_path_of_the_ui() {
-    let ui = Ui::new(MockAccounts::new());
+    let ui = Ui::new(MockForge::new());
     let elsewhere = [
         "https://evil.example/",
         "//evil.example",
@@ -376,7 +395,7 @@ async fn names_the_login_cookie_without_the_host_prefix_over_plain_http() {
 
 #[tokio::test]
 async fn answers_not_found_for_a_forge_without_an_oauth_client() {
-    let ui = Ui::new(MockAccounts::new());
+    let ui = Ui::new(MockForge::new());
 
     let response = ui.get("/auth/elsewhere/login", None).await;
 
@@ -414,7 +433,7 @@ async fn logs_in_and_returns_to_the_page_asked_for() {
 #[tokio::test]
 async fn trades_the_code_with_the_verifier_of_the_challenge_sent() {
     let challenges: Arc<Mutex<Vec<String>>> = Arc::default();
-    let mut accounts = MockAccounts::new();
+    let mut accounts = MockForge::new();
     let kept = Arc::clone(&challenges);
     accounts
         .expect_authorization_url()
@@ -446,7 +465,7 @@ async fn trades_the_code_with_the_verifier_of_the_challenge_sent() {
 
 #[tokio::test]
 async fn refuses_a_callback_whose_state_does_not_match() {
-    let mut accounts = MockAccounts::new();
+    let mut accounts = MockForge::new();
     accounts
         .expect_authorization_url()
         .returning(|_, r| Ok(format!("https://github.com/?state={}", r.state)));
@@ -477,7 +496,7 @@ async fn refuses_a_callback_in_a_browser_that_did_not_start_the_login() {
 
 #[tokio::test]
 async fn refuses_an_expired_login_cookie() {
-    let ui = Ui::new(MockAccounts::new());
+    let ui = Ui::new(MockForge::new());
     let login = LoginCookie {
         forge: "github".into(),
         state: "s".into(),
@@ -555,7 +574,7 @@ async fn answers_not_found_for_a_repository_the_forge_does_not_let_the_session_r
 
 #[tokio::test]
 async fn shows_nothing_of_a_forge_that_cannot_tell_what_the_account_reads() {
-    let mut accounts = MockAccounts::new();
+    let mut accounts = MockForge::new();
     accounts
         .expect_readable()
         .returning(|_, _| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
@@ -570,7 +589,7 @@ async fn shows_nothing_of_a_forge_that_cannot_tell_what_the_account_reads() {
 
 #[tokio::test]
 async fn refuses_a_read_with_no_identity() {
-    let ui = Ui::new(MockAccounts::new());
+    let ui = Ui::new(MockForge::new());
 
     let response = ui.get("/api/v1/repositories", None).await;
 
@@ -579,7 +598,7 @@ async fn refuses_a_read_with_no_identity() {
 
 #[tokio::test]
 async fn refuses_a_tampered_session_cookie() {
-    let ui = Ui::new(MockAccounts::new());
+    let ui = Ui::new(MockForge::new());
     let genuine = session_of(&[ada()]);
     let (body, tag) = genuine.split_once('.').unwrap();
     let tampered = format!("{body}A.{tag}");
@@ -591,7 +610,7 @@ async fn refuses_a_tampered_session_cookie() {
 
 #[tokio::test]
 async fn refuses_a_session_cookie_signed_with_another_key() {
-    let ui = Ui::new(MockAccounts::new());
+    let ui = Ui::new(MockForge::new());
     let session = SessionCookie {
         id: "s1".into(),
         identities: vec![SessionIdentity {
@@ -614,7 +633,7 @@ async fn refuses_a_session_cookie_signed_with_another_key() {
 
 #[tokio::test]
 async fn refuses_an_expired_session_cookie() {
-    let ui = Ui::new(MockAccounts::new());
+    let ui = Ui::new(MockForge::new());
     let expired = sealed_session(
         &[ada()],
         (Timestamp::now() - SignedDuration::from_secs(1)).as_second(),
@@ -696,7 +715,7 @@ async fn refuses_a_logout_a_page_of_another_site_asks_for() {
 
 #[tokio::test]
 async fn opens_the_api_to_an_allowed_origin_with_credentials() {
-    let ui = Ui::allowing(MockAccounts::new(), &["https://dash.example"]);
+    let ui = Ui::allowing(MockForge::new(), &["https://dash.example"]);
 
     let response = preflight(&ui, "/api/v1/projects", "https://dash.example").await;
 
@@ -717,7 +736,7 @@ async fn opens_the_api_to_an_allowed_origin_with_credentials() {
 
 #[tokio::test]
 async fn keeps_the_api_closed_to_another_origin() {
-    let ui = Ui::allowing(MockAccounts::new(), &["https://dash.example"]);
+    let ui = Ui::allowing(MockForge::new(), &["https://dash.example"]);
 
     let response = preflight(&ui, "/api/v1/projects", "https://evil.example").await;
 
@@ -726,7 +745,7 @@ async fn keeps_the_api_closed_to_another_origin() {
 
 #[tokio::test]
 async fn keeps_the_login_flow_out_of_cors() {
-    let ui = Ui::allowing(MockAccounts::new(), &["https://dash.example"]);
+    let ui = Ui::allowing(MockForge::new(), &["https://dash.example"]);
 
     let response = preflight(&ui, "/auth/github/login", "https://dash.example").await;
 
@@ -735,7 +754,7 @@ async fn keeps_the_login_flow_out_of_cors() {
 
 #[tokio::test]
 async fn keeps_the_api_closed_to_every_origin_by_default() {
-    let ui = Ui::new(MockAccounts::new());
+    let ui = Ui::new(MockForge::new());
 
     let response = preflight(&ui, "/api/v1/projects", PUBLIC_URL).await;
 
@@ -818,4 +837,159 @@ async fn asks_again_when_the_access_it_was_shown_expires() {
         caller.viewer.expires(),
         Some(first + SignedDuration::from_mins(5))
     );
+}
+
+fn specs() -> RepoRef {
+    RepoRef::new("github", "acme/specs")
+}
+
+fn libs() -> RepoRef {
+    RepoRef::new("corp", "platform/libs")
+}
+
+fn grace() -> ForgeAccount {
+    ForgeAccount {
+        forge: ForgeId("corp".into()),
+        id: 7,
+        login: "grace".into(),
+    }
+}
+
+/// A forge whose accounts read, of what they are asked, only `readable`; on `corp`, the
+/// group `platform` holds `platform/libs`.
+fn forge_reading(readable: &[RepoRef]) -> MockForge {
+    let readable = readable.to_vec();
+    let mut forge = MockForge::new();
+    forge.expect_readable().returning(move |_, asked| {
+        let answer = asked
+            .iter()
+            .filter(|r| readable.contains(r))
+            .cloned()
+            .collect();
+        Box::pin(async move { Ok(answer) })
+    });
+    forge
+        .expect_repositories()
+        .withf(|forge, namespace| forge.0 == "corp" && namespace == "platform")
+        .returning(|_, _| {
+            Box::pin(async {
+                Ok(vec![RepositoryInfo {
+                    repo: libs(),
+                    description: None,
+                    default_branch: "main".into(),
+                    default_head: domain::run::CommitId("abc123".into()),
+                    required_check: false,
+                }])
+            })
+        });
+    forge
+}
+
+/// The UI, `shop` reading `context`, with a run `r1` on `acme/shop` whose agent read
+/// `mirrors` and wrote a transcript.
+async fn ui_with_a_run(forge: MockForge, context: Vec<RepoPattern>, mirrors: &[RepoRef]) -> Ui {
+    let ui = Ui::reading_context(forge, &[], PUBLIC_URL, context);
+    ui.state.ingest(
+        crate::index::Gained {
+            restarted: false,
+            events: vec![crate::testing::run_started(
+                "e1",
+                "r1",
+                1,
+                "author",
+                "2026-12-13T10:00:00Z",
+            )],
+        },
+        Timestamp::now(),
+    );
+    let manifest = crate::testing::manifest("r1", Some("s-1"), mirrors);
+    ui.state.artifacts().save_manifest(&manifest).await.unwrap();
+    let transcript = ui
+        .dir
+        .path()
+        .join("artifacts/runs/r1/engine/projects/-workspace");
+    std::fs::create_dir_all(&transcript).unwrap();
+    std::fs::write(
+        transcript.join("s-1.jsonl"),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}})
+            .to_string()
+            + "\n",
+    )
+    .unwrap();
+    ui
+}
+
+fn exact(forge: &str, path: &str) -> RepoPattern {
+    RepoPattern {
+        forge: ForgeId(forge.into()),
+        path: path.into(),
+    }
+}
+
+#[tokio::test]
+async fn hides_the_transcript_of_a_run_on_a_public_repository_that_read_a_private_context() {
+    let ui = ui_with_a_run(
+        forge_reading(&[shop()]),
+        vec![exact("github", "acme/specs")],
+        &[shop(), specs()],
+    )
+    .await;
+
+    let response = ui
+        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn shows_the_transcript_of_a_run_to_a_person_who_reads_its_context() {
+    let ui = ui_with_a_run(
+        forge_reading(&[shop(), specs()]),
+        vec![exact("github", "acme/specs")],
+        &[shop(), specs()],
+    )
+    .await;
+
+    let response = ui
+        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn hides_the_transcript_of_a_run_that_read_a_context_on_a_forge_the_person_is_not_logged_in_to()
+ {
+    let ui = ui_with_a_run(
+        forge_reading(&[shop(), libs()]),
+        vec![exact("corp", "platform/**")],
+        &[shop(), libs()],
+    )
+    .await;
+
+    let response = ui
+        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn shows_the_transcript_of_a_run_that_read_two_forges_to_a_person_who_reads_both() {
+    let ui = ui_with_a_run(
+        forge_reading(&[shop(), libs()]),
+        vec![exact("corp", "platform/**")],
+        &[shop(), libs()],
+    )
+    .await;
+
+    let response = ui
+        .get(
+            "/api/v1/runs/r1/transcript",
+            Some(&session_of(&[ada(), grace()])),
+        )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
 }

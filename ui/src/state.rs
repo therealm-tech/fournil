@@ -1,7 +1,11 @@
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use artifact_store_local::LocalArtifactStore;
 use domain::config::OperatorConfig;
+use domain::ports::artifacts::ArtifactStore as _;
+use domain::repo::RepoRef;
+use domain::run::{Manifest, RunId};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -24,6 +28,8 @@ struct Shared {
     index: RwLock<EventIndex>,
     forge: RwLock<ForgeSnapshot>,
     artifacts: LocalArtifactStore,
+    /// The repositories each run's agent could read, from the manifests read so far.
+    mirrors: RwLock<HashMap<String, Vec<RepoRef>>>,
     /// How many events the index holds, for the update streams to wake on.
     events: watch::Sender<usize>,
     stopping: CancellationToken,
@@ -45,6 +51,7 @@ impl AppState {
             index: RwLock::default(),
             forge: RwLock::default(),
             artifacts,
+            mirrors: RwLock::default(),
             events: watch::Sender::new(0),
             stopping,
         }))
@@ -70,6 +77,56 @@ impl AppState {
         &self.0.artifacts
     }
 
+    /// The run's manifest, for what only the artifact store holds: its session, its mirrors.
+    pub async fn manifest(&self, run: &str) -> Option<Manifest> {
+        match self.0.artifacts.manifest(&RunId(run.to_owned())).await {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                tracing::warn!(run, %error, "cannot read the run's manifest");
+                None
+            }
+        }
+    }
+
+    /// Reads the mirrors of those of `runs` not known yet. A run whose manifest cannot be read
+    /// stays unknown, and is asked again the next time.
+    pub async fn learn_mirrors(&self, runs: impl IntoIterator<Item = String>) {
+        let unknown: BTreeSet<String> = {
+            let known = self
+                .0
+                .mirrors
+                .read()
+                .unwrap_or_else(PoisonError::into_inner);
+            runs.into_iter()
+                .filter(|r| !known.contains_key(r))
+                .collect()
+        };
+        for run in unknown {
+            if let Some(manifest) = self.manifest(&run).await {
+                let mirrors = manifest.mirrors.into_iter().map(|m| m.repo).collect();
+                self.0
+                    .mirrors
+                    .write()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(run, mirrors);
+            }
+        }
+    }
+
+    /// Reads the mirrors of the runs that posted a message, for a viewer who does not read
+    /// everything to be shown only the messages of the runs whose work they may see.
+    pub async fn learn_mirrors_of_messages(&self, viewer: &Viewer) {
+        if viewer.reads_everything() {
+            return;
+        }
+        let runs: Vec<String> = self
+            .index()
+            .messages()
+            .filter_map(|m| m.run_id.clone())
+            .collect();
+        self.learn_mirrors(runs).await;
+    }
+
     pub fn index(&self) -> RwLockReadGuard<'_, EventIndex> {
         self.0.index.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -78,12 +135,17 @@ impl AppState {
         self.0.forge.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads the index and the forges' snapshot together, as `viewer` may see them. Takes
-    /// the index first, then the snapshot, as every reader of both does.
+    /// Reads the index, the forges' snapshot and the runs' mirrors together, as `viewer` may
+    /// see them. Takes them in that order, as every reader of several does.
     pub fn with_view<T>(&self, viewer: &Viewer, read: impl FnOnce(&View<'_>) -> T) -> T {
         let index = self.index();
         let forge = self.forge();
-        read(&View::new(&self.0.config, &index, &forge, viewer))
+        let mirrors = self
+            .0
+            .mirrors
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        read(&View::new(&self.0.config, &index, &forge, &mirrors, viewer))
     }
 
     #[must_use]

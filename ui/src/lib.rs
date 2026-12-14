@@ -28,14 +28,13 @@ use std::time::Duration;
 use artifact_store_local::LocalArtifactStore;
 use axum::http::{HeaderName, HeaderValue, Method};
 use domain::config::OperatorConfig;
-use domain::ports::forge::Accounts;
 use event_log_jsonl::JsonlEventLog;
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::access::Gate;
 pub use crate::api::openapi;
-use crate::auth::{ForgeAuth, SiteError};
+use crate::auth::{AccessForge, ForgeAuth, SiteError};
 pub use crate::forge::ForgeReader;
 use crate::index::LogFile;
 use crate::state::AppState;
@@ -161,7 +160,7 @@ fn cors(origins: &BTreeSet<String>) -> Option<CorsLayer> {
 /// The UI's whole HTTP surface: the API under `/api/v1` behind the gate and CORS, its
 /// reference, the login flow under `--auth forge`, and the single-page app; under
 /// `--auth none`, for loopback hosts only.
-fn app<F: Accounts + 'static>(
+fn app<F: AccessForge + 'static>(
     state: AppState,
     auth: Option<Arc<ForgeAuth<F>>>,
     cors: Option<CorsLayer>,

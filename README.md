@@ -212,7 +212,9 @@ Its API is public: the reference is at `/docs` on the UI's own address. It reads
 reads the forges with the same credentials, once every `timing.poll_interval`, which adds to
 what `fournil run` spends of their API quota.
 
-People log in on their forge, and see the repositories they can read there. Give each forge an
+People log in on their forge, and see the repositories they can read there. What an agent wrote,
+its transcript and the messages it shared, shows only to people who can read every repository
+it could read: its project's context included, on any forge. Give each forge an
 OAuth client in the configuration file, its callback URL `<public URL>/auth/<forge>/callback`:
 
 - **GitHub**: fournil's own App. In its settings, add the callback URL under *Callback URL*, and
@@ -221,7 +223,8 @@ OAuth client in the configuration file, its callback URL `<public URL>/auth/<for
   does. *Request user authorization (OAuth) during installation* is not needed.
 - **GitLab**: an OAuth application of the instance (*Admin area > Applications*, or a group's or
   a user's), confidential, with the callback URL as its redirect URI and the `read_user` scope
-  only. The bot whose token fournil uses must see the members of every managed project.
+  only. The bot whose token fournil uses must see the members of every managed and context
+project.
 
 ```toml
 [ui.oauth.github]

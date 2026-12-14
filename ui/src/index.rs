@@ -26,7 +26,7 @@ const MILESTONE_CLOSED: &str = "tech.therealm.fournil.milestone.closed";
 const MILESTONE_STUCK: &str = "tech.therealm.fournil.milestone.stuck";
 const RELEASE_PULL_REQUEST_OPENED: &str = "tech.therealm.fournil.release_pull_request.opened";
 const RELEASE_PUBLISHED: &str = "tech.therealm.fournil.release.published";
-const MESSAGE_POSTED: &str = "tech.therealm.fournil.message.posted";
+pub const MESSAGE_POSTED: &str = "tech.therealm.fournil.message.posted";
 const MESSAGE_READ: &str = "tech.therealm.fournil.message.read";
 
 /// The role of a run that makes a release commit: it has no ticket, and its end names the

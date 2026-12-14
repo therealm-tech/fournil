@@ -377,9 +377,11 @@ every session anyway. A browser on another site cannot log a person out, since t
 `SameSite=Lax` and the request's `Origin` must be the UI's or an allowed one.
 
 What an identity may read is asked of its forge with fournil's own credential, never with the
-person's, through the forge port's `Accounts`, and kept five minutes per forge and account, so a
-person removed from a repository stops seeing it within that delay. An update stream ends when
-the answer it was authorized on expires, or sooner when the session does, and the browser reconnects with its `Last-Event-ID` to be authorized again. On GitHub, anyone reads a
+person's, through the forge port's `Accounts`: the managed repositories, and those the projects'
+context names, its patterns resolved as a run resolves them and kept as long. The answer is kept
+five minutes per forge and account, so a person removed from a repository stops seeing it within
+that delay. An update stream ends when the answer it was authorized on expires, or sooner when
+the session does, and the browser reconnects with its `Last-Event-ID` to be authorized again. On GitHub, anyone reads a
 public repository; for a private or internal one, the App reads the account's current login from
 its id, then its permission on the repository, which must be `read` or above. On GitLab, anyone
 reads a public project whose issues, code and merge requests are public too; otherwise the bot
@@ -389,7 +391,14 @@ its account's, which must be active; `membership_state`, which only Premium and 
 must be active too, not awaiting an approval. An internal
 project counts as private: fournil cannot tell the instance's external users. A repository the
 forge hides from fournil's credential, or a forge that cannot answer, shows nothing until the next
-request asks again. Reading a repository shows its tickets, runs and transcripts; a repository on
+request asks again. Reading a repository shows its tickets, its pull requests, its runs with their
+state and cost, and the events about it, the questions and escalation reasons agents wrote
+included, since the forge's issue already shows them. What an agent wrote besides, its transcript
+and the messages it posted, may quote any repository it could read: it shows only to a person who
+reads the run's target and every mirror its manifest lists, and a run whose manifest cannot be
+read shows none of it. A hidden transcript, its update stream included, answers 404 like one of
+a run that does not exist, and a hidden message is left out of the messages and of the events,
+while the run itself stays listed. A repository on
 a forge the person has not logged in to stays hidden, and so does a project with no repository
 the person reads, which answers 404 like one that does not exist. A project the person sees lists
 in `loginNeeded` the forges of its other repositories they could log in to, and `/session` gives

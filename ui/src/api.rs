@@ -39,7 +39,7 @@ const SCHEME_SESSION: &str = "session";
 /// The UI as the gate of `state` alone serves it, with no login flow and no CORS.
 #[cfg(test)]
 pub fn router(state: AppState) -> Router {
-    crate::app::<domain::ports::forge::MockAccounts>(state, None, None)
+    crate::app::<crate::forge::tests::MockForge>(state, None, None)
 }
 
 /// The API under `/api/v1`, its routes passed through `wrap`, and its reference. No answer of

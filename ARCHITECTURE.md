@@ -411,7 +411,36 @@ the person reads, which answers 404 like one that does not exist. A project the 
 in `loginNeeded` the forges of its other repositories they could log in to, and `/session` gives
 the `loginUrl` of every forge with an OAuth client.
 
-The API proves a caller only by the session cookie: a request without one answers 401. Browsers
+A script proves who it acts for with an API token, `fournil_<payload>.<tag>`, which a person
+creates from a browser session with `POST /api/v1/tokens`, and only from one: a request carrying a
+bearer token is refused, so that no token renews itself, and so is any page but the UI's own. The
+request's `Origin` must be exactly the public URL's or, without one, its `Sec-Fetch-Site` must be
+`same-origin`: a page of an allowed origin reads the API with the person's session, but gets no
+credential that outlives it. The payload is JSON in URL-safe base64: the format's
+version, a UUIDv7 id, the session's identities, each a forge and an account id without the login,
+and when the token was created and when it expires, 1 to 90 days later, 30 by default. The tag is
+the full HMAC-SHA256 of `fournil_` and the payload, under a key derived from the session key with
+an HKDF info of its own, so that no cookie passes for a token and no token for a cookie. Like the
+cookies, a token is signed, not encrypted: it holds nothing its bearer may not read, and its prefix
+lets a secret scanner spot one that leaked. Tokens need `--session-key-file`, since a key drawn at
+start-up would void them at the next restart: without it, the UI creates none and accepts none.
+A request whose `Authorization` header is `Bearer fournil_…` is read from its token alone,
+whatever cookie it carries. Any other credential there, such as the bearer token or the `Basic`
+a reverse proxy passes along, is not fournil's: the request is read from its cookie, so the UI
+keeps working behind such a proxy. The UI checks the prefix and the shape, the tag in constant time before it decodes
+anything of the payload, then the version, the expiry and the operator's `revoked_tokens`, and
+drops the identities of a forge no longer configured. A token left with no identity, like any
+token failing a check, answers the same 401 with no detail. Its caller is then built as a
+session's: what its identities read is asked of the forge with fournil's credential and kept five
+minutes, so a person removed from a repository stops reading it with their tokens within that
+delay too, and a stream it opens ends when its token expires. Checking a token asks no forge, so a
+flood of forged tokens costs the forges nothing. A token is never logged; its id is, at the debug
+level, when it is used or refused as revoked. Logging out revokes no token created before, and
+since the sessions logged out of are kept in memory only, after a restart a cookie logged out of
+proves its session again for the rest of its eight hours, and can create tokens with it.
+
+The API proves a caller by the session cookie or an API token: a request with neither answers
+401. Browsers
 on other origins may call `/api/v1` only from the exact origins of `--allowed-origin`, which get
 credentialed CORS and `Vary: Origin`; the login flow never answers CORS. `--auth none` shows
 everything to anyone, and is refused unless the UI listens on a loopback address. It then answers
@@ -669,7 +698,7 @@ question moves its label on.
 | event log | fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
-| operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's OAuth clients | what fournil may do |
+| operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's OAuth clients and the API tokens it refuses | what fournil may do |
 | repository | the project | conventions, test commands, skills, its release skill, `mise.toml` | how the work is done |
 
 The scheduler's memory holds only what it has already done once: a stuck milestone, a spent
@@ -756,7 +785,15 @@ anything it shows, another UI or a script can show too, and the API cannot fall 
 **The forge says who you are and what you may read.** fournil has no users and no roles. The
 forge already knows who may read each repository, and a person's own token is the one credential
 fournil must not keep: it reads who the token belongs to, drops it, and asks the forge with its
-own credential. A repository readable on the forge is readable in the UI, and nothing more.
+own credential. A repository readable on the forge is readable in the UI, and nothing more. An API
+token is signed rather than stored for the same reason a session is: the UI keeps no state of its
+own and has no datastore to keep tokens in, so the signature is the proof and the session key the
+only secret. The price is that a person can neither list nor revoke their own tokens: a token
+lives until it expires, at most 90 days after it was created, unless the forge takes its
+account's access away, the operator lists its id in `revoked_tokens` and restarts the UI, or
+replaces the session key, which voids every token and every session at once. A token carries
+several identities, one per forge, because a project can span two forges: one token then reads
+both halves of it, as one session does.
 
 **The forge holds the state, the event log holds the history.** Labels are visible to the people
 working on the issues and survive any crash of fournil. Event sourcing would give fournil a second

@@ -31,6 +31,7 @@ tokio-util.workspace = true
 tower-http = { version = "0.6.11", features = ["cors", "set-header"] }
 tracing.workspace = true
 url = "2.5.9"
+uuid.workspace = true
 validator = { version = "0.21.0", features = ["derive"] }
 
 [dev-dependencies]

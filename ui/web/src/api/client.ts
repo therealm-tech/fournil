@@ -66,6 +66,31 @@ export async function getJson<Schema extends z.ZodType>(
   return parsed.data;
 }
 
+/** Sends `body` as JSON, and checks that the answer has the shape the contract gives it. */
+export async function postJson<Schema extends z.ZodType>(
+  url: string,
+  body: unknown,
+  schema: Schema,
+): Promise<z.infer<Schema>> {
+  const response = await fetch(url, {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const error = new ApiError(response.status, await problemType(response));
+    logger.debug("api.failed", { url, status: response.status, kind: error.kind });
+    throw error;
+  }
+  const parsed = schema.safeParse(await response.json());
+  if (!parsed.success) {
+    logger.error("api.unexpected_shape", { url, issues: parsed.error.issues });
+    throw parsed.error;
+  }
+  return parsed.data;
+}
+
 export async function deleteSession(): Promise<void> {
   await fetch("/api/v1/session", { method: "DELETE", credentials: "same-origin" });
 }

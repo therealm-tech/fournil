@@ -452,7 +452,8 @@ export function sampleData(): FakeData {
   return {
     session: {
       auth: "forge",
-      identities: [{ forgeId: "github", login: "mara" }],
+      identities: [{ forgeId: "github", accountId: "583231", login: "mara" }],
+      canCreateTokens: true,
       forges: [
         { id: "github", kind: "github", url: "https://github.com", loginUrl: "/auth/github/login" },
         {

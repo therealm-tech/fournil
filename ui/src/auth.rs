@@ -1,9 +1,11 @@
 //! Who is asking: the browser's login on each forge (OAuth with `state` and PKCE), the session
-//! cookie it leaves, and what each identity may read. The
-//! login flow redirects instead of answering JSON, so it stays out of the API's reference.
+//! cookie it leaves, the API tokens a session signs for scripts, and what each identity may
+//! read. The login flow redirects instead of answering JSON, so it stays out of the API's
+//! reference.
 
 pub mod cache;
 pub mod cookie;
+pub mod token;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -11,7 +13,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{CACHE_CONTROL, LOCATION, ORIGIN};
+use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, LOCATION, ORIGIN};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -33,6 +35,7 @@ use url::Url;
 
 use self::cache::{Cache, Miss};
 use self::cookie::{Keys, Scope};
+use self::token::{Refused, Tokens};
 use crate::access::{Caller, Viewer};
 use crate::error::ApiError;
 
@@ -68,6 +71,9 @@ pub struct Site {
     /// The forges with an OAuth client, which a person can log in to.
     logins: BTreeSet<ForgeId>,
     revoked: Revoked,
+    /// Absent without `--session-key-file`: a key drawn at start-up would void every token at
+    /// the next restart.
+    tokens: Option<Tokens>,
 }
 
 /// The sessions logged out of, by id, each until its cookie would have expired anyway. Held in
@@ -135,6 +141,7 @@ impl Site {
         public_url: &str,
         allowed_origins: &BTreeSet<String>,
         logins: BTreeSet<ForgeId>,
+        tokens: Option<Tokens>,
     ) -> Result<Self, SiteError> {
         let invalid = || SiteError::PublicUrl(public_url.to_owned());
         let url = Url::parse(public_url).map_err(|_| invalid())?;
@@ -154,7 +161,14 @@ impl Site {
             origins,
             logins,
             revoked: Revoked::default(),
+            tokens,
         })
+    }
+
+    /// What signs API tokens, `None` when the UI creates none.
+    #[must_use]
+    pub fn tokens(&self) -> Option<&Tokens> {
+        self.tokens.as_ref()
     }
 
     /// Refuses the session from now on, wherever its cookie is still held.
@@ -215,6 +229,17 @@ impl Site {
         }
     }
 
+    /// Whether a request comes from a page of the UI itself: its `Origin` is exactly the public
+    /// URL's, or without one, its `Sec-Fetch-Site` is `same-origin`. Stricter than
+    /// [`Site::same_site`], for what an allowed origin's page must not get, such as a token.
+    #[must_use]
+    pub fn same_origin(&self, headers: &HeaderMap) -> bool {
+        if let Some(origin) = headers.get(ORIGIN) {
+            return origin.as_bytes() == self.public_url.origin().ascii_serialization().as_bytes();
+        }
+        headers.get("sec-fetch-site").map(HeaderValue::as_bytes) == Some(b"same-origin")
+    }
+
     /// Whether a request that changes the session comes from the UI or an allowed origin:
     /// its `Origin` when the browser sent one, else its `Sec-Fetch-Site`. A client sending
     /// neither is no browser, and no other site can make it send a cookie.
@@ -228,6 +253,16 @@ impl Site {
             Some(b"cross-site" | b"same-site")
         )
     }
+}
+
+/// The API token of the request's `Authorization` header: a `Bearer`, any case, starting with
+/// [`token::PREFIX`]. Any other credential, such as a reverse proxy's own bearer token or its
+/// `Basic`, is not fournil's to read, and leaves the request to its cookie.
+#[must_use]
+pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, token) = headers.get(AUTHORIZATION)?.to_str().ok()?.split_once(' ')?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && token.starts_with(token::PREFIX)).then_some(token)
 }
 
 /// One identity of the session cookie.
@@ -404,10 +439,20 @@ impl<F: AccessForge> ForgeAuth<F> {
                 .or_default()
                 .push(pattern.clone());
         }
+        let tokens = if session_key_file.is_some() {
+            Some(Tokens::new(
+                keys.token.clone(),
+                config.ui.revoked_tokens.clone(),
+            ))
+        } else {
+            info!("API tokens are off: they need --session-key-file");
+            None
+        };
         let site = Site::new(
             public_url,
             allowed_origins,
             clients.keys().cloned().collect(),
+            tokens,
         )?;
         Ok(Self {
             forge_api,
@@ -427,15 +472,25 @@ impl<F: AccessForge> ForgeAuth<F> {
         Arc::clone(&self.site)
     }
 
-    /// Who the request proves to be, from its session cookie, and what they may read.
+    /// Who the request proves to be, and what they may read: from its API token when it
+    /// carries one as `Authorization: Bearer fournil_…`, whatever its cookie says, else from
+    /// its session cookie.
     pub async fn caller(&self, headers: &HeaderMap, now: Timestamp) -> Caller {
+        if let Some(token) = bearer_token(headers) {
+            let Some((token, identities, expires)) = self.bearer(token, now) else {
+                return self.caller_of(BTreeMap::new(), now, now, None, None).await;
+            };
+            return self
+                .caller_of(identities, expires, now, None, Some(token))
+                .await;
+        }
         let (session_id, session) = session(headers, &self.keys, &self.site, now).unzip();
         let session: BTreeMap<_, _> = session
             .unwrap_or_default()
             .into_iter()
             .filter(|(forge, _)| self.forges.contains(forge))
             .collect();
-        let mut until = session
+        let until = session
             .values()
             .filter_map(|i| Timestamp::from_second(i.until).ok())
             .fold(now + CACHE_LIFETIME, Timestamp::min);
@@ -450,6 +505,64 @@ impl<F: AccessForge> ForgeAuth<F> {
                 (forge, account)
             })
             .collect();
+        self.caller_of(identities, until, now, session_id, None)
+            .await
+    }
+
+    /// The identities of a bearer API token on the forges still configured, its id and when it
+    /// expires; `None` for any token that proves nothing, or with no such identity left. Asks
+    /// no forge: a flood of bad tokens costs them nothing.
+    fn bearer(
+        &self,
+        token: &str,
+        now: Timestamp,
+    ) -> Option<(uuid::Uuid, BTreeMap<ForgeId, ForgeAccount>, Timestamp)> {
+        let Some(tokens) = &self.site.tokens else {
+            debug!("refused an API token: this UI creates none");
+            return None;
+        };
+        let verified = match tokens.verify(token, now) {
+            Ok(verified) => verified,
+            Err(Refused::Revoked(id)) => {
+                debug!(token_id = %id, "refused a revoked API token");
+                return None;
+            }
+            Err(refused) => {
+                debug!(?refused, "refused an API token");
+                return None;
+            }
+        };
+        let identities: BTreeMap<ForgeId, ForgeAccount> = verified
+            .identities
+            .into_iter()
+            .filter(|(forge, _)| self.forges.contains(forge))
+            .map(|(forge, id)| {
+                let account = ForgeAccount {
+                    forge: forge.clone(),
+                    id,
+                    login: String::new(),
+                };
+                (forge, account)
+            })
+            .collect();
+        if identities.is_empty() {
+            debug!(token_id = %verified.id, "refused an API token with no identity on a configured forge");
+            return None;
+        }
+        debug!(token_id = %verified.id, "authenticated an API token");
+        Some((verified.id, identities, verified.expires))
+    }
+
+    /// The caller of `identities`, valid until `until` at the latest, with what they may read.
+    async fn caller_of(
+        &self,
+        identities: BTreeMap<ForgeId, ForgeAccount>,
+        until: Timestamp,
+        now: Timestamp,
+        session: Option<SessionId>,
+        token: Option<uuid::Uuid>,
+    ) -> Caller {
+        let mut until = until.min(now + CACHE_LIFETIME);
         let mut readable = BTreeSet::new();
         for account in identities.values() {
             let (reads, expires) = self.readable(account, now).await;
@@ -465,7 +578,8 @@ impl<F: AccessForge> ForgeAuth<F> {
         Caller {
             identities: identities.into_values().collect(),
             viewer,
-            session: session_id,
+            session,
+            token,
         }
     }
 
@@ -498,14 +612,14 @@ impl<F: AccessForge> ForgeAuth<F> {
             Miss::Failed(error) => {
                 warn!(
                     forge = %account.forge,
-                    login = %account.login,
+                    account = account.id,
                     %error,
                     "cannot read an account's access, showing nothing of its forge"
                 );
                 (BTreeSet::new(), now + FAILURE_LIFETIME)
             }
             Miss::Recently { until } => {
-                debug!(forge = %account.forge, login = %account.login, "the forge failed moments ago, showing nothing of it");
+                debug!(forge = %account.forge, account = account.id, "the forge failed moments ago, showing nothing of it");
                 (BTreeSet::new(), until)
             }
         })

@@ -26,6 +26,8 @@ export type ReleaseCheckResponse = z.infer<typeof schemas.zReleaseCheckResponse>
 export type MilestoneRepositoryResponse = z.infer<typeof schemas.zMilestoneRepositoryResponse>;
 export type ProblemResponse = z.infer<typeof schemas.zProblemResponse>;
 export type UpdateResponse = z.infer<typeof schemas.zUpdateResponse>;
+export type TokenResponse = z.infer<typeof schemas.zTokenResponse>;
+export type CreateTokenRequest = z.input<typeof schemas.zCreateTokenRequest>;
 
 export type TicketsQuery = z.input<typeof schemas.zGetApiV1TicketsQuery>;
 export type RunsQuery = z.input<typeof schemas.zGetApiV1RunsQuery>;

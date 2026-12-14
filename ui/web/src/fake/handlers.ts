@@ -14,6 +14,7 @@ import type {
   SessionResponse,
   TicketResponse,
   TicketSummaryResponse,
+  TokenResponse,
   TranscriptEntryResponse,
 } from "../api/types";
 import type { FakeData } from "./data";
@@ -240,5 +241,23 @@ export function createHandlers(data: FakeData) {
     }),
 
     http.delete("/api/v1/session", () => new HttpResponse(null, { status: 204 })),
+
+    http.post("/api/v1/tokens", async ({ request }) => {
+      const body = (await request.json()) as { expiresInDays?: number };
+      const days = body.expiresInDays ?? 30;
+      return HttpResponse.json<TokenResponse>(
+        {
+          token: "fournil_eyJ2IjoxfQ.c2lnbmF0dXJl",
+          id: "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f",
+          expiresAt: new Date(Date.now() + days * 24 * 3_600_000).toISOString(),
+          identities: data.session.identities.map((identity) => ({
+            forgeId: identity.forgeId,
+            accountId: identity.accountId,
+            login: identity.login ?? "",
+          })),
+        },
+        { status: 201 },
+      );
+    }),
   ];
 }

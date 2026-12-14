@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use super::TAG_SESSION;
 use crate::AuthMode;
-use crate::access::{Gate, Identities, Session};
+use crate::access::{Gate, Identities, Session, Token};
 use crate::auth::cookie;
 use crate::error::ApiError;
 use crate::state::AppState;
@@ -22,6 +22,9 @@ pub struct SessionResponse {
     /// One per forge the caller logged in to.
     pub identities: Vec<IdentityResponse>,
     pub forges: Vec<ForgeResponse>,
+    /// Whether `POST /api/v1/tokens` creates API tokens: only with the UI's
+    /// `--session-key-file`.
+    pub can_create_tokens: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -37,7 +40,12 @@ pub enum AuthModeResponse {
 #[serde(rename_all = "camelCase")]
 pub struct IdentityResponse {
     pub forge_id: String,
-    pub login: String,
+    /// The account's immutable id on its forge.
+    pub account_id: String,
+    /// Absent for a caller proving the identity with an API token, which holds the account's
+    /// id only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
 }
 
 /// A configured forge.
@@ -62,6 +70,7 @@ pub enum ForgeKindResponse {
 async fn session(
     State(state): State<AppState>,
     Identities(identities): Identities,
+    Token(token): Token,
 ) -> Result<Json<SessionResponse>, ApiError> {
     let site = match state.gate() {
         Gate::Forge(site) => Some(site),
@@ -91,13 +100,15 @@ async fn session(
         .into_iter()
         .map(|i| IdentityResponse {
             forge_id: i.forge.0,
-            login: i.login,
+            account_id: i.id.to_string(),
+            login: token.is_none().then_some(i.login),
         })
         .collect();
     Ok(Json(SessionResponse {
         auth,
         identities,
         forges,
+        can_create_tokens: site.is_some_and(|s| s.tokens().is_some()),
     }))
 }
 

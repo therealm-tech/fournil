@@ -278,6 +278,7 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/session",
             "/api/v1/tickets",
             "/api/v1/tickets/{ticketId}",
+            "/api/v1/tokens",
             "/api/v1/updates",
         ]
     );

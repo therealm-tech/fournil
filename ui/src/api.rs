@@ -9,6 +9,7 @@ pub(crate) mod runs;
 mod session;
 pub(crate) mod shared;
 mod tickets;
+mod tokens;
 mod updates;
 
 use aide::axum::ApiRouter;
@@ -23,6 +24,7 @@ use crate::auth::{SECURE_SESSION_COOKIE, SESSION_COOKIE};
 use crate::state::AppState;
 
 const TAG_SESSION: &str = "Session";
+const TAG_TOKENS: &str = "Tokens";
 const TAG_PROJECTS: &str = "Projects";
 const TAG_REPOSITORIES: &str = "Repositories";
 const TAG_MILESTONES: &str = "Milestones";
@@ -35,6 +37,7 @@ const TAG_RELEASES: &str = "Releases";
 const TAG_UPDATES: &str = "Updates";
 
 const SCHEME_SESSION: &str = "session";
+const SCHEME_BEARER: &str = "bearer";
 
 /// The UI as the gate of `state` alone serves it, with no login flow and no CORS.
 #[cfg(test)]
@@ -68,6 +71,7 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
     let mut api = OpenApi::default();
     let routes = ApiRouter::new()
         .merge(session::routes())
+        .merge(tokens::routes())
         .merge(projects::routes())
         .merge(repositories::routes())
         .merge(milestones::routes())
@@ -84,11 +88,13 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
     (routes, api)
 }
 
-/// A read of data scoped to the repositories the caller can read on their forges.
+/// A read of data scoped to the repositories the caller can read on their forges, with a
+/// session or an API token.
 fn read(op: TransformOperation<'_>) -> TransformOperation<'_> {
     op.security_requirement(SCHEME_SESSION)
+        .security_requirement(SCHEME_BEARER)
         .response_with::<401, axum::Json<crate::error::ProblemResponse>, _>(|r| {
-            r.description("No session.")
+            r.description("No session, or an API token that proves nothing.")
         })
 }
 
@@ -122,9 +128,27 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
                 )),
                 extensions: Default::default(),
             },
+        )
+        .security_scheme(
+            SCHEME_BEARER,
+            SecurityScheme::Http {
+                scheme: "bearer".into(),
+                bearer_format: Some("fournil token".into()),
+                description: Some(
+                    "An API token from `POST /api/v1/tokens`, `fournil_` then its payload and \
+                     signature. It proves the identities of the session that created it, and \
+                     wins over a session cookie sent with it."
+                        .into(),
+                ),
+                extensions: Default::default(),
+            },
         );
     [
         tag(TAG_SESSION, "Who the caller is, and where to log in."),
+        tag(
+            TAG_TOKENS,
+            "API tokens, for scripts, created from a browser session.",
+        ),
         tag(TAG_PROJECTS, "The repositories fournil manages together."),
         tag(TAG_REPOSITORIES, "The repositories of every project."),
         tag(TAG_MILESTONES, "Milestones, each releasing a version."),

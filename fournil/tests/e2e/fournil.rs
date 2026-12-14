@@ -19,6 +19,10 @@ pub struct Fournil {
     state_dir: PathBuf,
 }
 
+/// The web UI's build, which `fournil ui` embeds when it exists at compile time and replaces
+/// with a page saying it is not built otherwise.
+const WEB_DIST: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../ui/web/dist");
+
 /// How long fournil has to stop its runs and exit once asked.
 const STOP_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -75,6 +79,11 @@ impl Fournil {
         config::write(config, &config_file);
         let child = spawn(&["run"], &config_file, &dir.join("fournil.log"));
         let ui = (setting_or("FOURNIL_E2E_UI", "") == "1").then(|| {
+            assert!(
+                Path::new(WEB_DIST).join("index.html").is_file(),
+                "FOURNIL_E2E_UI is 1 but the web UI is not built in {WEB_DIST}: run the tests \
+                 through `task test:e2e` or `task test:e2e:full`, which build it first"
+            );
             let port = std::net::TcpListener::bind("127.0.0.1:0")
                 .and_then(|l| l.local_addr())
                 .unwrap()

@@ -399,9 +399,9 @@ included, since the forge's issue already shows them. What an agent wrote beside
 and the messages it posted, may quote any repository it could read: it shows only to a person who
 reads the run's target and every mirror its manifest lists, its path compared whatever its case,
 as GitHub and GitLab both find a repository. A run that resumed a session starts
-from the engine state of the earlier runs of its ticket that carried it, as the ticket's
-manifests list them for the runner, whether or not the log saw them start, so their mirrors count
-too, through every session they resumed in turn. A run whose manifest cannot be read shows none
+from the engine state of an earlier run of its ticket, which may hold what runs before it read,
+so the mirrors of every earlier run of the ticket count too, as the ticket's manifests list them
+for the runner, whether or not the log saw them start. A run whose manifest cannot be read shows none
 of it, nor does a resumed run while an earlier run of its ticket has no manifest; such a run is
 asked of the artifact store again after thirty seconds, not by every request. A hidden transcript, its update stream included, answers 404 like one of
 a run that does not exist, and a hidden message is left out of the messages and of the events,

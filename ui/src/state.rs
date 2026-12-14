@@ -135,19 +135,17 @@ impl AppState {
     }
 
     /// Every repository the work of `run` may quote: those its manifest lists and, when it
-    /// resumed a session, those of the earlier runs of its ticket that carried the session,
-    /// since it starts from their engine state, the sessions they resumed in turn included.
-    /// The earlier runs are those of the ticket's manifests, as the runner seeds from them,
-    /// and what each resumed is the index's. `None` when the index does not know the run, its
-    /// manifests cannot be read, or an earlier run the index knows has no manifest: it may
-    /// have carried the session.
+    /// resumed a session, those of every earlier run of its ticket, as the ticket's manifests
+    /// list them for the runner: it starts from the engine state of one of them, which may
+    /// hold what the others read. `None` when the index does not know the run, the manifests
+    /// cannot be read, or an earlier run the index knows has no manifest.
     async fn work_mirrors(&self, run: &str) -> Option<Vec<RepoRef>> {
-        let resumed = self.index().run(run)?.resumed_session.clone();
+        let resumed = self.index().run(run)?.resumed_session.is_some();
         let own = self.manifest(run).await?;
         let mut mirrors: BTreeSet<RepoRef> = own.mirrors.iter().map(|m| m.repo.clone()).collect();
-        let Some(resumed) = resumed else {
+        if !resumed {
             return Some(mirrors.into_iter().collect());
-        };
+        }
         let manifests = match self.0.artifacts.manifests(&own.ticket).await {
             Ok(manifests) => manifests,
             Err(error) => {
@@ -156,18 +154,18 @@ impl AppState {
             }
         };
         let before = |at: jiff::Timestamp, id: &str| (at, id) < (own.started_at, run);
-        let previous: Vec<_> = manifests
+        let earlier: Vec<_> = manifests
             .into_iter()
             .filter(|m| before(m.started_at, &m.run.0))
             .collect();
-        let previous: Vec<_> = {
+        {
             let index = self.index();
             let without_manifest = index
                 .ticket(&own.ticket)
                 .into_iter()
                 .flat_map(|h| &h.runs)
                 .filter_map(|id| index.run(id))
-                .find(|r| before(r.started_at, &r.id) && !previous.iter().any(|m| m.run.0 == r.id));
+                .find(|r| before(r.started_at, &r.id) && !earlier.iter().any(|m| m.run.0 == r.id));
             if let Some(earlier) = without_manifest {
                 tracing::debug!(
                     run,
@@ -176,44 +174,11 @@ impl AppState {
                 );
                 return None;
             }
-            previous
-                .into_iter()
-                .map(|m| {
-                    let resumed = index.run(&m.run.0).and_then(|r| r.resumed_session.clone());
-                    (m, resumed)
-                })
-                .collect()
-        };
-        let mut sessions = BTreeSet::from([resumed]);
-        let mut carriers = BTreeSet::new();
-        loop {
-            let known = sessions.len();
-            for (manifest, resumed) in &previous {
-                if manifest
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| sessions.contains(&s.0))
-                    && carriers.insert(manifest.run.0.clone())
-                {
-                    mirrors.extend(manifest.mirrors.iter().map(|m| m.repo.clone()));
-                    sessions.extend(resumed.clone());
-                }
-            }
-            if sessions.len() == known {
-                break;
-            }
         }
-        let carried: BTreeSet<&str> = previous
-            .iter()
-            .filter(|(m, _)| carriers.contains(&m.run.0))
-            .filter_map(|(m, _)| m.session.as_ref().map(|s| s.0.as_str()))
-            .collect();
-        if sessions.iter().all(|s| carried.contains(s.as_str())) {
-            Some(mirrors.into_iter().collect())
-        } else {
-            tracing::debug!(run, "no earlier run carries the session the run resumed");
-            None
+        for manifest in earlier {
+            mirrors.extend(manifest.mirrors.into_iter().map(|m| m.repo));
         }
+        Some(mirrors.into_iter().collect())
     }
 
     /// Reads the mirrors of the runs that posted a message, for a viewer who does not read

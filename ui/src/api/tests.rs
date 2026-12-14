@@ -1715,24 +1715,83 @@ async fn hides_the_transcript_of_a_resumed_run_once_an_earlier_run_has_no_manife
 }
 
 #[tokio::test]
-async fn hides_the_transcript_of_a_run_resumed_through_two_sessions_from_a_caller_who_cannot_read_the_first()
- {
+async fn hides_the_transcript_of_a_run_resumed_from_a_run_the_log_never_saw_that_resumed_another() {
     let ui = Fixture::seen_by(
         only(&["acme/shop"]),
         vec![
-            run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z"),
+            run_started("e0", "r0", 1, "author", "2026-12-13T09:00:00Z"),
             resumed("e2", "r2", "s-1", "2026-12-13T11:00:00Z"),
-            resumed("e3", "r3", "s-2", "2026-12-13T12:00:00Z"),
         ],
     );
-    save_manifest(&ui, "r1", Some("s-1"), &["acme/shop", "acme/secret"]).await;
-    save_manifest(&ui, "r2", Some("s-2"), &["acme/shop"]).await;
-    save_manifest(&ui, "r3", Some("s-2"), &["acme/shop"]).await;
-    write_transcript(&ui, "r3", "s-2", &[agent_says("Done.")]);
+    save_manifest_at(
+        &ui,
+        "r0",
+        Some("s-0"),
+        &["acme/shop", "acme/secret"],
+        "2026-12-13T09:00:00Z",
+    )
+    .await;
+    save_manifest_at(
+        &ui,
+        "r1",
+        Some("s-1"),
+        &["acme/shop"],
+        "2026-12-13T10:00:00Z",
+    )
+    .await;
+    save_manifest_at(
+        &ui,
+        "r2",
+        Some("s-1"),
+        &["acme/shop"],
+        "2026-12-13T11:00:00Z",
+    )
+    .await;
+    write_transcript(&ui, "r2", "s-1", &[agent_says("The secret says cents.")]);
 
-    let (status, _, _) = ui.get("/api/v1/runs/r3/transcript").await;
+    let (status, _, _) = ui.get("/api/v1/runs/r2/transcript").await;
 
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn shows_the_transcript_of_a_resumed_run_to_a_caller_who_reads_what_every_earlier_run_read() {
+    let ui = Fixture::seen_by(
+        only(&["acme/shop", "acme/secret"]),
+        vec![
+            run_started("e0", "r0", 1, "author", "2026-12-13T09:00:00Z"),
+            resumed("e2", "r2", "s-1", "2026-12-13T11:00:00Z"),
+        ],
+    );
+    save_manifest_at(
+        &ui,
+        "r0",
+        Some("s-0"),
+        &["acme/shop", "acme/secret"],
+        "2026-12-13T09:00:00Z",
+    )
+    .await;
+    save_manifest_at(
+        &ui,
+        "r1",
+        Some("s-1"),
+        &["acme/shop"],
+        "2026-12-13T10:00:00Z",
+    )
+    .await;
+    save_manifest_at(
+        &ui,
+        "r2",
+        Some("s-1"),
+        &["acme/shop"],
+        "2026-12-13T11:00:00Z",
+    )
+    .await;
+    write_transcript(&ui, "r2", "s-1", &[agent_says("The secret says cents.")]);
+
+    let page = ui.body("/api/v1/runs/r2/transcript").await;
+
+    assert_eq!(page["items"][0]["text"], "The secret says cents.");
 }
 
 #[tokio::test]

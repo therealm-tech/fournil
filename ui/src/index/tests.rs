@@ -1,7 +1,10 @@
 use serde_json::json;
 
 use super::*;
-use crate::testing::{about, event, releaser_ended, run_ended, run_started};
+use crate::testing::{
+    about, event, milestone_stuck, release_published, release_pull_request_opened, releaser_ended,
+    run_ended, run_started,
+};
 
 const AT: &str = "2026-12-13T12:00:00Z";
 
@@ -166,4 +169,75 @@ fn takes_a_releaser_run_as_one_of_no_ticket_making_its_version() {
     let run = index.run("r1").unwrap();
     assert_eq!(run.ticket, None);
     assert_eq!(run.release_version.as_deref(), Some("1.2.0"));
+}
+
+fn shop() -> RepoRef {
+    RepoRef::new("github", "acme/shop")
+}
+
+#[test]
+fn keeps_a_release_pull_request_with_where_its_note_comes_from() {
+    let note = json!({"source": "titles", "reason": "the note cites #41"});
+    let events = vec![release_pull_request_opened("e1", "1.2.0", 9, &note, AT)];
+
+    let index = index(events);
+
+    let pull_request = index
+        .release(&shop(), "1.2.0")
+        .and_then(|r| r.pull_request.clone())
+        .unwrap();
+    assert_eq!(pull_request.number, 9);
+    assert_eq!(
+        pull_request.note,
+        Some(NoteSource::Titles(Some("the note cites #41".into())))
+    );
+}
+
+#[test]
+fn knows_nothing_of_the_note_of_an_event_that_does_not_say() {
+    let events = vec![release_pull_request_opened(
+        "e1",
+        "1.2.0",
+        9,
+        &json!(null),
+        AT,
+    )];
+
+    let index = index(events);
+
+    let note = index
+        .release(&shop(), "1.2.0")
+        .and_then(|r| r.pull_request.as_ref())
+        .map(|p| p.note.clone());
+    assert_eq!(note, Some(None));
+}
+
+#[test]
+fn remembers_a_release_published_and_one_stuck() {
+    let events = vec![
+        release_published("e1", "1.1.0", AT),
+        milestone_stuck(
+            "e2",
+            "1.2.0",
+            "the release pull request was closed unmerged",
+            AT,
+        ),
+    ];
+
+    let index = index(events);
+
+    let published = index
+        .release(&shop(), "1.1.0")
+        .and_then(|r| r.published.clone());
+    let stuck = index
+        .release(&shop(), "1.2.0")
+        .and_then(|r| r.stuck.clone());
+    assert_eq!(
+        published.map(|p| p.url).as_deref(),
+        Some("https://github.com/acme/shop/releases/tag/v1.1.0")
+    );
+    assert_eq!(
+        stuck.map(|(reason, _)| reason).as_deref(),
+        Some("the release pull request was closed unmerged")
+    );
 }

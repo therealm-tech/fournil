@@ -18,7 +18,10 @@ use crate::forge::ForgeSnapshot;
 use crate::forge::tests::{issue, pull_request, ticket};
 use crate::index::{Gained, LoggedEvent};
 use crate::state::AppState;
-use crate::testing::{about, config, event, releaser_ended, run_ended, run_started};
+use crate::testing::{
+    about, config, event, milestone_stuck, release_published, release_pull_request_opened,
+    releaser_ended, run_ended, run_started,
+};
 
 const NOW: &str = "2026-12-13T12:00:00Z";
 
@@ -291,17 +294,6 @@ async fn documents_the_update_stream_as_server_sent_events() {
 
     let content = &document["paths"]["/api/v1/updates"]["get"]["responses"]["200"]["content"];
     assert!(content.get("text/event-stream").is_some(), "{content}");
-}
-
-#[tokio::test]
-async fn answers_the_releases_it_does_not_serve_with_a_problem() {
-    let ui = Fixture::new(Vec::new());
-
-    let (status, content_type, body) = ui.get("/api/v1/releases").await;
-
-    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
-    assert_eq!(content_type.as_deref(), Some("application/problem+json"));
-    assert_eq!(body["type"], "not-implemented");
 }
 
 #[tokio::test]
@@ -883,7 +875,6 @@ async fn sums_what_a_milestones_runs_spent_and_counts_its_tickets() {
         milestone["tickets"],
         json!({"open": 1, "merged": 1, "total": 2})
     );
-    assert_eq!(milestone["repositories"][0]["nextRelease"], Value::Null);
 }
 
 #[tokio::test]
@@ -964,4 +955,310 @@ async fn streams_the_steps_a_running_session_adds_to_its_transcript() {
     assert_eq!(id.as_deref(), Some("e1.2"));
     assert_eq!(data["runId"], "r1");
     assert_eq!(data["entry"]["text"], "Done.");
+}
+
+fn shop() -> RepoRef {
+    RepoRef::new("github", "acme/shop")
+}
+
+fn billing() -> RepoRef {
+    RepoRef::new("github", "acme/billing")
+}
+
+fn release_of(repo: RepoRef, version: &str) -> domain::release::Release {
+    domain::release::Release {
+        repo,
+        version: version.parse().unwrap(),
+    }
+}
+
+fn from_the_releaser() -> Value {
+    json!({"source": "releaser"})
+}
+
+#[tokio::test]
+async fn shows_the_release_pull_request_to_merge_with_the_note_its_body_holds_now() {
+    let ui = Fixture::new(vec![release_pull_request_opened(
+        "e1",
+        "1.2.0",
+        9,
+        &from_the_releaser(),
+        "2026-12-13T11:00:00Z",
+    )])
+    .forge(|forge| {
+        forge.set_release_note(
+            &release_of(shop(), "1.2.0"),
+            Some("## Fixes\n\n- Edited by hand\n".into()),
+        );
+    });
+
+    let page = ui.body("/api/v1/releases").await;
+
+    let release = &page["items"][0];
+    assert_eq!(release["state"], "awaiting_merge");
+    assert_eq!(
+        release["pullRequest"],
+        json!({"number": 9, "url": "https://github.com/acme/shop/pull/9", "openedAt": "2026-12-13T11:00:00Z"})
+    );
+    assert_eq!(release["notes"], "## Fixes\n\n- Edited by hand\n");
+    assert_eq!(release["noteSource"], "releaser");
+}
+
+#[tokio::test]
+async fn says_why_the_note_lists_the_pull_requests_by_title() {
+    let note =
+        json!({"source": "titles", "reason": "the note cites #41, which is not in the release"});
+    let ui = Fixture::new(vec![release_pull_request_opened(
+        "e1",
+        "1.2.0",
+        9,
+        &note,
+        "2026-12-13T11:00:00Z",
+    )]);
+
+    let page = ui.body("/api/v1/releases").await;
+
+    assert_eq!(page["items"][0]["noteSource"], "titles");
+    assert_eq!(
+        page["items"][0]["noteReason"],
+        "the note cites #41, which is not in the release"
+    );
+}
+
+#[tokio::test]
+async fn shows_a_published_release_with_the_notes_the_forge_holds() {
+    let ui = Fixture::new(vec![
+        release_pull_request_opened(
+            "e1",
+            "1.1.0",
+            8,
+            &from_the_releaser(),
+            "2026-12-13T10:00:00Z",
+        ),
+        release_published("e2", "1.1.0", "2026-12-13T10:30:00Z"),
+    ])
+    .forge(|forge| {
+        forge.set_published(
+            &release_of(shop(), "1.1.0"),
+            domain::ports::forge::PublishedRelease {
+                url: "https://github.com/acme/shop/releases/tag/v1.1.0".into(),
+                notes: "## Features\n\n- Carts\n".into(),
+                published_at: None,
+            },
+        );
+    });
+
+    let page = ui.body("/api/v1/releases").await;
+
+    let release = &page["items"][0];
+    assert_eq!(release["state"], "published");
+    assert_eq!(release["notes"], "## Features\n\n- Carts\n");
+    assert_eq!(release["publishedAt"], "2026-12-13T10:30:00Z");
+}
+
+#[tokio::test]
+async fn counts_what_the_releaser_spent_apart_from_the_tickets_runs() {
+    let ui = Fixture::new(vec![
+        run_ended("e1", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
+        releaser_ended("e2", "r2", "1.2.0", 0.25),
+        release_pull_request_opened(
+            "e3",
+            "1.2.0",
+            9,
+            &from_the_releaser(),
+            "2026-12-13T11:06:00Z",
+        ),
+    ]);
+
+    let page = ui.body("/api/v1/releases").await;
+
+    let release = &page["items"][0];
+    assert_eq!(release["cost"], json!({"usd": 1.0, "complete": true}));
+    assert_eq!(
+        release["releaserCost"],
+        json!({"usd": 0.25, "complete": true})
+    );
+    assert_eq!(release["releaserRunIds"], json!(["r2"]));
+}
+
+#[tokio::test]
+async fn shows_a_closed_milestone_above_the_latest_release_as_being_prepared() {
+    let ui = Fixture::new(vec![release_published(
+        "e1",
+        "1.1.0",
+        "2026-12-13T10:00:00Z",
+    )])
+    .forge(|forge| {
+        forge.set_milestones(
+            shop(),
+            vec![
+                milestone(1, "1.0.0", false),
+                milestone(2, "1.1.0", false),
+                milestone(3, "1.2.0", false),
+            ],
+        );
+        forge.set_releases_read(shop());
+    });
+
+    let page = ui.body("/api/v1/releases").await;
+
+    assert_eq!(ids(&page, "version"), ["1.2.0", "1.1.0"]);
+    assert_eq!(page["items"][0]["state"], "preparing");
+}
+
+#[tokio::test]
+async fn shows_a_release_stuck_once_its_pull_request_closed_unmerged() {
+    let ui = Fixture::new(vec![
+        release_pull_request_opened(
+            "e1",
+            "1.2.0",
+            9,
+            &from_the_releaser(),
+            "2026-12-13T10:00:00Z",
+        ),
+        milestone_stuck(
+            "e2",
+            "1.2.0",
+            "the release pull request was closed unmerged",
+            "2026-12-13T10:30:00Z",
+        ),
+    ]);
+
+    let page = ui.body("/api/v1/releases").await;
+
+    assert_eq!(page["items"][0]["state"], "stuck");
+    assert_eq!(
+        page["items"][0]["reason"],
+        "the release pull request was closed unmerged"
+    );
+}
+
+#[tokio::test]
+async fn takes_no_report_on_an_open_milestone_for_a_release() {
+    let ui = Fixture::new(vec![milestone_stuck(
+        "e1",
+        "1.3.0",
+        "github:acme/shop#4 has waited on it since yesterday",
+        "2026-12-13T10:00:00Z",
+    )])
+    .forge(|forge| forge.set_milestones(shop(), vec![milestone(4, "1.3.0", true)]));
+
+    let page = ui.body("/api/v1/releases").await;
+
+    assert_eq!(page["total"], 0);
+}
+
+#[tokio::test]
+async fn keeps_the_releases_in_the_states_asked_for() {
+    let ui = Fixture::new(vec![
+        release_published("e1", "1.1.0", "2026-12-13T10:00:00Z"),
+        release_pull_request_opened(
+            "e2",
+            "1.2.0",
+            9,
+            &from_the_releaser(),
+            "2026-12-13T11:00:00Z",
+        ),
+    ]);
+
+    let page = ui.body("/api/v1/releases?state=awaiting_merge").await;
+
+    assert_eq!(ids(&page, "version"), ["1.2.0"]);
+}
+
+#[tokio::test]
+async fn hides_the_releases_of_a_repository_the_caller_cannot_read() {
+    let ui = Fixture::seen_by(
+        only(&["acme/billing"]),
+        vec![release_pull_request_opened(
+            "e1",
+            "1.2.0",
+            9,
+            &from_the_releaser(),
+            "2026-12-13T11:00:00Z",
+        )],
+    );
+
+    let page = ui.body("/api/v1/releases").await;
+
+    assert_eq!(page["total"], 0);
+}
+
+fn complete(id: u64, title: &str) -> Milestone {
+    Milestone {
+        id,
+        title: title.into(),
+        open: true,
+        open_issues: 0,
+        closed_issues: 3,
+    }
+}
+
+fn checks(milestone: &Value, repository: usize) -> Vec<(String, bool, Value)> {
+    milestone["repositories"][repository]["nextRelease"]["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["check"].as_str().unwrap().to_owned(),
+                c["passed"].as_bool().unwrap(),
+                c["detail"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn lists_what_the_next_release_waits_on() {
+    let ui = Fixture::new(Vec::new()).forge(|forge| {
+        forge.set_milestones(shop(), vec![milestone(3, "1.2.0", true)]);
+        forge.set_default_ci(shop(), domain::ports::forge::CiStatus::Red);
+    });
+
+    let milestone = ui.body("/api/v1/projects/shop/milestones/1.2.0").await;
+
+    assert_eq!(
+        milestone["repositories"][0]["nextRelease"]["autoRelease"],
+        false
+    );
+    assert_eq!(
+        checks(&milestone, 0),
+        [
+            ("closed_ticket".into(), true, json!("2 closed")),
+            ("no_open_ticket".into(), false, json!("1 open")),
+            ("default_branch_green".into(), false, json!("red")),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn counts_down_the_grace_delay_of_a_complete_milestone_fournil_closes_itself() {
+    let found_complete = jiff::Timestamp::now() - jiff::SignedDuration::from_mins(20);
+    let ui = Fixture::new(Vec::new()).forge(|forge| {
+        forge.set_milestones(billing(), vec![complete(5, "1.2.0")]);
+        forge.set_complete(&billing(), &complete(5, "1.2.0"), found_complete);
+        forge.set_default_ci(billing(), domain::ports::forge::CiStatus::Green);
+    });
+
+    let milestone = ui.body("/api/v1/projects/shop/milestones/1.2.0").await;
+
+    let grace = checks(&milestone, 0).pop().unwrap();
+    assert_eq!(grace.0, "grace_elapsed");
+    assert!(!grace.1);
+    assert_eq!(grace.2, json!("40 min left"));
+}
+
+#[tokio::test]
+async fn says_nothing_of_the_next_release_of_a_milestone_after_the_active_one() {
+    let ui = Fixture::new(Vec::new()).forge(|forge| {
+        forge.set_milestones(
+            shop(),
+            vec![milestone(3, "1.2.0", true), milestone(4, "1.3.0", true)],
+        );
+    });
+
+    let milestone = ui.body("/api/v1/projects/shop/milestones/1.3.0").await;
+
+    assert_eq!(milestone["repositories"][0]["nextRelease"], Value::Null);
 }

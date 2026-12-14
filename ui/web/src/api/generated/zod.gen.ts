@@ -203,10 +203,10 @@ export const zReleaseCheckResponse = z.object({
     passed: z.boolean()
 });
 
-export const zReleasePullRequestResponse = z.object({
-    number: z.int().gte(0),
-    url: z.string()
-});
+export const zReleaseNoteSourceResponse = z.union([
+    z.literal('releaser'),
+    z.literal('titles')
+]);
 
 export const zReleaseReadinessResponse = z.object({
     autoRelease: z.boolean(),
@@ -459,16 +459,26 @@ export const zPage8 = z.object({
     total: z.int().gte(0)
 });
 
+export const zReleasePullRequestResponse = z.object({
+    number: z.int().gte(0),
+    openedAt: zTime,
+    url: z.string()
+});
+
 /**
  * The release of one repository's closed milestone: a release pull request a person merges,
  * then a tag on its merge commit and the forge's release.
  */
 export const zReleaseResponse = z.object({
     cost: zCostResponse,
+    noteReason: z.string().nullish(),
+    noteSource: zReleaseNoteSourceResponse.nullish(),
     notes: z.string().nullish(),
     publishedAt: zTime.nullish(),
     pullRequest: zReleasePullRequestResponse.nullish(),
     reason: z.string().nullish(),
+    releaserCost: zCostResponse,
+    releaserRunIds: z.array(z.string()),
     repositoryId: z.string(),
     state: zReleaseStateResponse,
     url: z.string().nullish(),

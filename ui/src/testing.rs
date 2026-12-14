@@ -88,6 +88,60 @@ pub fn releaser_ended(id: &str, run: &str, version: &str, cost: f64) -> LoggedEv
     LoggedEvent::parse(line.to_string().as_bytes()).unwrap()
 }
 
+/// The `data` of an event about the release `version` of `repository`, with `fields` added.
+pub fn release(repository: &str, version: &str, fields: &Value) -> Value {
+    let mut data = json!({"forge": "github", "repository": repository, "version": version});
+    if let (Some(data), Some(fields)) = (data.as_object_mut(), fields.as_object()) {
+        data.extend(fields.clone());
+    }
+    data
+}
+
+/// The release pull request #`number` of `acme/shop`'s `version`, whose note came from `note`.
+pub fn release_pull_request_opened(
+    id: &str,
+    version: &str,
+    number: u64,
+    note: &Value,
+    time: &str,
+) -> LoggedEvent {
+    event(
+        id,
+        "release_pull_request.opened",
+        time,
+        &release(
+            "acme/shop",
+            version,
+            &json!({
+                "runId": "rr", "pullRequest": number,
+                "url": format!("https://github.com/acme/shop/pull/{number}"), "note": note,
+            }),
+        ),
+    )
+}
+
+pub fn release_published(id: &str, version: &str, time: &str) -> LoggedEvent {
+    event(
+        id,
+        "release.published",
+        time,
+        &release(
+            "acme/shop",
+            version,
+            &json!({"url": format!("https://github.com/acme/shop/releases/tag/v{version}")}),
+        ),
+    )
+}
+
+pub fn milestone_stuck(id: &str, milestone: &str, reason: &str, time: &str) -> LoggedEvent {
+    event(
+        id,
+        "milestone.stuck",
+        time,
+        &json!({"forge": "github", "repository": "acme/shop", "milestone": milestone, "reason": reason}),
+    )
+}
+
 /// An operator configuration with one project, `shop`, of two GitHub repositories, and one
 /// project, `blog`, of one.
 pub fn config(state_dir: &std::path::Path) -> domain::config::OperatorConfig {
@@ -100,7 +154,7 @@ pub fn config(state_dir: &std::path::Path) -> domain::config::OperatorConfig {
                 "name": "shop",
                 "repositories": [
                     {"forge": "github", "path": "acme/shop", "concurrency": 2, "auto_merge": true},
-                    {"forge": "github", "path": "acme/billing"},
+                    {"forge": "github", "path": "acme/billing", "auto_release": {"enabled": true, "grace": "1h"}},
                 ],
             },
             {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},

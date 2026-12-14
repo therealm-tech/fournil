@@ -213,7 +213,9 @@ async fn list_runs(
 pub async fn with_work(state: &AppState, viewer: &Viewer, run_id: &str) -> Result<Run, ApiError> {
     let run = visible(state, viewer, run_id)?;
     if !viewer.reads_everything() {
-        state.learn_mirrors([run.id.clone()]).await;
+        state
+            .learn_mirrors([run.id.clone()], jiff::Timestamp::now())
+            .await;
     }
     let shown = state.with_view(viewer, |view| {
         run.repository

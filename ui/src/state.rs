@@ -1,5 +1,5 @@
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 
 use artifact_store_local::LocalArtifactStore;
 use domain::config::OperatorConfig;
@@ -14,6 +14,9 @@ use crate::access::{Gate, Viewer};
 use crate::forge::ForgeSnapshot;
 use crate::index::{EventIndex, Gained};
 use crate::view::View;
+
+/// How long a run whose mirrors could not be told is not asked of the artifact store again.
+const UNTOLD_LIFETIME: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
 
 /// What every handler reads: the operator's settings, the indexed log, the forges' snapshot
 /// and the artifact store.
@@ -30,6 +33,8 @@ struct Shared {
     artifacts: LocalArtifactStore,
     /// The repositories each run's agent could read, from the manifests read so far.
     mirrors: RwLock<HashMap<String, Vec<RepoRef>>>,
+    /// The runs whose mirrors could not be told, and until when they are not asked again.
+    untold: Mutex<HashMap<String, jiff::Timestamp>>,
     /// How many events the index holds, for the update streams to wake on.
     events: watch::Sender<usize>,
     stopping: CancellationToken,
@@ -52,6 +57,7 @@ impl AppState {
             forge: RwLock::default(),
             artifacts,
             mirrors: RwLock::default(),
+            untold: Mutex::default(),
             events: watch::Sender::new(0),
             stopping,
         }))
@@ -89,25 +95,41 @@ impl AppState {
     }
 
     /// Reads the mirrors of those of `runs` not known yet, as [`Self::work_mirrors`] finds
-    /// them. A run they cannot be told of stays unknown, and is asked again the next time.
-    pub async fn learn_mirrors(&self, runs: impl IntoIterator<Item = String>) {
+    /// them. A run they cannot be told of shows no work, and is not asked again for
+    /// [`UNTOLD_LIFETIME`], so that a missing manifest is not read by every request.
+    pub async fn learn_mirrors(
+        &self,
+        runs: impl IntoIterator<Item = String>,
+        now: jiff::Timestamp,
+    ) {
         let unknown: BTreeSet<String> = {
             let known = self
                 .0
                 .mirrors
                 .read()
                 .unwrap_or_else(PoisonError::into_inner);
+            let mut untold = self.0.untold.lock().unwrap_or_else(PoisonError::into_inner);
+            untold.retain(|_, until| *until > now);
             runs.into_iter()
-                .filter(|r| !known.contains_key(r))
+                .filter(|r| !known.contains_key(r) && !untold.contains_key(r))
                 .collect()
         };
         for run in unknown {
-            if let Some(mirrors) = self.work_mirrors(&run).await {
-                self.0
-                    .mirrors
-                    .write()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .insert(run, mirrors);
+            match self.work_mirrors(&run).await {
+                Some(mirrors) => {
+                    self.0
+                        .mirrors
+                        .write()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(run, mirrors);
+                }
+                None => {
+                    self.0
+                        .untold
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(run, now + UNTOLD_LIFETIME);
+                }
             }
         }
     }
@@ -205,7 +227,7 @@ impl AppState {
             .messages()
             .filter_map(|m| m.run_id.clone())
             .collect();
-        self.learn_mirrors(runs).await;
+        self.learn_mirrors(runs, jiff::Timestamp::now()).await;
     }
 
     pub fn index(&self) -> RwLockReadGuard<'_, EventIndex> {

@@ -1792,3 +1792,36 @@ async fn hides_the_transcript_of_a_resumed_run_whose_session_began_in_a_run_the_
 
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+/// A run `r1` whose manifest was missing when its mirrors were asked `ago`, and has been
+/// written since, with its transcript.
+async fn manifest_written_after_asking(ago: jiff::SignedDuration) -> Fixture {
+    let ui = Fixture::seen_by(
+        only(&["acme/shop"]),
+        vec![run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z")],
+    );
+    ui.state
+        .learn_mirrors(["r1".to_owned()], jiff::Timestamp::now() - ago)
+        .await;
+    save_manifest(&ui, "r1", Some("s-1"), &["acme/shop"]).await;
+    write_transcript(&ui, "r1", "s-1", &[agent_says("Done.")]);
+    ui
+}
+
+#[tokio::test]
+async fn asks_no_more_for_a_while_about_a_run_whose_manifest_was_missing() {
+    let ui = manifest_written_after_asking(jiff::SignedDuration::ZERO).await;
+
+    let (status, _, _) = ui.get("/api/v1/runs/r1/transcript").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn asks_again_about_a_run_whose_manifest_was_missing_thirty_seconds_ago() {
+    let ui = manifest_written_after_asking(jiff::SignedDuration::from_secs(31)).await;
+
+    let (status, _, _) = ui.get("/api/v1/runs/r1/transcript").await;
+
+    assert_eq!(status, StatusCode::OK);
+}

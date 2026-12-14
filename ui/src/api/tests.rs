@@ -1460,9 +1460,15 @@ async fn ends_the_update_stream_once_its_viewer_must_be_authorized_again() {
     .until(jiff::Timestamp::now() + jiff::SignedDuration::from_millis(300));
     let ui = Fixture::seen_by(Gate::As(viewer), Vec::new());
     let response = router(ui.state.clone())
-        .oneshot(Request::get("/api/v1/updates").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::get("/api/v1/updates")
+                .header("host", LOOPBACK_HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
     let mut body = response.into_body().into_data_stream();
 
     let ended = tokio::time::timeout(std::time::Duration::from_secs(10), async {
@@ -1479,7 +1485,12 @@ async fn keeps_every_api_answer_out_of_caches() {
 
     for uri in ["/api/v1/tickets", "/api/v1/tickets/nope", "/api/v1/updates"] {
         let response = router(ui.state.clone())
-            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .oneshot(
+                Request::get(uri)
+                    .header("host", LOOPBACK_HOST)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
 

@@ -88,6 +88,18 @@ impl Viewer {
         }
     }
 
+    /// Whether the caller reads `repo` as a run's manifest names it. GitHub and GitLab both
+    /// find a repository by its path whatever its case, so the case is ignored.
+    #[must_use]
+    pub fn can_read_mirror(&self, repo: &RepoRef) -> bool {
+        match &self.readable {
+            Readable::Everything => true,
+            Readable::Only { repositories, .. } => repositories
+                .iter()
+                .any(|r| r.forge == repo.forge && r.path.eq_ignore_ascii_case(&repo.path)),
+        }
+    }
+
     /// Whether the caller reads everything, operator-wide data included: `--auth none` only.
     #[must_use]
     pub fn reads_everything(&self) -> bool {

@@ -336,8 +336,8 @@ pub struct ForgeAuth<F> {
     repositories: BTreeMap<ForgeId, Vec<RepoRef>>,
     /// The patterns of the projects' context on each forge: what their agents read besides.
     context: BTreeMap<ForgeId, Vec<RepoPattern>>,
-    /// The context repositories of each forge, its patterns resolved.
-    contexts: Cache<ForgeId, Vec<RepoRef>>,
+    /// What the runs of each forge's projects read, under the names the forge gives them.
+    mirrored: Cache<ForgeId, Vec<RepoRef>>,
     access: Cache<(ForgeId, u64), BTreeSet<RepoRef>>,
 }
 
@@ -417,7 +417,7 @@ impl<F: AccessForge> ForgeAuth<F> {
             forges: config.forges.keys().cloned().collect(),
             repositories,
             context,
-            contexts: Cache::new(CACHE_LIFETIME, FAILURE_LIFETIME),
+            mirrored: Cache::new(CACHE_LIFETIME, FAILURE_LIFETIME),
             access: Cache::new(CACHE_LIFETIME, FAILURE_LIFETIME),
         })
     }
@@ -469,8 +469,8 @@ impl<F: AccessForge> ForgeAuth<F> {
         }
     }
 
-    /// The managed and context repositories `account` may read on its forge, and when that
-    /// answer expires. When the forge cannot tell, none, and it is not asked again for a while.
+    /// The managed and context repositories `account` may read on its forge, under the
+    /// configuration's names and the forge's own, and when that answer expires. When the forge cannot tell, none, and it is not asked again for a while.
     async fn readable(
         &self,
         account: &ForgeAccount,
@@ -488,7 +488,7 @@ impl<F: AccessForge> ForgeAuth<F> {
             .access
             .get_or_try(key, now, || async {
                 let mut asked: BTreeSet<RepoRef> = managed.iter().cloned().collect();
-                asked.extend(self.context(&account.forge, now).await?);
+                asked.extend(self.mirrored(&account.forge, managed, now).await?);
                 let asked: Vec<RepoRef> = asked.into_iter().collect();
                 let readable = self.forge_api.readable(account, &asked).await?;
                 Ok::<_, PortError>(readable.into_iter().filter(|r| asked.contains(r)).collect())
@@ -511,26 +511,40 @@ impl<F: AccessForge> ForgeAuth<F> {
         })
     }
 
-    /// The repositories the context patterns on `forge` name, resolved as a run resolves
-    /// them, with fournil's credential.
-    async fn context(&self, forge: &ForgeId, now: Timestamp) -> Result<Vec<RepoRef>, PortError> {
-        let Some(patterns) = self.context.get(forge) else {
-            return Ok(Vec::new());
+    /// The repositories a run of a project on `forge` reads, `managed` and the context, as
+    /// the run's manifest names them: resolved as a run resolves them, with fournil's
+    /// credential, under the forge's canonical names. A repository the forge no longer has
+    /// is left out.
+    async fn mirrored(
+        &self,
+        forge: &ForgeId,
+        managed: &[RepoRef],
+        now: Timestamp,
+    ) -> Result<Vec<RepoRef>, PortError> {
+        let patterns = self.context.get(forge).map_or(&[][..], Vec::as_slice);
+        let canonical = async |repo: &RepoRef| match self.forge_api.repository(repo).await {
+            Ok(info) => Ok(Some(info.repo)),
+            Err(PortError::NotFound(_)) => Ok(None),
+            Err(error) => Err(error),
         };
         let (repositories, _) = self
-            .contexts
+            .mirrored
             .get_or_try(forge.clone(), now, || async {
                 let mut repositories = BTreeSet::new();
+                for repo in managed {
+                    repositories.extend(canonical(repo).await?);
+                }
                 for pattern in patterns {
                     let namespace = pattern
                         .path
                         .strip_suffix("/**")
                         .or_else(|| pattern.path.strip_suffix("/*"));
                     let Some(namespace) = namespace else {
-                        repositories.insert(RepoRef {
+                        let repo = RepoRef {
                             forge: forge.clone(),
                             path: pattern.path.clone(),
-                        });
+                        };
+                        repositories.extend(canonical(&repo).await?);
                         continue;
                     };
                     for info in self.forge_api.repositories(forge, namespace).await? {
@@ -545,7 +559,7 @@ impl<F: AccessForge> ForgeAuth<F> {
             .map_err(|miss| match miss {
                 Miss::Failed(error) => error,
                 Miss::Recently { .. } => {
-                    PortError::Transient("resolving the context failed moments ago".into())
+                    PortError::Transient("naming the mirrors failed moments ago".into())
                 }
             })?;
         Ok(repositories)

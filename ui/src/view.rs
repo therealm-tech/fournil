@@ -162,7 +162,7 @@ impl<'a> View<'a> {
                 && self
                     .mirrors
                     .get(run)
-                    .is_some_and(|m| m.iter().all(|r| self.viewer.can_read(r))))
+                    .is_some_and(|m| m.iter().all(|r| self.viewer.can_read_mirror(r))))
     }
 
     /// A managed repository the caller can read.

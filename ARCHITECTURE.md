@@ -377,8 +377,9 @@ every session anyway. A browser on another site cannot log a person out, since t
 `SameSite=Lax` and the request's `Origin` must be the UI's or an allowed one.
 
 What an identity may read is asked of its forge with fournil's own credential, never with the
-person's, through the forge port's `Accounts`: the managed repositories, and those the projects'
-context names, its patterns resolved as a run resolves them and kept as long. The answer is kept
+person's, through the forge port's `Accounts`: the managed repositories, under the
+configuration's names and the forge's, and those the projects' context names, resolved as a run
+resolves them, under the names a run's manifest lists, and kept as long. The answer is kept
 five minutes per forge and account, so a person removed from a repository stops seeing it within
 that delay. An update stream ends when the answer it was authorized on expires, or sooner when
 the session does, and the browser reconnects with its `Last-Event-ID` to be authorized again. On GitHub, anyone reads a
@@ -396,7 +397,8 @@ request. Reading a repository shows its tickets, its pull requests, its runs wit
 state and cost, and the events about it, the questions and escalation reasons agents wrote
 included, since the forge's issue already shows them. What an agent wrote besides, its transcript
 and the messages it posted, may quote any repository it could read: it shows only to a person who
-reads the run's target and every mirror its manifest lists. A run that resumed a session starts
+reads the run's target and every mirror its manifest lists, its path compared whatever its case,
+as GitHub and GitLab both find a repository. A run that resumed a session starts
 from the engine state of the earlier runs of its ticket that carried it, so their mirrors count
 too, through every session they resumed in turn. A run whose manifest cannot be read shows none
 of it, nor does a resumed run while an earlier run of its ticket has no manifest. A hidden transcript, its update stream included, answers 404 like one of

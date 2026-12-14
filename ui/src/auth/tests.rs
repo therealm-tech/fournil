@@ -53,14 +53,22 @@ impl Ui {
     }
 
     fn at(accounts: MockForge, origins: &[&str], public_url: &str) -> Self {
-        Self::reading_context(accounts, origins, public_url, Vec::new())
+        Self::reading_context(
+            naming_as_asked(accounts),
+            origins,
+            public_url,
+            "acme/shop",
+            Vec::new(),
+        )
     }
 
-    /// The UI, the project `shop` reading `context` besides its repositories.
+    /// The UI, the project `shop` reading `context` besides its repositories, the first of
+    /// which the configuration names `shop`.
     fn reading_context(
         accounts: MockForge,
         origins: &[&str],
         public_url: &str,
+        shop: &str,
         context: Vec<RepoPattern>,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -70,6 +78,8 @@ impl Ui {
         std::fs::write(&key, MASTER_KEY).unwrap();
         let mut config = crate::testing::config(dir.path());
         config.projects[0].context = context;
+        config.projects[0].repositories[0] =
+            serde_json::from_value(json!({"forge": "github", "path": shop})).unwrap();
         config.forges.insert(
             ForgeId("corp".into()),
             ForgeConfig::Gitlab {
@@ -880,9 +890,33 @@ fn grace() -> ForgeAccount {
     }
 }
 
+fn repository_info(repo: RepoRef) -> RepositoryInfo {
+    RepositoryInfo {
+        repo,
+        description: None,
+        default_branch: "main".into(),
+        default_head: domain::run::CommitId("abc123".into()),
+        required_check: false,
+    }
+}
+
+/// The forge, giving each repository the name it is asked by.
+fn naming_as_asked(mut forge: MockForge) -> MockForge {
+    forge
+        .expect_repository()
+        .returning(|repo| Box::pin(std::future::ready(Ok(repository_info(repo.clone())))));
+    forge
+}
+
 /// A forge whose accounts read, of what they are asked, only `readable`; on `corp`, the
 /// group `platform` holds `platform/libs`.
 fn forge_reading(readable: &[RepoRef]) -> MockForge {
+    naming_as_asked(forge_reading_named(readable))
+}
+
+/// A forge whose accounts read, of what they are asked, only `readable`, with no
+/// repository named yet; on `corp`, the group `platform` holds `platform/libs`.
+fn forge_reading_named(readable: &[RepoRef]) -> MockForge {
     let readable = readable.to_vec();
     let mut forge = MockForge::new();
     forge.expect_readable().returning(move |_, asked| {
@@ -896,33 +930,36 @@ fn forge_reading(readable: &[RepoRef]) -> MockForge {
     forge
         .expect_repositories()
         .withf(|forge, namespace| forge.0 == "corp" && namespace == "platform")
-        .returning(|_, _| {
-            Box::pin(async {
-                Ok(vec![RepositoryInfo {
-                    repo: libs(),
-                    description: None,
-                    default_branch: "main".into(),
-                    default_head: domain::run::CommitId("abc123".into()),
-                    required_check: false,
-                }])
-            })
-        });
+        .returning(|_, _| Box::pin(async { Ok(vec![repository_info(libs())]) }));
     forge
 }
 
 /// The UI, `shop` reading `context`, with a run `r1` on `acme/shop` whose agent read
 /// `mirrors` and wrote a transcript.
 async fn ui_with_a_run(forge: MockForge, context: Vec<RepoPattern>, mirrors: &[RepoRef]) -> Ui {
-    let ui = Ui::reading_context(forge, &[], PUBLIC_URL, context);
+    ui_with_a_run_on("acme/shop", forge, context, mirrors).await
+}
+
+/// The same, the configuration naming the run's repository `shop`.
+async fn ui_with_a_run_on(
+    shop: &str,
+    forge: MockForge,
+    context: Vec<RepoPattern>,
+    mirrors: &[RepoRef],
+) -> Ui {
+    let ui = Ui::reading_context(forge, &[], PUBLIC_URL, shop, context);
     ui.state.ingest(
         crate::index::Gained {
             restarted: false,
-            events: vec![crate::testing::run_started(
+            events: vec![crate::testing::event(
                 "e1",
-                "r1",
-                1,
-                "author",
+                "run.started",
                 "2026-12-13T10:00:00Z",
+                &crate::testing::about(
+                    shop,
+                    1,
+                    &json!({"runId": "r1", "role": "author", "model": "m", "base": "abc123", "resumedSession": null}),
+                ),
             )],
         },
         Timestamp::now(),
@@ -1014,6 +1051,44 @@ async fn shows_the_transcript_of_a_run_that_read_two_forges_to_a_person_who_read
             "/api/v1/runs/r1/transcript",
             Some(&session_of(&[ada(), grace()])),
         )
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn shows_the_transcript_of_a_run_whose_manifest_names_a_repository_in_another_case() {
+    let ui = ui_with_a_run_on(
+        "Acme/Shop",
+        forge_reading(&[RepoRef::new("github", "Acme/Shop")]),
+        Vec::new(),
+        &[shop()],
+    )
+    .await;
+
+    let response = ui
+        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
+        .await;
+
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn shows_the_transcript_of_a_run_on_a_repository_renamed_since_the_configuration_named_it() {
+    let old = RepoRef::new("github", "acme/old-shop");
+    let mut forge = forge_reading_named(&[old.clone(), shop()]);
+    forge.expect_repository().returning(|repo| {
+        let canonical = if repo.path == "acme/old-shop" {
+            shop()
+        } else {
+            repo.clone()
+        };
+        Box::pin(std::future::ready(Ok(repository_info(canonical))))
+    });
+    let ui = ui_with_a_run_on("acme/old-shop", forge, Vec::new(), &[shop()]).await;
+
+    let response = ui
+        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
         .await;
 
     assert_eq!(response.status(), StatusCode::OK);

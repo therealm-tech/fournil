@@ -6,7 +6,7 @@ use domain::ports::{PortError, PortResult};
 use serde::de::DeserializeOwned;
 use tracing::debug;
 
-use crate::transport::{Method, Request, Response, Transport};
+use crate::transport::{Method, PersonalRequest, Request, Response, Transport};
 
 /// An error of the GitLab adapter itself, boxed into a [`PortError`].
 #[derive(Debug, thiserror::Error)]
@@ -195,35 +195,54 @@ impl<T: Transport> Api<T> {
             .await
             .map_err(PortError::Transient)?;
         debug!(%target, status = response.status, "GitLab answered");
-        match response.status {
-            200..=299 | 304 => Ok(response),
-            404 => Err(PortError::NotFound(target)),
-            401 | 403 => Err(PortError::Denied(format!(
-                "{target}: {}",
-                message(&response.body)
-            ))),
-            429 => Err(PortError::RateLimited {
-                retry_after: response.retry_after,
-            }),
-            status => {
-                let error = GitlabError::Status {
-                    target,
-                    status,
-                    message: message(&response.body),
-                };
-                if status >= 500 {
-                    Err(PortError::Transient(Box::new(error)))
-                } else {
-                    Err(error.into())
-                }
-            }
-        }
+        sort(target, response)
+    }
+
+    /// A call made for a person. Its answer is never cached, and never logged: it may hold
+    /// the person's token.
+    pub async fn personal(&self, request: PersonalRequest) -> PortResult<Response> {
+        let target = request.target();
+        debug!(target, "calling GitLab for a person");
+        let response = self
+            .transport
+            .send_personal(request)
+            .await
+            .map_err(PortError::Transient)?;
+        debug!(target, status = response.status, "GitLab answered");
+        sort(target.to_owned(), response)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cached>> {
         self.cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Sorts an answer by what the caller can do about it.
+fn sort(target: String, response: Response) -> PortResult<Response> {
+    match response.status {
+        200..=299 | 304 => Ok(response),
+        404 => Err(PortError::NotFound(target)),
+        401 | 403 => Err(PortError::Denied(format!(
+            "{target}: {}",
+            message(&response.body)
+        ))),
+        429 => Err(PortError::RateLimited {
+            retry_after: response.retry_after,
+        }),
+        status => {
+            let error = GitlabError::Status {
+                target,
+                status,
+                message: message(&response.body),
+            };
+            if status >= 500 {
+                Err(PortError::Transient(Box::new(error)))
+            } else {
+                Err(error.into())
+            }
+        }
     }
 }
 

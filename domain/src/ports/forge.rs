@@ -7,6 +7,7 @@ use crate::outcome::{ReviewComment, Verdict};
 use crate::release::Release;
 use crate::repo::{ForgeId, RepoRef};
 use crate::run::{CommitId, GitRemote, RunId};
+use crate::secret::Secret;
 use crate::ticket::{
     Account, Comment, DependencyStatus, Issue, Milestone, TicketDraft, TicketId, TicketState,
 };
@@ -275,6 +276,77 @@ pub trait Releases: Send + Sync {
         repo: &RepoRef,
         draft: &ReleaseDraft,
     ) -> impl Future<Output = PortResult<String>> + Send;
+}
+
+/// A person's account on a forge, as a token of their own proves it. `id` never changes; the
+/// login can.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ForgeAccount {
+    pub forge: ForgeId,
+    pub id: u64,
+    pub login: String,
+}
+
+/// Where a browser is sent to let fournil read who the person is: an OAuth authorization
+/// request with PKCE (RFC 6749 §4.1.1, RFC 7636 §4.3), its challenge `S256`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizationRequest {
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub state: String,
+    pub code_challenge: String,
+}
+
+/// What the code the forge sent back is traded with for a token of the person's (RFC 6749
+/// §4.1.3, RFC 7636 §4.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthorizationGrant {
+    pub client_id: String,
+    pub client_secret: Secret,
+    pub code: Secret,
+    pub redirect_uri: String,
+    pub code_verifier: Secret,
+}
+
+/// The people who read the UI: who a token of theirs belongs to, and which repositories they
+/// may read. A person's token only ever asks who they are; what they may read is asked with
+/// fournil's own credential.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait Accounts: Send + Sync {
+    /// The forge's authorization page for `request`, asking for no more than the identity.
+    ///
+    /// # Errors
+    ///
+    /// A forge this adapter does not serve.
+    fn authorization_url(
+        &self,
+        forge: &ForgeId,
+        request: &AuthorizationRequest,
+    ) -> PortResult<String>;
+
+    /// Trades an authorization code for the person's token.
+    fn redeem(
+        &self,
+        forge: &ForgeId,
+        grant: &AuthorizationGrant,
+    ) -> impl Future<Output = PortResult<Secret>> + Send;
+
+    /// The account `token` belongs to; [`super::PortError::Denied`] for a token the forge
+    /// refuses.
+    fn identify(
+        &self,
+        forge: &ForgeId,
+        token: &Secret,
+    ) -> impl Future<Output = PortResult<ForgeAccount>> + Send;
+
+    /// Which of `repositories`, all on the account's forge, the account may read: everything
+    /// shown about a repository, its code included. A repository the forge hides from
+    /// fournil's credential counts as unreadable.
+    fn readable(
+        &self,
+        account: &ForgeAccount,
+        repositories: &[RepoRef],
+    ) -> impl Future<Output = PortResult<Vec<RepoRef>>> + Send;
 }
 
 /// A forge behind the verbs fournil needs. Every argument names its forge in a [`RepoRef`]:

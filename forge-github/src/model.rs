@@ -81,6 +81,13 @@ pub(crate) struct Comment {
     pub(crate) created_at: Timestamp,
 }
 
+/// An account as `/user` and `/user/{id}` answer it.
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct Person {
+    pub(crate) id: u64,
+    pub(crate) login: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Permission {
     #[serde(default)]
@@ -207,6 +214,9 @@ pub(crate) struct Repository {
     pub(crate) allow_squash_merge: Option<bool>,
     #[serde(default)]
     pub(crate) allow_rebase_merge: Option<bool>,
+    /// Absent counts as private: only an explicit `false` opens a repository to everyone.
+    #[serde(default)]
+    pub(crate) private: Option<bool>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

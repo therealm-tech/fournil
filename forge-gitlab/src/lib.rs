@@ -1,6 +1,7 @@
 //! Forge adapter for GitLab, gitlab.com or self-managed, authenticated as a bot account with a
 //! project or group access token.
 
+mod accounts;
 mod api;
 mod change_requests;
 mod ci;

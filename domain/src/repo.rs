@@ -137,6 +137,12 @@ impl ForgeDirectory {
         self
     }
 
+    /// Where `forge` serves its web pages, or `None` for a forge the directory does not hold.
+    #[must_use]
+    pub fn web_url(&self, forge: &ForgeId) -> Option<&str> {
+        self.forges.get(forge).map(|(_, url)| url.as_str())
+    }
+
     /// The ticket a `Depends-on:` entry points to, read from the issue in `from`; `None` for an
     /// URL on no configured forge.
     #[must_use]
@@ -252,6 +258,19 @@ mod tests {
             repo: RepoRef::new(forge, path),
             issue: IssueNumber(issue),
         }
+    }
+
+    #[test]
+    fn gives_a_forges_web_url_without_its_trailing_slash() {
+        let directory = ForgeDirectory::default().with(
+            &ForgeId("corp".into()),
+            ForgeKind::Gitlab,
+            "https://gitlab.corp.example/",
+        );
+
+        let url = directory.web_url(&ForgeId("corp".into()));
+
+        assert_eq!(url, Some("https://gitlab.corp.example"));
     }
 
     #[test]

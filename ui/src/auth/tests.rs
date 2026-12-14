@@ -266,6 +266,28 @@ fn repository_ids(page: &Value) -> Vec<&str> {
 
 struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
 
+/// Every log line of this thread, at every level, until the guard drops.
+fn capture_logs() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+    let logs = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let writer = Arc::clone(&logs);
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || CapturedLogs(Arc::clone(&writer)))
+        .finish();
+    (logs, tracing::subscriber::set_default(subscriber))
+}
+
+/// Forgets what was captured, once every call site the scenario reaches has registered.
+///
+/// A call site that a concurrent test registers, with no subscriber of its own, while this
+/// thread installs its subscriber can keep tracing's cached answer that nobody listens: the
+/// capture then misses its lines. Rebuilding the cache after a first pass over the scenario
+/// makes every one of them ask again.
+fn listen_afresh(logs: &Mutex<Vec<u8>>) {
+    tracing_core::callsite::rebuild_interest_cache();
+    logs.lock().unwrap().clear();
+}
+
 impl std::io::Write for CapturedLogs {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().write(buf)
@@ -450,14 +472,11 @@ async fn refuses_an_expired_login_cookie() {
 
 #[tokio::test]
 async fn keeps_the_token_out_of_the_logs_and_the_cookies() {
-    let logs = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let writer = Arc::clone(&logs);
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || CapturedLogs(Arc::clone(&writer)))
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (logs, _guard) = capture_logs();
     let ui = Ui::new(forge_logging_in());
+    let (login, state) = ui.start_login().await;
+    ui.callback(&login, &state).await;
+    listen_afresh(&logs);
     let (login, state) = ui.start_login().await;
 
     let response = ui.callback(&login, &state).await;
@@ -478,14 +497,11 @@ async fn keeps_the_token_out_of_the_logs_and_the_cookies() {
 
 #[tokio::test]
 async fn keeps_a_bearer_token_out_of_the_logs() {
-    let logs = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let writer = Arc::clone(&logs);
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || CapturedLogs(Arc::clone(&writer)))
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+    let (logs, _guard) = capture_logs();
     let ui = Ui::new(reading());
+    ui.get_with_token("/api/v1/repositories", TOKEN, Some("github"))
+        .await;
+    listen_afresh(&logs);
 
     let response = ui
         .get_with_token("/api/v1/repositories", TOKEN, Some("github"))

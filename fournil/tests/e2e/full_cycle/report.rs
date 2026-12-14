@@ -3,11 +3,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use domain::event::Ticket;
+use domain::event::{ReleaseNoteSource, Ticket};
 use jiff::Timestamp;
 
 use super::story::Observations;
-use super::verdict::{self, COST_CAP, SET_ASIDE, Verdict};
+use super::verdict::{self, COST_CAP, Verdict};
 use crate::log::Log;
 
 pub fn render(log: &Log, seen: &Observations, verdict: &Verdict) -> String {
@@ -80,10 +80,12 @@ fn write_releases(report: &mut String, log: &Log, seen: &Observations) {
             .find(|r| r.data.repository.forge == release.forge && r.data.version == release.version)
             .map_or("none", |r| r.data.url.as_str());
         let _ = writeln!(report, "- Release: {url}");
-        let note = match release.body_at_merge.as_deref() {
-            None => "not merged",
-            Some(body) if body.contains(SET_ASIDE) => "fell back to the pull request titles",
-            Some(_) => "the releaser's, checked",
+        let note = match log.release_note(&release.forge, &release.version) {
+            Some(ReleaseNoteSource::Releaser) => "the releaser's, checked".to_owned(),
+            Some(ReleaseNoteSource::Titles { reason }) => {
+                format!("fell back to the pull request titles: {reason}")
+            }
+            None => "unknown".to_owned(),
         };
         let _ = writeln!(report, "- Note: {note}");
     }

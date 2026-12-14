@@ -2,7 +2,7 @@
 //! about what fournil controls and fails the test; a warning is about what the model decides
 //! and only goes in the report.
 
-use domain::event::{EventId, Ticket};
+use domain::event::{EventId, ReleaseNoteSource, Ticket};
 
 use super::story::{Observations, ReleaseSeen};
 use crate::log::Log;
@@ -11,9 +11,6 @@ use crate::log::Log;
 pub const COST_CAP: f64 = 7.0;
 /// How long fournil has to stop once sent `SIGTERM`.
 const STOP_SECONDS: f64 = 60.0;
-/// What the release pull request says when the releaser's note was set aside.
-pub const SET_ASIDE: &str = "The releaser's note was set aside";
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Verdict {
     pub failures: Vec<String>,
@@ -189,13 +186,9 @@ fn releases(log: &Log, seen: &Observations, verdict: &mut Verdict) {
             continue;
         };
         published_as_merged(release, &name, verdict);
-        if release
-            .body_at_merge
-            .as_deref()
-            .is_some_and(|b| b.contains(SET_ASIDE))
-        {
+        if let Some(ReleaseNoteSource::Titles { reason }) = log.release_note(forge, version) {
             verdict.warn(format!(
-                "the note of {name} fell back to the pull request titles"
+                "the note of {name} fell back to the pull request titles: {reason}"
             ));
         }
     }
@@ -254,7 +247,7 @@ fn published_as_merged(release: &ReleaseSeen, name: &str, verdict: &mut Verdict)
     let merged = release
         .body_at_merge
         .as_deref()
-        .and_then(publisher::notes::extract);
+        .and_then(domain::release::note_in);
     match (merged, &release.published) {
         (Some(merged), Some(published)) => verdict.check(merged.trim() == published.trim(), || {
             format!(

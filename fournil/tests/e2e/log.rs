@@ -5,8 +5,8 @@ use std::path::Path;
 
 use domain::event::{
     Event, EventId, EventKind, MessagePosted, MessageRead, MilestoneStuck, Payload,
-    PullRequestOpened, QuestionsPosted, ReleasePublished, ReplyReceived, RunEnded, RunStarted,
-    Ticket, TicketEscalated, TicketMoved, VerdictPosted,
+    PullRequestOpened, QuestionsPosted, ReleaseNoteSource, ReleasePublished, ReplyReceived,
+    RunEnded, RunStarted, Ticket, TicketEscalated, TicketMoved, VerdictPosted,
 };
 use domain::run::{Manifest, RunEnd};
 
@@ -162,6 +162,21 @@ impl Log {
             EventKind::ReleasePublished(r) => Some(r),
             _ => None,
         })
+    }
+
+    /// How the note of the release pull request of `version` on `forge` was written, when
+    /// fournil recorded it.
+    pub fn release_note(&self, forge: &str, version: &str) -> Option<&ReleaseNoteSource> {
+        self.select(|k| match k {
+            EventKind::ReleasePullRequestOpened(r)
+                if r.repository.forge == forge && r.version == version =>
+            {
+                r.note.as_ref()
+            }
+            _ => None,
+        })
+        .last()
+        .map(|r| r.data)
     }
 
     pub fn stuck(&self) -> Vec<At<'_, MilestoneStuck>> {

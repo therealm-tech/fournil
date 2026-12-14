@@ -155,6 +155,46 @@ The tests of one forge only:
 task test:e2e -- gitlab
 ```
 
+With `FOURNIL_E2E_UI=1`, a test also starts `fournil ui` on the same configuration, on a free
+loopback port with no login, and prints its URL as it starts, to follow fournil in a browser; the
+UI stops with the test, and its log is `fournil-ui.log` beside `fournil.log`:
+
+```sh
+FOURNIL_E2E_UI=1 task test:e2e:full
+```
+
+The full cycle is one test, which `task test:e2e` leaves out: it plays a whole milestone cycle on
+one fournil project across both sandboxes, with the broker on. On GitHub, two tickets run side by
+side: one merges and shares a value through the broker, the other touches `pyproject.toml`, a
+sensitive path, and is handed to a person, who turns it down. A GitLab ticket that depends on the
+first waits in `blocked` until it merges, and a fix in the next GitHub milestone waits until the
+person closes the first one. Three releases follow, the second GitHub one only once the first is
+tagged. It needs the same settings and credentials as the other end-to-end tests, takes one to two
+hours, and costs up to $7: four tickets and three releases at one dollar each, the daily cap of
+its configuration.
+
+```sh
+task test:e2e:full
+```
+
+Only one end-to-end run at a time per sandbox: two `fournil run` on the same repository take each
+other's tickets. Before creating anything, the full cycle checks the credentials and tools, then
+refuses to start while a sandbox has an open issue labelled `fournil::*`, an open pull request on
+a `fournil/*` branch, an open milestone, or a default branch whose CI is not green, and lists what
+it found.
+
+Each run works in milestones of its own, `0.N.0` and `0.N.1` with `N` the minutes since the epoch,
+and closes its issues, pull requests and milestones once over, but keeps its tags and releases: a
+release lists the pull requests merged since the previous tag, all of them when there is none, so
+the kept tags bound the next run's notes. The checks on what fournil controls fail the test; what
+the model decides, such as sharing a fact through the broker or sorting a line into a section, only
+warns. Whether it passes or not, the full cycle keeps its state directory and writes `report.md`
+there, with each ticket's states, attempts and cost, each release's note, the cost by role, the
+duration of each step, the warnings and the failed checks, and prints its path. Beside it,
+`observations.json` holds what the test saw on the forges: with `events.jsonl`, it is what the
+offline tests in `fournil/tests/e2e/full_cycle/tests.rs` judge, from the fixtures of a passing run
+in `fournil/tests/e2e/fixtures/`.
+
 A new behaviour comes with its tests, a fix with the test that would have caught it. A test reads
 as given, when, then, and its name states the behaviour. The ports of the `domain` crate have
 generated mocks behind its `mock` feature: a crate testing against a port adds

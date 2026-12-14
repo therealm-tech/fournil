@@ -18,6 +18,7 @@ use crate::sandbox::{ForgeSection, setting_or};
 pub struct Repository {
     pub auto_merge: bool,
     pub auto_release: bool,
+    pub concurrency: NonZeroU32,
 }
 
 impl Repository {
@@ -27,6 +28,7 @@ impl Repository {
             serde_json::from_value(serde_json::json!({ "forge": forge.id, "path": forge.path }))
                 .unwrap();
         repository.auto_merge = self.auto_merge;
+        repository.concurrency = self.concurrency;
         repository.auto_release = AutoRelease {
             enabled: self.auto_release,
             grace: Duration::from_secs(1),
@@ -35,12 +37,24 @@ impl Repository {
     }
 }
 
-/// One project over `repositories`, the agents on `FOURNIL_E2E_MODEL` and each ticket and
-/// release capped at `FOURNIL_E2E_TICKET_BUDGET`.
+/// One project over `repositories`, its agents sharing facts through the broker when `broker`
+/// is set.
+pub fn project(repositories: Vec<RepositoryConfig>, broker: bool) -> ProjectConfig {
+    ProjectConfig {
+        name: "sandbox".to_owned(),
+        repositories,
+        context: Vec::new(),
+        broker,
+    }
+}
+
+/// The agents on `FOURNIL_E2E_MODEL`, each ticket and release capped at
+/// `FOURNIL_E2E_TICKET_BUDGET`, and the day at `daily`.
 pub fn operator(
     state_dir: PathBuf,
     forges: &[&ForgeSection],
-    repositories: Vec<RepositoryConfig>,
+    project: ProjectConfig,
+    daily: Usd,
 ) -> OperatorConfig {
     let role = RoleConfig {
         engine: domain::config::EngineKind::default(),
@@ -55,12 +69,7 @@ pub fn operator(
             .iter()
             .map(|f| (f.id.clone(), f.config.clone()))
             .collect(),
-        projects: vec![ProjectConfig {
-            name: "sandbox".to_owned(),
-            repositories,
-            context: Vec::new(),
-            broker: false,
-        }],
+        projects: vec![project],
         roles: Roles {
             spec_check: role.clone(),
             author: role.clone(),
@@ -81,7 +90,7 @@ pub fn operator(
             per_ticket: budget,
             per_release: budget,
             attempts: NonZeroU32::new(2).unwrap(),
-            daily: Some(Usd(5.0)),
+            daily: Some(daily),
             per_milestone: None,
         },
         timing: Timing {
@@ -125,11 +134,13 @@ mod tests {
         let repository = Repository {
             auto_merge: true,
             auto_release: true,
+            concurrency: NonZeroU32::new(2).unwrap(),
         };
         let config = operator(
             dir.path().join("state"),
             &[&forge],
-            vec![repository.on(&forge)],
+            project(vec![repository.on(&forge)], true),
+            Usd(7.0),
         );
 
         write(&config, &path);

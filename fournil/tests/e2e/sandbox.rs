@@ -37,6 +37,9 @@ pub enum PullState {
 pub struct Pull {
     pub number: u64,
     pub state: PullState,
+    pub url: String,
+    pub body: String,
+    pub merged_at: Option<jiff::Timestamp>,
 }
 
 #[derive(Debug, Clone)]
@@ -52,8 +55,17 @@ impl IssueView {
     }
 }
 
+/// What [`Sandbox::clean_up`] leaves behind, beside the commits merged on the default branch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cleanup {
+    /// Nothing: milestones, issues, pull requests, releases and tags are removed.
+    Nothing,
+    /// The history: issues, pull requests and milestones are closed, releases and tags kept.
+    History,
+}
+
 /// A person with write access to the sandbox, acting through the forge's API with their own
-/// token, never fournil's. Everything it creates is recorded and removed by [`Self::clean_up`].
+/// token, never fournil's. Everything it creates is recorded for [`Self::clean_up`].
 pub trait Sandbox: Send + Sync + 'static {
     /// The forge fournil reaches the sandbox through, its credential written under `secrets`.
     fn forge(&self, secrets: &std::path::Path) -> ForgeSection;
@@ -72,6 +84,14 @@ pub trait Sandbox: Send + Sync + 'static {
 
     fn remove_labels(&self, issue: u64) -> impl Future<Output = ()> + Send;
 
+    /// The issue's page, as a `Depends-on:` line names it.
+    fn issue_url(&self, issue: u64) -> String;
+
+    fn close_issue_not_planned(&self, issue: u64) -> impl Future<Output = ()> + Send;
+
+    /// Closes the milestone [`Self::create_milestone`] returned.
+    fn close_milestone(&self, milestone: u64) -> impl Future<Output = ()> + Send;
+
     fn issue(&self, issue: u64) -> impl Future<Output = IssueView> + Send;
 
     /// The bodies of the issue's comments, oldest first, system notes left out.
@@ -86,12 +106,19 @@ pub trait Sandbox: Send + Sync + 'static {
     /// it back.
     fn try_merge(&self, number: u64) -> impl Future<Output = bool> + Send;
 
+    fn close_pull(&self, number: u64) -> impl Future<Output = ()> + Send;
+
     /// The description of the release of `tag`, once there is one.
     fn release(&self, tag: &str) -> impl Future<Output = Option<String>> + Send;
 
-    /// Removes or closes everything the scenario created, ignoring what is already gone. The
-    /// commits merged on the default branch stay: it takes a pull request to change it.
-    fn clean_up(&self) -> impl Future<Output = ()> + Send;
+    /// Why a scenario cannot start on the sandbox now: another one's tickets, pull requests or
+    /// milestones still open, or a default branch whose CI is not green. Empty when it can.
+    fn busy(&self) -> impl Future<Output = Vec<String>> + Send;
+
+    /// Removes or closes everything the scenario created, ignoring what is already gone, and
+    /// deletes its `fournil/*` branches. The commits merged on the default branch stay: it
+    /// takes a pull request to change it.
+    fn clean_up(&self, keep: Cleanup) -> impl Future<Output = ()> + Send;
 }
 
 pub const POLL: Duration = Duration::from_secs(15);

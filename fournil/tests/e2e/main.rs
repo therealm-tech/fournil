@@ -4,12 +4,14 @@
 
 mod config;
 mod fournil;
+mod full_cycle;
 mod github;
 mod gitlab;
 mod log;
 mod sandbox;
 
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,7 +20,9 @@ use crate::fournil::Fournil;
 use crate::github::Github;
 use crate::gitlab::Gitlab;
 use crate::log::Log;
-use crate::sandbox::{IssueView, PullState, Sandbox, wait_until};
+use domain::run::Usd;
+
+use crate::sandbox::{Cleanup, IssueView, PullState, Sandbox, wait_until};
 
 /// A ticket's way from `ready` to a merged pull request: agent runs, CI and a review.
 const TICKET_DEADLINE: Duration = Duration::from_mins(45);
@@ -88,11 +92,14 @@ impl<S: Sandbox> Ticket<S> {
     }
 }
 
-/// A suffix no earlier run used, and a milestone version above any earlier one.
-fn unique() -> (String, String) {
+/// The day's cap of a scenario: a ticket and its release, with room for a second attempt.
+const DAILY_BUDGET: f64 = 5.0;
+
+/// A suffix no earlier run used, and a minor version above any earlier one: the minutes since
+/// the epoch.
+fn unique() -> (String, i64) {
     let now = jiff::Timestamp::now();
-    let minutes = now.as_second() / 60;
-    (now.as_millisecond().to_string(), format!("0.{minutes}.0"))
+    (now.as_millisecond().to_string(), now.as_second() / 60)
 }
 
 /// Sets up the ticket, runs `scenario` on it, then stops fournil and cleans the sandbox up,
@@ -111,7 +118,8 @@ async fn scenario<S, Fut>(
     let secrets = tempfile::tempdir().unwrap();
     let sandbox = Arc::new(sandbox);
     let forge = sandbox.forge(secrets.path());
-    let (suffix, version) = unique();
+    let (suffix, minor) = unique();
+    let version = format!("0.{minor}.0");
     let milestone = sandbox.create_milestone(&version).await;
     let issue = sandbox
         .create_issue(
@@ -123,7 +131,8 @@ async fn scenario<S, Fut>(
     let config = config::operator(
         dir.path().join("state"),
         &[&forge],
-        vec![repository.on(&forge)],
+        config::project(vec![repository.on(&forge)], false),
+        Usd(DAILY_BUDGET),
     );
     let fournil = Arc::new(Fournil::start(dir.path(), &config));
     let ticket = Ticket {
@@ -138,7 +147,7 @@ async fn scenario<S, Fut>(
     let outcome = tokio::spawn(run(ticket)).await;
 
     let stopped = fournil.stop().await;
-    sandbox.clean_up().await;
+    sandbox.clean_up(Cleanup::Nothing).await;
     if outcome.is_err() || !stopped.is_some_and(|s| s.success()) {
         let kept = dir.keep();
         eprintln!("fournil's state and log are kept in {}", kept.display());
@@ -186,7 +195,7 @@ async fn merges_and_releases_a_ticket<S: Sandbox>(ticket: Ticket<S>) {
     let log = ticket.fournil.log();
     let verdicts = log.verdicts(&ticket.id);
     assert!(
-        verdicts.iter().any(|v| v.pull_request == pull.number),
+        verdicts.iter().any(|v| v.data.pull_request == pull.number),
         "no verdict posted on the pull request: {verdicts:?}"
     );
 
@@ -290,12 +299,14 @@ async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
 const RELEASED: Repository = Repository {
     auto_merge: true,
     auto_release: true,
+    concurrency: NonZeroU32::MIN,
 };
 
 /// Leaves the pull request to a person and the milestone open.
 const MANUAL: Repository = Repository {
     auto_merge: false,
     auto_release: false,
+    concurrency: NonZeroU32::MIN,
 };
 
 #[tokio::test]
@@ -374,4 +385,10 @@ async fn e2e_gitlab_resumes_a_question_with_the_reply() {
         resumes_a_question_with_the_reply,
     )
     .await;
+}
+
+#[tokio::test]
+#[ignore = "plays the full cycle on both sandboxes, up to $7: `task test:e2e:full`"]
+async fn e2e_full_cycle() {
+    full_cycle::play().await;
 }

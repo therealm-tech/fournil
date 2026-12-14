@@ -58,6 +58,20 @@ tasks:
 
   test:e2e:
     desc: Run fournil end to end on the sandbox repositories with the real claude CLI, which costs money
+    cmds:
+      - task: e2e
+        vars:
+          FILTER: --skip e2e_full_cycle
+
+  test:e2e:full:
+    desc: Play the full cycle on both sandboxes with the real claude CLI, which costs up to $7
+    cmds:
+      - task: e2e
+        vars:
+          FILTER: --exact e2e_full_cycle
+
+  e2e:
+    internal: true
     vars:
       PERSON_TOKEN:
         sh: printf %s "${FOURNIL_E2E_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}"
@@ -67,7 +81,7 @@ tasks:
       FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE: '{{.FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE | default (print .HOME "/.config/fournil/github-app.pem")}}'
       FOURNIL_E2E_GITHUB_TOKEN: '{{.PERSON_TOKEN}}'
     cmds:
-      - cargo test -p fournil --test e2e --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
+      - cargo test -p fournil --test e2e --locked -- --ignored --test-threads=1 {{.FILTER}} {{.CLI_ARGS}}
 
   coverage:
     desc: Run the tests and measure their line and region coverage

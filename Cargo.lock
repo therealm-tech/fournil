@@ -716,6 +716,7 @@ dependencies = [
  "reviewer",
  "runner-local",
  "scheduler",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

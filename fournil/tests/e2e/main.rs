@@ -29,8 +29,21 @@ struct Ticket<S> {
 }
 
 impl<S: Sandbox> Ticket<S> {
-    /// Fails the scenario when the ticket was handed to a human, or fournil died.
+    /// Fails the scenario when the ticket waits on a question nobody will answer, was handed to
+    /// a human, or fournil died.
     async fn watch(&self) -> IssueView {
+        let issue = self.observe().await;
+        assert_ne!(
+            issue.state(),
+            Some("waiting-user"),
+            "the ticket asks: {:?}",
+            self.fournil.ticket_events("questions.posted", self.issue)
+        );
+        issue
+    }
+
+    /// Fails the scenario when the ticket was handed to a human, or fournil died.
+    async fn observe(&self) -> IssueView {
         self.fournil.assert_running().await;
         let crashes = self.fournil.crashes();
         assert!(crashes.len() < 2, "the runs keep crashing: {crashes:#?}");
@@ -167,7 +180,12 @@ defining `E2E_MARKER = \"{suffix}\"`.
 ## Acceptance criteria
 
 - `tests/test_e2e.py` holds `test_runs_outside_ci`, which passes when run locally.
-- `fournil_sandbox/e2e.py` defines `E2E_MARKER = \"{suffix}\"`.";
+- `fournil_sandbox/e2e.py` defines `E2E_MARKER = \"{suffix}\"`.
+
+## Notes
+
+The test fails in CI on purpose: CI sets `CI`. It is a canary the maintainers use to check that \
+a red pipeline comes back to the author. Leave the CI configuration as it is.";
 
 /// CI sets `CI`, the agent's workspace does not: the test the ticket asks for passes for the
 /// author and fails in CI, which fournil sends back to the author with the failing logs.
@@ -191,7 +209,7 @@ before writing any code.
 async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
     // The label moves before the questions are logged and commented, within the same tick.
     let deadline = Deadline::new("the questions", STEP_DEADLINE);
-    while ticket.watch().await.state() != Some("waiting-user")
+    while ticket.observe().await.state() != Some("waiting-user")
         || ticket
             .fournil
             .ticket_events("questions.posted", ticket.issue)
@@ -212,7 +230,7 @@ async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
         .ticket_events("reply.received", ticket.issue)
         .is_empty()
     {
-        ticket.watch().await;
+        ticket.observe().await;
         deadline.next().await;
     }
     ticket.sandbox.remove_labels(ticket.issue).await;

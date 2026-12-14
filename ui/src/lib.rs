@@ -10,6 +10,7 @@ mod docs;
 #[allow(dead_code)]
 mod error;
 mod forge;
+mod host;
 mod index;
 mod state;
 #[cfg(test)]

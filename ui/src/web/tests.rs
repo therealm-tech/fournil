@@ -134,7 +134,12 @@ async fn leaves_the_api_routes_to_the_api() {
     );
 
     let response = crate::api::router(state)
-        .oneshot(Request::get("/openapi.json").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::get("/openapi.json")
+                .header("host", "localhost:8080")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
 

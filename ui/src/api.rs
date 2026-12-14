@@ -16,6 +16,7 @@ use aide::openapi::{OpenApi, SecurityScheme, Tag};
 use aide::transform::{TransformOpenApi, TransformOperation};
 use axum::Router;
 
+use crate::AuthMode;
 use crate::state::AppState;
 
 const TAG_SESSION: &str = "Session";
@@ -37,12 +38,17 @@ const SCHEME_FORGE_TOKEN: &str = "forgeToken";
 /// The UI's whole HTTP surface: the API under `/api/v1`, its reference, the login flow, and the
 /// single-page app.
 pub fn router(state: AppState) -> Router {
+    let auth = state.auth();
     let (api_router, api) = documented();
-    api_router
+    let router = api_router
         .with_state(state)
         .merge(crate::docs::routes(&api))
         .merge(crate::auth::routes())
-        .merge(crate::web::routes())
+        .merge(crate::web::routes());
+    match auth {
+        AuthMode::None => router.layer(axum::middleware::from_fn(crate::host::loopback_only)),
+        AuthMode::Forge => router,
+    }
 }
 
 /// The API's `OpenAPI` document, as `/openapi.json` serves it.

@@ -20,6 +20,8 @@ pub enum ApiError {
     NotFound(String),
     #[error("the forge did not answer")]
     Forge,
+    #[error("without authentication, this UI answers only at localhost, 127.0.0.1 or [::1]")]
+    Misdirected,
 }
 
 /// The body of every error.
@@ -44,6 +46,7 @@ impl ApiError {
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Forge => StatusCode::BAD_GATEWAY,
+            Self::Misdirected => StatusCode::MISDIRECTED_REQUEST,
         }
     }
 
@@ -55,6 +58,7 @@ impl ApiError {
             Self::Unauthenticated => "unauthenticated",
             Self::NotFound(_) => "not-found",
             Self::Forge => "forge-unavailable",
+            Self::Misdirected => "misdirected",
         }
     }
 }

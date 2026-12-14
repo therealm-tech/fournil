@@ -341,7 +341,10 @@ logged in to stays hidden. The session is a short-lived signed cookie holding on
 forge. Another client calls the API with a token of its own forge account and the forge's id in
 the `Fournil-Forge` header, read the same way and kept only as long as the request. Browsers on
 other origins may call it only from the origins the operator allows. `--auth none` shows
-everything to anyone, and is refused unless the UI listens on a loopback address.
+everything to anyone, and is refused unless the UI listens on a loopback address. It then answers
+only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]`, with or without a port, and
+refuses any other with 421, so that a page whose domain an attacker points at 127.0.0.1 (DNS
+rebinding) reads nothing from the operator's browser.
 
 ## Ticket lifecycle
 

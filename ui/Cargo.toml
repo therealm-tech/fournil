@@ -11,7 +11,7 @@ publish = false
 aide = { version = "=0.16.0-alpha.4", features = ["axum", "axum-json", "axum-query", "macros"] }
 artifact-store-local = { path = "../artifact-store-local" }
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
-base64 = "0.22.1"
+base64 = "0.23.0"
 clap.workspace = true
 domain = { path = "../domain" }
 event-log-jsonl = { path = "../event-log-jsonl" }
@@ -28,7 +28,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "net", "rt", "sync", "time"] }
 tokio-stream = "0.1.19"
 tokio-util.workspace = true
-tower-http = { version = "0.6.11", features = ["cors", "set-header"] }
+tower-http = { version = "0.7.0", features = ["cors", "set-header"] }
 tracing.workspace = true
 url = "2.5.9"
 uuid.workspace = true

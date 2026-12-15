@@ -99,6 +99,7 @@ function Tiles({
       <Tile
         label="Needs a person"
         value={waiting ?? "–"}
+        meter={null}
         tone={waiting ? "alert" : undefined}
         note={oldest ? `oldest ${duration(between(oldest, now))}` : undefined}
       />
@@ -212,7 +213,7 @@ function PullRequestCell({ ticket }: { ticket: TicketSummaryResponse }) {
   return (
     <a href={pr.url} className="pr">
       <span className="mono">#{pr.number}</span>
-      {ci !== "none" && <span className={`ci ${ci}`}>{CI_LABELS[ci]}</span>}
+      {ci !== "none" && <span className={`ci-status ${ci}`}>{CI_LABELS[ci]}</span>}
     </a>
   );
 }

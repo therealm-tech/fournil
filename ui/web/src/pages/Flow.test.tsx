@@ -9,28 +9,30 @@ function region(name: string) {
 }
 
 describe("Flow", () => {
-  it("leaves a free slot for each one a repository's running tickets leave", async () => {
+  it("shows how many slots of a repository are in use", async () => {
     renderAt("/flow");
 
-    const web = await screen.findByRole("region", { name: "web github 0 of 2 in use" });
+    const web = await screen.findByRole("region", { name: "web github 0 of 2 slots in use" });
 
-    expect(within(web).getAllByText("Free slot")).toHaveLength(2);
+    expect(within(web).queryAllByRole("listitem")).toHaveLength(0);
   });
 
   it("shows a running ticket in a slot of its repository, linked to its run", async () => {
     renderAt("/flow");
 
-    const slot = await screen.findByText("#147 Webhook delivery table");
+    const slot = await screen.findByRole("link", { name: /^#147 Webhook delivery table/ });
 
-    expect(within(region("worker")).getByText("Free slot")).toBeInTheDocument();
-    expect(slot.closest("a")).toHaveAttribute("href", `/runs/${runId("7f3a2c")}`);
-    expect(slot.closest("a")).toHaveTextContent("attempt 2/4 · $4.93partial");
+    expect(region("worker")).toHaveAccessibleName("worker github 1 of 2 slots in use");
+    expect(slot).toHaveAttribute("href", `/runs/${runId("7f3a2c")}`);
+    expect(slot).toHaveTextContent("try 2/4 · $4.93partial · 14 min · CI red");
   });
 
   it("names the ticket a blocked one waits on, in the queue", async () => {
     renderAt("/flow");
 
-    const blocked = await screen.findByRole("link", { name: /^#149 blocked by #147/ });
+    const blocked = await screen.findByRole("link", {
+      name: /^#149 Retry failed webhooks with backoff blocked by #147/,
+    });
 
     expect(blocked).toHaveClass("blocked");
     expect(blocked).toHaveAttribute(
@@ -49,25 +51,38 @@ describe("Flow", () => {
         .getAllByRole("link")
         .map((link) => link.textContent),
     ).toEqual([
-      "#140 awaiting-mergeweb github",
-      "#139 needs-humanapi github",
-      "#145 waiting-userapi github",
+      "#140 Order history filters To merge",
+      "#139 Move sessions to their own table Budget spent",
+      "#145 Currency per customer 2\u00a0questions",
     ]);
   });
 
-  it("counts the merged tickets of the milestone against its total", async () => {
+  it("sums up the milestone in tiles", async () => {
+    renderAt("/flow");
+
+    await screen.findByRole("region", { name: "A person decides" });
+
+    expect(
+      ["In flight", "Slots busy", "Needs a person", "Merged"].map(
+        (label) => screen.getByText(label, { selector: "dt" }).closest(".tile")?.textContent,
+      ),
+    ).toEqual(["In flight7", "Slots busy2 / 7", "Needs a person3", "Merged1 / 11"]);
+  });
+
+  it("counts the merged tickets of the milestone against its total, latest first", async () => {
     renderAt("/flow");
 
     const merged = await screen.findByRole("region", { name: "Merged" });
 
     expect(merged).toHaveTextContent("1 of 11");
+    expect(within(merged).getByRole("link")).toHaveTextContent("#142 Idempotency keys on payouts");
     expect(merged).toHaveTextContent("0.4.0 ships at 11");
   });
 
   it("fills a free slot when the update stream reports an event", async () => {
     const data = sampleData();
     renderAt("/flow", data);
-    await screen.findByRole("region", { name: "web github 0 of 2 in use" });
+    await screen.findByRole("region", { name: "web github 0 of 2 slots in use" });
     const refund = data.tickets.find((ticket) => ticket.id === ticketId("web", 146));
     if (refund === undefined) throw new Error("the sample data has no web#146");
     Object.assign(refund, { state: "running", activeRunId: runId("9d0e11") });
@@ -75,7 +90,11 @@ describe("Flow", () => {
     FakeEventSource.current().send("event", data.events[0]);
 
     expect(
-      await screen.findByRole("region", { name: "web github 1 of 2 in use" }, { timeout: 3000 }),
+      await screen.findByRole(
+        "region",
+        { name: "web github 1 of 2 slots in use" },
+        { timeout: 3000 },
+      ),
     ).toHaveTextContent("#146 Refund button on the order page");
   });
 

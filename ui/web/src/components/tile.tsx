@@ -25,6 +25,7 @@ interface TileProps {
   value: ReactNode;
   /** What the value is out of, beside it. */
   of?: ReactNode;
+  /** A bar under the value; `null` keeps its room, so that the tiles' notes line up. */
   meter?: ReactNode;
   note?: ReactNode | undefined;
   tone?: "alert" | undefined;
@@ -39,7 +40,7 @@ export function Tile({ label, value, of, meter, note, tone }: TileProps) {
         {value}
         {of !== undefined && <span className="tile-of"> {of}</span>}
       </dd>
-      <dd className="tile-meter">{meter}</dd>
+      {meter !== undefined && <dd className="tile-meter">{meter}</dd>}
       {note !== undefined && <dd className="tile-note">{note}</dd>}
     </div>
   );

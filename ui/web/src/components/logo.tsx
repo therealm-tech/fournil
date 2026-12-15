@@ -15,7 +15,7 @@ export function LogoArt({ emberClassName }: { emberClassName?: string }) {
         <ellipse cx="1000" cy="1330" rx="90" ry="70" />
         <ellipse cx="1200" cy="1330" rx="90" ry="70" />
       </g>
-      <rect x="350" y="1410" width="1300" height="120" rx="24" fill="#2b2b2b" />
+      <rect x="350" y="1410" width="1300" height="120" rx="24" className="logo-base" />
     </>
   );
 }

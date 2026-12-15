@@ -43,8 +43,10 @@ function Layout() {
   if (loggedOut) return <Login />;
   return (
     <UpdatesProvider>
-      <Nav />
-      <Outlet />
+      <div className="shell">
+        <Nav />
+        <Outlet />
+      </div>
     </UpdatesProvider>
   );
 }

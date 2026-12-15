@@ -39,6 +39,7 @@
 }
 
 :root {
+  color-scheme: light dark;
   --ink: #1c1b19;
   --ink-2: #45433e;
   --muted: #5f5c55;
@@ -47,6 +48,9 @@
   --line-strong: #d6d3cb;
   --hover-line: #a9a59b;
   --bg: #f7f6f3;
+  --side: #f1f0ec;
+  --side-hover: #e9e7e1;
+  --side-current: #e4e1da;
   --surface: #ffffff;
   --surface-2: #fbfaf8;
   --link: #1f4e9a;
@@ -58,11 +62,20 @@
   --ship-ink: #1e5e57;
   --person-bg: #fce9da;
   --person-ink: #8f3f12;
+  --alert-bg: #fce4e1;
+  --alert-ink: #a8291f;
+  --ember-bg: #fce9da;
+  --ember-ink: #a9480c;
   --todo-bg: #eeede9;
   --done-bg: #f0efec;
   --out-bg: #f3f6fc;
   --out-line: #b8c9e8;
   --gitlab: #d4561e;
+  --github: var(--ink);
+  --flow-line: #3d4a6b;
+  --loop: #c4572e;
+  --logo-base: #2b2b2b;
+  --shadow: rgb(28 27 25 / 10%);
 
   --sans: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
@@ -83,6 +96,46 @@
 
   --radius: 8px;
   --radius-s: 6px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #e7e9ee;
+    --ink-2: #d5dae2;
+    --muted: #9aa2af;
+    --line: #222731;
+    --line-soft: #222833;
+    --line-strong: #2a303b;
+    --hover-line: #4a5263;
+    --bg: #0f1115;
+    --side: #12151b;
+    --side-hover: #1a1e26;
+    --side-current: #222835;
+    --surface: #161a21;
+    --surface-2: #141821;
+    --link: #8cc2ff;
+    --link-hover: #c2deff;
+    --live: #5bd47e;
+    --run-bg: rgb(88 166 255 / 14%);
+    --run-ink: #8cc2ff;
+    --ship-bg: rgb(72 199 182 / 14%);
+    --ship-ink: #7fdccf;
+    --person-bg: rgb(255 154 82 / 14%);
+    --person-ink: #ffb37a;
+    --alert-bg: rgb(255 123 114 / 14%);
+    --alert-ink: #ffa39b;
+    --ember-bg: rgb(255 154 82 / 14%);
+    --ember-ink: #ffb37a;
+    --todo-bg: #222833;
+    --done-bg: #1c2029;
+    --out-bg: rgb(88 166 255 / 7%);
+    --out-line: #34507a;
+    --gitlab: #fc6d26;
+    --flow-line: #8d9bbd;
+    --loop: #ff9a52;
+    --logo-base: #6e7787;
+    --shadow: rgb(0 0 0 / 45%);
+  }
 }
 
 *,
@@ -253,20 +306,25 @@ button {
 
 /* Navigation */
 
-.nav {
+.shell {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2) var(--space-5);
-  padding: var(--space-3) var(--space-4);
-  background: var(--surface);
-  border-bottom: 1px solid var(--line);
+  flex-direction: column;
+  min-height: 100vh;
 }
 
-@media (min-width: 720px) {
-  .nav {
-    padding: var(--space-3) var(--space-5);
-  }
+.shell > main {
+  flex: 1 1 auto;
+  min-width: 0;
+  container: page / inline-size;
+}
+
+.side {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--side);
+  border-bottom: 1px solid var(--line);
 }
 
 .brand {
@@ -274,6 +332,7 @@ button {
   align-items: center;
   gap: var(--space-2);
   min-height: 44px;
+  padding: 0 var(--space-2);
   text-decoration: none;
   color: var(--ink);
   font-weight: 600;
@@ -284,42 +343,124 @@ button {
   color: var(--ink);
 }
 
-.tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
-  flex: 1 1 auto;
-  min-width: 0;
+.project-tag {
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  font: 500 var(--text-s) var(--mono);
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 
-.tab {
-  display: inline-flex;
+.nav-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.nav-link {
+  display: flex;
   align-items: center;
+  gap: var(--space-2);
   min-height: 44px;
   padding: 0 var(--space-3);
-  border-radius: var(--radius-s);
+  border-radius: var(--radius);
   font-weight: 500;
   text-decoration: none;
   color: var(--muted);
 }
 
-.tab:hover {
+.nav-link:hover {
   color: var(--ink);
+  background: var(--side-hover);
 }
 
-.tab[aria-current="page"] {
-  font-weight: 600;
+.nav-link[aria-current="page"] {
   color: var(--ink);
-  background: var(--line-soft);
+  background: var(--side-current);
 }
 
-.status {
+.icon {
+  flex: none;
+}
+
+.logo-base {
+  fill: var(--logo-base);
+}
+
+.badge {
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  font: 500 var(--text-s) var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.badge.alert {
+  background: var(--alert-bg);
+  color: var(--alert-ink);
+}
+
+.badge.ember {
+  background: var(--ember-bg);
+  color: var(--ember-ink);
+}
+
+.side-foot {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-2) 0;
+  border-top: 1px solid var(--line);
   font-size: var(--text-s);
   color: var(--muted);
+}
+
+.freshness {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-3);
+}
+
+@media (min-width: 760px) {
+  .shell {
+    flex-direction: row;
+  }
+
+  .side {
+    position: sticky;
+    top: 0;
+    flex: 0 0 220px;
+    height: 100vh;
+    overflow-y: auto;
+    gap: var(--space-5);
+    padding: var(--space-4) var(--space-3);
+    border-bottom: 0;
+    border-right: 1px solid var(--line);
+  }
+
+  .nav-list {
+    flex-direction: column;
+    flex-wrap: nowrap;
+  }
+
+  .side-foot {
+    margin-top: auto;
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 
 .dot {
@@ -586,7 +727,7 @@ button {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  box-shadow: 0 8px 24px rgb(28 27 25 / 10%);
+  box-shadow: 0 8px 24px var(--shadow);
 }
 
 .option {
@@ -647,7 +788,7 @@ button {
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
-  box-shadow: 0 8px 24px rgb(28 27 25 / 10%);
+  box-shadow: 0 8px 24px var(--shadow);
 }
 
 .switcher ul a {
@@ -722,7 +863,7 @@ button {
 }
 
 .forge.github::before {
-  background: var(--ink);
+  background: var(--github);
 }
 
 .forge.gitlab::before {
@@ -1110,7 +1251,7 @@ details.detail summary {
   text-align: left;
   vertical-align: top;
   border-bottom: 1px solid var(--line-soft);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .table tbody th {
@@ -1258,8 +1399,6 @@ fieldset.field legend {
 /* Live flow */
 
 .flow {
-  --flow-line: #3d4a6b;
-  --loop: #c4572e;
   --dash: 12px;
   --spin: flow-spin 8s linear infinite;
   --glow: flow-glow 1.6s ease-in-out infinite;
@@ -1576,10 +1715,10 @@ fieldset.field legend {
 }
 
 /*
- * From 1280px, the stages sit side by side. The loops are rows of the same grid, laid on its
- * columns with subgrid, so their legs land on the centre of the boxes they join.
+ * From 1232px of page, the stages sit side by side. The loops are rows of the same grid, laid on
+ * its columns with subgrid, so their legs land on the centre of the boxes they join.
  */
-@media (min-width: 1280px) {
+@container page (min-width: 1232px) {
   .flow {
     display: grid;
     gap: 0;

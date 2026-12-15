@@ -27,7 +27,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
-toml = "1.2.3"
+toml = "=1.2.3"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 ui = { path = "../ui" }

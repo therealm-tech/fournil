@@ -25,22 +25,22 @@ license = "Apache-2.0"
 repository = "https://github.com/therealm-tech/fournil"
 
 [workspace.dependencies]
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
-clap = { version = "4.6.10", features = ["derive", "env"] }
-humantime-serde = "1.1.1"
-jiff = { version = "1.1.1", features = ["serde"] }
-mockall = "0.15.0"
-nix = { version = "0.32.0", features = ["process", "signal"] }
-rand = "0.10.5"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
-rmcp = { version = "3.13.0", default-features = false, features = ["macros", "server", "transport-io"] }
-schemars = "1.2.3"
-serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.157"
-subtle = "2.6.1"
-tempfile = "3.27.0"
-thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = [
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "tokio"] }
+clap = { version = "=4.6.10", features = ["derive", "env"] }
+humantime-serde = "=1.1.1"
+jiff = { version = "=1.1.1", features = ["serde"] }
+mockall = "=0.15.0"
+nix = { version = "=0.32.0", features = ["process", "signal"] }
+rand = "=0.10.5"
+reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls"] }
+rmcp = { version = "=3.13.0", default-features = false, features = ["macros", "server", "transport-io"] }
+schemars = "=1.2.3"
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = "=1.0.157"
+subtle = "=2.6.1"
+tempfile = "=3.27.0"
+thiserror = "=2.0.21"
+tokio = { version = "=1.54.2", features = [
   "fs",
   "macros",
   "process",
@@ -48,11 +48,11 @@ tokio = { version = "1.54.2", features = [
   "signal",
   "sync",
 ] }
-tokio-util = { version = "0.7.20", features = ["rt"] }
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
-uuid = { version = "1.29.3", features = ["serde", "v7"] }
-wiremock = "0.6.5"
+tokio-util = { version = "=0.7.20", features = ["rt"] }
+tracing = "=0.1.44"
+tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "json"] }
+uuid = { version = "=1.29.3", features = ["serde", "v7"] }
+wiremock = "=0.6.5"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

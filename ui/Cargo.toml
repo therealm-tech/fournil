@@ -10,37 +10,37 @@ publish = false
 # The only line of aide on schemars 1, which the workspace already builds for rmcp.
 aide = { version = "=0.16.0-alpha.4", features = ["axum", "axum-json", "axum-query", "macros"] }
 artifact-store-local = { path = "../artifact-store-local" }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
-base64 = "0.23.0"
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+base64 = "=0.23.1"
 clap.workspace = true
 domain = { path = "../domain" }
 event-log-jsonl = { path = "../event-log-jsonl" }
-hkdf = "0.13.0"
-hmac = "0.13.0"
+hkdf = "=0.13.0"
+hmac = "=0.13.0"
 jiff.workspace = true
 rand.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2 = "0.11.3"
+sha2 = "=0.11.3"
 subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "net", "rt", "sync", "time"] }
-tokio-stream = "0.1.19"
+tokio-stream = "=0.1.19"
 tokio-util.workspace = true
-tower-http = { version = "0.7.0", features = ["cors", "set-header"] }
+tower-http = { version = "=0.7.1", features = ["cors", "set-header"] }
 tracing.workspace = true
-url = "2.5.9"
+url = "=2.5.9"
 uuid.workspace = true
-validator = { version = "0.21.0", features = ["derive"] }
+validator = { version = "=0.21.0", features = ["derive"] }
 
 [dev-dependencies]
 domain = { path = "../domain", features = ["mock"] }
 mockall.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
-tower = { version = "0.5.2", features = ["util"] }
-tracing-core = "0.1.37"
+tower = { version = "=0.5.3", features = ["util"] }
+tracing-core = "=0.1.37"
 tracing-subscriber.workspace = true
 
 [lints]

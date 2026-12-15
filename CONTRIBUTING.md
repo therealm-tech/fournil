@@ -24,6 +24,13 @@ mise install
 task setup
 ```
 
+`task setup` also deploys the agent skills [pollen.yaml](pollen.yaml) declares into `.claude/skills/`
+and `.agents/skills/`, at the revision it pins, with [pollen](https://github.com/groupbees/pollen).
+A skill the project needs is added to `pollen.yaml`, never to `.claude/skills/`, which pollen
+rewrites. A personal skill of the same name in `~/.claude/skills/` takes precedence over the
+project's in Claude Code. The [skills/](skills/) directory holds the skills fournil ships to the
+repositories it manages, which `task setup` does not deploy.
+
 The setup works when the hooks pass on the whole repository:
 
 ```sh

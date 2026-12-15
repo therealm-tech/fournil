@@ -1,4 +1,10 @@
-import { keepPreviousData, useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useMutation,
+  useQueries,
+  useQuery,
+} from "@tanstack/react-query";
 import type { z } from "zod";
 import { apiPath, getJson, postJson, type Query, withQuery } from "./client";
 import {
@@ -206,13 +212,30 @@ export function useRunCount(query: RunsQuery, enabled = true) {
   });
 }
 
-export function useTicket(ticketId: string | undefined) {
-  return useQuery({
+function ticketQuery(ticketId: string | undefined) {
+  return {
     queryKey: ["ticket", ticketId],
-    queryFn: ({ signal }) =>
+    queryFn: ({ signal }: { signal: AbortSignal }) =>
       getJson(apiPath("tickets", ticketId ?? ""), zGetApiV1TicketsByTicketIdResponse, signal),
     enabled: ticketId !== undefined,
     staleTime: 30_000,
+  };
+}
+
+export function useTicket(ticketId: string | undefined) {
+  return useQuery(ticketQuery(ticketId));
+}
+
+/** Several tickets by id, each one cached as `useTicket` caches it. */
+export function useTicketIndex(ticketIds: readonly string[]) {
+  return useQueries({
+    queries: ticketIds.map((id) => ticketQuery(id)),
+    combine: (results) => {
+      const byId = new Map(
+        results.flatMap((result) => (result.data ? [[result.data.id, result.data] as const] : [])),
+      );
+      return (id: string | null | undefined) => (id ? byId.get(id) : undefined);
+    },
   });
 }
 
@@ -225,17 +248,11 @@ export function useRuns(query: RunsQuery, perPage = MAX_PAGE, enabled = true) {
   });
 }
 
-export function useRunPages(query: RunsQuery, perPage: number) {
-  return useInfiniteQuery({
-    queryKey: ["runs", query, perPage, "pages"],
-    queryFn: ({ pageParam, signal }) =>
-      getJson(
-        withQuery(apiPath("runs"), { ...query, page: pageParam, perPage }),
-        zGetApiV1RunsResponse,
-        signal,
-      ),
-    initialPageParam: 1,
-    getNextPageParam: nextPage,
+export function useAllRuns(query: RunsQuery, enabled = true) {
+  return useQuery({
+    queryKey: ["runs", query, "all"],
+    queryFn: ({ signal }) => allPages(apiPath("runs"), query, zGetApiV1RunsResponse, signal),
+    enabled,
   });
 }
 

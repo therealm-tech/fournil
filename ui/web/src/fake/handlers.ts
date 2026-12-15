@@ -217,10 +217,17 @@ export function createHandlers(data: FakeData) {
       const url = new URL(request.url);
       const since = url.searchParams.get("since");
       const runs = data.runs.filter((r) => since === null || r.startedAt >= since);
-      const items: CostGroupResponse[] =
-        runs.length === 0
-          ? []
-          : [{ key: new Date().toISOString().slice(0, 10), cost: costOf(runs), runs: runs.length }];
+      const keyOf = (run: RunResponse) =>
+        url.searchParams.get("groupBy") === "repository"
+          ? run.repositoryId
+          : new Date().toISOString().slice(0, 10);
+      const groups = new Map<string, RunResponse[]>();
+      for (const run of runs) groups.set(keyOf(run), [...(groups.get(keyOf(run)) ?? []), run]);
+      const items: CostGroupResponse[] = [...groups].map(([key, group]) => ({
+        key,
+        cost: costOf(group),
+        runs: group.length,
+      }));
       return HttpResponse.json<Page<CostGroupResponse>>(paginate(items, url));
     }),
 

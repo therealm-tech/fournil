@@ -28,7 +28,7 @@ interface TileProps {
   /** A bar under the value; `null` keeps its room, so that the tiles' notes line up. */
   meter?: ReactNode;
   note?: ReactNode | undefined;
-  tone?: "alert" | undefined;
+  tone?: "alert" | "live" | undefined;
 }
 
 /** One key figure of a page. */

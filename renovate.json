@@ -62,6 +62,13 @@
         "major"
       ],
       "enabled": false
+    },
+    {
+      "description": "TypeScript stays on 6.x: TypeScript 7.0 ships no compiler API, which @hey-api/openapi-ts 0.99.0 imports to generate the web UI's API types (https://github.com/hey-api/hey-api/issues/4235)",
+      "matchDepNames": [
+        "typescript"
+      ],
+      "allowedVersions": "<7"
     }
   ]
 }

@@ -49,6 +49,19 @@
         "renovatebot/pre-commit-hooks"
       ],
       "groupName": "renovate"
+    },
+    {
+      "description": "An npm override lifts a transitive dependency to a fixed release of the major its consumer pins; a major bump forces every consumer onto an API it was not built for. Drop the override once the consumer ships the fix.",
+      "matchManagers": [
+        "npm"
+      ],
+      "matchDepTypes": [
+        "overrides"
+      ],
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "enabled": false
     }
   ]
 }

@@ -23,6 +23,19 @@
   "pre-commit": {
     "enabled": true
   },
+  "customManagers": [
+    {
+      "description": "Skill sources in pollen.yaml, e.g. `repo: https://github.com/<owner>/<repo>` followed by `revision: <sha>  # main`",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/(^|/)pollen\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "repo: (?<depName>https://\\S+)\\s+revision: (?<currentDigest>[0-9a-f]{40})\\s+#\\s+(?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "git-refs"
+    }
+  ],
   "packageRules": [
     {
       "description": "`ci: bump <dependency> to <version>` subjects",
@@ -33,6 +46,17 @@
       "commitMessageAction": "bump",
       "commitMessageTopic": "{{depName}}",
       "commitMessageExtra": "to {{#if newValue}}{{{newValue}}}{{else}}{{{newDigestShort}}}{{/if}}"
+    },
+    {
+      "description": "`ci: bump agent skills to <short SHA>` subjects for pollen.yaml, whose depName is a URL and whose newValue stays the branch name",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchFileNames": [
+        "pollen.yaml"
+      ],
+      "commitMessageTopic": "agent skills",
+      "commitMessageExtra": "to {{{newDigestShort}}}"
     },
     {
       "description": "Minor and patch bumps land as one PR; each major gets its own",

@@ -15,5 +15,9 @@ mise.local.toml
 mise.local.lock
 .task/
 
+# Agent skills, deployed by pollen
+.claude/skills/
+.agents/skills/
+
 # OS
 .DS_Store

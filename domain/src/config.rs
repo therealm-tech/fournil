@@ -30,6 +30,19 @@ pub struct OperatorConfig {
     pub ui: UiConfig,
     /// Holds the artifact store, the event log and the workspaces.
     pub state_dir: PathBuf,
+    pub database: DatabaseConfig,
+}
+
+/// The PostgreSQL database fournil keeps its own records in, and locks the instance on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DatabaseConfig {
+    /// `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as
+    /// `sslmode`, and never a password.
+    pub url: String,
+    /// The password, when the server asks for one.
+    #[serde(default)]
+    pub password_file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,6 +586,7 @@ mod tests {
             },
             "budgets": {"per_ticket": 10.0},
             "state_dir": "/var/lib/fournil",
+            "database": {"url": "postgres://fournil@localhost/fournil"},
         })
     }
 

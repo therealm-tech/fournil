@@ -1,7 +1,6 @@
 //! `fournil run`: builds every component from the operator's configuration, then reconciles
 //! the forges on every tick until a signal stops it.
 
-use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +18,7 @@ use publisher::release::ReleaserSettings;
 use puller::Puller;
 use runner_local::{LocalRunner, LocalRunnerConfig};
 use scheduler::{Ports, Scheduler};
+use store_postgres::{Database, DatabaseError, Heartbeat, Lease, LockError};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
@@ -26,8 +26,6 @@ use tracing::info;
 use crate::events::Events;
 use crate::forges::{Forges, ForgesError};
 use crate::ports;
-
-const LOCK_FILE: &str = "fournil.lock";
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -37,8 +35,10 @@ pub enum RunError {
         #[source]
         source: std::io::Error,
     },
-    #[error("another `fournil run` holds {0}: only one scheduler may be active")]
-    AlreadyRunning(PathBuf),
+    #[error(transparent)]
+    Database(#[from] DatabaseError),
+    #[error(transparent)]
+    Lock(#[from] LockError),
     #[error(transparent)]
     Forges(#[from] ForgesError),
     #[error("cannot open or read the event log")]
@@ -56,29 +56,19 @@ fn state_dir_error(path: &Path) -> impl FnOnce(std::io::Error) -> RunError {
     move |source| RunError::StateDir { path, source }
 }
 
-/// Holds the state directory's lock for as long as it lives: two schedulers would claim the
-/// same tickets, since labels have no compare-and-swap.
-fn lock(state_dir: &Path) -> Result<File, RunError> {
-    let path = state_dir.join(LOCK_FILE);
-    let file = File::create(&path).map_err(state_dir_error(&path))?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(RunError::AlreadyRunning(path)),
-        Err(TryLockError::Error(source)) => Err(RunError::StateDir { path, source }),
-    }
-}
-
 /// Reconciles until `shutdown` is cancelled, then stops the runs still going: their manifests
 /// keep no end, and the next `fournil run` resumes their sessions.
 ///
 /// # Errors
 ///
-/// What keeps fournil from starting: a state directory it cannot lock, a credential it cannot
+/// What keeps fournil from starting: a database it cannot reach or migrate, an instance lock
+/// another `fournil run` holds, a state directory it cannot prepare, a credential it cannot
 /// read.
 pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<(), RunError> {
+    let database = Database::connect(&config.database).await?;
+    let lock = database.lock_instance(Heartbeat::default()).await?;
     let state_dir = &config.state_dir;
     std::fs::create_dir_all(state_dir).map_err(state_dir_error(state_dir))?;
-    let _lock = lock(state_dir)?;
 
     let forges = Forges::from_config(&config)?;
     let artifacts_dir = state_dir.join("artifacts");
@@ -93,12 +83,13 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
     let history =
         read_events(&state_dir.join(JsonlEventLog::FILE_NAME)).map_err(RunError::EventLog)?;
     let (events, broker_server) = start_broker(&config, log, history).await?;
-    let runner = LocalRunner::new(
+    let local_runner = LocalRunner::new(
         runner_config(&config)?,
         ClaudeCode::new(&config.engines.claude_code),
         artifacts.clone(),
         events.clone(),
     );
+    let runner = ports::Leased::new(local_runner.clone(), lock.lease());
     let publisher = Arc::new(publisher::Publisher::new(
         forges.clone(),
         artifacts.clone(),
@@ -136,13 +127,18 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
         repositories = config.projects.iter().map(|p| p.repositories.len()).sum::<usize>(),
         "reconciling"
     );
-    reconcile(config.timing.poll_interval, &shutdown, async || {
-        let snapshot = puller.pull(jiff::Timestamp::now()).await;
-        scheduler.tick(&snapshot).await;
-    })
+    reconcile(
+        config.timing.poll_interval,
+        &shutdown,
+        &mut lock.lease(),
+        async || {
+            let snapshot = puller.pull(jiff::Timestamp::now()).await;
+            scheduler.tick(&snapshot).await;
+        },
+    )
     .await;
     info!("stopping the runs still going");
-    runner.shutdown().await;
+    local_runner.shutdown().await;
     if let Some((stop, server)) = broker_server {
         stop.cancel();
         match server.await {
@@ -151,6 +147,7 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
             Err(error) => tracing::warn!(%error, "the broker's task failed"),
         }
     }
+    lock.release().await;
     Ok(())
 }
 
@@ -194,13 +191,23 @@ async fn start_broker<L: EventLog + 'static>(
     Ok((broker, Some((stop, server))))
 }
 
-/// Ticks at once, then every `interval`. A tick under way when `shutdown` is cancelled runs
-/// to its end, and none starts after it.
-async fn reconcile<F>(interval: Duration, shutdown: &CancellationToken, mut tick: F)
-where
+/// Ticks at once, then every `interval`, while `lease` holds the instance lock: a tick waits
+/// for it. A tick under way when `shutdown` is cancelled runs to its end, and none starts after
+/// it.
+async fn reconcile<F>(
+    interval: Duration,
+    shutdown: &CancellationToken,
+    lease: &mut Lease,
+    mut tick: F,
+) where
     F: AsyncFnMut(),
 {
     while !shutdown.is_cancelled() {
+        tokio::select! {
+            biased;
+            () = shutdown.cancelled() => break,
+            () = lease.held() => {}
+        }
         tracing::debug!("tick");
         tick().await;
         tokio::select! {
@@ -237,19 +244,46 @@ pub fn stop_on_signal() -> CancellationToken {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
+    use domain::config::DatabaseConfig;
+    use sqlx::PgPool;
+    use tokio::sync::watch;
+
     use super::*;
+    use crate::testing;
+
+    fn lease(held: bool) -> (watch::Sender<bool>, Lease) {
+        let (sender, receiver) = watch::channel(held);
+        (sender, Lease::from(receiver))
+    }
+
+    fn stop_after(shutdown: &CancellationToken, after: Duration) -> JoinHandle<()> {
+        let stop = shutdown.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            stop.cancel();
+        })
+    }
+
+    /// The URL of `pool`'s database, which the compose database serves without a password.
+    fn url_of(pool: &PgPool) -> String {
+        let options = pool.connect_options();
+        format!(
+            "postgres://{}@{}:{}/{}",
+            options.get_username(),
+            options.get_host(),
+            options.get_port(),
+            options.get_database().unwrap()
+        )
+    }
 
     #[tokio::test(start_paused = true)]
     async fn ticks_at_once_then_every_interval() {
         let shutdown = CancellationToken::new();
         let ticks = AtomicU32::new(0);
-        let stop = shutdown.clone();
-        let stopper = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(25)).await;
-            stop.cancel();
-        });
+        let (_held, mut lease) = lease(true);
+        let stopper = stop_after(&shutdown, Duration::from_secs(25));
 
-        reconcile(Duration::from_secs(10), &shutdown, async || {
+        reconcile(Duration::from_secs(10), &shutdown, &mut lease, async || {
             ticks.fetch_add(1, Ordering::SeqCst);
         })
         .await;
@@ -262,8 +296,9 @@ mod tests {
     async fn finishes_the_tick_under_way_and_starts_no_other() {
         let shutdown = CancellationToken::new();
         let finished = AtomicU32::new(0);
+        let (_held, mut lease) = lease(true);
 
-        reconcile(Duration::from_secs(10), &shutdown, async || {
+        reconcile(Duration::from_secs(10), &shutdown, &mut lease, async || {
             shutdown.cancel();
             tokio::time::sleep(Duration::from_secs(5)).await;
             finished.fetch_add(1, Ordering::SeqCst);
@@ -273,41 +308,60 @@ mod tests {
         assert_eq!(finished.load(Ordering::SeqCst), 1);
     }
 
-    #[test]
-    fn refuses_a_second_scheduler_on_the_same_state_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let _first = lock(dir.path()).unwrap();
+    #[tokio::test(start_paused = true)]
+    async fn ticks_only_once_the_lock_is_held_again() {
+        let shutdown = CancellationToken::new();
+        let ticked_at = std::sync::Mutex::new(Vec::new());
+        let start = tokio::time::Instant::now();
+        let (held, mut lease) = lease(false);
+        let regained = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(25)).await;
+            held.send_replace(true);
+            held
+        });
+        let stopper = stop_after(&shutdown, Duration::from_secs(30));
 
-        let second = lock(dir.path());
+        reconcile(Duration::from_secs(10), &shutdown, &mut lease, async || {
+            ticked_at.lock().unwrap().push(start.elapsed());
+        })
+        .await;
+
+        stopper.await.unwrap();
+        regained.await.unwrap();
+        assert_eq!(*ticked_at.lock().unwrap(), [Duration::from_secs(25)]);
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn refuses_to_start_while_another_instance_holds_the_database(pool: PgPool) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = testing::parse(&testing::minimal_config(dir.path(), "unused"));
+        config.database = DatabaseConfig {
+            url: url_of(&pool),
+            password_file: None,
+        };
+        let _other = Database::migrate(pool)
+            .await
+            .unwrap()
+            .lock_instance(Heartbeat::default())
+            .await
+            .unwrap();
+
+        let started = run(config, CancellationToken::new()).await;
 
         assert!(
-            matches!(second, Err(RunError::AlreadyRunning(_))),
-            "{second:?}"
+            matches!(started, Err(RunError::Lock(LockError::Held))),
+            "{started:?}"
         );
     }
 
     #[test]
     fn refuses_a_home_template_that_is_not_a_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let mut config: OperatorConfig = toml::from_str(&format!(
-            "state_dir = {:?}\nprojects = []\nforges = {{}}\n[roles]\nspec_check = {{ model = \"m\" }}\nauthor = {{ model = \"m\" }}\nreviewer = {{ model = \"m\" }}\n[budgets]\nper_ticket = 1.0\n",
-            dir.path()
-        ))
-        .unwrap();
+        let mut config = testing::parse(&testing::minimal_config(dir.path(), "unused"));
         config.runner.home = Some(dir.path().join("missing"));
 
         let runner = runner_config(&config);
 
         assert!(matches!(runner, Err(RunError::RunnerHome(_))), "{runner:?}");
-    }
-
-    #[test]
-    fn frees_the_state_directory_once_the_scheduler_stops() {
-        let dir = tempfile::tempdir().unwrap();
-        drop(lock(dir.path()).unwrap());
-
-        let again = lock(dir.path());
-
-        assert!(again.is_ok(), "{again:?}");
     }
 }

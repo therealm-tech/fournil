@@ -6,8 +6,9 @@ How fournil is built and why. What it does and how to run it are in the [README]
 
 fournil is a reconciler. On every tick it reads the issues, milestones and pull requests of the
 repositories it manages, on one or more GitHub and GitLab forges, decides the next step of each
-ticket, and takes it. The forges are the source of truth for the state of the work; fournil keeps
-no database of its own. A coding agent writes the code in a
+ticket, and takes it. The forges are the source of truth for the state of the work. fournil runs
+against a PostgreSQL database, which holds the lock that keeps a single `fournil run` active. A
+coding agent writes the code in a
 sandbox that holds no forge credential; fournil publishes what the agent wrote, has another agent
 review it, merges it when the gates pass, and ships a release when a milestone closes.
 
@@ -46,6 +47,7 @@ flowchart LR
   publisher -->|"release run"| runner
   notifier -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
   core -->|"append"| events[("event log")]
+  core -->|"migrations, instance lock"| database[("PostgreSQL")]
 
   browser["browser or API client"] -->|"HTTPS"| ui["fournil ui<br/>read-only"]
   events -->|"index, follow"| ui
@@ -99,7 +101,8 @@ skipped until the next tick.
 
 **Scheduler.** Owns the ticket lifecycle below. From the observations it computes the next
 transition of each ticket and performs it, within the concurrency limit of each repository.
-Exactly one scheduler is active at a time. It keeps no state of its own: each tick, a ticket's
+Exactly one scheduler is active at a time: the one whose `fournil run` holds the instance
+lock, below. It keeps no state of its own: each tick, a ticket's
 state is its label, its runs are the manifests in the artifact store since the ticket was last
 set `ready`, and the runs alive are the runner's. It drives the publisher, the reviewer and the
 release circuit through ports of its own, and records what it does in the event log, which the
@@ -247,6 +250,23 @@ which is how it sees a ticket let go. `fournil messages` prints the messages of 
 by project, repository, issue, run or milestone, with who read each, the text escaped so that it
 cannot drive the terminal; the filter is that of the
 [event-log-jsonl](event-log-jsonl/src/read.rs) crate, for any tool reading the log.
+
+**Database.** [store-postgres](store-postgres/) connects to the PostgreSQL database the
+operator's `[database]` section names, its password read from a file, never from the URL. The
+migrations are SQL files under [store-postgres/migrations](store-postgres/migrations), embedded in
+the binary; `fournil run` applies those the database lacks before anything else, and sqlx holds a
+lock of its own while it migrates, so two instances starting together migrate once.
+
+The instance lock is a PostgreSQL advisory lock, taken by `fournil run` right after the
+migrations, on a connection of its own outside the pool. The lock belongs to that connection's
+session, so it lasts exactly as long as the connection: an instance that crashes or loses the
+network loses it once the server ends its session, and the next instance needs no cleanup. A
+second `fournil run` on the same database finds the lock taken and refuses to start. A task
+checks the connection every second; a check that fails, or takes longer than five seconds, marks
+the lock lost. From then on the runner starts no run and no release run, and the reconcile loop
+starts no tick; a tick under way finishes, its starts refused. Runs already going are not
+stopped. The task opens a new connection every second until one takes the lock again, which
+another instance may hold in the meantime, and the ticks and the starts resume once it does.
 
 **MCP server (`fournil mcp`).** Exposes ticket creation to the user's own agent, with an
 accompanying skill that enforces the ticket format: testable acceptance criteria, a milestone, and
@@ -697,8 +717,9 @@ question moves its label on.
 | forges | each forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
 | event log | fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
+| database | fournil | PostgreSQL: the migrations applied, and the instance lock, held by the session of `fournil run` | which instance is active |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
-| operator configuration | the operator | forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's OAuth clients and the API tokens it refuses | what fournil may do |
+| operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's OAuth clients and the API tokens it refuses | what fournil may do |
 | repository | the project | conventions, test commands, skills, its release skill, `mise.toml` | how the work is done |
 
 The scheduler's memory holds only what it has already done once: a stuck milestone, a spent
@@ -933,6 +954,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   untrusted, to a person escaped.
 - **No broker message crosses two projects**, and the sender of a message is the run its token was
   given to.
+- **No run starts without the instance lock**: the runner refuses a start while the lock is
+  lost, even in the middle of a tick.
 - **fournil never handles a model provider login.** The engine takes its credentials from the
   environment the runner gives it.
 
@@ -943,8 +966,12 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   to an earlier version or work on two versions at once. Lifting this takes maintenance branches
   per version.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
-  ticket. `fournil run` locks its state directory, which keeps a second instance off that
-  directory, not off another machine or another state directory.
+  ticket. The instance lock keeps a second `fournil run` on the same database off, from any
+  machine, but not one on another database sharing the state directory. An instance notices it
+  lost the lock at its next check, up to six seconds later: if the server ended its session and
+  another instance took the lock in that window, both may start a run. An instance that takes
+  the lock over from another machine does not see the runs the other left going, and resumes
+  their sessions beside them.
 - **The local process runner is not a security boundary.** The agent runs as the same user as
   fournil and can read what that user can read, the other runs' broker tokens included; isolating
   it takes a runner that sandboxes.

@@ -42,8 +42,15 @@ tasks:
       - task: web:build
       - cargo build --workspace --locked {{.CLI_ARGS}}
 
+  db:
+    desc: Start the PostgreSQL of docker-compose.yaml and wait until it accepts connections
+    cmds:
+      - docker compose up --detach --wait postgres
+
   test:
     desc: Run the Rust and the web UI test suites
+    deps:
+      - db
     cmds:
       - cargo test --workspace --all-features --locked {{.CLI_ARGS}}
       - task: web:test
@@ -69,6 +76,8 @@ tasks:
 
   test:e2e:
     desc: Run fournil end to end on the sandbox repositories with the real claude CLI, which costs money
+    deps:
+      - db
     vars:
       PERSON_TOKEN:
         sh: printf %s "${FOURNIL_E2E_GITHUB_TOKEN:-$(gh auth token 2>/dev/null)}"
@@ -82,6 +91,8 @@ tasks:
 
   coverage:
     desc: Run the tests and measure their line and region coverage
+    deps:
+      - db
     cmds:
       - cargo llvm-cov --workspace --all-targets --all-features --locked {{.CLI_ARGS}}
       - cargo llvm-cov report --html

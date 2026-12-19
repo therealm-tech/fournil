@@ -168,6 +168,7 @@ pub fn config(state_dir: &std::path::Path) -> domain::config::OperatorConfig {
         },
         "budgets": {"per_ticket": 10.0, "attempts": 3, "per_milestone": 50.0},
         "state_dir": state_dir,
+        "database": {"url": "postgres://fournil@localhost/fournil"},
     }))
     .unwrap()
 }

@@ -41,6 +41,8 @@ fournil runs that loop. The human work is deciding what to build.
   access to checks, commit statuses and metadata. Its private key is a PEM file.
 - On GitLab, an access token with the `api` scope and the Maintainer role on the managed projects,
   in a file.
+- A PostgreSQL database, and an account that owns it: fournil creates its tables there when it
+  starts.
 - A Rust toolchain to build fournil.
 
 ### Installation
@@ -57,6 +59,11 @@ otherwise. Credentials stay in files the configuration points to, never in the f
 ```toml
 # Holds the event log, the artifact store, the runner's workspaces and the publisher's clones.
 state_dir = "/var/lib/fournil"
+
+[database]
+url = "postgres://fournil@db.example.com:5432/fournil?sslmode=verify-full"
+# Optional: the password, when the server asks for one. Never in the URL.
+password_file = "/run/secrets/postgres-password"
 
 [forges.github]
 kind = "github"
@@ -131,7 +138,8 @@ kind = "slack" # or "discord", "teams"
 url_file = "/run/secrets/slack-webhook"
 ```
 
-Only `state_dir`, `forges`, `projects`, `roles` and `budgets.per_ticket` are required; the example
+Only `state_dir`, `database.url`, `forges`, `projects`, `roles` and `budgets.per_ticket` are
+required; the example
 shows the other settings at their defaults or with typical values. An unknown setting is refused.
 
 The command line takes these options, each also set by its environment variable:
@@ -150,7 +158,8 @@ fournil run
 
 It polls the forges every `poll_interval` and moves each ticket a step further. A maintainer starts
 a ticket by labelling an issue that has a milestone `fournil::ready`; the label then shows where
-the ticket stands. Only one `fournil run` works on a state directory at a time.
+the ticket stands. It first applies the database migrations it lacks. Only one `fournil run` works
+on a database at a time: a second one refuses to start.
 
 `SIGTERM` or `SIGINT` stops it once the current tick has ended: it stops the agents still running,
 and the next `fournil run` resumes their sessions.

@@ -8,7 +8,8 @@ privately, as [SECURITY.md](SECURITY.md) describes. Pull requests are welcome.
 
 [mise](https://mise.jdx.dev) installs every tool at the version pinned in [mise.toml](mise.toml),
 the Rust toolchain included. Install it from its
-[getting-started page](https://mise.jdx.dev/getting-started.html). You also need Git.
+[getting-started page](https://mise.jdx.dev/getting-started.html). You also need Git, and
+[Docker](https://docs.docker.com/get-started/get-docker/) with Compose for the tests' database.
 
 From a fresh clone:
 
@@ -62,6 +63,22 @@ DTO, regenerate them:
 task web:types
 ```
 
+### The database
+
+[docker-compose.yaml](docker-compose.yaml) runs the PostgreSQL the tests and a development
+`fournil run` use, on port 5435 of the loopback, with no password. `task test` starts it; to start
+it alone:
+
+```sh
+task db
+```
+
+[.cargo/config.toml](.cargo/config.toml) points `DATABASE_URL` at it for what Cargo runs; a
+`DATABASE_URL` in the environment wins. A migration is a new file under
+[store-postgres/migrations](store-postgres/migrations), named `<version>_<description>.sql`. A
+migration that has been merged never changes: sqlx refuses to start on a database where an applied
+migration's checksum differs from the binary's.
+
 `task build` builds the UI into `ui/web/dist`, then the binary with it embedded, and fails if the
 UI is missing. A plain `cargo build` without `ui/web/dist` still compiles: its UI is a page saying
 it was not built.
@@ -70,7 +87,8 @@ it was not built.
 
 The code is a Cargo workspace: one crate per directory at the root, listed in
 [Cargo.toml](Cargo.toml). The tests are unit tests beside the code; apart from those against a
-real forge or the real `claude` CLI, below, they need nothing but the toolchain and Git.
+real forge or the real `claude` CLI, below, they need nothing but the toolchain, Git and the
+database above, which `task test` starts.
 
 The whole suite, which must be green before a pull request:
 
@@ -145,7 +163,8 @@ not; the commits merged on a sandbox's default branch stay. They need, beside th
   passes to the agents;
 - a person's GitHub token with write access to the GitHub sandbox in `FOURNIL_E2E_GITHUB_TOKEN`,
   `gh auth token` by default, since fournil ignores a `fournil::ready` that a bot applied;
-- `git`, `mise` and `claude` on the `PATH`.
+- `git`, `mise` and `claude` on the `PATH`;
+- the database of `DATABASE_URL`, which `task test:e2e` starts.
 
 The agents run on `claude-haiku-5-5` unless `FOURNIL_E2E_MODEL` names another model, with a budget
 of one dollar per ticket and per release unless `FOURNIL_E2E_TICKET_BUDGET` sets another. A test
@@ -166,7 +185,9 @@ A new behaviour comes with its tests, a fix with the test that would have caught
 as given, when, then, and its name states the behaviour. The ports of the `domain` crate have
 generated mocks behind its `mock` feature: a crate testing against a port adds
 `domain = { path = "../domain", features = ["mock"] }` to its `[dev-dependencies]` and uses
-`MockTickets`, `MockRunner` and the like.
+`MockTickets`, `MockRunner` and the like. A test against the database takes a `PgPool` from
+`#[sqlx::test]`, which creates a database for it alone; outside `store-postgres`, it names the
+migrations with `migrator = "store_postgres::MIGRATOR"`.
 
 `task --list` shows the other tasks, `task build` among them.
 

@@ -5,6 +5,8 @@ mod mcp;
 mod messages;
 mod ports;
 mod run;
+#[cfg(test)]
+mod testing;
 
 use std::error::Error;
 use std::future::Future;
@@ -214,10 +216,7 @@ mod tests {
         let config_file = dir.path().join("fournil.toml");
         std::fs::write(
             &config_file,
-            format!(
-                "state_dir = {:?}\nprojects = []\nforges = {{}}\n[roles]\nspec_check = {{ model = \"m\" }}\nauthor = {{ model = \"m\" }}\nreviewer = {{ model = \"m\" }}\n[budgets]\nper_ticket = 1.0\n",
-                dir.path()
-            ),
+            testing::minimal_config(dir.path(), "postgres://fournil@localhost/fournil"),
         )
         .unwrap();
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

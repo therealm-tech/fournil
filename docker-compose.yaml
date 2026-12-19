@@ -1,0 +1,20 @@
+# The PostgreSQL the tests and a development `fournil run` use, on the loopback only.
+services:
+  postgres:
+    image: postgres:19.0-alpine3.23@sha256:40ad7e457013448b5522c6c5d30dccb8248959c41adc0e56c1785be4293bbd67
+    environment:
+      POSTGRES_USER: fournil
+      POSTGRES_DB: fournil
+      # No password: the port is bound to the loopback, and the tests create databases of
+      # their own, which a URL with no password reaches as well.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    ports:
+      - 127.0.0.1:5435:5432
+    healthcheck:
+      test:
+        - CMD
+        - pg_isready
+        - --username=fournil
+      interval: 1s
+      timeout: 5s
+      retries: 30

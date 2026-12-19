@@ -412,7 +412,7 @@ where
         write_files(&layout.engine_state, &invocation.files).await?;
         let place = self
             .host
-            .prepare(&layout, invocation, shared.run_env())
+            .prepare(&shared.git, &layout, invocation, shared.run_env())
             .await?;
         match self.start_in(spec, &layout, &place).await {
             Ok((output, manifest)) => Ok(Launched {

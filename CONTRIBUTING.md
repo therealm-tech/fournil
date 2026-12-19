@@ -188,6 +188,21 @@ The tests of one forge only:
 task test:e2e -- gitlab
 ```
 
+The Kubernetes runner's tests start real runs in a disposable [k3d](https://k3d.io) cluster,
+`fournil-test`, whose k3s enforces NetworkPolicies: they check what a run pod can see and reach,
+and that its commits come back. They need Docker, and download the k3s image, about 85 MB, on
+the first run. `task test:kubernetes` creates the cluster when it is missing, builds the run image
+and imports it, applies [runner-kubernetes/manifests](runner-kubernetes/manifests/) and the
+fixtures of [runner-kubernetes/tests/cluster](runner-kubernetes/tests/cluster/), then runs the
+tests as fournil's service account. The cluster's kubeconfig is
+`target/k3d-fournil-test.kubeconfig`, never merged into `~/.kube/config`, and the tests refuse any
+other context:
+
+```sh
+task test:kubernetes
+task cluster:down
+```
+
 A new behaviour comes with its tests, a fix with the test that would have caught it. A test reads
 as given, when, then, and its name states the behaviour. The ports of the `domain` crate have
 generated mocks behind its `mock` feature: a crate testing against a port adds
@@ -216,6 +231,7 @@ pre-commit run cargo-clippy --all-files
 | `tsc` | the web UI's types | the reported errors |
 | `web-types` | that the web UI's generated types match the API | commit the files it regenerated |
 | `sqlfluff-lint` | the style of the migrations and queries, per [.sqlfluff](.sqlfluff) | `sqlfluff fix <file>` |
+| `hadolint`, `trivy-dockerfile` | the run image's Dockerfile | the reported lines |
 
 `--no-verify` and `SKIP=` are not the fix: a red hook is a real finding. If a rule is wrong for this
 repository, change its configuration in the same pull request and say why.

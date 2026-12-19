@@ -114,9 +114,10 @@ pub trait Host: Send + Sync + 'static {
 
     /// Readies the place of the run laid out as `layout`, its tools installed, for the engine
     /// `invocation` starts, given `env` over what the host sets itself and the invocation's own
-    /// variables over `env`.
+    /// variables over `env`. `git` runs on the operator side.
     fn prepare(
         &self,
+        git: &Git,
         layout: &Layout,
         invocation: Invocation,
         env: Env,

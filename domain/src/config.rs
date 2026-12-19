@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -256,6 +257,11 @@ pub enum ConfigError {
     LoginProvider { id: String, reason: &'static str },
     #[error("`{0}` in `auth.email_allowlist` is neither an email address nor `@` and a domain")]
     EmailPattern(String),
+    #[error(
+        "the project `{0}` turns the broker on, and the run pods cannot reach it: set \
+         `runner.kubernetes.broker`"
+    )]
+    UnreachableBroker(String),
 }
 
 impl OperatorConfig {
@@ -285,6 +291,15 @@ impl OperatorConfig {
                 self.check_forge(&pattern.forge, || {
                     format!("the context of `{}`", project.name)
                 })?;
+            }
+            if project.broker
+                && self
+                    .runner
+                    .kubernetes
+                    .as_ref()
+                    .is_some_and(|k| k.broker.is_none())
+            {
+                return Err(ConfigError::UnreachableBroker(project.name.clone()));
             }
         }
         self.auth.validate()
@@ -406,6 +421,9 @@ pub struct RunnerConfig {
     /// The local runner, which runs the agents as processes of fournil's own host.
     #[serde(default)]
     pub local: LocalRunnerSettings,
+    /// Starts each run in a Kubernetes pod of its own instead of a process of fournil's user.
+    #[serde(default)]
+    pub kubernetes: Option<KubernetesConfig>,
 }
 
 impl Default for RunnerConfig {
@@ -415,6 +433,7 @@ impl Default for RunnerConfig {
             identity: GitIdentity::default(),
             stop_grace: stop_grace(),
             local: LocalRunnerSettings::default(),
+            kubernetes: None,
         }
     }
 }
@@ -468,6 +487,54 @@ impl Default for LocalPi {
 
 fn pi_program() -> PathBuf {
     PathBuf::from("pi")
+/// The cluster the runs' pods start in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KubernetesConfig {
+    /// The cluster's kubeconfig, its current context used; the cluster fournil runs in when
+    /// unset.
+    #[serde(default)]
+    pub kubeconfig: Option<PathBuf>,
+    /// The namespace of the run pods, which holds nothing else.
+    #[serde(default = "runs_namespace")]
+    pub namespace: String,
+    /// The image the run pods start from, with the engine and git.
+    pub image: String,
+    /// The `RuntimeClass` the run pods run with, a sandboxing runtime such as gVisor's.
+    #[serde(default)]
+    pub runtime_class: Option<String>,
+    /// The resources each run pod requests, as Kubernetes quantities.
+    #[serde(default)]
+    pub requests: BTreeMap<String, String>,
+    #[serde(default)]
+    pub limits: BTreeMap<String, String>,
+    /// The most disk a run's files may take, as a Kubernetes quantity.
+    #[serde(default)]
+    pub storage: Option<String>,
+    /// How long a run pod may take to start, its image pulled.
+    #[serde(default = "start_timeout", with = "humantime_serde")]
+    pub start_timeout: Duration,
+    /// Where the broker listens for the run pods, when a project turns it on.
+    #[serde(default)]
+    pub broker: Option<BrokerEndpoint>,
+}
+
+/// The broker's address on the pod network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerEndpoint {
+    /// The address the broker binds, such as `0.0.0.0:7070`.
+    pub listen: SocketAddr,
+    /// The URL the run pods reach it at, such as a Service's: `http://fournil-broker.fournil.svc:7070`.
+    pub url: String,
+}
+
+fn runs_namespace() -> String {
+    "fournil-runs".to_owned()
+}
+
+fn start_timeout() -> Duration {
+    Duration::from_mins(5)
 }
 
 fn git_program() -> PathBuf {
@@ -886,6 +953,51 @@ mod tests {
 
     fn budgets(json: serde_json::Value) -> Result<Budgets, serde_json::Error> {
         serde_json::from_value(json)
+    }
+
+    fn in_pods(broker: Option<serde_json::Value>) -> OperatorConfig {
+        let mut json = minimal();
+        json["projects"][0]["broker"] = serde_json::json!(true);
+        json["runner"] = serde_json::json!({
+            "kubernetes": {"image": "registry.example/fournil-run:1"},
+        });
+        if let Some(broker) = broker {
+            json["runner"]["kubernetes"]["broker"] = broker;
+        }
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn refuses_a_broker_the_run_pods_cannot_reach() {
+        let config = in_pods(None);
+
+        let result = config.validate();
+
+        assert!(matches!(result, Err(ConfigError::UnreachableBroker(p)) if p == "shop"));
+    }
+
+    #[test]
+    fn accepts_a_broker_on_the_pod_network() {
+        let config = in_pods(Some(serde_json::json!({
+            "listen": "0.0.0.0:7070",
+            "url": "http://fournil-broker.fournil.svc:7070",
+        })));
+
+        let result = config.validate();
+
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn starts_the_run_pods_in_their_own_namespace_by_default() {
+        let config = in_pods(None);
+
+        let kubernetes = config.runner.kubernetes.unwrap();
+
+        assert_eq!(
+            (kubernetes.namespace.as_str(), kubernetes.start_timeout),
+            ("fournil-runs", Duration::from_mins(5))
+        );
     }
 
     #[test]

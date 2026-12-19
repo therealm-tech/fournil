@@ -22,7 +22,7 @@ use subtle::ConstantTimeEq as _;
 
 use crate::book::Book;
 pub use crate::book::WINDOW;
-pub use crate::server::{bind_loopback, serve};
+pub use crate::server::{bind, bind_loopback, serve};
 
 /// The longest message, in bytes: a fact, not a document.
 pub const MAX_MESSAGE_BYTES: usize = 2048;

@@ -121,6 +121,7 @@ impl Host for Processes {
     /// tools, `env` and then the invocation's own over everything else.
     async fn prepare(
         &self,
+        _git: &Git,
         layout: &Layout,
         invocation: Invocation,
         env: Env,

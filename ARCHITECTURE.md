@@ -1479,9 +1479,17 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **pi does not read `.claude/skills`.** A repository's skills reach the author and the releaser
   from `.agents/skills` and `.pi/skills`; its `CLAUDE.md` is read only where it has no
   `AGENTS.md`.
-- **The agent's commands see the model provider's credential.** pi passes its environment on to
-  the commands it runs, the credential of the run included. The Kubernetes runner keeps it to
-  the run's own pod, where its Secret is the only one, but not from the agent.
+- **The agent reads the model provider's credential.** pi passes its environment on to the
+  commands it runs, the credential of the run included: the agent can print it into its
+  transcript, a file or a commit, and a prompt injected into it can send it wherever the run
+  reaches, the internet included. The Kubernetes runner keeps it to the run's own pod, where its
+  Secret is the only one, but not from the agent. Issue #66 tracks a model proxy that gives each
+  run a token of its own in place of the provider's credential.
+- **The `[env]` of the branch's `mise.toml` reaches pi.** The runner gives pi itself the
+  environment mise computes in the checked-out branch, leaving out only the variables the run
+  sets. A branch whose `mise.toml` sets `NODE_OPTIONS` or a proxy variable runs code inside pi,
+  credential included, for every role: the spec check and the reviewer as well, since they work
+  on the agent's branch.
 - **The outcome is text the model writes.** No model is held to the outcome's schema: a last
   message without a valid outcome ends the run as crashed, and the attempt counts.
 - **A run stopped before its engine reports its usage records less than it spent**: nothing when

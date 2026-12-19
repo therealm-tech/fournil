@@ -182,10 +182,10 @@ async fn leaves_the_link_usable_for_a_member_already(pool: PgPool) {
 
 #[sqlx::test]
 async fn refuses_an_invitation_whose_creator_no_longer_grants_its_role(pool: PgPool) {
-    let (workspaces, acme, _, lin) = acme_with(&pool, WorkspaceRole::Admin).await;
+    let (workspaces, acme, mara, lin) = acme_with(&pool, WorkspaceRole::Admin).await;
     invite(&workspaces, &acme, lin, WorkspaceRole::Member, 8).await;
     workspaces
-        .set_role(acme.id, lin, WorkspaceRole::Member)
+        .set_role(acme.id, mara, lin, WorkspaceRole::Member)
         .await
         .unwrap();
     let jo = user(&pool, "jo@acme.example").await;
@@ -200,7 +200,7 @@ async fn refuses_to_demote_the_last_owner(pool: PgPool) {
     let (workspaces, acme, mara, _) = acme_with(&pool, WorkspaceRole::Admin).await;
 
     let demoted = workspaces
-        .set_role(acme.id, mara, WorkspaceRole::Admin)
+        .set_role(acme.id, mara, mara, WorkspaceRole::Admin)
         .await;
 
     assert!(
@@ -213,7 +213,7 @@ async fn refuses_to_demote_the_last_owner(pool: PgPool) {
 async fn refuses_to_let_the_last_owner_leave(pool: PgPool) {
     let (workspaces, acme, mara, _) = acme_with(&pool, WorkspaceRole::Admin).await;
 
-    let left = workspaces.remove_member(acme.id, mara).await;
+    let left = workspaces.remove_member(acme.id, mara, mara).await;
 
     assert!(matches!(left, Err(MemberError::LastOwner)), "{left:?}");
 }
@@ -222,7 +222,7 @@ async fn refuses_to_let_the_last_owner_leave(pool: PgPool) {
 async fn lets_an_owner_leave_when_another_stays(pool: PgPool) {
     let (workspaces, acme, mara, lin) = acme_with(&pool, WorkspaceRole::Owner).await;
 
-    workspaces.remove_member(acme.id, mara).await.unwrap();
+    workspaces.remove_member(acme.id, mara, mara).await.unwrap();
 
     let members = workspaces.members(acme.id, WINDOW).await.unwrap();
     assert_eq!(
@@ -334,8 +334,97 @@ async fn revokes_the_api_tokens_of_a_removed_member(pool: PgPool) {
         .unwrap()
         .unwrap();
 
-    workspaces.remove_member(acme.id, lin).await.unwrap();
+    workspaces.remove_member(acme.id, lin, lin).await.unwrap();
 
     let bearer = accounts.authenticate_token(&[9; 32], now()).await.unwrap();
     assert_eq!(bearer, None);
+}
+
+/// `acme` with an owner, an admin and a third account with `role`.
+async fn acme_with_admin(
+    pool: &PgPool,
+    role: WorkspaceRole,
+) -> (Workspaces, Workspace, Uuid, Uuid, Uuid) {
+    let (workspaces, acme, mara, lin) = acme_with(pool, WorkspaceRole::Admin).await;
+    let jo = user(pool, "jo@acme.example").await;
+    invite(&workspaces, &acme, mara, role, 9).await;
+    workspaces.join(&[9; 32], jo, now()).await.unwrap();
+    (workspaces, acme, mara, lin, jo)
+}
+
+#[sqlx::test]
+async fn refuses_an_admin_demoting_someone_an_owner_promoted_meanwhile(pool: PgPool) {
+    let (workspaces, acme, mara, lin, jo) = acme_with_admin(&pool, WorkspaceRole::Member).await;
+    workspaces
+        .set_role(acme.id, mara, jo, WorkspaceRole::Owner)
+        .await
+        .unwrap();
+
+    let demoted = workspaces
+        .set_role(acme.id, lin, jo, WorkspaceRole::Viewer)
+        .await;
+
+    assert!(
+        matches!(demoted, Err(MemberError::Forbidden)),
+        "{demoted:?}"
+    );
+}
+
+#[sqlx::test]
+async fn refuses_an_admin_removing_someone_an_owner_promoted_meanwhile(pool: PgPool) {
+    let (workspaces, acme, mara, lin, jo) = acme_with_admin(&pool, WorkspaceRole::Member).await;
+    workspaces
+        .set_role(acme.id, mara, jo, WorkspaceRole::Owner)
+        .await
+        .unwrap();
+
+    let removed = workspaces.remove_member(acme.id, lin, jo).await;
+
+    assert!(
+        matches!(removed, Err(MemberError::Forbidden)),
+        "{removed:?}"
+    );
+}
+
+#[sqlx::test]
+async fn refuses_a_change_from_an_admin_demoted_meanwhile(pool: PgPool) {
+    let (workspaces, acme, mara, lin, jo) = acme_with_admin(&pool, WorkspaceRole::Member).await;
+    workspaces
+        .set_role(acme.id, mara, lin, WorkspaceRole::Member)
+        .await
+        .unwrap();
+
+    let changed = workspaces
+        .set_role(acme.id, lin, jo, WorkspaceRole::Viewer)
+        .await;
+
+    assert!(
+        matches!(changed, Err(MemberError::Forbidden)),
+        "{changed:?}"
+    );
+}
+
+#[sqlx::test]
+async fn refuses_an_invitation_from_an_admin_demoted_meanwhile(pool: PgPool) {
+    let (workspaces, acme, mara, lin) = acme_with(&pool, WorkspaceRole::Admin).await;
+    workspaces
+        .set_role(acme.id, mara, lin, WorkspaceRole::Member)
+        .await
+        .unwrap();
+
+    let invited = workspaces
+        .create_invitation(
+            acme.id,
+            &[8; 32],
+            "someone@acme.example",
+            WorkspaceRole::Viewer,
+            lin,
+            now() + SignedDuration::from_hours(168),
+        )
+        .await;
+
+    assert!(
+        matches!(invited, Err(MemberError::Forbidden)),
+        "{invited:?}"
+    );
 }

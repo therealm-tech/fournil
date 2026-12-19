@@ -137,17 +137,6 @@ async fn list_members(
     Ok(Json(page.answer(members, MemberResponse::from)))
 }
 
-/// The role a member holds now, for the rules on who changes it.
-async fn role_of(state: &AppState, seat: &Seat, user: Uuid) -> Result<WorkspaceRole, ApiError> {
-    state
-        .auth()?
-        .accounts()
-        .workspaces()
-        .role_of(seat.workspace.id, user)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("member".into()))
-}
-
 async fn update_member(
     State(state): State<AppState>,
     seat: Seat,
@@ -158,13 +147,9 @@ async fn update_member(
     seat.may_change(WorkspaceRole::Admin)?;
     let auth = from_ui(&state, &headers)?;
     let role = WorkspaceRole::from(body(request)?.role);
-    let current = role_of(&state, &seat, path.user_id).await?;
-    if !(seat.role.manages(current) && seat.role.manages(role)) {
-        return Err(ApiError::Forbidden);
-    }
     auth.accounts()
         .workspaces()
-        .set_role(seat.workspace.id, path.user_id, role)
+        .set_role(seat.workspace.id, seat.caller.user.id, path.user_id, role)
         .await?;
     tracing::info!(
         user = %seat.caller.user.id,
@@ -190,13 +175,9 @@ async fn delete_member(
         WorkspaceRole::Admin
     })?;
     let auth = from_ui(&state, &headers)?;
-    let current = role_of(&state, &seat, path.user_id).await?;
-    if !leaving && !seat.role.manages(current) {
-        return Err(ApiError::Forbidden);
-    }
     auth.accounts()
         .workspaces()
-        .remove_member(seat.workspace.id, path.user_id)
+        .remove_member(seat.workspace.id, seat.caller.user.id, path.user_id)
         .await?;
     tracing::info!(
         user = %seat.caller.user.id,

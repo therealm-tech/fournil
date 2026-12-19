@@ -176,6 +176,7 @@ impl From<store_postgres::workspaces::MemberError> for ApiError {
     fn from(error: store_postgres::workspaces::MemberError) -> Self {
         match error {
             store_postgres::workspaces::MemberError::LastOwner => Self::LastOwner,
+            store_postgres::workspaces::MemberError::Forbidden => Self::Forbidden,
             store_postgres::workspaces::MemberError::NotMember => Self::NotFound("member".into()),
             store_postgres::workspaces::MemberError::Store(error) => error.into(),
         }

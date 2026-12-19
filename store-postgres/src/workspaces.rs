@@ -1,6 +1,7 @@
 //! Workspaces, their members and roles, the links that make someone a member, and the
-//! repositories each one holds. The store keeps the invariants a race could break, the last
-//! owner and the one workspace per repository; who may ask for a change is the caller's rule.
+//! repositories each one holds. The store keeps the invariants a race could break: the last
+//! owner, the one workspace per repository, and who manages whom, checked under the
+//! workspace's lock with the roles as they stand then.
 
 #[cfg(test)]
 mod tests;
@@ -141,6 +142,9 @@ pub enum SlugError {
 pub enum MemberError {
     #[error("the workspace would have no owner left")]
     LastOwner,
+    /// The acting account is no member, or does not manage the roles the change touches.
+    #[error("this account may not make this change")]
+    Forbidden,
     #[error("this account is not a member of the workspace")]
     NotMember,
     #[error(transparent)]
@@ -461,19 +465,31 @@ impl Workspaces {
         Ok(Page { items, total })
     }
 
-    /// Gives `user` the role `role`, unless that leaves the workspace with no owner.
+    /// Gives `user` the role `role` at the request of `actor`, who must manage both the role
+    /// `user` holds and `role`, unless that leaves the workspace with no owner.
     ///
     /// # Errors
     ///
-    /// [`MemberError::LastOwner`], [`MemberError::NotMember`], or the database's.
+    /// [`MemberError::Forbidden`], [`MemberError::LastOwner`], [`MemberError::NotMember`], or
+    /// the database's.
     pub async fn set_role(
         &self,
         workspace: Uuid,
+        actor: Uuid,
         user: Uuid,
         role: WorkspaceRole,
     ) -> Result<(), MemberError> {
         let mut tx = self.begin().await?;
-        let current = locked_role(&mut tx, workspace, user).await?;
+        lock(&mut tx, workspace).await?;
+        let acting = role_in(&mut tx, workspace, actor)
+            .await?
+            .ok_or(MemberError::Forbidden)?;
+        let current = role_in(&mut tx, workspace, user)
+            .await?
+            .ok_or(MemberError::NotMember)?;
+        if !(acting.manages(current) && acting.manages(role)) {
+            return Err(MemberError::Forbidden);
+        }
         if current == WorkspaceRole::Owner && role != WorkspaceRole::Owner {
             last_owner_stays(&mut tx, workspace).await?;
         }
@@ -488,15 +504,34 @@ impl Workspaces {
         Ok(())
     }
 
-    /// Takes `user` out of the workspace, with their API tokens for it, unless they are its
+    /// Takes `user` out of the workspace, with their API tokens for it, at the request of
+    /// `actor`, who is `user` leaving or manages the role `user` holds, unless `user` is its
     /// last owner.
     ///
     /// # Errors
     ///
-    /// [`MemberError::LastOwner`], [`MemberError::NotMember`], or the database's.
-    pub async fn remove_member(&self, workspace: Uuid, user: Uuid) -> Result<(), MemberError> {
+    /// [`MemberError::Forbidden`], [`MemberError::LastOwner`], [`MemberError::NotMember`], or
+    /// the database's.
+    pub async fn remove_member(
+        &self,
+        workspace: Uuid,
+        actor: Uuid,
+        user: Uuid,
+    ) -> Result<(), MemberError> {
         let mut tx = self.begin().await?;
-        if locked_role(&mut tx, workspace, user).await? == WorkspaceRole::Owner {
+        lock(&mut tx, workspace).await?;
+        let current = role_in(&mut tx, workspace, user)
+            .await?
+            .ok_or(MemberError::NotMember)?;
+        if actor != user {
+            let acting = role_in(&mut tx, workspace, actor)
+                .await?
+                .ok_or(MemberError::Forbidden)?;
+            if !acting.manages(current) {
+                return Err(MemberError::Forbidden);
+            }
+        }
+        if current == WorkspaceRole::Owner {
             last_owner_stays(&mut tx, workspace).await?;
         }
         sqlx::query(include_str!("../queries/workspaces/delete_member.sql"))
@@ -517,11 +552,12 @@ impl Workspaces {
         Ok(())
     }
 
-    /// Creates a link that makes its first user a member with `role`, until `expires_at`.
+    /// Creates a link that makes its first user a member with `role`, until `expires_at`, at
+    /// the request of `created_by`, who must manage `role`.
     ///
     /// # Errors
     ///
-    /// The database's.
+    /// [`MemberError::Forbidden`], or the database's.
     pub async fn create_invitation(
         &self,
         workspace: Uuid,
@@ -530,7 +566,13 @@ impl Workspaces {
         role: WorkspaceRole,
         created_by: Uuid,
         expires_at: Timestamp,
-    ) -> StoreResult<MemberInvitation> {
+    ) -> Result<MemberInvitation, MemberError> {
+        let mut tx = self.begin().await?;
+        lock(&mut tx, workspace).await?;
+        let acting = role_in(&mut tx, workspace, created_by).await?;
+        if !acting.is_some_and(|a| a.manages(role)) {
+            return Err(MemberError::Forbidden);
+        }
         let row = sqlx::query_as::<_, InvitationRow>(include_str!(
             "../queries/workspaces/insert_invitation.sql"
         ))
@@ -541,8 +583,10 @@ impl Workspaces {
         .bind(role.as_str())
         .bind(created_by)
         .bind(offset(expires_at))
-        .fetch_one(&self.pool)
-        .await?;
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(StoreError)?;
+        tx.commit().await.map_err(StoreError)?;
         Ok(row.into())
     }
 
@@ -770,28 +814,28 @@ async fn claim_slug(
     claimed.map(|_| ()).ok_or(SlugError::Taken)
 }
 
-/// The role of `user`, read after locking the workspace: two changes to its members run one
-/// after the other, so that two owners cannot demote each other at once.
-async fn locked_role(
-    tx: &mut Transaction<'static, Postgres>,
-    workspace: Uuid,
-    user: Uuid,
-) -> Result<WorkspaceRole, MemberError> {
+/// Locks the workspace's row: two changes to its members run one after the other, each
+/// reading the roles the other left, so that neither acts on a role that changed meanwhile.
+async fn lock(tx: &mut Transaction<'static, Postgres>, workspace: Uuid) -> StoreResult<()> {
     sqlx::query(include_str!("../queries/workspaces/lock_workspace.sql"))
         .bind(workspace)
         .execute(&mut **tx)
-        .await
-        .map_err(StoreError)?;
+        .await?;
+    Ok(())
+}
+
+async fn role_in(
+    tx: &mut Transaction<'static, Postgres>,
+    workspace: Uuid,
+    user: Uuid,
+) -> StoreResult<Option<WorkspaceRole>> {
     let role: Option<String> =
         sqlx::query_scalar(include_str!("../queries/workspaces/role_of.sql"))
             .bind(workspace)
             .bind(user)
             .fetch_optional(&mut **tx)
-            .await
-            .map_err(StoreError)?;
-    role.as_deref()
-        .map(WorkspaceRole::parse)
-        .ok_or(MemberError::NotMember)
+            .await?;
+    Ok(role.as_deref().map(WorkspaceRole::parse))
 }
 
 async fn last_owner_stays(

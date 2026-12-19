@@ -414,7 +414,9 @@ deleting the workspace and managing admins and owners included; an `admin` chang
 settings and manages its members and viewers; a `member` reads everything it shows; a `viewer`
 reads its board, tickets, costs and history, without what agents wrote. The last owner can
 neither leave nor be demoted, checked under a lock on the workspace's row, so that two owners
-demoting each other at once cannot both succeed. An instance admin manages accounts, not
+demoting each other at once cannot both succeed. A role change, a removal and a new member
+invitation read the role of the account asking, and of the member it touches, under that same
+lock: an admin's change racing an owner's promotion finds the promoted owner and is refused. An instance admin manages accounts, not
 workspaces: it reads none it is not a member of.
 
 Every read of what fournil observed sits under `/api/v1/workspaces/{slug}`, and the `Seat`

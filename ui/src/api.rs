@@ -192,8 +192,8 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
                 bearer_format: Some("fournil token".into()),
                 description: Some(
                     "An API token from `POST /api/v1/tokens`: `fournil_` then 43 characters. It \
-                     reads what its owner reads, wins over a session cookie sent with it, and \
-                     manages no account nor credential."
+                     reads one workspace under its owner's role there, wins over a session \
+                     cookie sent with it, and manages nothing."
                         .into(),
                 ),
                 extensions: Default::default(),

@@ -59,3 +59,12 @@ CREATE UNIQUE INDEX workspace_repositories_held ON workspace_repositories (forge
 WHERE detached_at IS NULL;
 
 CREATE INDEX workspace_repositories_workspace ON workspace_repositories (workspace_id);
+
+-- An API token reads one workspace, under its owner's role there. Tokens made before
+-- workspaces reach none, and go.
+DELETE FROM api_tokens;
+
+ALTER TABLE api_tokens
+ADD COLUMN workspace_id uuid NOT NULL REFERENCES workspaces ON DELETE CASCADE;
+
+CREATE INDEX api_tokens_workspace ON api_tokens (workspace_id, user_id);

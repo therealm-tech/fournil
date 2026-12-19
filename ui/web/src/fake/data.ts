@@ -616,6 +616,7 @@ export function sampleData(): FakeData {
       {
         id: "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f",
         name: "ci",
+        workspaceId: ACME,
         createdAt: minutesAgo(9 * 24 * 60),
         expiresAt: minutesAgo(-21 * 24 * 60),
         lastUsedAt: minutesAgo(12),

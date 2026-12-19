@@ -316,3 +316,26 @@ fn lets_an_admin_manage_members_and_viewers_only() {
 
     assert_eq!(managed, [false, false, true, true]);
 }
+
+#[sqlx::test]
+async fn revokes_the_api_tokens_of_a_removed_member(pool: PgPool) {
+    let (workspaces, acme, _, lin) = acme_with(&pool, WorkspaceRole::Member).await;
+    let accounts = Accounts::new(pool.clone());
+    accounts
+        .create_token(
+            lin,
+            acme.id,
+            "ci",
+            &[9; 32],
+            now() + SignedDuration::from_hours(1),
+            now(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    workspaces.remove_member(acme.id, lin).await.unwrap();
+
+    let bearer = accounts.authenticate_token(&[9; 32], now()).await.unwrap();
+    assert_eq!(bearer, None);
+}

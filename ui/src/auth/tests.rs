@@ -133,13 +133,34 @@ impl Instance {
         (id, browser)
     }
 
+    /// A token of the browser's account for its first workspace, made for it when it has none.
     pub(crate) async fn token(&self, browser: &mut Browser) -> String {
+        let mut workspaces = browser
+            .send(self, Method::GET, "/api/v1/workspaces", None)
+            .await
+            .body;
+        if workspaces.as_array().is_none_or(Vec::is_empty) {
+            let slug = format!("w{}", Uuid::now_v7().simple());
+            let created = browser
+                .send(
+                    self,
+                    Method::POST,
+                    "/api/v1/workspaces",
+                    Some(json!({"slug": slug, "name": "Tokens"})),
+                )
+                .await;
+            workspaces = json!([created.body]);
+        }
+        self.token_for(browser, &workspaces[0]["id"]).await
+    }
+
+    pub(crate) async fn token_for(&self, browser: &mut Browser, workspace: &Value) -> String {
         let answer = browser
             .send(
                 self,
                 Method::POST,
                 "/api/v1/tokens",
-                Some(json!({"name": "ci", "expiresInDays": 30})),
+                Some(json!({"name": "ci", "expiresInDays": 30, "workspaceId": workspace})),
             )
             .await;
         assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);

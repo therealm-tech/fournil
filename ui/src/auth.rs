@@ -534,18 +534,23 @@ impl Auth {
                 debug!("refused a malformed API token");
                 return Ok(None);
             };
-            let Some((id, expires, user)) = self.accounts.authenticate_token(&digest, now).await?
-            else {
+            let Some(bearer) = self.accounts.authenticate_token(&digest, now).await? else {
                 debug!(
                     "refused an API token: unknown, expired, revoked or of a deactivated account"
                 );
                 return Ok(None);
             };
-            debug!(token_id = %id, user = %user.id, "authenticated an API token");
+            debug!(
+                token_id = %bearer.token_id,
+                user = %bearer.user.id,
+                workspace = %bearer.workspace_id,
+                "authenticated an API token"
+            );
             return Ok(Some(Caller {
-                user,
+                user: bearer.user,
                 session: None,
-                until: expires.min(now + RECHECK),
+                until: bearer.expires_at.min(now + RECHECK),
+                workspace: Some(bearer.workspace_id),
             }));
         }
         let Some(session) = self.session(headers, now) else {
@@ -564,6 +569,7 @@ impl Auth {
                         until: session.until,
                     }),
                     until,
+                    workspace: None,
                 }))
             }
             _ => {

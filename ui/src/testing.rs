@@ -230,5 +230,6 @@ pub fn caller() -> Caller {
         },
         session: None,
         until: jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+        workspace: None,
     }
 }

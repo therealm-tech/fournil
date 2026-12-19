@@ -335,7 +335,7 @@ async fn lets_a_member_leave(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn cuts_the_api_tokens_of_a_removed_member(pool: PgPool) {
+async fn revokes_the_api_tokens_of_a_removed_member(pool: PgPool) {
     let ui = Instance::new(pool).await;
     let (mut owner, id, mut member) = team(&ui, "member").await;
     let mut script = Browser::script(&ui.token(&mut member).await);
@@ -350,7 +350,7 @@ async fn cuts_the_api_tokens_of_a_removed_member(pool: PgPool) {
 
     let status = get(&ui, &mut script, "/api/v1/workspaces/acme/tickets").await;
 
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -479,4 +479,97 @@ async fn answers_a_member_already_with_their_workspace(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["slug"], "acme");
     assert_eq!(body["role"], "member");
+}
+
+/// An owner of `acme` and `globex`, and a token of theirs for `acme`.
+async fn token_for_acme(ui: &Instance) -> Browser {
+    let mut owner = ui.root().await;
+    workspace(ui, &mut owner, "acme").await;
+    workspace(ui, &mut owner, "globex").await;
+    let acme = owner
+        .send(ui, Method::GET, "/api/v1/workspaces/acme", None)
+        .await
+        .body;
+    Browser::script(&ui.token_for(&mut owner, &acme["id"]).await)
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reads_with_a_token_its_workspace(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut script = token_for_acme(&ui).await;
+
+    let status = get(&ui, &mut script, "/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reads_with_a_token_no_other_workspace_of_its_owner(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut script = token_for_acme(&ui).await;
+
+    let status = get(&ui, &mut script, "/api/v1/workspaces/globex/tickets").await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn lists_to_a_token_its_workspace_alone(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut script = token_for_acme(&ui).await;
+
+    let answer = script
+        .send(&ui, Method::GET, "/api/v1/workspaces", None)
+        .await;
+
+    let slugs: Vec<_> = answer
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["slug"].clone())
+        .collect();
+    assert_eq!(slugs, [json!("acme")]);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn makes_no_token_for_a_workspace_of_someone_else(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let acme = owner
+        .send(&ui, Method::GET, "/api/v1/workspaces/acme", None)
+        .await
+        .body;
+    let (_, mut stranger) = ui.account("eve@acme.example").await;
+
+    let answer = stranger
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/tokens",
+            Some(json!({"name": "ci", "expiresInDays": 30, "workspaceId": acme["id"]})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reads_with_a_token_under_its_owners_role_now(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (mut owner, id, mut member) = team(&ui, "member").await;
+    let mut script = Browser::script(&ui.token(&mut member).await);
+    owner
+        .send(
+            &ui,
+            Method::PUT,
+            &format!("/api/v1/workspaces/acme/members/{id}"),
+            Some(json!({"role": "viewer"})),
+        )
+        .await;
+
+    let status = get(&ui, &mut script, "/api/v1/workspaces/acme/messages").await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

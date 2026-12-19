@@ -1,44 +1,10 @@
-import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useEffect, useRef } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { useSession } from "../api/queries";
 import { useJoinWorkspace } from "../api/workspaces";
 import { Gate, InvalidLink, isInvalidLink, Login, useLinkSecret } from "../components/Login";
 import { Failure, Loading } from "../components/states";
 import { workspaceHome } from "../workspace";
-
-/**
- * A login provider signs people in on its own site and sends them back to `/join` without the
- * link's secret, which `keep` holds in the tab meanwhile. It lasts as long as the server's
- * login (10 minutes) and is read once, so a tab left mid-login cannot join for whoever signs in
- * next.
- */
-const PENDING = "fournil.join";
-const PENDING_LIFETIME_MS = 10 * 60_000;
-
-function keep(secret: string): void {
-  window.sessionStorage.setItem(
-    PENDING,
-    JSON.stringify({ secret, until: Date.now() + PENDING_LIFETIME_MS }),
-  );
-}
-
-function kept(): string {
-  try {
-    const { secret, until } = JSON.parse(window.sessionStorage.getItem(PENDING) ?? "null") ?? {};
-    return typeof secret === "string" && typeof until === "number" && until > Date.now()
-      ? secret
-      : "";
-  } catch {
-    return "";
-  }
-}
-
-function usePendingSecret(): string {
-  const fromLink = useLinkSecret();
-  const [secret] = useState(() => fromLink || kept());
-  useEffect(() => window.sessionStorage.removeItem(PENDING), []);
-  return secret;
-}
 
 function Joining({ secret }: { secret: string }) {
   const join = useJoinWorkspace();
@@ -67,10 +33,23 @@ function Joining({ secret }: { secret: string }) {
   );
 }
 
-/** Joins the workspace of a member invitation link, `/join#<secret>`, signing in first. */
+/**
+ * Joins the workspace of a member invitation link, `/join#<secret>`, signing in first. A login
+ * provider's sign-in joins on the server and comes back here only with `?error=`.
+ */
 export function Join() {
-  const secret = usePendingSecret();
+  const secret = useLinkSecret();
   const session = useSession();
+  const error = new URLSearchParams(useLocation().search).get("error");
+  if (error === "unavailable") {
+    return (
+      <Gate title="Join a workspace">
+        <p className="error" role="alert">
+          Joining failed. Open the link again.
+        </p>
+      </Gate>
+    );
+  }
   if (secret === "") {
     return (
       <InvalidLink>
@@ -85,6 +64,6 @@ export function Join() {
       </Gate>
     );
   }
-  if (!session.data.user) return <Login onProvider={() => keep(secret)} />;
+  if (!session.data.user) return <Login invitation={secret} />;
   return <Joining secret={secret} />;
 }

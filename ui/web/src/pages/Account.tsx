@@ -1,12 +1,13 @@
 import { type FormEvent, useId, useState } from "react";
 import { useLocation } from "react-router";
 import { useChangePassword, useUnlinkIdentity } from "../api/accounts";
-import { linkHref, loginError } from "../api/auth";
+import { loginError } from "../api/auth";
 import { ApiError } from "../api/client";
 import { useSession } from "../api/queries";
 import type { SessionResponse, UserResponse, WorkspaceResponse } from "../api/types";
 import { useLeave, useWorkspaces } from "../api/workspaces";
 import { Confirm } from "../components/Confirm";
+import { ProviderLogin } from "../components/Login";
 import { Failure, Loaded } from "../components/states";
 import { forgetWorkspace } from "../workspace";
 import { MIN_PASSWORD } from "./Invite";
@@ -134,9 +135,14 @@ function SignInMethods({ session, user }: { session: SessionResponse; user: User
       {unlinked.length > 0 ? (
         <div className="row">
           {unlinked.map((provider) => (
-            <a key={provider.id} className="button small" href={linkHref(provider.loginUrl)}>
+            <ProviderLogin
+              key={provider.id}
+              loginUrl={provider.loginUrl}
+              fields={{ link: "true", returnTo: "/account" }}
+              className="button small"
+            >
               {`Link ${provider.name}`}
-            </a>
+            </ProviderLogin>
           ))}
         </div>
       ) : null}

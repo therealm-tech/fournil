@@ -10,10 +10,15 @@ describe("Account", () => {
   it("offers to link the providers not linked yet", async () => {
     renderAt("/account");
 
-    const sso = await screen.findByRole("link", { name: "Link SSO" });
+    const sso = await screen.findByRole("button", { name: "Link SSO" });
 
-    expect(sso).toHaveAttribute("href", "/auth/sso/login?link=true&returnTo=%2Faccount");
-    expect(screen.queryByRole("link", { name: "Link GitHub" })).not.toBeInTheDocument();
+    const form = sso.closest("form");
+    expect(form).toHaveAttribute("action", "/auth/sso/login");
+    expect(Object.fromEntries(new FormData(form ?? undefined))).toEqual({
+      link: "true",
+      returnTo: "/account",
+    });
+    expect(screen.queryByRole("button", { name: "Link GitHub" })).not.toBeInTheDocument();
   });
 
   it("unlinks an identity", async () => {

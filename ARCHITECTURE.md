@@ -517,7 +517,7 @@ sequenceDiagram
     participant B as Browser
     participant U as fournil ui
     participant P as Provider
-    B->>U: GET /auth/{provider}/login?returnTo=/path
+    B->>U: POST /auth/{provider}/login, returnTo=/path, from a form of the UI
     U->>B: 303 to the provider, state and S256 challenge, login cookie
     B->>P: authorize
     P->>B: 303 to /auth/{provider}/callback with code and state
@@ -528,8 +528,10 @@ sequenceDiagram
     U->>B: 303 to /path, session cookie
 ```
 
-The login cookie holds the provider, a random `state`, the PKCE verifier, `returnTo` and, for a
-link, the account asking, signed and valid ten minutes; the callback refuses a `state` that does
+A login starts only from a form the UI's own pages post, its `Origin` the public URL's: another
+site cannot start one and sign a browser in to an account of its choosing. The login cookie
+holds the provider, a random `state`, the PKCE verifier, `returnTo`, for a link the account
+asking, and for a member invitation the SHA-256 of its secret, sealed and valid ten minutes; the callback refuses a `state` that does
 not match it, compared in constant time, and drops it whatever the outcome. `returnTo` is a path
 of the UI, one leading `/` and visible ASCII, which the callback puts after the public URL: the
 login never sends a browser to another site. The person's token is used once, for the account's
@@ -538,10 +540,13 @@ identity is the provider's id and the account's subject, linked to one account a
 in with a linked identity opens its account. An unlinked one creates an account only when the
 provider verified its email, the allowlist names that email or its domain, and no account has
 it yet: an account is never taken over by its email, even a matching one. A signed-in person
-links an identity from *Account*, with `?link=true`: the request must come from the UI's own
+links an identity from *Account*, with `link=true`: the request must come from the UI's own
 page, and the callback links it only to the account the session still proves, while that
-account is active and on the same epoch; an identity linked elsewhere is refused. Unlinking keeps at least one way to sign in. A failure comes back
-as `?error=<code>` on `/login` or `/account`, never as the provider's own message.
+account is active and on the same epoch; an identity linked elsewhere is refused. Unlinking keeps at least one way to sign in. A login started from a member
+invitation link carries its secret in the form's body, never in a URL; the callback signs the
+person in, joins the workspace with that invitation and opens it, or comes back to `/join` with
+`?error=invalid-link`. A failure comes back as `?error=<code>` on `/login` or `/account`, never
+as the provider's own message.
 
 #### Sessions
 
@@ -622,7 +627,8 @@ takes the UI's page or an allowed origin.
 | member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
 | member invitations | a workspace admin letting in someone the allowlist refuses | a member invitation creates no account |
 | member invitations | an admin demoted or removed | a link works only while its creator still grants its role |
-| member invitations | the secret kept in the browser during a provider login, read by a script on the page or by the next person to sign in in that tab | kept in the tab's `sessionStorage` only when a login provider is chosen, for the login's 10 minutes, and dropped once read; a script running on the UI's origin can act as the signed-in person anyway |
+| member invitations | the secret left in the browser or a URL during a provider login | it goes in the login form's body and, as its SHA-256, in the sealed login cookie of that login alone, never in storage, a URL or a log |
+| provider logins | another site starting a login, to sign a browser in to an account it controls | a login starts only from a form the UI's own pages post, checked by its `Origin` |
 
 What it does not stop: a person who holds an admin's session invites anyone while it lasts; a
 stolen cookie works until it expires, the account's epoch changes, or the person logs out on that

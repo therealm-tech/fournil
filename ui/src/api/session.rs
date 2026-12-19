@@ -121,8 +121,9 @@ pub struct ProviderResponse {
     pub id: String,
     pub name: String,
     pub kind: ProviderKindResponse,
-    /// Where a browser starts signing in. With `?link=true`, from a signed-in page of the UI,
-    /// it links the provider account instead.
+    /// Where a form of the UI's own pages posts to start signing in, URL-encoded: `returnTo`, a
+    /// path of the UI; `invitation`, a member invitation's secret to join its workspace once
+    /// signed in; `link=true`, from a signed-in page, to link the provider account instead.
     pub login_url: String,
 }
 

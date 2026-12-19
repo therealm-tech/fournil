@@ -7,7 +7,7 @@ use crate::auth::tests::{Browser, Instance};
 const SHOP: &str = "github%3Aacme%2Fshop";
 
 /// `browser`'s workspace `slug`, which it owns.
-async fn workspace(ui: &Instance, browser: &mut Browser, slug: &str) {
+pub(crate) async fn workspace(ui: &Instance, browser: &mut Browser, slug: &str) {
     let answer = browser
         .send(
             ui,
@@ -20,7 +20,12 @@ async fn workspace(ui: &Instance, browser: &mut Browser, slug: &str) {
 }
 
 /// The secret of a link that makes someone a `role` of `slug`.
-async fn invitation(ui: &Instance, admin: &mut Browser, slug: &str, role: &str) -> String {
+pub(crate) async fn invitation(
+    ui: &Instance,
+    admin: &mut Browser,
+    slug: &str,
+    role: &str,
+) -> String {
     let answer = admin
         .send(
             ui,

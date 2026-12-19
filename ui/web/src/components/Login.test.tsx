@@ -26,8 +26,13 @@ describe("Login", () => {
 
     renderAt("/w/acme/runs");
 
-    const github = await screen.findByRole("link", { name: "Continue with GitHub" });
-    expect(github).toHaveAttribute("href", "/auth/github/login?returnTo=%2Fw%2Facme%2Fruns");
+    const github = await screen.findByRole("button", { name: "Continue with GitHub" });
+    const form = github.closest("form");
+    expect(form).toHaveAttribute("method", "post");
+    expect(form).toHaveAttribute("action", "/auth/github/login");
+    expect(Object.fromEntries(new FormData(form ?? undefined))).toEqual({
+      returnTo: "/w/acme/runs",
+    });
   });
 
   it("sends the email and password it was given", async () => {

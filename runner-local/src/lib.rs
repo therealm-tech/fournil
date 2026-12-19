@@ -432,12 +432,13 @@ where
         Ok(())
     }
 
-    /// The run's access to its project's broker, when its spec names one.
+    /// The run's access to its project's broker within its workspace, when its spec names one.
     async fn open_broker(&self, spec: &RunSpec) -> PortResult<Option<BrokerAccess>> {
         let Some(project) = &spec.broker_project else {
             return Ok(None);
         };
         let grant = Grant {
+            workspace: spec.charge.workspace,
             project: project.clone(),
             ticket: spec.ticket.clone(),
             run: spec.run.clone(),

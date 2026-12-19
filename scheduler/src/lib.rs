@@ -101,7 +101,8 @@ struct Tick<'s> {
     models: BTreeMap<(Uuid, Uuid, String), Result<RunModel, Unavailable>>,
     /// The tickets of each repository in `running`, which the concurrency limit counts.
     running: BTreeMap<RepoRef, u32>,
-    projects: BTreeMap<String, Vec<MirrorSpec>>,
+    /// The repositories each project reads, by workspace and project.
+    projects: BTreeMap<(Uuid, String), Vec<MirrorSpec>>,
 }
 
 impl<'s> Tick<'s> {
@@ -414,18 +415,23 @@ where
             .expect("only the tickets of a configured repository are advanced")
     }
 
-    /// The repositories of the ticket's project, resolved once per tick.
+    /// The repositories of the ticket's project that its workspace reads, resolved once per
+    /// tick.
     async fn project_repositories(
         &self,
         tick: &mut Tick<'_>,
         repo: &RepoRef,
     ) -> PortResult<Vec<MirrorSpec>> {
         let project = self.project(repo);
-        if let Some(mirrors) = tick.projects.get(&project.name) {
+        let workspace = tick.plan().workspace.id;
+        let key = (workspace, project.name.clone());
+        if let Some(mirrors) = tick.projects.get(&key) {
             return Ok(mirrors.clone());
         }
-        let mirrors = workspace::project_repositories(&self.ports.forge, project).await?;
-        tick.projects.insert(project.name.clone(), mirrors.clone());
+        let holders = &tick.directory.holders;
+        let holds = |repo: &RepoRef| holders.get(repo) == Some(&workspace);
+        let mirrors = workspace::project_repositories(&self.ports.forge, project, holds).await?;
+        tick.projects.insert(key, mirrors.clone());
         Ok(mirrors)
     }
 

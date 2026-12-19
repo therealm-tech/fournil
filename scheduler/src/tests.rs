@@ -880,6 +880,19 @@ mod ready {
     }
 
     #[tokio::test]
+    async fn mirrors_no_repository_of_the_project_another_workspace_holds() {
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world
+            .directory
+            .holders
+            .insert(auth(), Uuid::from_u128(0xbe));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().workspace.mirrors, []);
+    }
+
+    #[tokio::test]
     async fn stops_the_run_of_an_earlier_start_and_starts_from_scratch() {
         let earlier = run("earlier", Role::Author, -60, None);
         let world = World::new()

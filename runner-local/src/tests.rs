@@ -1398,7 +1398,10 @@ fn broker_admitting_r1() -> MockBroker {
     broker
         .expect_open()
         .withf(|grant| {
-            grant.project == "shop" && grant.run == RunId("r1".into()) && grant.ticket.issue.0 == 7
+            grant.workspace == uuid::Uuid::from_u128(1)
+                && grant.project == "shop"
+                && grant.run == RunId("r1".into())
+                && grant.ticket.issue.0 == 7
         })
         .times(1)
         .returning(|_| {

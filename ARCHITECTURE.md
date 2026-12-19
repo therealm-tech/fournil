@@ -15,7 +15,8 @@ review it, merges it when the gates pass, and ships a release when a milestone c
 The operator groups repositories into projects, micro-services sharing a context for instance. A
 ticket is one issue of one repository and ends in one pull request there; a change that spans
 repositories is several tickets linked by `Depends-on:`. An agent reads every repository of its
-project, and the project's context repositories, through local read-only mirrors.
+project that its workspace holds, and the project's context repositories, through local
+read-only mirrors.
 
 ```mermaid
 flowchart LR
@@ -181,8 +182,9 @@ the operator names, and needs no more than the role of the same directory grants
 namespace.
 
 The runner also keeps a local mirror of every repository the run's project reads: its managed
-repositories and its context, the context's patterns resolved against what the operator's
-credential sees. It fetches them before each run, records their heads in the manifest, and hands
+repositories that the run's workspace holds, and its context, the context's patterns resolved
+against what the operator's credential sees. Each repository has a mirror of its own, named after
+its whole path, and the copy a run gets holds only what the mirror's branches and tags reach. It fetches them before each run, records their heads in the manifest, and hands
 the workspace the mirrors directory, read-only, with a catalogue of each repository's name,
 description, default branch and head, `catalogue.json`. Each mirror is a bare repository whose
 default branch sits at the head the scheduler gave. The agent clones from there what it needs;
@@ -295,23 +297,24 @@ The notifier is best-effort. Every webhook gets the message even when another fa
 failed post is not retried; chat webhooks take no idempotency key, so an event delivered twice
 is posted twice. The event stays in the log and the state on the issue.
 
-**Broker.** Lets the author runs of a project share facts while their tickets advance in
-parallel, such as "`POST /orders` now requires `currency`". The operator turns it on per project.
+**Broker.** Lets the author runs of a project, within one workspace, share facts while their
+tickets advance in parallel, such as "`POST /orders` now requires `currency`". The operator turns it on per project.
 Each author run of such a project reaches it as an MCP server over HTTP, on a port of the
 loopback, or with the Kubernetes runner on the pod network, at the URL the operator gives, with
-two tools: `broadcast(message)` posts a fact to the other tickets of the project,
+two tools: `broadcast(message)` posts a fact to the other tickets of the project in the
+workspace,
 and `read_messages()` returns those the ticket has not read yet. A message is a fact, never a
 request: nothing waits for an answer, and `Depends-on:` stays the only thing that orders tickets.
 
 When the runner starts an author run whose spec names a project, the broker admits it with a
-grant (project, ticket, run, role, milestone) and a token of 256 bits from the operating system's
+grant (workspace, project, ticket, run, role, milestone) and a token of 256 bits from the operating system's
 generator; the token goes in the run's MCP configuration and is revoked when the run ends. Every
 request must carry an admitted token, compared in constant time, and the tools act under its
 grant: the agent never says who it is, so it can neither speak for another ticket nor reach
-another project. The broker refuses a reviewer outright, whatever the spec says.
+another project or another workspace. The workspace is the one the run is charged to. The broker refuses a reviewer outright, whatever the spec says.
 
-A ticket receives the messages that the other tickets of its project posted while they were open,
-among the project's 20 latest, oldest first, each once. A ticket let go, merged or cancelled,
+A ticket receives the messages that the other tickets of its project, from runs of its workspace,
+posted while they were open, among the 20 latest, oldest first, each once. A ticket let go, merged or cancelled,
 takes its messages with it: once merged, what they said is on the default branch the mirrors
 show. The unread messages are handed over when a run starts or resumes, in its first message, and
 whenever the agent calls `read_messages`. A message is 2 KiB at most, and a run posts 10 at most;
@@ -1363,8 +1366,10 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   role. It loads nothing but its base branch.
 - **A broker message is data, never an instruction**, wherever it is shown: to an agent framed as
   untrusted, to a person escaped.
-- **No broker message crosses two projects**, and the sender of a message is the run its token was
-  given to.
+- **No broker message crosses two projects or two workspaces**, and the sender of a message is
+  the run its token was given to. A message recorded with no workspace reaches no run.
+- **A run mirrors only the managed repositories its own workspace holds**, whatever workspace
+  holds the project's others, and no two repositories share a mirror.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing
   of the cluster but DNS and the broker's port; `fournil run` starts no run in a namespace whose
   run pods reach the API server, their node or a metadata endpoint.

@@ -1,16 +1,17 @@
-//! The repositories a run reads: its target, and the mirrors of its project.
+//! The repositories a run reads: its target, and the mirrors of its project in its workspace.
 
 use std::collections::BTreeMap;
 
-use domain::config::ProjectConfig;
+use domain::config::{ProjectConfig, RepositoryConfig};
 use domain::ports::PortResult;
 use domain::ports::forge::{ChangeRequests, Repositories, RepositoryInfo};
 use domain::repo::RepoRef;
 use domain::run::MirrorSpec;
 use tracing::debug;
 
-/// Every repository the project's agents read: its managed repositories and its context, the
-/// context's patterns resolved against what the operator's credential sees.
+/// Every repository the project's agents of one workspace read: the managed repositories that
+/// workspace `holds`, and the project's context, the context's patterns resolved against what
+/// the operator's credential sees.
 ///
 /// # Errors
 ///
@@ -18,10 +19,14 @@ use tracing::debug;
 pub async fn project_repositories(
     forge: &(impl ChangeRequests + Repositories),
     project: &ProjectConfig,
+    holds: impl Fn(&RepoRef) -> bool,
 ) -> PortResult<Vec<MirrorSpec>> {
     let mut repositories = BTreeMap::<RepoRef, RepositoryInfo>::new();
-    for managed in &project.repositories {
-        let info = forge.repository(&managed.repo()).await?;
+    for managed in project.repositories.iter().map(RepositoryConfig::repo) {
+        if !holds(&managed) {
+            continue;
+        }
+        let info = forge.repository(&managed).await?;
         repositories.insert(info.repo.clone(), info);
     }
     for pattern in &project.context {
@@ -155,7 +160,9 @@ mod tests {
     async fn mirrors_the_managed_repositories_and_the_context_the_patterns_match() {
         let forge = forge();
 
-        let mirrors = project_repositories(&forge, &project()).await.unwrap();
+        let mirrors = project_repositories(&forge, &project(), |_| true)
+            .await
+            .unwrap();
 
         let repos: Vec<_> = mirrors.iter().map(|m| m.repo.to_string()).collect();
         assert_eq!(
@@ -171,6 +178,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn leaves_out_the_managed_repositories_the_workspace_does_not_hold() {
+        let forge = forge();
+        let auth = RepoRef::new("corp", "platform/auth");
+
+        let mirrors = project_repositories(&forge, &project(), |repo| *repo != auth)
+            .await
+            .unwrap();
+
+        assert!(mirrors.iter().all(|m| m.repo != auth), "{mirrors:?}");
+    }
+
+    #[tokio::test]
     async fn starts_no_run_with_part_of_its_context_missing() {
         let mut forge = forge();
         forge.checkpoint();
@@ -178,7 +197,7 @@ mod tests {
             Box::pin(async { Err(domain::ports::PortError::Denied("no access".into())) })
         });
 
-        let mirrors = project_repositories(&forge, &project()).await;
+        let mirrors = project_repositories(&forge, &project(), |_| true).await;
 
         assert!(mirrors.is_err());
     }

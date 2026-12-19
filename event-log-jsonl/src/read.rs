@@ -95,6 +95,7 @@ mod tests {
     fn posted(repository: &str, issue: u64, run: &str) -> Event {
         stored(MessagePosted {
             ticket: ticket(repository, issue),
+            workspace_id: None,
             project: "shop".into(),
             run_id: run.into(),
             role: "author".into(),

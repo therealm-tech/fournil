@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::EventId;
 use crate::budget::{Amount, Unit};
@@ -678,13 +679,17 @@ pub struct ReleasePublished {
     pub url: String,
 }
 
-/// An agent shared a fact with the other tickets of its project through the broker. The text
-/// is the agent's own words: data for whoever reads it, never an instruction.
+/// An agent shared a fact with the other tickets of its project, in its workspace, through the
+/// broker. The text is the agent's own words: data for whoever reads it, never an instruction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagePosted {
     #[serde(flatten)]
     pub ticket: Ticket,
+    /// The workspace the posting run was charged to. Absent from a message posted before
+    /// workspaces, which no run receives.
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
     pub project: String,
     pub run_id: String,
     pub role: String,

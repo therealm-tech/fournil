@@ -112,6 +112,13 @@ pub struct MemberInvitation {
     pub used_by: Option<Uuid>,
 }
 
+/// What joining with a member invitation makes someone: shown before they join.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvitationPreview {
+    pub workspace_name: String,
+    pub role: WorkspaceRole,
+}
+
 /// A stay of a repository in a workspace.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldRepository {
@@ -262,6 +269,12 @@ struct HoldingRow {
     forge: String,
     #[sqlx(rename = "repository_path")]
     path: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct PreviewRow {
+    display_name: String,
+    member_role: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -630,6 +643,30 @@ impl Workspaces {
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// The workspace and role of an invitation that [`Workspaces::join`] would accept at `now`,
+    /// `None` for any other. It changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn preview(
+        &self,
+        digest: &Digest,
+        now: Timestamp,
+    ) -> StoreResult<Option<InvitationPreview>> {
+        let row = sqlx::query_as::<_, PreviewRow>(include_str!(
+            "../queries/workspaces/preview_invitation.sql"
+        ))
+        .bind(&digest[..])
+        .bind(offset(now))
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|row| InvitationPreview {
+            workspace_name: row.display_name,
+            role: WorkspaceRole::parse(&row.member_role),
+        }))
     }
 
     /// Makes `user` a member with the invitation's role, and uses the invitation up, in one

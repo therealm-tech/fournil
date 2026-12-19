@@ -1,45 +1,62 @@
-import { useEffect, useRef } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useSession } from "../api/queries";
-import { useJoinWorkspace } from "../api/workspaces";
+import type { MembershipPreviewResponse } from "../api/types";
+import { useJoinWorkspace, useMembershipPreview } from "../api/workspaces";
 import { Gate, InvalidLink, isInvalidLink, Login, useLinkSecret } from "../components/Login";
 import { Failure, Loading } from "../components/states";
 import { workspaceHome } from "../workspace";
 
-function Joining({ secret }: { secret: string }) {
+function NoLonger() {
+  return (
+    <InvalidLink>
+      <p>Ask an owner or an admin of the workspace for a new one.</p>
+    </InvalidLink>
+  );
+}
+
+function title(preview: MembershipPreviewResponse): string {
+  return `Join ${preview.workspaceName}`;
+}
+
+function Role({ preview }: { preview: MembershipPreviewResponse }) {
+  return <p>Role: {preview.role}</p>;
+}
+
+function Joining({ secret, preview }: { secret: string; preview: MembershipPreviewResponse }) {
   const join = useJoinWorkspace();
   const navigate = useNavigate();
-  const sent = useRef(false);
 
-  useEffect(() => {
-    if (sent.current) return;
-    sent.current = true;
-    join.mutate(secret, {
-      onSuccess: (workspace) => void navigate(workspaceHome(workspace.slug), { replace: true }),
-    });
-  }, [join, secret, navigate]);
-
-  if (isInvalidLink(join.error)) {
-    return (
-      <InvalidLink>
-        <p>Ask an owner or an admin of the workspace for a new one.</p>
-      </InvalidLink>
-    );
-  }
+  if (isInvalidLink(join.error)) return <NoLonger />;
   return (
-    <Gate title="Joining the workspace">
-      {join.error ? <Failure error={join.error} /> : <Loading />}
+    <Gate title={title(preview)}>
+      <Role preview={preview} />
+      {join.error ? <Failure error={join.error} /> : null}
+      <button
+        type="button"
+        className="button primary"
+        disabled={join.isPending}
+        onClick={() =>
+          join.mutate(secret, {
+            onSuccess: (workspace) =>
+              void navigate(workspaceHome(workspace.slug), { replace: true }),
+          })
+        }
+      >
+        Join
+      </button>
     </Gate>
   );
 }
 
 /**
- * Joins the workspace of a member invitation link, `/join#<secret>`, signing in first. A login
- * provider's sign-in joins on the server and comes back here only with `?error=`.
+ * Joins the workspace of a member invitation link, `/join#<secret>`, signing in first. The
+ * workspace's name and the role show before anything joins: a click on *Join*, or on a login
+ * provider, which joins on the server and comes back here only with `?error=`, confirms them.
  */
 export function Join() {
   const secret = useLinkSecret();
   const session = useSession();
+  const preview = useMembershipPreview(secret);
   const error = new URLSearchParams(useLocation().search).get("error");
   if (error === "unavailable") {
     return (
@@ -50,20 +67,19 @@ export function Join() {
       </Gate>
     );
   }
-  if (secret === "") {
+  if (secret === "" || isInvalidLink(preview.error)) return <NoLonger />;
+  if (session.data === undefined || preview.data === undefined) {
+    const failed = session.error ?? preview.error;
     return (
-      <InvalidLink>
-        <p>Ask an owner or an admin of the workspace for a new one.</p>
-      </InvalidLink>
+      <Gate title="Join a workspace">{failed ? <Failure error={failed} /> : <Loading />}</Gate>
     );
   }
-  if (session.data === undefined) {
+  if (!session.data.user) {
     return (
-      <Gate title="Join a workspace">
-        {session.error ? <Failure error={session.error} /> : <Loading />}
-      </Gate>
+      <Login invitation={secret} title={title(preview.data)}>
+        <Role preview={preview.data} />
+      </Login>
     );
   }
-  if (!session.data.user) return <Login invitation={secret} />;
-  return <Joining secret={secret} />;
+  return <Joining secret={secret} preview={preview.data} />;
 }

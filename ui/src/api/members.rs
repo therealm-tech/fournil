@@ -109,6 +109,30 @@ impl std::fmt::Debug for CreateMembershipRequest {
     }
 }
 
+/// Reads what joining with a member invitation would make the caller, before they join.
+#[derive(Deserialize, JsonSchema, Validate)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateMembershipPreviewRequest {
+    /// The secret of the link, after its `#`.
+    #[validate(length(min = 1, max = 100))]
+    pub invitation: String,
+}
+
+impl std::fmt::Debug for CreateMembershipPreviewRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateMembershipPreviewRequest")
+            .finish_non_exhaustive()
+    }
+}
+
+/// The workspace a member invitation joins, and the role it gives.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MembershipPreviewResponse {
+    pub workspace_name: String,
+    pub role: WorkspaceRoleResponse,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MemberPath {
@@ -300,6 +324,26 @@ async fn create_membership(
     }
 }
 
+async fn create_membership_preview(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    request: Result<Json<CreateMembershipPreviewRequest>, JsonRejection>,
+) -> Result<Json<MembershipPreviewResponse>, ApiError> {
+    let auth = from_ui(&state, &headers)?;
+    let request = body(request)?;
+    let digest = token::digest("", &request.invitation).ok_or(ApiError::InvalidLink)?;
+    let preview = auth
+        .accounts()
+        .workspaces()
+        .preview(&digest, Timestamp::now())
+        .await?
+        .ok_or(ApiError::InvalidLink)?;
+    Ok(Json(MembershipPreviewResponse {
+        workspace_name: preview.workspace_name,
+        role: preview.role.into(),
+    }))
+}
+
 const MANAGE: &str = "`forbidden` for a role that may not manage this one: admins manage \
                       members and viewers, owners everyone. `session-required` for an API \
                       token, `cross-site` for any page but the UI's own.";
@@ -391,6 +435,27 @@ fn invitation_routes() -> ApiRouter<AppState> {
                         .security_requirement(SCHEME_SESSION)
                         .response::<204, ()>(),
                     MANAGE,
+                )
+            }),
+        )
+        .api_route(
+            "/membership-previews",
+            post_with(create_membership_preview, |op| {
+                problem::<422>(
+                    problem::<403>(
+                        op.tag(TAG_MEMBERS)
+                            .summary("Preview joining a workspace")
+                            .description(
+                                "With the secret of a member invitation, signed in or not: the \
+                                 name of the workspace it joins and the role it gives, for a \
+                                 person to see before they join. It changes nothing. A `POST`, \
+                                 so that the secret travels in the body, never in a URL.",
+                            )
+                            .response::<200, Json<MembershipPreviewResponse>>(),
+                        FROM_UI,
+                    ),
+                    "`invalid-link`: the link is unknown, used or expired, or its creator no \
+                     longer grants its role.",
                 )
             }),
         )

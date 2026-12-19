@@ -371,7 +371,8 @@ email_allowlist = ["ada@example.com", "@acme.example"]
 
 Anyone signed in creates a workspace and owns it. Its owners and admins attach repositories of
 the configuration under *Repositories*, one workspace at a time, and invite people under
-*Members* with a link that works once, for 7 days, for someone who already has an account. A
+*Members* with a link that works once, for 7 days, for someone who already has an account. The
+link shows the workspace's name and the role, and joins only once the person clicks *Join*. A
 role says what each member does:
 
 | Role | Reads | Manages |

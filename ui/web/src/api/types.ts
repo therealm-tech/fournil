@@ -46,6 +46,7 @@ export type WorkspaceRole = z.infer<typeof schemas.zWorkspaceRoleResponse>;
 export type CreateWorkspaceRequest = z.input<typeof schemas.zCreateWorkspaceRequest>;
 export type UpdateWorkspaceRequest = z.input<typeof schemas.zUpdateWorkspaceRequest>;
 export type MemberResponse = z.infer<typeof schemas.zMemberResponse>;
+export type MembershipPreviewResponse = z.infer<typeof schemas.zMembershipPreviewResponse>;
 export type MemberInvitationResponse = z.infer<typeof schemas.zMemberInvitationResponse>;
 export type CreateMemberInvitationRequest = z.input<typeof schemas.zCreateMemberInvitationRequest>;
 export type ReachableRepositoryResponse = z.infer<typeof schemas.zReachableRepositoryResponse>;

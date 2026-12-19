@@ -100,9 +100,18 @@ export function ProviderLogin({
 
 /**
  * Where a person signs in: with their email and password, or through a login provider, which
- * joins the workspace of `invitation` once signed in.
+ * joins the workspace of `invitation` once signed in. `children` show above both, such as the
+ * workspace an invitation joins, so that choosing a provider confirms it.
  */
-export function Login({ invitation }: { invitation?: string } = {}) {
+export function Login({
+  invitation,
+  title = "Log in",
+  children,
+}: {
+  invitation?: string;
+  title?: string;
+  children?: ReactNode;
+} = {}) {
   const session = useSession();
   const location = useLocation();
   const navigate = useNavigate();
@@ -129,7 +138,8 @@ export function Login({ invitation }: { invitation?: string } = {}) {
   };
 
   return (
-    <Gate title="Log in">
+    <Gate title={title}>
+      {children}
       {providerError ? (
         <p className="error" role="alert">
           {providerError}

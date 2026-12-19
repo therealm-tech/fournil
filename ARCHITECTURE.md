@@ -436,7 +436,12 @@ redeems it joins with that role. It works only while its creator is active and s
 that role. It creates no account, so that no workspace admin goes around the allowlist, and its
 email is a label for whoever created it. Its secret is drawn and stored like an account
 invitation's, SHA-256 only, and redeemed by a single `UPDATE`; an account that is a member
-already gets its membership back and leaves the link unused.
+already gets its membership back and leaves the link unused. Opening the link joins nothing:
+the page first shows the workspace's name and the role, which `POST /api/v1/membership-previews`
+answers for the secret in its body, then joins on a click on *Join*, or, for someone signed
+out, on the click on a login provider below that same name and role. A look-alike workspace's
+link therefore cannot make a person a member, and collect what they enter there, without them
+seeing whose workspace it is.
 
 A workspace holds repositories of the configuration, one workspace at a time, and reads of each
 what the log recorded from the moment it attached it until it detached it: tickets, runs,
@@ -647,6 +652,7 @@ takes the UI's page or an allowed origin.
 | member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
 | member invitations | a workspace admin letting in someone the allowlist refuses | a member invitation creates no account |
 | member invitations | an admin demoted or removed | a link works only while its creator still grants its role |
+| member invitations | a look-alike workspace joining a person who opens its link | the page shows the workspace's name and the role, and joins only on a click |
 | member invitations | the secret left in the browser or a URL during a provider login | it goes in the login form's body and, as its SHA-256, in the sealed login cookie of that login alone, never in storage, a URL or a log |
 | provider logins | another site starting a login, to sign a browser in to an account it controls | a login starts only from a form the UI's own pages post, checked by its `Origin` |
 

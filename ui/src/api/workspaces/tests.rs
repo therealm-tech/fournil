@@ -273,6 +273,59 @@ async fn refuses_the_slug_of_a_deleted_workspace(pool: PgPool) {
     assert_eq!(answer.body["type"], "slug-taken");
 }
 
+async fn preview(ui: &Instance, secret: &str) -> (StatusCode, Value) {
+    let answer = Browser::default()
+        .send(
+            ui,
+            Method::POST,
+            "/api/v1/membership-previews",
+            Some(json!({"invitation": secret})),
+        )
+        .await;
+    (answer.status, answer.body)
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn shows_whoever_holds_an_invitation_its_workspace_and_role(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let secret = invitation(&ui, &mut owner, "acme", "viewer").await;
+
+    let (status, body) = preview(&ui, &secret).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"workspaceName": "Acme", "role": "viewer"}));
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn leaves_an_invitation_usable_once_previewed(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let secret = invitation(&ui, &mut owner, "acme", "member").await;
+    preview(&ui, &secret).await;
+    let (_, mut bob) = ui.account("bob@acme.example").await;
+
+    let (status, _) = join(&ui, &mut bob, &secret).await;
+
+    assert_eq!(status, StatusCode::CREATED);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn previews_no_invitation_used_already(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (mut owner, _, _) = team(&ui, "member").await;
+    let secret = invitation(&ui, &mut owner, "acme", "member").await;
+    let (_, mut eve) = ui.account("eve@acme.example").await;
+    join(&ui, &mut eve, &secret).await;
+
+    let (status, body) = preview(&ui, &secret).await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["type"], "invalid-link");
+}
+
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn joins_with_the_role_of_the_invitation(pool: PgPool) {
     let ui = Instance::new(pool).await;

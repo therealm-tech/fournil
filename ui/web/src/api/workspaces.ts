@@ -7,6 +7,7 @@ import {
   zGetApiV1WorkspacesByWorkspaceSlugReachableRepositoriesResponse,
   zGetApiV1WorkspacesByWorkspaceSlugResponse,
   zGetApiV1WorkspacesResponse,
+  zPostApiV1MembershipPreviewsResponse,
   zPostApiV1MembershipsResponse,
   zPostApiV1WorkspacesByWorkspaceSlugInvitationsResponse,
   zPostApiV1WorkspacesResponse,
@@ -86,6 +87,27 @@ function useGone<Variables>(mutationFn: (variables: Variables) => Promise<void>)
 export function useDeleteWorkspace() {
   const { slug } = useWorkspace();
   return useGone(() => send("DELETE", apiPath("workspaces", slug)));
+}
+
+/**
+ * The workspace and the role of a member invitation, by the secret of its link: what a person
+ * sees before joining. The secret goes in a body, never in a URL.
+ */
+export function useMembershipPreview(invitation: string) {
+  return useQuery({
+    queryKey: ["membership-preview", invitation],
+    queryFn: () =>
+      sendJson(
+        "POST",
+        apiPath("membership-previews"),
+        { invitation },
+        zPostApiV1MembershipPreviewsResponse,
+      ),
+    enabled: invitation !== "",
+    retry: false,
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+  });
 }
 
 /** Joins the workspace of a member invitation, by the secret of its link. */

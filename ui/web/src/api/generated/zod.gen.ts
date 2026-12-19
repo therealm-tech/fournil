@@ -64,6 +64,13 @@ export const zCostGroupResponse = z.object({
 });
 
 /**
+ * Reads what joining with a member invitation would make the caller, before they join.
+ */
+export const zCreateMembershipPreviewRequest = z.object({
+    invitation: z.string().min(1).max(100)
+});
+
+/**
  * Joins the workspace of a member invitation, as the signed-in account.
  */
 export const zCreateMembershipRequest = z.object({
@@ -944,6 +951,14 @@ export const zMemberResponse = z.object({
 });
 
 /**
+ * The workspace a member invitation joins, and the role it gives.
+ */
+export const zMembershipPreviewResponse = z.object({
+    role: zWorkspaceRoleResponse,
+    workspaceName: z.string()
+});
+
+/**
  * One page of a collection.
  */
 export const zPage4 = z.object({
@@ -1219,6 +1234,16 @@ export const zDeleteApiV1WorkspacesByWorkspaceSlugInvitationsByInvitationIdPath 
  * no content
  */
 export const zDeleteApiV1WorkspacesByWorkspaceSlugInvitationsByInvitationIdResponse = z.void();
+
+/**
+ * Reads what joining with a member invitation would make the caller, before they join.
+ */
+export const zPostApiV1MembershipPreviewsBody = zCreateMembershipPreviewRequest;
+
+/**
+ * The workspace a member invitation joins, and the role it gives.
+ */
+export const zPostApiV1MembershipPreviewsResponse = zMembershipPreviewResponse;
 
 /**
  * Joins the workspace of a member invitation, as the signed-in account.

@@ -8,6 +8,7 @@ import type {
   LinkResponse,
   MemberInvitationResponse,
   MemberResponse,
+  MembershipPreviewResponse,
   MessageResponse,
   MilestoneResponse,
   Page,
@@ -179,6 +180,16 @@ export function createHandlers(data: FakeData) {
         },
       ];
       return HttpResponse.json<WorkspaceResponse>(created, { status: 201 });
+    }),
+
+    http.post("/api/v1/membership-previews", () => {
+      const joining = data.joinable[0] ?? data.workspaces[0];
+      return joining
+        ? HttpResponse.json<MembershipPreviewResponse>({
+            workspaceName: joining.name,
+            role: joining.role,
+          })
+        : problem(422, "invalid-link");
     }),
 
     http.post("/api/v1/memberships", () => {

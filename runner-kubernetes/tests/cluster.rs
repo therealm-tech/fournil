@@ -289,7 +289,12 @@ async fn deletes_the_pod_and_its_secret_once_the_run_ends() {
             .all(|p| p.metadata.deletion_timestamp.is_some()),
         "{pods:?}"
     );
-    assert!(secrets.items.is_empty(), "{secrets:?}");
+    let names: Vec<_> = secrets
+        .items
+        .iter()
+        .filter_map(|s| s.metadata.name.as_deref())
+        .collect();
+    assert!(names.is_empty(), "Secrets left: {names:?}");
 }
 
 #[tokio::test]

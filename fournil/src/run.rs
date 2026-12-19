@@ -122,7 +122,7 @@ pub async fn run(
         let runner = HostRunner::with_host(
             settings,
             pods,
-            engine,
+            engine.launched_as(runner_kubernetes::pod::PI),
             started.artifacts.clone(),
             started.events.clone(),
         );

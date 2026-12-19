@@ -126,14 +126,17 @@ pub async fn client(kubeconfig: Option<&Path>) -> Result<Client, PodsError> {
 }
 
 /// Prints each `<host> <port>` pair of its arguments, and the API server's address, that it
-/// can open a TCP connection to within three seconds.
+/// can open a TCP connection to within three seconds, trying them all at once.
 const PROBE: &str = r#"set -- "$KUBERNETES_SERVICE_HOST" "${KUBERNETES_SERVICE_PORT:-443}" "$@"
 while [ "$#" -gt 1 ]; do
-  if [ -n "$1" ] && timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; then
-    echo "$1:$2"
+  if [ -n "$1" ]; then
+    timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1" && echo "$0:$1"' "$1" "$2" 2>/dev/null &
   fi
   shift 2
-done"#;
+done
+wait"#;
+/// How long a new run pod may take to be isolated.
+const ISOLATION_WAIT: Duration = Duration::from_secs(30);
 
 /// Deleted, or gone already.
 fn gone(deleted: Result<(), kube::Error>) -> Result<(), kube::Error> {
@@ -198,12 +201,24 @@ impl Pods {
         Ok(pods)
     }
 
-    /// Starts a run pod that tries to reach the API server, its node's kubelet and API port,
-    /// and the metadata endpoints of the clouds, and fails if it reaches any.
+    /// Starts a run pod and deletes it: `start` fails when the pod is not isolated.
     async fn check_isolation(&self) -> Result<(), PodsError> {
         let run = RunId("isolation-check".to_owned());
-        let (shell, cleanup, started) = Box::pin(self.start(&run, BTreeMap::new())).await?;
-        let node = started.status.and_then(|s| s.host_ip).unwrap_or_default();
+        let (_, cleanup, _) = Box::pin(self.start(&run, BTreeMap::new())).await?;
+        cleanup.delete().await;
+        info!(namespace = %self.config.namespace, "the run pods are isolated");
+        Ok(())
+    }
+
+    /// Waits until the pod `started` reaches none of the API server, its node's kubelet and API
+    /// port, and the clouds' metadata endpoints: the CNI applies a `NetworkPolicy` to a new pod
+    /// some time after it starts.
+    async fn isolated(&self, shell: &Shell, started: &Pod) -> Result<(), PodsError> {
+        let node = started
+            .status
+            .as_ref()
+            .and_then(|s| s.host_ip.clone())
+            .unwrap_or_default();
         let mut command = vec![
             "sh".to_owned(),
             "-c".to_owned(),
@@ -218,23 +233,32 @@ impl Pods {
         ] {
             command.extend([host.to_owned(), port.to_owned()]);
         }
-        let reached = shell
-            .run(command, None::<(tokio::io::Empty, u64)>, None, QUICK)
-            .await;
-        cleanup.delete().await;
-        let reached = reached.map_err(|e| PodsError::Prepare {
-            pod: pod::name(&run),
-            source: e.into(),
-        })?;
-        let reached = String::from_utf8_lossy(&reached).trim().replace('\n', ", ");
-        if reached.is_empty() {
-            info!(namespace = %self.config.namespace, "the run pods are isolated");
-            Ok(())
-        } else {
-            Err(PodsError::Leaking {
-                namespace: self.config.namespace.clone(),
-                reached,
-            })
+        let since = tokio::time::Instant::now();
+        loop {
+            let reached = shell
+                .run(
+                    command.clone(),
+                    None::<(tokio::io::Empty, u64)>,
+                    None,
+                    QUICK,
+                )
+                .await
+                .map_err(|e| PodsError::Prepare {
+                    pod: shell.pod().to_owned(),
+                    source: e.into(),
+                })?;
+            let reached = String::from_utf8_lossy(&reached).trim().replace('\n', ", ");
+            if reached.is_empty() {
+                debug!(pod = shell.pod(), waited = ?since.elapsed(), "run pod isolated");
+                return Ok(());
+            }
+            if since.elapsed() > ISOLATION_WAIT {
+                return Err(PodsError::Leaking {
+                    namespace: self.config.namespace.clone(),
+                    reached,
+                });
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
     }
 
@@ -255,7 +279,9 @@ impl Pods {
             .await?;
         debug!(pod = %name, "run pod created");
         let started = self.started(&name).await?;
-        Ok((Shell::new(self.api.clone(), name), cleanup, started))
+        let shell = Shell::new(self.api.clone(), name);
+        self.isolated(&shell, &started).await?;
+        Ok((shell, cleanup, started))
     }
 
     /// Deletes the run pods and Secrets a previous fournil left: their runs died with it.

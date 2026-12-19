@@ -26,6 +26,8 @@ pub const HOME: &str = "/fournil/home";
 pub const STDIN: &str = "/fournil/stdin";
 /// The bundle of the agent's commits, as the pod makes it.
 pub const BUNDLE: &str = "/fournil/bundle";
+/// Where the run image keeps pi's launcher.
+pub const PI: &str = "/usr/local/bin/pi";
 
 /// The user the run's processes are, which is no user of the node.
 const USER: i64 = 65532;

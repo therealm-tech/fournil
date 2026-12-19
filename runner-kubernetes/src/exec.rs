@@ -72,6 +72,10 @@ impl Shell {
         Self { api, pod }
     }
 
+    pub fn pod(&self) -> &str {
+        &self.pod
+    }
+
     /// Starts `command`, its standard input closed, its two outputs piped.
     pub async fn spawn(&self, command: Vec<String>) -> Result<AttachedProcess, ExecError> {
         debug!(pod = %self.pod, program = ?command.first(), "exec");

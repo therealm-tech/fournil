@@ -500,6 +500,8 @@ impl Default for LocalPi {
 
 fn pi_program() -> PathBuf {
     PathBuf::from("pi")
+}
+
 /// The cluster the runs' pods start in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

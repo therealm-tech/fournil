@@ -82,6 +82,15 @@ fn mcp_servers(invocation: &Invocation) -> serde_json::Value {
 }
 
 #[test]
+fn launches_pi_where_the_runs_find_it() {
+    let engine = engine().launched_as("/usr/local/bin/pi");
+
+    let invocation = engine.invocation(&spec(Role::Author, ticket()), &dirs(), None);
+
+    assert_eq!(invocation.program, PathBuf::from("/usr/local/bin/pi"));
+}
+
+#[test]
 fn runs_pi_in_json_mode_on_the_run_s_model() {
     let invocation = author();
 

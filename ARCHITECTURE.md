@@ -148,7 +148,8 @@ then starts it in a pod of its own, in a namespace that holds nothing but run po
 first process sleeps; the runner copies the run's directory in, the ticket's repository, the
 workspace, the mirrors, the home and the engine's state, as one archive through `exec`, installs
 the repository's tools with mise there, then starts the engine through another `exec`, whose
-output it reads as the local runner reads a child's. The engine's variables come from a Secret of
+output it reads as the local runner reads a child's. The engine there is the image's pi; the
+binary `[runner.local.pi]` names still lists the models and their prices at start-up. The engine's variables come from a Secret of
 the run's own, which the pod owns, so that the cluster deletes it with the pod: the pod mounts no
 other Secret, no service account token, no host path and no volume but two empty directories of
 the configured size, runs as an unprivileged user of a user namespace of its own on a read-only
@@ -166,7 +167,9 @@ A NetworkPolicy of the run namespace, in
 on its port, and the internet outside the private, carrier-grade NAT and link-local ranges, and
 nothing reach it. `fournil run` refuses to start when no policy of the namespace selects the run
 pods both ways, or when a run pod it starts there reaches the API server, its node's kubelet or
-API port, or a cloud's metadata endpoint; it deletes the run pods and Secrets a previous
+API port, or a cloud's metadata endpoint. Every run pod waits until it reaches none of them before
+anything is copied in, since a CNI applies a policy to a new pod some time after it starts, and
+a pod still reaching one after thirty seconds fails its run; it deletes the run pods and Secrets a previous
 instance left there, since their runs died with it, so a run namespace serves one instance. The runner reaches the API with the cluster's service account, or the kubeconfig
 the operator names, and needs no more than the role of the same directory grants in the run
 namespace.

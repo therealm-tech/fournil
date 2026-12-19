@@ -232,7 +232,8 @@ under a service account of its own; either way the cluster needs a CNI that enfo
 NetworkPolicies.
 
 1. Build the run image, which holds pi, Node.js, git and mise, and push it where the cluster
-   pulls from:
+   pulls from. The runs launch the image's pi; fournil still starts the one of
+   `[runner.local.pi]` once, to list the models and their prices:
 
    ```sh
    docker build --file runner-kubernetes/Dockerfile --tag registry.example.com/fournil-run:1.10.0 .

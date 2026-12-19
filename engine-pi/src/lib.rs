@@ -106,6 +106,16 @@ impl Pi {
         })
     }
 
+    /// The same pi, its prices kept, that each run launches as `program`: where its binary is
+    /// in the place the runs run, a run pod's image for one.
+    #[must_use]
+    pub fn launched_as(self, program: impl Into<PathBuf>) -> Self {
+        Self {
+            program: program.into(),
+            ..self
+        }
+    }
+
     /// The options every run gets: JSON mode, the model, the run's own agent directory and
     /// session, the role's tools, outcome and instructions, and what it may load.
     fn common_args(

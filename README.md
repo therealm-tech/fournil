@@ -135,7 +135,10 @@ requests = { cpu = "500m", memory = "1Gi" }
 limits = { memory = "4Gi" }
 storage = "10Gi"
 start_timeout = "5m"
-# Where the broker listens for the run pods, needed when a project turns it on.
+# The cluster kills a run pod past it, whatever becomes of fournil.
+deadline = "24h"
+# Where the broker listens for the run pods, needed when a project turns it on; fournil must then
+# run in the cluster.
 broker = { listen = "0.0.0.0:7070", url = "http://fournil-broker.fournil.svc:7070" }
 
 [budgets]
@@ -222,8 +225,8 @@ NetworkPolicies.
    docker build --file runner-kubernetes/Dockerfile --tag registry.example.com/fournil-run:1.10.0 .
    ```
 
-2. Apply the run namespace, the role fournil's service account `fournil/fournil` gets there, and
-   the NetworkPolicies, after adjusting the broker's port and the labels of fournil's pod,
+2. Apply the run namespace, the role fournil's service account `fournil/fournil` gets there, the
+   default limits of a run pod and the NetworkPolicies, after adjusting the broker's port and the labels of fournil's pod,
    `app.kubernetes.io/name: fournil` and `app.kubernetes.io/component: reconciler`, to your
    deployment:
 
@@ -234,7 +237,9 @@ NetworkPolicies.
 3. With the broker on, give run pods a Service in front of fournil's pod on the broker's port,
    and set its URL in `runner.kubernetes.broker`.
 
-`fournil run` refuses to start when no NetworkPolicy of the namespace isolates the run pods.
+`fournil run` refuses to start when no NetworkPolicy of the namespace isolates the run pods, or
+when a run pod it starts there reaches the API server, its node or a cloud's metadata endpoint.
+A run namespace serves one fournil instance: each deletes, at start, the run pods it finds there.
 
 ### Writing tickets from your agent
 

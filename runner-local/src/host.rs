@@ -159,15 +159,24 @@ pub trait Process: Send {
     fn wait(self) -> impl Future<Output = (Result<String, String>, String)> + Send;
 }
 
-/// Copies `stderr` into `log` as it comes, and returns its end once it is closed.
+/// The most of each of the engine's outputs a run's state keeps: past it, the rest is read and
+/// dropped, so that an engine cannot fill the artifact store.
+pub const MAX_LOG_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Copies `stderr` into `log` as it comes, up to `MAX_LOG_BYTES`, and returns its end once it is
+/// closed.
 pub async fn keep_stderr(mut stderr: impl AsyncRead + Unpin, mut log: tokio::fs::File) -> String {
     let mut all = Vec::new();
     let mut chunk = [0; 8192];
+    let mut logged = 0;
     loop {
         match stderr.read(&mut chunk).await {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                let _ = log.write_all(&chunk[..n]).await;
+                if logged < MAX_LOG_BYTES {
+                    let _ = log.write_all(&chunk[..n]).await;
+                    logged += n as u64;
+                }
                 all.extend_from_slice(&chunk[..n]);
                 let excess = all.len().saturating_sub(crate::TAIL_BYTES * 2);
                 all.drain(..excess);

@@ -87,6 +87,11 @@ impl<L: EventLog> MessageBroker<L> {
         }
     }
 
+    /// Where the runs reach the broker.
+    pub(crate) fn url(&self) -> &str {
+        &self.inner.url
+    }
+
     fn lock_admitted(&self) -> std::sync::MutexGuard<'_, Vec<Admitted>> {
         self.inner
             .admitted

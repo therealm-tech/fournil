@@ -10,6 +10,7 @@ use k8s_openapi::api::core::v1::{
     VolumeMount,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use kube::api::ObjectMeta;
 
 use crate::PodsConfig;
@@ -68,11 +69,22 @@ fn meta(run: &RunId, namespace: &str) -> ObjectMeta {
 }
 
 /// The Secret the run's engine takes its whole environment from: its credential and its
-/// broker token are among the variables, so none of them is in the pod's spec.
+/// broker token are among the variables, so none of them is in the pod's spec. The pod owns it,
+/// so that the cluster deletes it with the pod whatever becomes of fournil.
 #[must_use]
-pub fn secret(run: &RunId, namespace: &str, env: BTreeMap<String, String>) -> Secret {
+pub fn secret(owner: &Pod, run: &RunId, env: BTreeMap<String, String>) -> Secret {
+    let namespace = owner.metadata.namespace.as_deref().unwrap_or_default();
     Secret {
-        metadata: meta(run, namespace),
+        metadata: ObjectMeta {
+            owner_references: Some(vec![OwnerReference {
+                api_version: "v1".to_owned(),
+                kind: "Pod".to_owned(),
+                name: owner.metadata.name.clone().unwrap_or_default(),
+                uid: owner.metadata.uid.clone().unwrap_or_default(),
+                ..OwnerReference::default()
+            }]),
+            ..meta(run, namespace)
+        },
         immutable: Some(true),
         string_data: Some(env),
         type_: Some("Opaque".to_owned()),
@@ -87,6 +99,17 @@ fn quantities(values: &BTreeMap<String, String>) -> Option<BTreeMap<String, Quan
             .map(|(k, v)| (k.clone(), Quantity(v.clone())))
             .collect()
     })
+}
+
+/// The container's limits, its ephemeral storage that of the run's files unless set.
+fn limits(config: &PodsConfig) -> BTreeMap<String, String> {
+    let mut limits = config.limits.clone();
+    if let Some(storage) = &config.storage {
+        limits
+            .entry("ephemeral-storage".to_owned())
+            .or_insert_with(|| storage.clone());
+    }
+    limits
 }
 
 fn empty_dir(name: &str, size_limit: Option<&String>) -> Volume {
@@ -129,7 +152,7 @@ pub fn pod(run: &RunId, config: &PodsConfig) -> Pod {
         }]),
         resources: Some(ResourceRequirements {
             requests: quantities(&config.requests),
-            limits: quantities(&config.limits),
+            limits: quantities(&limits(config)),
             ..ResourceRequirements::default()
         }),
         security_context: Some(SecurityContext {
@@ -158,6 +181,11 @@ pub fn pod(run: &RunId, config: &PodsConfig) -> Pod {
             host_ipc: Some(false),
             runtime_class_name: config.runtime_class.clone(),
             termination_grace_period_seconds: Some(0),
+            // The kubelet kills the pod past it, should fournil lose track of the run.
+            active_deadline_seconds: Some(
+                i64::try_from(config.deadline.as_secs()).unwrap_or(i64::MAX),
+            ),
+            host_users: Some(false),
             security_context: Some(PodSecurityContext {
                 run_as_user: Some(USER),
                 run_as_group: Some(USER),
@@ -171,7 +199,7 @@ pub fn pod(run: &RunId, config: &PodsConfig) -> Pod {
             }),
             volumes: Some(vec![
                 empty_dir("run", config.storage.as_ref()),
-                empty_dir("tmp", None),
+                empty_dir("tmp", config.storage.as_ref()),
             ]),
             ..PodSpec::default()
         }),
@@ -258,12 +286,58 @@ mod tests {
     fn keeps_the_environment_out_of_the_pod_s_spec() {
         let env = BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "sk-ant".to_owned())]);
 
-        let secret = secret(&run(), "fournil-runs", env);
+        let secret = secret(&pod(&run(), &config()), &run(), env);
 
         assert_eq!(secret.immutable, Some(true));
         assert_eq!(
             secret.string_data.unwrap()["ANTHROPIC_API_KEY"],
             "sk-ant".to_owned()
         );
+    }
+
+    #[test]
+    fn is_owned_by_its_pod() {
+        let mut owner = pod(&run(), &config());
+        owner.metadata.uid = Some("pod-uid".to_owned());
+
+        let secret = secret(&owner, &run(), BTreeMap::new());
+
+        let references = secret.metadata.owner_references.unwrap();
+        assert_eq!(
+            (references[0].kind.as_str(), references[0].uid.as_str()),
+            ("Pod", "pod-uid")
+        );
+    }
+
+    #[test]
+    fn bounds_every_directory_and_the_run_s_time() {
+        let config = PodsConfig {
+            storage: Some("10Gi".to_owned()),
+            ..config()
+        };
+
+        let pod = pod(&run(), &config);
+
+        let spec = pod.spec.unwrap();
+        let limits: Vec<_> = spec
+            .volumes
+            .unwrap()
+            .into_iter()
+            .map(|v| v.empty_dir.unwrap().size_limit)
+            .collect();
+        assert_eq!(
+            limits,
+            [Some(Quantity("10Gi".into())), Some(Quantity("10Gi".into()))]
+        );
+        assert_eq!(
+            spec.containers[0]
+                .resources
+                .clone()
+                .unwrap()
+                .limits
+                .unwrap()["ephemeral-storage"],
+            Quantity("10Gi".into())
+        );
+        assert_eq!(spec.active_deadline_seconds, Some(24 * 3600));
     }
 }

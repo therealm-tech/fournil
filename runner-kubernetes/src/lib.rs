@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
-use domain::run::RunDirs;
+use domain::run::{RunDirs, RunId};
 use k8s_openapi::api::core::v1::{Pod, Secret};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{DeleteParams, ListParams, PostParams};
@@ -23,7 +23,7 @@ use runner_local::{Env, Git, HostRunner};
 use tracing::{debug, info};
 
 use crate::archive::Source;
-use crate::exec::Shell;
+use crate::exec::{LONG, QUICK, Shell};
 pub use crate::place::{PodPlace, PodProcess};
 
 /// A runner starting each engine in a pod of its own.
@@ -45,6 +45,8 @@ pub struct PodsConfig {
     pub storage: Option<String>,
     /// How long a run pod may take to start, its image pulled.
     pub start_timeout: Duration,
+    /// How long a run pod may live: the cluster kills it past that, whatever fournil does.
+    pub deadline: Duration,
 }
 
 impl PodsConfig {
@@ -58,6 +60,7 @@ impl PodsConfig {
             limits: BTreeMap::new(),
             storage: None,
             start_timeout: Duration::from_mins(5),
+            deadline: Duration::from_hours(24),
         }
     }
 }
@@ -79,6 +82,11 @@ pub enum PodsError {
          namespace's manifests first"
     )]
     Unisolated(String),
+    #[error(
+        "a run pod of the namespace {namespace} reaches {reached}, which its NetworkPolicy \
+         should keep it from: does the cluster's CNI enforce NetworkPolicies?"
+    )]
+    Leaking { namespace: String, reached: String },
     #[error("the run pod {pod} did not start: {reason}")]
     NotStarted { pod: String, reason: String },
     #[error("cannot prepare the run pod {pod}: {source}")]
@@ -117,6 +125,24 @@ pub async fn client(kubeconfig: Option<&Path>) -> Result<Client, PodsError> {
     Ok(Client::try_from(config)?)
 }
 
+/// Prints each `<host> <port>` pair of its arguments, and the API server's address, that it
+/// can open a TCP connection to within three seconds.
+const PROBE: &str = r#"set -- "$KUBERNETES_SERVICE_HOST" "${KUBERNETES_SERVICE_PORT:-443}" "$@"
+while [ "$#" -gt 1 ]; do
+  if [ -n "$1" ] && timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; then
+    echo "$1:$2"
+  fi
+  shift 2
+done"#;
+
+/// Deleted, or gone already.
+fn gone(deleted: Result<(), kube::Error>) -> Result<(), kube::Error> {
+    match deleted {
+        Err(kube::Error::Api(status)) if status.code == 404 => Ok(()),
+        other => other,
+    }
+}
+
 /// Whether `policy` applies to every run pod, in both directions.
 fn isolates_runs(policy: &NetworkPolicy) -> bool {
     let Some(spec) = &policy.spec else {
@@ -147,12 +173,14 @@ pub struct Pods {
 }
 
 impl Pods {
-    /// The run pods of `config`'s namespace, once a network policy there isolates them; the
-    /// pods and Secrets a previous fournil left there are deleted.
+    /// The run pods of `config`'s namespace, once a network policy there isolates them and a
+    /// pod started there proves it; the pods and Secrets a previous fournil left there are
+    /// deleted.
     ///
     /// # Errors
     ///
-    /// The API cannot be reached, or no network policy isolates the run pods.
+    /// The API cannot be reached, no network policy isolates the run pods, or a run pod reaches
+    /// the API server, its node or a cloud's metadata endpoint all the same.
     pub async fn connect(client: Client, config: PodsConfig) -> Result<Self, PodsError> {
         let namespace = &config.namespace;
         let policies: Api<NetworkPolicy> = Api::namespaced(client.clone(), namespace);
@@ -166,7 +194,68 @@ impl Pods {
             config,
         };
         pods.delete_leftovers().await?;
+        Box::pin(pods.check_isolation()).await?;
         Ok(pods)
+    }
+
+    /// Starts a run pod that tries to reach the API server, its node's kubelet and API port,
+    /// and the metadata endpoints of the clouds, and fails if it reaches any.
+    async fn check_isolation(&self) -> Result<(), PodsError> {
+        let run = RunId("isolation-check".to_owned());
+        let (shell, cleanup, started) = Box::pin(self.start(&run, BTreeMap::new())).await?;
+        let node = started.status.and_then(|s| s.host_ip).unwrap_or_default();
+        let mut command = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            PROBE.to_owned(),
+            "sh".to_owned(),
+        ];
+        for (host, port) in [
+            (node.as_str(), "10250"),
+            (node.as_str(), "6443"),
+            ("169.254.169.254", "80"),
+            ("168.63.129.16", "80"),
+        ] {
+            command.extend([host.to_owned(), port.to_owned()]);
+        }
+        let reached = shell
+            .run(command, None::<(tokio::io::Empty, u64)>, None, QUICK)
+            .await;
+        cleanup.delete().await;
+        let reached = reached.map_err(|e| PodsError::Prepare {
+            pod: pod::name(&run),
+            source: e.into(),
+        })?;
+        let reached = String::from_utf8_lossy(&reached).trim().replace('\n', ", ");
+        if reached.is_empty() {
+            info!(namespace = %self.config.namespace, "the run pods are isolated");
+            Ok(())
+        } else {
+            Err(PodsError::Leaking {
+                namespace: self.config.namespace.clone(),
+                reached,
+            })
+        }
+    }
+
+    /// Creates the run's pod, then its Secret holding `env`, and waits until the pod runs.
+    /// The guard returned deletes both, as does dropping it.
+    async fn start(
+        &self,
+        run: &RunId,
+        env: BTreeMap<String, String>,
+    ) -> Result<(Shell, place::Cleanup, Pod), PodsError> {
+        let name = pod::name(run);
+        let post = PostParams::default();
+        // Armed before anything exists, should the run end, or this be dropped, on the way.
+        let cleanup = place::Cleanup::new(self.api.clone(), self.secrets.clone(), name.clone());
+        let created = self.api.create(&post, &pod::pod(run, &self.config)).await?;
+        self.secrets
+            .create(&post, &pod::secret(&created, run, env))
+            .await?;
+        debug!(pod = %name, "run pod created");
+        let started = self.started(&name).await?;
+        Ok((Shell::new(self.api.clone(), name), cleanup, started))
     }
 
     /// Deletes the run pods and Secrets a previous fournil left: their runs died with it.
@@ -183,20 +272,20 @@ impl Pods {
         }
         let now = DeleteParams::default().grace_period(0);
         for name in pods.items.iter().filter_map(|p| p.metadata.name.as_ref()) {
-            self.api.delete(name, &now).await?;
+            gone(self.api.delete(name, &now).await.map(drop))?;
         }
         for name in secrets
             .items
             .iter()
             .filter_map(|s| s.metadata.name.as_ref())
         {
-            self.secrets.delete(name, &now).await?;
+            gone(self.secrets.delete(name, &now).await.map(drop))?;
         }
         Ok(())
     }
 
-    /// Waits until the pod's container runs, or cannot.
-    async fn started(&self, name: &str) -> Result<(), PodsError> {
+    /// Waits until the pod's container runs, or cannot; returns the pod then.
+    async fn started(&self, name: &str) -> Result<Pod, PodsError> {
         let not_started = |reason: String| PodsError::NotStarted {
             pod: name.to_owned(),
             reason,
@@ -209,10 +298,10 @@ impl Pods {
             .await
             .map_err(|_| not_started(format!("still pending after {timeout:?}")))?
             .map_err(|e| not_started(e.to_string()))?;
-        match pod.as_ref().map(place::failed) {
-            None => Err(not_started("deleted".to_owned())),
-            Some(Some(reason)) => Err(not_started(reason)),
-            Some(None) => Ok(()),
+        let pod = pod.ok_or_else(|| not_started("deleted".to_owned()))?;
+        match place::failed(&pod) {
+            Some(reason) => Err(not_started(reason)),
+            None => Ok(pod),
         }
     }
 }
@@ -264,22 +353,7 @@ impl Host for Pods {
             .map_err(|e| prepare(e.into()))?;
         let env = secret_env(env, &invocation);
         let names: Vec<String> = env.keys().cloned().collect();
-        let post = PostParams::default();
-        let secret = pod::secret(&layout.run, &self.config.namespace, env);
-        // Deletes the pod and its Secret should the run end before it starts, or `prepare` be
-        // dropped on the way.
-        let cleanup = place::Cleanup::new(self.api.clone(), self.secrets.clone(), name.clone());
-        self.secrets
-            .create(&post, &secret)
-            .await
-            .map_err(PodsError::Api)?;
-        self.api
-            .create(&post, &pod::pod(&layout.run, &self.config))
-            .await
-            .map_err(PodsError::Api)?;
-        debug!(pod = %name, "run pod created");
-        self.started(&name).await?;
-        let shell = Shell::new(self.api.clone(), name.clone());
+        let (shell, cleanup, _) = Box::pin(self.start(&layout.run, env)).await?;
         upload(&shell, &archive, size)
             .await
             .map_err(|e| prepare(e.into()))?;
@@ -337,6 +411,7 @@ async fn upload(shell: &Shell, archive: &Path, size: u64) -> Result<(), exec::Ex
             vec!["sh".to_owned(), "-c".to_owned(), command],
             Some((file, size)),
             None,
+            LONG,
         )
         .await?;
     debug!(size, "run files uploaded");

@@ -388,6 +388,7 @@ dependencies = [
  "domain",
  "jiff 1.1.1",
  "rand",
+ "reqwest",
  "rmcp",
  "schemars",
  "serde",

@@ -1,6 +1,8 @@
 # Run pods take no connection, and reach DNS, the broker on its port, and the internet outside
-# the private, carrier-grade NAT and link-local ranges, cloud metadata endpoints included. A
-# cluster whose pod or service network lies outside those ranges adds it to `except`.
+# the private, carrier-grade NAT, link-local and reserved ranges, the clouds' metadata endpoints
+# and NAT64 prefixes included. A cluster whose pods, services or nodes have addresses outside
+# those ranges, public IPv6 ones for instance, adds them to `except`; one whose DNS answers
+# elsewhere than from `k8s-app: kube-dns` pods, NodeLocal DNSCache for instance, allows it.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -44,11 +46,16 @@ spec:
             except:
               - 10.0.0.0/8
               - 100.64.0.0/10
+              - 168.63.129.16/32
               - 169.254.0.0/16
               - 172.16.0.0/12
               - 192.168.0.0/16
+              - 240.0.0.0/4
         - ipBlock:
             cidr: ::/0
             except:
+              - 64:ff9b::/96
+              - 64:ff9b:1::/48
+              - 2002::/16
               - fc00::/7
               - fe80::/10

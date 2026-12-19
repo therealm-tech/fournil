@@ -262,6 +262,11 @@ pub enum ConfigError {
          `runner.kubernetes.broker`"
     )]
     UnreachableBroker(String),
+    #[error(
+        "`runner.kubernetes.broker` needs fournil in the cluster, where a NetworkPolicy guards \
+         it: drop `runner.kubernetes.kubeconfig`"
+    )]
+    BrokerOutsideTheCluster,
 }
 
 impl OperatorConfig {
@@ -301,6 +306,14 @@ impl OperatorConfig {
             {
                 return Err(ConfigError::UnreachableBroker(project.name.clone()));
             }
+        }
+        if self
+            .runner
+            .kubernetes
+            .as_ref()
+            .is_some_and(|k| k.broker.is_some() && k.kubeconfig.is_some())
+        {
+            return Err(ConfigError::BrokerOutsideTheCluster);
         }
         self.auth.validate()
     }
@@ -487,7 +500,11 @@ pub struct KubernetesConfig {
     /// How long a run pod may take to start, its image pulled.
     #[serde(default = "start_timeout", with = "humantime_serde")]
     pub start_timeout: Duration,
-    /// Where the broker listens for the run pods, when a project turns it on.
+    /// How long a run pod may live: the cluster kills it past that, whatever fournil does.
+    #[serde(default = "pod_deadline", with = "humantime_serde")]
+    pub deadline: Duration,
+    /// Where the broker listens for the run pods, when a project turns it on. fournil must run
+    /// in the cluster, where a `NetworkPolicy` admits the run pods alone to it.
     #[serde(default)]
     pub broker: Option<BrokerEndpoint>,
 }
@@ -508,6 +525,10 @@ fn runs_namespace() -> String {
 
 fn start_timeout() -> Duration {
     Duration::from_mins(5)
+}
+
+fn pod_deadline() -> Duration {
+    Duration::from_hours(24)
 }
 
 fn git_program() -> PathBuf {
@@ -959,6 +980,19 @@ mod tests {
         let result = config.validate();
 
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[test]
+    fn refuses_a_broker_fournil_serves_from_outside_the_cluster() {
+        let mut config = in_pods(Some(serde_json::json!({
+            "listen": "0.0.0.0:7070",
+            "url": "http://192.0.2.1:7070",
+        })));
+        config.runner.kubernetes.as_mut().unwrap().kubeconfig = Some("/etc/kubeconfig".into());
+
+        let result = config.validate();
+
+        assert!(matches!(result, Err(ConfigError::BrokerOutsideTheCluster)));
     }
 
     #[test]

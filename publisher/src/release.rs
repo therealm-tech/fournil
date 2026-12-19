@@ -28,6 +28,7 @@ use domain::run::{Bundle, CommitId, ReleaseRun, ReleaseSpec, Releaser, RunEnd, R
 use domain::ticket::Milestone;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 use crate::{Publisher, event, notes};
 
@@ -190,6 +191,8 @@ fn failure(end: &RunEnd) -> String {
 #[derive(Clone)]
 struct Prepared {
     run: RunId,
+    /// The workspace whose releaser the run is.
+    workspace: Uuid,
     /// The pull requests the run was given, which its note must cover.
     pull_requests: Vec<MergedPullRequest>,
     /// The reason when the run could not start.
@@ -461,6 +464,7 @@ where
             pull_requests: pull_requests.clone(),
         };
         let run = spec.run.clone();
+        let workspace = spec.workspace;
         info!(%release, %run, pull_requests = pull_requests.len(), "release run starting");
         self.memory().preparing.insert(release.clone());
         let runner = Arc::clone(&self.runner);
@@ -482,6 +486,7 @@ where
                 release,
                 Prepared {
                     run,
+                    workspace,
                     pull_requests,
                     result,
                     reported: false,
@@ -503,7 +508,10 @@ where
     ) -> PortResult<()> {
         if let (Ok(run), false) = (&prepared.result, prepared.reported) {
             self.publisher
-                .record(event(cause, RunEnded::release(release, &prepared.run, run)))
+                .record(event(
+                    cause,
+                    RunEnded::release(release, &prepared.run, prepared.workspace, run),
+                ))
                 .await?;
             if let Some(prepared) = self.memory().prepared.get_mut(release) {
                 prepared.reported = true;

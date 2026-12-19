@@ -861,6 +861,7 @@ mod ready {
                 )),
                 EventKind::from(RunStarted {
                     ticket: (&ticket(1)).into(),
+                    workspace_id: Some(workspace_id()),
                     run_id: run.0,
                     role: "spec_check".into(),
                     model: "haiku".into(),
@@ -2072,6 +2073,7 @@ mod run_ended {
             [&RunEnded {
                 repository: (&shop()).into(),
                 issue: Some(1),
+                workspace_id: Some(workspace_id()),
                 run_id: "a1".into(),
                 role: "author".into(),
                 milestone: Some("1.2.0".into()),

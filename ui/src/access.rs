@@ -361,7 +361,7 @@ async fn standing(
     let Some(role) = workspaces.role_of(workspace, user).await? else {
         return Ok(None);
     };
-    let mut scope = Scope::default();
+    let mut scope = Scope::of(workspace);
     for held in workspaces.repositories(workspace).await? {
         scope.add(
             domain::repo::RepoRef::new(&held.forge, &held.path),

@@ -836,6 +836,7 @@ where
         info!(ticket = %ticket.issue.ticket, %run, %budget, "review started");
         let started = RunStarted {
             ticket: (&ticket.issue.ticket).into(),
+            workspace_id: Some(charge.workspace),
             run_id: run.0.clone(),
             role: role_name(Role::Reviewer).to_owned(),
             model,
@@ -1257,6 +1258,7 @@ where
         info!(ticket = %id, %run, role = ?request.role, %budget, resumed = request.resume.is_some(), "run started");
         let started = RunStarted {
             ticket: id.into(),
+            workspace_id: Some(charge.workspace),
             run_id: run.0.clone(),
             role: role_name(request.role).to_owned(),
             model: model_id,

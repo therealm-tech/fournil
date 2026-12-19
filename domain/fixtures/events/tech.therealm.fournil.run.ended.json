@@ -8,5 +8,5 @@
   "correlationid": "0193c1f8-1a00-7e21-9b3c-4f7a2d6e8b90",
   "causationid": "0193c1f8-1a00-7e21-9b3c-4f7a2d6e8b90",
   "datacontenttype": "application/json",
-  "data": {"forge": "github", "repository": "acme/shop", "issue": 42, "runId": "0193c1f0-0000-7000-8000-000000000000", "role": "author", "milestone": "1.2.0", "end": "finished", "outcome": "done", "costUsd": 1.375, "tokens": 412000, "costComplete": true, "startedAt": "2026-12-13T10:00:00Z", "endedAt": "2026-12-13T10:24:31Z"}
+  "data": {"forge": "github", "repository": "acme/shop", "issue": 42, "workspaceId": "0193c1e0-0000-7000-8000-00000000a0a0", "runId": "0193c1f0-0000-7000-8000-000000000000", "role": "author", "milestone": "1.2.0", "end": "finished", "outcome": "done", "costUsd": 1.375, "tokens": 412000, "costComplete": true, "startedAt": "2026-12-13T10:00:00Z", "endedAt": "2026-12-13T10:24:31Z"}
 }

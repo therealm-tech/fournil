@@ -402,6 +402,9 @@ impl Spending {
 pub struct RunStarted {
     #[serde(flatten)]
     pub ticket: Ticket,
+    /// The workspace the run is charged to. Absent from an event written before workspaces.
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
     pub run_id: String,
     pub role: String,
     pub model: String,
@@ -418,6 +421,10 @@ pub struct RunEnded {
     #[serde(flatten)]
     pub repository: Repository,
     pub issue: Option<u64>,
+    /// The workspace the run was charged to, or whose releaser it ran. Absent from an event
+    /// written before workspaces.
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
     pub run_id: String,
     pub role: String,
     pub milestone: Option<String>,
@@ -448,6 +455,7 @@ impl RunEnded {
         Self {
             repository: (&run.ticket.repo).into(),
             issue: Some(run.ticket.issue.0),
+            workspace_id: run.charge.as_ref().map(|c| c.workspace),
             run_id: run.run.0.clone(),
             role: role_name(run.role).to_owned(),
             milestone: run.milestone.clone(),
@@ -462,11 +470,12 @@ impl RunEnded {
     }
 
     #[must_use]
-    pub fn release(release: &Release, id: &RunId, run: &ReleaseRun) -> Self {
+    pub fn release(release: &Release, id: &RunId, workspace: Uuid, run: &ReleaseRun) -> Self {
         let (end, outcome) = end_names(Some(&run.end));
         Self {
             repository: (&release.repo).into(),
             issue: None,
+            workspace_id: Some(workspace),
             run_id: id.0.clone(),
             role: role_name(Role::Releaser).to_owned(),
             milestone: Some(release.version.to_string()),

@@ -322,6 +322,7 @@ async fn reads_the_release_runs_of_the_event_log_and_leaves_the_ticket_runs_out(
         let ended = RunEnded {
             repository: Repository::from(&shop()),
             issue,
+            workspace_id: None,
             run_id: format!("r-{issue:?}"),
             role: "releaser".into(),
             milestone: Some("1.2.0".into()),

@@ -475,6 +475,7 @@ async fn records_how_the_release_run_ended_and_what_it_cost() {
         RunEnded {
             repository: (&shop()).into(),
             issue: None,
+            workspace_id: Some(uuid::Uuid::nil()),
             run_id: ended.run_id.clone(),
             role: "releaser".into(),
             milestone: Some("1.2.0".into()),

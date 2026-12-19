@@ -463,7 +463,11 @@ workspace's because the instance admin who sets it need not be a member, and a `
 holder states the outcome, so that a retry attaches nothing twice. A workspace reads of each
 what the log recorded from the moment it attached it until it detached it: tickets, runs,
 messages and who read them, releases, milestones and events from before, or while another
-workspace held it, stay out. What the forges say now, a ticket's label, title, pull request and
+workspace held it, stay out. A run and a broker message belong to the workspace they were
+charged to, which their `run.started`, `run.ended` and `message.posted` events name in
+`workspaceId`: that workspace reads them, and no other, whatever stay they fall in, so a run
+started while the repository changed hands shows with the plan and credential it ran under.
+Only an event that names no workspace falls back on the stays. What the forges say now, a ticket's label, title, pull request and
 who set it `ready`, a repository's milestones and published releases, it reads only of the
 repositories it holds: of one it detached, it reads the log alone, inside its stays. A ticket
 shows while the forge tracks it in a repository the workspace holds, or once the log names it

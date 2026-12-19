@@ -9,6 +9,7 @@ use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::ports::forge::PullRequestState;
 use domain::repo::{ForgeDirectory, RepoRef};
 use domain::ticket::{DependencyStatus, Issue, IssueNumber, TicketId, TicketState};
+use uuid::Uuid;
 
 use crate::forge::ForgeSnapshot;
 use crate::index::{EventIndex, LoggedEvent, ReleaseHistory, Run, TicketHistory};
@@ -54,9 +55,11 @@ impl Budgets {
 }
 
 /// The repositories a workspace holds or held, and when: what it reads of each one's history
-/// is what happened while it held it.
+/// is what happened while it held it, and the runs and broker messages charged to it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scope {
+    /// `None` reads no run or message charged to any workspace.
+    workspace: Option<Uuid>,
     stays: BTreeMap<RepoRef, Vec<Stay>>,
 }
 
@@ -67,6 +70,15 @@ struct Stay {
 }
 
 impl Scope {
+    /// The scope of `workspace`, holding no repository yet.
+    #[must_use]
+    pub fn of(workspace: Uuid) -> Self {
+        Self {
+            workspace: Some(workspace),
+            stays: BTreeMap::new(),
+        }
+    }
+
     /// Adds a stay of `repo`, from `from` until `until`, or still going on.
     pub fn add(&mut self, repo: RepoRef, from: jiff::Timestamp, until: Option<jiff::Timestamp>) {
         self.stays
@@ -79,7 +91,7 @@ impl Scope {
     #[cfg(test)]
     #[must_use]
     pub fn everything(config: &OperatorConfig) -> Self {
-        let mut scope = Self::default();
+        let mut scope = Self::of(Uuid::nil());
         for repo in config.projects.iter().flat_map(|p| &p.repositories) {
             scope.add(repo.repo(), jiff::Timestamp::MIN, None);
         }
@@ -296,6 +308,18 @@ impl<'a> View<'a> {
         self.repository(repo).is_some() && self.scope.covers(repo, at)
     }
 
+    /// Whether a run or a broker message on `repo` at `at` is the workspace's to read: the
+    /// workspace it was charged to, when it names one, reads it, and no other does.
+    #[must_use]
+    pub fn attributes(&self, repo: &RepoRef, at: jiff::Timestamp, charged: Option<Uuid>) -> bool {
+        match charged {
+            Some(workspace) => {
+                self.repository(repo).is_some() && self.scope.workspace == Some(workspace)
+            }
+            None => self.covers(repo, at),
+        }
+    }
+
     /// The forges' snapshot, for what they say of `repo` now: only while the workspace holds
     /// it. Of a repository it no longer holds, it reads the log alone, inside its stays.
     #[must_use]
@@ -473,7 +497,8 @@ impl<'a> View<'a> {
         }
     }
 
-    /// Every run of a repository the workspace held when the run started.
+    /// Every run charged to the workspace, and of those that name none, every run of a
+    /// repository the workspace held when the run started.
     pub fn runs(&self) -> impl Iterator<Item = &'a Run> {
         self.index.runs().filter(|r| self.shows_run(r))
     }
@@ -482,13 +507,13 @@ impl<'a> View<'a> {
     pub fn shows_run(&self, run: &Run) -> bool {
         run.repository
             .as_ref()
-            .is_some_and(|repo| self.covers(repo, run.started_at))
+            .is_some_and(|repo| self.attributes(repo, run.started_at, run.workspace))
     }
 
     /// The ticket's runs the workspace reads, in the order they started.
     #[must_use]
     pub fn runs_of(&self, ticket: &TicketId) -> Vec<&'a Run> {
-        let Some(history) = self.history(ticket) else {
+        let Some(history) = self.index.ticket(ticket) else {
             return Vec::new();
         };
         let mut runs: Vec<_> = history
@@ -547,4 +572,78 @@ pub fn attempts(runs: &[&Run]) -> u32 {
         previous = Some(run);
     }
     attempts
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::index::LoggedEvent;
+    use crate::testing::{about, config, event};
+
+    fn acme() -> Uuid {
+        Uuid::from_u128(0xac)
+    }
+
+    fn beta() -> Uuid {
+        Uuid::from_u128(0xbe)
+    }
+
+    fn at(hour: i64) -> jiff::Timestamp {
+        "2026-12-13T00:00:00Z".parse::<jiff::Timestamp>().unwrap()
+            + jiff::SignedDuration::from_hours(hour)
+    }
+
+    /// `acme` held `acme/shop` until 2h, `beta` from then on.
+    fn scope_of(workspace: Uuid) -> Scope {
+        let mut scope = Scope::of(workspace);
+        let shop = RepoRef::new("github", "acme/shop");
+        if workspace == acme() {
+            scope.add(shop, at(0), Some(at(2)));
+        } else {
+            scope.add(shop, at(2), None);
+        }
+        scope
+    }
+
+    /// A run charged to `acme`, started at 3h, inside `beta`'s stay.
+    fn charged_to_acme_after_the_move() -> LoggedEvent {
+        event(
+            "e1",
+            "run.started",
+            &at(3).to_string(),
+            &about(
+                "acme/shop",
+                1,
+                &json!({"workspaceId": acme(), "runId": "r1", "role": "author", "model": "m", "base": "b", "resumedSession": null}),
+            ),
+        )
+    }
+
+    fn shows_run_to(workspace: Uuid) -> bool {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let mut index = EventIndex::default();
+        index.extend(vec![charged_to_acme_after_the_move()], at(4));
+        let forge = ForgeSnapshot::default();
+        let scope = scope_of(workspace);
+        let budgets = Budgets::default();
+        let view = View::new(&config, &index, &forge, &scope, &budgets);
+        view.runs().any(|r| r.id == "r1")
+    }
+
+    #[test]
+    fn shows_a_run_to_the_workspace_it_was_charged_to_outside_its_stays() {
+        let shown = shows_run_to(acme());
+
+        assert!(shown);
+    }
+
+    #[test]
+    fn hides_a_run_charged_to_another_workspace_inside_its_own_stay() {
+        let shown = shows_run_to(beta());
+
+        assert!(!shown);
+    }
 }

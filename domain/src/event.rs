@@ -129,6 +129,9 @@ pub struct Event {
 /// What an event carries: a type this version of fournil knows, or one a newer version added,
 /// which a consumer skips.
 #[derive(Debug, Clone, PartialEq)]
+// Nearly every payload is `Known`, the large one: boxing it would allocate once per event to
+// shrink only the rare `Unknown`.
+#[allow(clippy::large_enum_variant)]
 pub enum Payload {
     Known(EventKind),
     Unknown {

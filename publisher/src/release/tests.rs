@@ -18,10 +18,13 @@ use domain::ports::forge::{
 };
 use domain::ports::runner::MockRunner;
 use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
-use domain::run::{Bundle, CommitId, Model, ReleaseRun, RunEnd, Usd};
+use domain::run::{
+    Allotment, Bundle, CommitId, Model, ModelAccess, ReleaseRun, RunEnd, RunModel, Usd,
+};
+use domain::secret::Secret;
 use domain::ticket::Milestone;
 
-use super::{ReleaseCircuit, ReleaserSettings};
+use super::ReleaseCircuit;
 use crate::Publisher;
 use crate::testing::{Kept, MockForge, Origin, cause, pull_request, recorded_events, shop};
 use domain::release::{NOTE_END as END, NOTE_START as START};
@@ -128,10 +131,19 @@ fn circuit(
 ) -> (Circuit, Kept<EventKind>) {
     let (log, events) = recorded_events();
     let publisher = Arc::new(Publisher::new(forge, artifacts, log, &origin.state_dir()));
-    let releaser = ReleaserSettings {
-        model: Model("claude-sonnet-5-5".into()),
-    };
-    (ReleaseCircuit::new(publisher, runner, releaser), events)
+    (ReleaseCircuit::new(publisher, runner), events)
+}
+
+/// The releaser of the workspace's defaults.
+fn releaser() -> Allotment {
+    Allotment {
+        model: RunModel {
+            id: Model("claude-sonnet-5-5".into()),
+            access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
+            priced: true,
+        },
+        budget: budget(),
+    }
 }
 
 /// What each release run may spend.
@@ -200,7 +212,7 @@ fn releasing(origin: &Origin, note: ReleaseNote) -> (MockRunner, Bundle, PathBuf
                 && spec.target.checkout == "main"
                 && spec.target.base == head
                 && spec.target.repo == shop()
-                && spec.model == Model("claude-sonnet-5-5".into())
+                && spec.model.id == Model("claude-sonnet-5-5".into())
                 && spec.budget == budget()
                 && numbers == [8, 9]
         })
@@ -232,7 +244,13 @@ fn opening_release_pull_request(origin: &Origin) -> (MockForge, Kept<PullRequest
 
 async fn advance(circuit: &Circuit, milestones: &[Milestone], now: &str) {
     circuit
-        .advance(&config(false), milestones, budget(), at(now), &cause())
+        .advance(
+            &config(false),
+            milestones,
+            Some(releaser()),
+            at(now),
+            &cause(),
+        )
         .await
         .unwrap();
 }
@@ -502,7 +520,7 @@ async fn records_the_end_of_a_release_run_once_when_its_pull_request_opens_a_tic
         .advance(
             &config(false),
             &closed_after_a_release(),
-            budget(),
+            Some(releaser()),
             at("2026-12-13T10:01:00Z"),
             &cause(),
         )
@@ -639,7 +657,7 @@ async fn releases_the_lowest_pending_version_first() {
         .advance(
             &config(false),
             &closed_after_a_release(),
-            budget(),
+            Some(releaser()),
             at("2026-12-13T10:00:00Z"),
             &cause(),
         )
@@ -707,7 +725,7 @@ async fn auto_release_closes_a_complete_milestone_after_its_grace_delay() {
         .advance(
             &config(true),
             &active_complete(),
-            budget(),
+            Some(releaser()),
             at("2026-12-13T10:00:00Z"),
             &cause(),
         )
@@ -718,7 +736,7 @@ async fn auto_release_closes_a_complete_milestone_after_its_grace_delay() {
         .advance(
             &config(true),
             &active_complete(),
-            budget(),
+            Some(releaser()),
             at("2026-12-13T11:00:00Z"),
             &cause(),
         )
@@ -744,7 +762,7 @@ async fn auto_release_waits_for_the_default_branch_to_turn_green() {
         .advance(
             &config(true),
             &active_complete(),
-            budget(),
+            Some(releaser()),
             at("2026-12-13T10:00:00Z"),
             &cause(),
         )
@@ -755,7 +773,7 @@ async fn auto_release_waits_for_the_default_branch_to_turn_green() {
         .advance(
             &config(true),
             &active_complete(),
-            budget(),
+            Some(releaser()),
             at("2026-12-13T12:00:00Z"),
             &cause(),
         )
@@ -782,7 +800,13 @@ async fn auto_release_restarts_the_grace_delay_when_work_comes_back() {
         (reopened, "2026-12-13T10:30:00Z"),
     ] {
         circuit
-            .advance(&config(true), &milestones, budget(), at(now), &cause())
+            .advance(
+                &config(true),
+                &milestones,
+                Some(releaser()),
+                at(now),
+                &cause(),
+            )
             .await
             .unwrap();
     }
@@ -791,7 +815,7 @@ async fn auto_release_restarts_the_grace_delay_when_work_comes_back() {
         .advance(
             &config(true),
             &active_complete(),
-            budget(),
+            Some(releaser()),
             at("2026-12-13T11:00:00Z"),
             &cause(),
         )
@@ -810,7 +834,7 @@ async fn without_auto_release_a_complete_milestone_waits_for_a_person() {
         .advance(
             &config(false),
             &active_complete(),
-            budget(),
+            Some(releaser()),
             at("2026-12-13T10:00:00Z"),
             &cause(),
         )
@@ -821,7 +845,7 @@ async fn without_auto_release_a_complete_milestone_waits_for_a_person() {
         .advance(
             &config(false),
             &active_complete(),
-            budget(),
+            Some(releaser()),
             at("2026-12-14T10:00:00Z"),
             &cause(),
         )

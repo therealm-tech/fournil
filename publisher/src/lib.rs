@@ -117,6 +117,26 @@ where
         &self.forge
     }
 
+    /// Erases the clone of `repo`, waiting for a publication to it under way; the next one
+    /// clones it again.
+    ///
+    /// # Errors
+    ///
+    /// A clone that cannot be removed.
+    pub async fn forget_repository(&self, repo: &RepoRef) -> PortResult<()> {
+        let _turn = self.lock(repo).await;
+        let clone = self.clones.join(&repo.forge.0).join(&repo.path);
+        match tokio::fs::remove_dir_all(&clone).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(PortError::Other(Box::new(error)))
+            }
+            _ => {
+                debug!(%repo, clone = %clone.display(), "clone erased");
+                Ok(())
+            }
+        }
+    }
+
     pub(crate) async fn record(&self, event: NewEvent) -> PortResult<()> {
         self.events.append(&event).await.map(|_| ())
     }

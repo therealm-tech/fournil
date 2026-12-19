@@ -163,6 +163,7 @@ impl GithubForge {
             milestone: issue.milestone.map(Into::into),
             depends_on,
             unresolved_depends_on,
+            profile_labels: vec![],
         }))
     }
 

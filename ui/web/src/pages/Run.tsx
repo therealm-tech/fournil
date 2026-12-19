@@ -18,7 +18,7 @@ import { ticketPath } from "../components/refs";
 import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href } from "../filters";
-import { between, budget, duration, shortId, when } from "../format";
+import { between, duration, outOf, shortId, when } from "../format";
 import { readsTranscripts } from "../roles";
 import { useWorkspace, WorkspaceLink } from "../workspace";
 
@@ -115,7 +115,8 @@ function Aside({ run }: { run: RunResponse }) {
             <>
               <dt>Ticket</dt>
               <dd>
-                <Cost cost={ticket.cost} /> of {budget(ticket.budget)}
+                <Cost cost={ticket.cost} />
+                {outOf(ticket.budget)}
               </dd>
             </>
           )}
@@ -181,7 +182,8 @@ function Attempt({ run }: { run: RunResponse }) {
   ).length;
   return (
     <span>
-      Attempt {attempt} of {ticket.attempts.limit}
+      Attempt {attempt}
+      {outOf(ticket.attempts.limit)}
     </span>
   );
 }

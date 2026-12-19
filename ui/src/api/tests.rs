@@ -4,7 +4,7 @@ use axum::http::{Request, StatusCode};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::forge::PullRequestState;
 use domain::repo::RepoRef;
-use domain::ticket::{DependencyStatus, Milestone, TicketState};
+use domain::ticket::{Access, Account, DependencyStatus, Milestone, ProfileLabel, TicketState};
 use serde_json::{Value, json};
 use tokio_stream::StreamExt;
 use tower::ServiceExt;
@@ -350,7 +350,7 @@ async fn serves_the_reference_page() {
 }
 
 #[tokio::test]
-async fn lists_the_projects_with_the_operators_budgets() {
+async fn lists_the_projects_with_the_defaults_budgets() {
     let ui = Fixture::new(Vec::new());
 
     let page = ui.body("/api/v1/workspaces/acme/projects").await;
@@ -379,6 +379,45 @@ async fn shows_the_cost_of_a_run_with_no_price_as_none_beside_its_tokens() {
         run["cost"],
         json!({"usd": null, "tokens": 42_000, "unpricedRuns": 1, "complete": true})
     );
+}
+
+#[tokio::test]
+async fn gives_a_ticket_the_budget_of_the_profile_a_maintainer_labelled_it_with() {
+    let mut labelled = issue(1, "t", TicketState::Ci);
+    labelled.profile_labels = vec![ProfileLabel {
+        name: "fast".into(),
+        applied_by: Some(Account {
+            login: "lead".into(),
+            access: Access::Admin,
+        }),
+    }];
+    let ui = Fixture::new(Vec::new()).forge(tracked(vec![labelled]));
+
+    let ticket = ui
+        .body("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%231")
+        .await;
+
+    assert_eq!(ticket["budget"], json!({"usd": 2.0}));
+    assert_eq!(ticket["attempts"]["limit"], 1);
+}
+
+#[tokio::test]
+async fn keeps_the_defaults_budget_for_a_profile_label_below_triage() {
+    let mut labelled = issue(1, "t", TicketState::Ci);
+    labelled.profile_labels = vec![ProfileLabel {
+        name: "fast".into(),
+        applied_by: Some(Account {
+            login: "ada".into(),
+            access: Access::Read,
+        }),
+    }];
+    let ui = Fixture::new(Vec::new()).forge(tracked(vec![labelled]));
+
+    let ticket = ui
+        .body("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%231")
+        .await;
+
+    assert_eq!(ticket["budget"], json!({"usd": 10.0}));
 }
 
 #[tokio::test]

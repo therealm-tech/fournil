@@ -441,17 +441,26 @@ impl Workspaces {
         Ok(row.map(Workspace::from))
     }
 
-    /// Deletes the workspace with its memberships, invitations and holdings. Its slugs stay
+    /// Deletes the workspace with its memberships, invitations, holdings, model providers and
+    /// profiles, and records at `now` the purge of every stay of a repository in it, past ones
+    /// included: `fournil run` erases what the workspace's runs left on disk. Its slugs stay
     /// taken, by no workspace, so that no old link of it ever leads to another one.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn delete(&self, id: Uuid) -> StoreResult<()> {
+    pub async fn delete(&self, id: Uuid, now: Timestamp) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(include_str!("../queries/workspaces/request_purges.sql"))
+            .bind(id)
+            .bind(offset(now))
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(include_str!("../queries/workspaces/delete_workspace.sql"))
             .bind(id)
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 

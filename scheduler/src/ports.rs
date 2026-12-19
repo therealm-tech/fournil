@@ -2,14 +2,15 @@
 
 use std::future::Future;
 
-use domain::budget::Amount;
 use domain::config::RepositoryConfig;
 use domain::event::Cause;
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
 use domain::ports::forge::{PullRequest, PullRequestId};
-use domain::run::{Manifest, MirrorSpec, RunId};
+use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel};
 use domain::ticket::{Issue, Milestone, TicketId};
+use domain::workspace::{Directory, ModelChoice};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Publication {
@@ -98,7 +99,8 @@ pub trait Reviewer: Send + Sync {
         run: RunId,
         issue: &Issue,
         pull_request: &PullRequest,
-        budget: Amount,
+        allotment: Allotment,
+        charge: Charge,
         mirrors: &[MirrorSpec],
     ) -> impl Future<Output = PortResult<()>> + Send;
 }
@@ -107,13 +109,42 @@ pub trait Reviewer: Send + Sync {
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait ReleaseCircuit: Send + Sync {
     /// Takes the next step of the repository's releases, from its milestones as just read; a
-    /// release run it starts may spend `budget`.
+    /// release run it starts works with `releaser`, and none starts without one.
     fn advance(
         &self,
         repository: &RepositoryConfig,
         milestones: &[Milestone],
-        budget: Amount,
+        releaser: Option<Allotment>,
         now: jiff::Timestamp,
         cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;
+}
+
+/// Why a run cannot have its model.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unavailable {
+    #[error("the workspace has no model provider {0}")]
+    NoProvider(Uuid),
+    #[error("the model provider has no credential")]
+    NoCredential,
+    #[error(
+        "the model provider's credential is sealed, and fournil has no `[model_providers] key_file` to open it"
+    )]
+    NoKeyFile,
+    #[error("the model provider's credential does not open with fournil's key file")]
+    Unreadable,
+}
+
+/// The workspaces, read from the database.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait Workspaces: Send + Sync {
+    /// Which workspace holds each repository, and its defaults and profiles.
+    fn directory(&self) -> impl Future<Output = PortResult<Directory>> + Send;
+
+    /// The model `choice` of `workspace`, with its provider's credential opened.
+    fn model(
+        &self,
+        workspace: Uuid,
+        choice: &ModelChoice,
+    ) -> impl Future<Output = PortResult<Result<RunModel, Unavailable>>> + Send;
 }

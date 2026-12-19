@@ -12,7 +12,8 @@ use std::sync::Arc;
 use domain::outcome::Role;
 use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{Engine, Invocation};
-use domain::run::{Model, ReleaseSpec, RunDirs, RunId, RunSpec, SessionId};
+use domain::run::{Model, ModelAccess, ReleaseSpec, RunDirs, RunId, RunModel, RunSpec, SessionId};
+use domain::secret::Secret;
 
 pub use binary::BinaryError;
 pub use catalogue::{CatalogueError, ListedModel, provider_models};
@@ -28,6 +29,20 @@ const BROKER_SERVER: &str = "fournil";
 /// The run's broker token, which `mcp.json` reads from the environment so that it never lands
 /// in the artifact store.
 const BROKER_TOKEN: &str = "FOURNIL_BROKER_TOKEN";
+/// The models of the run, in its agent directory: the workspace's OpenAI-compatible endpoint,
+/// or none.
+const MODELS_CONFIG: &str = "models.json";
+/// The provider pi knows a workspace's OpenAI-compatible endpoint by.
+const ENDPOINT_PROVIDER: &str = "fournil-endpoint";
+/// The endpoint's key, which `models.json` reads from the environment so that it never lands
+/// in the artifact store.
+const ENDPOINT_KEY: &str = "FOURNIL_MODEL_API_KEY";
+/// What pi sends a keyless endpoint: pi offers no model of a provider without a key.
+const NO_KEY: &str = "none";
+const ANTHROPIC: &str = "anthropic";
+const ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";
+/// pi reads a Claude subscription's token, as `claude setup-token` prints it, from there.
+const ANTHROPIC_OAUTH_TOKEN: &str = "ANTHROPIC_OAUTH_TOKEN";
 /// What keeps the reviewer and the spec check from loading anything the branch they read
 /// declares: its `AGENTS.md` and `CLAUDE.md`, its skills, its extensions and MCP servers, and
 /// every other trust-gated file under `.pi/`.
@@ -74,6 +89,61 @@ fn mcp_config(broker: Option<&BrokerAccess>) -> String {
         },
     );
     serde_json::json!({ "mcpServers": servers }).to_string()
+}
+
+/// The run's models: its OpenAI-compatible endpoint, priced as the workspace declares it, its
+/// key read from the environment.
+fn models_config(model: &RunModel) -> String {
+    let ModelAccess::OpenaiCompatible {
+        base_url, prices, ..
+    } = &model.access
+    else {
+        return serde_json::json!({ "providers": {} }).to_string();
+    };
+    let mut entry = serde_json::json!({ "id": model.id.0 });
+    if let Some(prices) = prices {
+        // pi needs every rate; a cache hit costs what a fresh input does, an upper bound
+        // when the endpoint declares no cache rates.
+        entry["cost"] = serde_json::json!({
+            "input": prices.input,
+            "output": prices.output,
+            "cacheRead": prices.input,
+            "cacheWrite": prices.input,
+        });
+    }
+    serde_json::json!({
+        "providers": {
+            ENDPOINT_PROVIDER: {
+                "baseUrl": base_url,
+                "api": "openai-completions",
+                "apiKey": format!("${{{ENDPOINT_KEY}}}"),
+                "models": [entry],
+            },
+        },
+    })
+    .to_string()
+}
+
+/// The model as pi names it, `provider/id`.
+fn pi_model(model: &RunModel) -> Model {
+    let provider = match model.access {
+        ModelAccess::AnthropicApiKey(_) | ModelAccess::ClaudeSubscription(_) => ANTHROPIC,
+        ModelAccess::OpenaiCompatible { .. } => ENDPOINT_PROVIDER,
+    };
+    Model(format!("{provider}/{}", model.id.0))
+}
+
+/// The variable that hands pi the run's model credential.
+fn model_credential(model: &RunModel) -> (String, Secret) {
+    let (name, value) = match &model.access {
+        ModelAccess::AnthropicApiKey(key) => (ANTHROPIC_API_KEY, key.clone()),
+        ModelAccess::ClaudeSubscription(token) => (ANTHROPIC_OAUTH_TOKEN, token.clone()),
+        ModelAccess::OpenaiCompatible { key, .. } => (
+            ENDPOINT_KEY,
+            key.clone().unwrap_or_else(|| Secret::new(NO_KEY)),
+        ),
+    };
+    (name.to_owned(), value)
 }
 
 #[derive(Debug, Clone)]
@@ -131,11 +201,27 @@ impl Pi {
         }
     }
 
+    /// Whether pi's catalogue gives the Anthropic model `id` a price, whatever thinking level
+    /// follows its name.
+    #[must_use]
+    pub fn priced(&self, id: &Model) -> bool {
+        let name = format!("{ANTHROPIC}/{}", id.0);
+        self.priced.contains(&name) || self.priced.contains(thinking_level(&name).0)
+    }
+
+    /// The files of a run on `model`: its MCP servers and its models.
+    fn files(model: &RunModel, broker: Option<&BrokerAccess>) -> Vec<(PathBuf, String)> {
+        vec![
+            (PathBuf::from(MCP_CONFIG), mcp_config(broker)),
+            (PathBuf::from(MODELS_CONFIG), models_config(model)),
+        ]
+    }
+
     /// The options every run gets: JSON mode, the model, the run's own agent directory and
     /// session, the role's tools, outcome and instructions, and what it may load.
     fn common_args(
         role: Role,
-        model: &Model,
+        model: &RunModel,
         engine_state: &Path,
         run: &RunId,
         system: String,
@@ -144,7 +230,7 @@ impl Pi {
             "--mode".to_owned(),
             "json".to_owned(),
             "--model".to_owned(),
-            model.0.clone(),
+            pi_model(model).0,
             "--agent-dir".to_owned(),
             engine_state.display().to_string(),
             "--session-id".to_owned(),
@@ -182,20 +268,21 @@ impl Engine for Pi {
         // has a directory of its own: `--fork` carries the session over to this one.
         if let Some(SessionId(session)) = &spec.resume {
             args.extend(["--fork".to_owned(), session.clone()]);
-            if thinking_level(&spec.model.0).1.is_none() {
+            if thinking_level(&spec.model.id.0).1.is_none() {
                 args.extend(["--thinking".to_owned(), DEFAULT_THINKING.to_owned()]);
             }
         }
-        let mut env = vec![(OFFLINE.to_owned(), "1".to_owned())];
+        let mut secret_env = vec![model_credential(&spec.model)];
         if let Some(broker) = broker {
-            env.push((BROKER_TOKEN.to_owned(), broker.token.expose().to_owned()));
+            secret_env.push((BROKER_TOKEN.to_owned(), broker.token.clone()));
         }
         Invocation {
             program: self.program.clone(),
             args,
-            env,
+            env: vec![(OFFLINE.to_owned(), "1".to_owned())],
+            secret_env,
             stdin: Some(prompt::message(spec, &dirs.mirrors, broker)),
-            files: vec![(PathBuf::from(MCP_CONFIG), mcp_config(broker))],
+            files: Self::files(&spec.model, broker),
         }
     }
 
@@ -211,8 +298,9 @@ impl Engine for Pi {
                 prompt::system(role, false),
             ),
             env: vec![(OFFLINE.to_owned(), "1".to_owned())],
+            secret_env: vec![model_credential(&spec.model)],
             stdin: Some(prompt::release_message(spec)),
-            files: vec![(PathBuf::from(MCP_CONFIG), mcp_config(None))],
+            files: Self::files(&spec.model, None),
         }
     }
 
@@ -236,14 +324,8 @@ impl Engine for Pi {
             )
     }
 
-    /// A model has a price when pi's catalogue gives it one, whatever thinking level follows
-    /// its name.
-    fn priced(&self, model: &Model) -> bool {
-        self.priced.contains(&model.0) || self.priced.contains(thinking_level(&model.0).0)
-    }
-
-    fn reader(&self, role: Role, model: &Model) -> PiReader {
-        PiReader::new(role, self.priced(model))
+    fn reader(&self, role: Role, model: &RunModel) -> PiReader {
+        PiReader::new(role, model.priced)
     }
 }
 

@@ -10,7 +10,8 @@ use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReade
 use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
 use domain::repo::RepoRef;
 use domain::run::{
-    CommitId, GitRemote, MirrorSpec, Model, RunInput, TargetSpec, TicketText, Usd, WorkspaceSpec,
+    Charge, CommitId, GitRemote, MirrorSpec, Model, ModelAccess, RunInput, RunModel, TargetSpec,
+    TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
 use domain::ticket::IssueNumber;
@@ -134,6 +135,17 @@ fn note() -> ReleaseNote {
     }
 }
 
+/// The model credential every fake invocation hands its engine.
+const MODEL_KEY: &str = "sk-run-secret";
+
+fn model(id: &str) -> RunModel {
+    RunModel {
+        id: Model(id.into()),
+        access: ModelAccess::AnthropicApiKey(Secret::new(MODEL_KEY)),
+        priced: true,
+    }
+}
+
 /// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories; as
 /// the releaser, `$STATE` only. A session's files are under `sessions/<session>/`.
 fn engine(script: &str) -> MockEngine {
@@ -149,6 +161,7 @@ fn engine(script: &str) -> MockEngine {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), release_script.clone()],
             env: vec![("STATE".into(), engine_state.display().to_string())],
+            secret_env: vec![("MODEL_API_KEY".into(), Secret::new(MODEL_KEY))],
             stdin: Some("the release".into()),
             files: Vec::new(),
         });
@@ -165,6 +178,7 @@ fn engine(script: &str) -> MockEngine {
                     broker.map_or_else(String::new, |b| b.url.clone()),
                 ),
             ],
+            secret_env: vec![("MODEL_API_KEY".into(), Secret::new(MODEL_KEY))],
             stdin: Some("the ticket".into()),
             files: vec![("engine-file".into(), "from the engine".into())],
         });
@@ -244,8 +258,12 @@ impl Fixture {
             },
             role: Role::Author,
             milestone: Some("1.2.0".into()),
-            model: Model("claude-opus-5-5".into()),
+            model: model("claude-opus-5-5"),
             budget: Amount::Usd(Usd(5.0)),
+            charge: Charge {
+                workspace: uuid::Uuid::from_u128(1),
+                profile: Some("fast".into()),
+            },
             resume: None,
             workspace: WorkspaceSpec {
                 target: self.target(),
@@ -582,6 +600,100 @@ async fn gives_the_engine_only_the_environment_it_needs() {
     assert!(env.contains("GIT_AUTHOR_NAME=fournil"), "{env}");
     assert!(env.lines().any(|l| l.starts_with("PATH=")), "{env}");
     assert!(!env.contains("forge-token"), "{env}");
+}
+
+#[tokio::test]
+async fn hands_the_engine_its_model_credential_and_writes_it_nowhere() {
+    let fx = Fixture::new();
+    let runner = fx.runner(
+        "[ \"$MODEL_API_KEY\" = sk-run-secret ] && touch \"$STATE/had-key\"; echo needs_input",
+    );
+    let logs = Logs::default();
+    let _logging = logs.capture();
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert!(fx.state("r1").await.join("had-key").exists());
+    assert_eq!(
+        files_holding(&fx.dir.path().join("artifacts"), MODEL_KEY),
+        Vec::<PathBuf>::new()
+    );
+    assert_ne!(logs.text(), "");
+    assert!(!logs.text().contains(MODEL_KEY));
+}
+
+#[tokio::test]
+async fn forgets_the_mirror_of_a_repository() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo needs_input");
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+    let mirror = fx.dir.path().join("runner/cache/github/acme/shop.git");
+    assert!(mirror.exists());
+
+    runner
+        .forget_repository(&RepoRef::new("github", "acme/shop"))
+        .await
+        .unwrap();
+
+    assert!(!mirror.exists());
+}
+
+#[tokio::test]
+async fn records_the_budget_the_run_counts_against() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo needs_input");
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(manifest.charge, Some(fx.spec("r1").charge));
+}
+
+/// Every log line of the current thread, at every level, while `capture`'s guard lives.
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Logs {
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        let logs = self.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || logs.clone())
+            .finish();
+        tracing::subscriber::set_default(subscriber)
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The files under `dir` that hold `text`.
+fn files_holding(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_holding(&path, text));
+        } else if std::fs::read(&path).is_ok_and(|bytes| {
+            bytes
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        }) {
+            found.push(path);
+        }
+    }
+    found
 }
 
 #[tokio::test]
@@ -976,7 +1088,7 @@ fn release_spec(fx: &Fixture) -> ReleaseSpec {
             ..fx.target()
         },
         version: "1.2.0".parse().unwrap(),
-        model: Model("claude-sonnet-5-5".into()),
+        model: model("claude-sonnet-5-5"),
         budget: Amount::Usd(Usd(2.0)),
         pull_requests: Vec::new(),
     }

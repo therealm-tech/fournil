@@ -20,7 +20,7 @@ const STOP_DEADLINE: Duration = Duration::from_secs(60);
 
 impl Fournil {
     /// Writes `config` under `dir`, then starts `fournil run` on it. The engine gets the model
-    /// provider's credential and nothing else from the test's environment.
+    /// provider's credential from the workspace, never from the test's environment.
     pub fn start(dir: &Path, config: &OperatorConfig) -> Self {
         let state_dir = config.state_dir.clone();
         let config_file = dir.join("fournil.toml");
@@ -37,6 +37,8 @@ impl Fournil {
             // fournil reads its forge credentials from files: the person's tokens stay out.
             .env_remove("FOURNIL_E2E_GITHUB_TOKEN")
             .env_remove("GITLAB_TOKEN")
+            .env_remove("ANTHROPIC_API_KEY")
+            .env_remove("ANTHROPIC_OAUTH_TOKEN")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(log)

@@ -201,7 +201,7 @@ async fn delete_workspace(
     let auth = from_ui(&state, &headers)?;
     auth.accounts()
         .workspaces()
-        .delete(seat.workspace.id)
+        .delete(seat.workspace.id, jiff::Timestamp::now())
         .await?;
     tracing::info!(user = %seat.caller.user.id, workspace = %seat.workspace.id, "deleted a workspace");
     Ok(StatusCode::NO_CONTENT)

@@ -9,6 +9,7 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 
+pub use domain::budget::Budget;
 use domain::budget::{Amount, Tokens, Unit};
 use domain::run::Usd;
 use jiff::Timestamp;
@@ -57,17 +58,6 @@ impl ModelRole {
 pub struct ModelChoice {
     pub provider_id: Uuid,
     pub model: String,
-}
-
-/// What a ticket may spend, its amounts all in `unit`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Budget {
-    pub unit: Unit,
-    /// Covers every attempt at a ticket.
-    pub per_ticket: Amount,
-    pub attempts: NonZeroU32,
-    pub daily: Option<Amount>,
-    pub per_milestone: Option<Amount>,
 }
 
 /// The models and the budget of the defaults or of a profile.

@@ -212,6 +212,19 @@ impl ArtifactStore for LocalArtifactStore {
             .map_err(io_error("creating", &dir))?;
         Ok(dir)
     }
+
+    async fn erase(&self, run: &RunId) -> PortResult<()> {
+        let dir = self.run_dir(run)?;
+        match tokio::fs::remove_dir_all(&dir).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(io_error("erasing", &dir)(error))
+            }
+            _ => {
+                debug!(%run, dir = %dir.display(), "run erased");
+                Ok(())
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -236,6 +249,7 @@ mod tests {
             ticket: ticket(issue),
             role: Role::Author,
             milestone: Some("1.2.0".into()),
+            charge: None,
             model: Model("claude-opus-5-5".into()),
             base: CommitId("abc123".into()),
             mirrors: Vec::new(),
@@ -252,6 +266,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalArtifactStore::new(dir.path()).unwrap();
         (dir, store)
+    }
+
+    #[tokio::test]
+    async fn erases_a_run_with_its_engine_state() {
+        let (_dir, store) = store();
+        store
+            .save_manifest(&manifest("r1", 1, "2026-12-13T10:00:00Z"))
+            .await
+            .unwrap();
+        let state = store.engine_state_dir(&RunId("r1".into())).await.unwrap();
+        std::fs::write(state.join("transcript.jsonl"), "{}").unwrap();
+
+        store.erase(&RunId("r1".into())).await.unwrap();
+
+        assert_eq!(store.manifest(&RunId("r1".into())).await.unwrap(), None);
+        assert!(!state.exists());
+    }
+
+    #[tokio::test]
+    async fn erasing_a_run_it_does_not_have_changes_nothing() {
+        let (_dir, store) = store();
+
+        let erased = store.erase(&RunId("r1".into())).await;
+
+        assert!(erased.is_ok());
     }
 
     #[tokio::test]

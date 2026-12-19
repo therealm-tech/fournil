@@ -27,6 +27,7 @@ import {
 import { useNow } from "../clock";
 import { Cost } from "../components/cost";
 import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
+import { NoDefaults } from "../components/NoDefaults";
 import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, ticketPath } from "../components/refs";
@@ -61,7 +62,7 @@ function Tiles({
   const today = useCosts({ ...scope, groupBy: "day", since: startOfToday(now) });
   const runs = useRuns({ ...scope, since: startOfToday(now) });
   const spentToday = today.data?.items[0]?.cost;
-  const daily = project.budgets.daily ?? undefined;
+  const daily = project.budgets?.daily ?? undefined;
   const limit = milestone.limit ?? undefined;
   const runsToday = runs.data?.total;
   const live = runs.data?.items.filter((run) => run.end === null || run.end === undefined).length;
@@ -194,7 +195,7 @@ function StateCell({ ticket }: { ticket: TicketSummaryResponse }) {
 
 function CostCell({ ticket }: { ticket: TicketSummaryResponse }) {
   if (isNothing(ticket.cost)) return <span className="faint">—</span>;
-  if (ticket.state === "merged") return <Cost cost={ticket.cost} />;
+  if (ticket.state === "merged" || !ticket.budget) return <Cost cost={ticket.cost} />;
   const ratio = share(ticket.cost, ticket.budget) ?? 1;
   return (
     <div className="stack">
@@ -401,10 +402,12 @@ export function Board() {
 
   if (error) return <Failure error={error} />;
   if (project === undefined) return <Loading />;
+  const idle = project.defaultModels ? null : <NoDefaults />;
   if (open.data && title === undefined) {
     return (
       <main className="page">
         <h1>Board</h1>
+        {idle}
         <NoOpenMilestone project={project} />
       </main>
     );
@@ -418,6 +421,7 @@ export function Board() {
 
   return (
     <main className="page">
+      {idle}
       <Loaded query={milestone}>
         {(current) => {
           const days = day(current, now);

@@ -15,8 +15,8 @@ use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReade
 use domain::ports::runner::Runner;
 use domain::repo::RepoRef;
 use domain::run::{
-    CommitId, GitRemote, Manifest, Model, RunEnd, RunId, RunInput, RunSpec, SessionId, TargetSpec,
-    TicketText, Usd, WorkspaceSpec,
+    Charge, CommitId, GitRemote, Manifest, Model, ModelAccess, RunEnd, RunId, RunInput, RunModel,
+    RunSpec, SessionId, TargetSpec, TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
@@ -31,6 +31,8 @@ const RUNS: &str = "fournil-runs";
 const SERVICE_ACCOUNT: &str = "system:serviceaccount:fournil:fournil";
 const BROKER: &str = "fournil-broker.fournil.svc.cluster.local";
 const CREDENTIAL: &str = "FOURNIL_TEST_CREDENTIAL";
+/// The variable the engine of every test run takes its model credential from.
+const MODEL_KEY: &str = "FOURNIL_TEST_MODEL_KEY";
 
 type TestRunner = KubernetesRunner<MockEngine, LocalArtifactStore, MockBroker>;
 
@@ -97,6 +99,7 @@ fn engine(script: &str) -> MockEngine {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.clone()],
             env: vec![("STATE".into(), dirs.engine_state.display().to_string())],
+            secret_env: vec![(MODEL_KEY.into(), Secret::new("a-model-key"))],
             stdin: Some("the ticket".into()),
             files: Vec::new(),
         });
@@ -160,8 +163,16 @@ impl Fixture {
             },
             role: Role::Author,
             milestone: None,
-            model: Model("claude-opus-5-5".into()),
+            model: RunModel {
+                id: Model("claude-opus-5-5".into()),
+                access: ModelAccess::AnthropicApiKey(Secret::new("a-model-key")),
+                priced: true,
+            },
             budget: Amount::Usd(Usd(5.0)),
+            charge: Charge {
+                workspace: uuid::Uuid::nil(),
+                profile: None,
+            },
             resume: None,
             workspace: WorkspaceSpec {
                 target: TargetSpec {
@@ -337,6 +348,21 @@ async fn gives_the_engine_its_credential() {
         .probe(
             "credential",
             &format!("test -n \"${CREDENTIAL}\" && echo set"),
+        )
+        .await;
+
+    assert_eq!(probe, "set");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn gives_the_engine_its_model_credential() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "model-key",
+            &format!("test \"${MODEL_KEY}\" = a-model-key && echo set"),
         )
         .await;
 

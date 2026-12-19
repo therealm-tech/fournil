@@ -150,6 +150,37 @@ pub struct Account {
     pub access: Access,
 }
 
+/// The prefix of the labels that pick a profile of the ticket's workspace:
+/// `fournil::profile::<name>`.
+pub const PROFILE_LABEL_PREFIX: &str = "fournil::profile::";
+
+/// The profile a label names, or `None` for a label that names none.
+#[must_use]
+pub fn profile_of_label(label: &str) -> Option<&str> {
+    label
+        .strip_prefix(PROFILE_LABEL_PREFIX)
+        .filter(|name| !name.is_empty())
+}
+
+/// A `fournil::profile::<name>` label on an issue, and who last applied it, from the issue's
+/// timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileLabel {
+    pub name: String,
+    pub applied_by: Option<Account>,
+}
+
+impl ProfileLabel {
+    /// Whether the label picks the ticket's profile: only a maintainer's does, as anyone may
+    /// apply a label through an issue template.
+    #[must_use]
+    pub fn counts(&self) -> bool {
+        self.applied_by
+            .as_ref()
+            .is_some_and(|account| account.access.is_maintainer())
+    }
+}
+
 /// A milestone of a repository. Its title is the version it releases.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Milestone {
@@ -178,6 +209,9 @@ pub struct Issue {
     pub depends_on: Vec<TicketId>,
     /// The `Depends-on:` entries that name no issue of a configured forge, as written.
     pub unresolved_depends_on: Vec<String>,
+    /// The `fournil::profile::<name>` labels the issue carries.
+    #[serde(default)]
+    pub profile_labels: Vec<ProfileLabel>,
 }
 
 /// Where a dependency stands. Only `Merged` satisfies it.
@@ -364,6 +398,26 @@ mod tests {
         let maintainers: Vec<_> = levels.iter().map(|a| a.is_maintainer()).collect();
 
         assert_eq!(maintainers, [false, false, true, true, true]);
+    }
+
+    #[test]
+    fn a_profile_label_names_its_profile() {
+        let labels = [
+            "fournil::profile::fast",
+            "fournil::profile::",
+            "fournil::ready",
+        ];
+
+        let names = labels.map(profile_of_label);
+
+        assert_eq!(names, [Some("fast"), None, None]);
+    }
+
+    #[test]
+    fn a_profile_label_is_no_state() {
+        let state = TicketState::from_label("fournil::profile::fast");
+
+        assert_eq!(state, None);
     }
 
     #[test]

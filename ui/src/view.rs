@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use domain::budget::Unit;
+use domain::budget::{Budget, Unit};
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::ports::forge::PullRequestState;
 use domain::repo::{ForgeDirectory, RepoRef};
@@ -19,11 +19,38 @@ pub struct View<'a> {
     /// Read through [`View::live`], which keeps it to the repositories the workspace holds.
     forge: &'a ForgeSnapshot,
     pub scope: &'a Scope,
+    pub budgets: &'a Budgets,
     /// Whether the reader sees what agents wrote: transcripts, broker messages, questions and
     /// reasons. A viewer sees codes only.
     pub reads_agents: bool,
     pub directory: ForgeDirectory,
     pub now: jiff::Timestamp,
+}
+
+/// The workspace's budgets: its defaults', and each profile's.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Budgets {
+    pub defaults: Option<Budget>,
+    /// Whether the defaults set a model for every role: without, no work starts.
+    pub default_models: bool,
+    pub profiles: BTreeMap<String, Budget>,
+}
+
+impl Budgets {
+    /// The budget `issue`'s runs count against: that of the one profile a maintainer's label
+    /// names, else the defaults'. Labels the scheduler refuses fall back to the defaults too.
+    #[must_use]
+    pub fn of(&self, issue: Option<&Issue>) -> Option<&Budget> {
+        let mut counted = issue
+            .into_iter()
+            .flat_map(|i| &i.profile_labels)
+            .filter(|label| label.counts());
+        let profile = match (counted.next(), counted.next()) {
+            (Some(label), None) => self.profiles.get(&label.name),
+            _ => None,
+        };
+        profile.or(self.defaults.as_ref())
+    }
 }
 
 /// The repositories a workspace holds or held, and when: what it reads of each one's history
@@ -232,12 +259,14 @@ impl<'a> View<'a> {
         index: &'a EventIndex,
         forge: &'a ForgeSnapshot,
         scope: &'a Scope,
+        budgets: &'a Budgets,
     ) -> Self {
         Self {
             config,
             index,
             forge,
             scope,
+            budgets,
             reads_agents: true,
             directory: config.forge_directory(),
             now: jiff::Timestamp::now(),

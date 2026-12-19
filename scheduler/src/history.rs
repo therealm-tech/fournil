@@ -3,8 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use domain::budget::{Amount, Usage};
-use domain::config::Budgets;
+use domain::budget::{Amount, Budget, Usage};
 use domain::lifecycle::Allowance;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::run::{Manifest, RunEnd, RunId};
@@ -112,10 +111,10 @@ impl<'a> History<'a> {
     /// What is left for one more attempt. A spend the budget's unit cannot count leaves
     /// nothing.
     #[must_use]
-    pub fn allowance(&self, budgets: &Budgets) -> Allowance {
-        if self.usage().spends(budgets.per_ticket) {
+    pub fn allowance(&self, budget: &Budget) -> Allowance {
+        if self.usage().spends(budget.per_ticket) {
             Allowance::BudgetSpent
-        } else if self.attempts() >= budgets.attempts.get() {
+        } else if self.attempts() >= budget.attempts.get() {
             Allowance::AttemptsSpent
         } else {
             Allowance::Left
@@ -125,10 +124,10 @@ impl<'a> History<'a> {
     /// What is left of the ticket's budget, `None` when its unit cannot count what the ticket
     /// spent: tokens before, dollars now, and a run with no price among them.
     #[must_use]
-    pub fn remaining(&self, budgets: &Budgets) -> Option<Amount> {
+    pub fn remaining(&self, budget: &Budget) -> Option<Amount> {
         self.usage()
-            .in_unit(budgets.unit)
-            .map(|spent| budgets.per_ticket.minus(spent))
+            .in_unit(budget.unit)
+            .map(|spent| budget.per_ticket.minus(spent))
     }
 }
 
@@ -189,6 +188,7 @@ mod tests {
             },
             role,
             milestone: Some("1.2.0".into()),
+            charge: None,
             model: Model("m".into()),
             base: CommitId("base".into()),
             mirrors: vec![],
@@ -221,22 +221,20 @@ mod tests {
         author(AuthorOutcome::NeedsInput { questions: vec![] })
     }
 
-    fn budgets(per_ticket: f64, attempts: u32) -> Budgets {
-        Budgets {
+    fn budgets(per_ticket: f64, attempts: u32) -> Budget {
+        Budget {
             unit: Unit::Usd,
             per_ticket: Amount::Usd(Usd(per_ticket)),
-            per_release: Amount::Usd(Usd(5.0)),
             attempts: NonZeroU32::new(attempts).unwrap(),
             daily: None,
             per_milestone: None,
         }
     }
 
-    fn tokens(per_ticket: u64) -> Budgets {
-        Budgets {
+    fn tokens(per_ticket: u64) -> Budget {
+        Budget {
             unit: Unit::Tokens,
             per_ticket: Amount::Tokens(Tokens(per_ticket)),
-            per_release: Amount::Tokens(Tokens(1000)),
             ..budgets(0.0, 3)
         }
     }

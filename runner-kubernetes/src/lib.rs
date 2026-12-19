@@ -338,11 +338,18 @@ fn installs_tools(layout: &Layout) -> bool {
     layout.tools && host::has_mise_config(&layout.workspace)
 }
 
-/// The variables of the run's Secret: its home, then `env`, then the invocation's own.
+/// The variables of the run's Secret: its home, then `env`, then the invocation's own, then
+/// its credentials, which reach the pod through this Secret alone.
 fn secret_env(env: Env, invocation: &Invocation) -> BTreeMap<String, String> {
     std::iter::once(("HOME".to_owned(), pod::HOME.to_owned()))
         .chain(env)
         .chain(invocation.env.iter().cloned())
+        .chain(
+            invocation
+                .secret_env
+                .iter()
+                .map(|(name, value)| (name.clone(), value.expose().to_owned())),
+        )
         .collect()
 }
 
@@ -548,20 +555,56 @@ mod tests {
         assert!(installs);
     }
 
-    #[test]
-    fn puts_the_invocation_s_variables_over_the_runner_s() {
-        let env = vec![("FOURNIL_BROKER_TOKEN".to_owned(), "old".to_owned())];
-        let invocation = Invocation {
+    fn invocation(
+        env: Vec<(String, String)>,
+        secret_env: Vec<(String, domain::secret::Secret)>,
+    ) -> Invocation {
+        Invocation {
             program: "pi".into(),
             args: Vec::new(),
-            env: vec![("FOURNIL_BROKER_TOKEN".to_owned(), "t".to_owned())],
+            env,
+            secret_env,
             stdin: None,
             files: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn puts_the_invocation_s_variables_over_the_runner_s() {
+        let env = vec![("PI_OFFLINE".to_owned(), "0".to_owned())];
+        let invocation = invocation(vec![("PI_OFFLINE".to_owned(), "1".to_owned())], Vec::new());
 
         let secret = secret_env(env, &invocation);
 
-        assert_eq!(secret["FOURNIL_BROKER_TOKEN"], "t");
+        assert_eq!(secret["PI_OFFLINE"], "1");
         assert_eq!(secret["HOME"], "/fournil/home");
+    }
+
+    #[test]
+    fn puts_the_run_s_credentials_in_its_secret_over_every_other_variable() {
+        let env = vec![("ANTHROPIC_API_KEY".to_owned(), "passed".to_owned())];
+        let invocation = invocation(
+            Vec::new(),
+            vec![
+                (
+                    "ANTHROPIC_API_KEY".to_owned(),
+                    domain::secret::Secret::new("sk-ant-run"),
+                ),
+                (
+                    "FOURNIL_BROKER_TOKEN".to_owned(),
+                    domain::secret::Secret::new("run-token"),
+                ),
+            ],
+        );
+
+        let secret = secret_env(env, &invocation);
+
+        assert_eq!(
+            (
+                secret["ANTHROPIC_API_KEY"].as_str(),
+                secret["FOURNIL_BROKER_TOKEN"].as_str()
+            ),
+            ("sk-ant-run", "run-token")
+        );
     }
 }

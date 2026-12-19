@@ -53,14 +53,32 @@ impl Shared {
         pin: Option<(&str, &CommitId)>,
     ) -> PortResult<()> {
         let cache = tree::repo_dir(&self.config.root.join(CACHE), repo)?;
-        let lock = {
-            let mut locks = self.fetch_locks.lock().await;
-            Arc::clone(locks.entry(cache.clone()).or_default())
-        };
-        let _turn = lock.lock().await;
+        let _turn = self.turn(&cache).await;
         self.git.fetch(&cache, remote).await?;
         self.git.snapshot(&cache, into, pin).await?;
         Ok(())
+    }
+
+    /// Erases the cache of `repo`, waiting for a fetch of it under way.
+    pub async fn forget(&self, repo: &RepoRef) -> PortResult<()> {
+        let cache = tree::repo_dir(&self.config.root.join(CACHE), repo)?;
+        let _turn = self.turn(&cache).await;
+        let removing = cache.clone();
+        tokio::task::spawn_blocking(move || tree::remove(&removing))
+            .await
+            .map_err(|e| PortError::Other(e.into()))?
+            .map_err(|e| PortError::Other(e.into()))?;
+        debug!(%repo, cache = %cache.display(), "mirror erased");
+        Ok(())
+    }
+
+    /// The turn of `cache`, which its fetches and its removal take one after the other.
+    async fn turn(&self, cache: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self.fetch_locks.lock().await;
+            Arc::clone(locks.entry(cache.to_owned()).or_default())
+        };
+        lock.lock_owned().await
     }
 
     /// Checks the target's `checkout` out in `run_dir/workspace`, on `branch` or detached.

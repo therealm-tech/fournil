@@ -188,6 +188,7 @@ async fn counts_only_the_repositories_of_a_project_it_holds(pool: PgPool) {
             "name": "shop",
             "repositories": 1,
             "budgets": page["items"][0]["budgets"],
+            "defaultModels": false,
         }])
     );
 }

@@ -1,9 +1,9 @@
 use domain::budget::{Amount, Tokens, Usage};
-use domain::config::{EngineKind, RoleConfig};
 use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
 use domain::repo::RepoRef;
 use domain::run::{
-    CommitId, GitRemote, Manifest, MirrorSpec, Model, RunEnd, RunId, RunInput, SessionId, Usd,
+    Allotment, Charge, CommitId, GitRemote, Manifest, MirrorSpec, Model, ModelAccess, RunEnd,
+    RunId, RunInput, RunModel, SessionId, Usd,
 };
 use domain::secret::Secret;
 use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
@@ -29,6 +29,7 @@ fn issue() -> Issue {
         milestone: None,
         depends_on: Vec::new(),
         unresolved_depends_on: Vec::new(),
+        profile_labels: vec![],
     }
 }
 
@@ -49,10 +50,18 @@ fn remote() -> GitRemote {
     }
 }
 
-fn role() -> RoleConfig {
-    RoleConfig {
-        engine: EngineKind::Pi,
-        model: Model("claude-opus-5-5".into()),
+fn model() -> RunModel {
+    RunModel {
+        id: Model("claude-opus-5-5".into()),
+        access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
+        priced: true,
+    }
+}
+
+fn charge() -> Charge {
+    Charge {
+        workspace: uuid::Uuid::from_u128(1),
+        profile: Some("careful".into()),
     }
 }
 
@@ -62,7 +71,8 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         ticket: issue().ticket,
         role: Role::Reviewer,
         milestone: None,
-        model: role().model,
+        charge: None,
+        model: model().id,
         base: changes().base,
         mirrors: Vec::new(),
         session: Some(SessionId("s2".into())),
@@ -93,13 +103,28 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
         changes(),
         remote(),
         &mirrors,
-        Amount::Usd(Usd(3.0)),
-        &role(),
+        Allotment {
+            model: model(),
+            budget: Amount::Usd(Usd(3.0)),
+        },
+        charge(),
     );
 
     assert_eq!(
-        (spec.role, &spec.model, spec.resume, spec.budget),
-        (Role::Reviewer, &role().model, None, Amount::Usd(Usd(3.0)))
+        (
+            spec.role,
+            &spec.model,
+            spec.resume,
+            spec.budget,
+            &spec.charge
+        ),
+        (
+            Role::Reviewer,
+            &model(),
+            None,
+            Amount::Usd(Usd(3.0)),
+            &charge()
+        )
     );
     assert_eq!(spec.workspace.target.base, changes().base);
     assert_eq!(spec.workspace.target.checkout, "b".repeat(40));
@@ -114,8 +139,11 @@ fn never_reaches_the_broker() {
         changes(),
         remote(),
         &[],
-        Amount::Usd(Usd(3.0)),
-        &role(),
+        Allotment {
+            model: model(),
+            budget: Amount::Usd(Usd(3.0)),
+        },
+        charge(),
     );
 
     assert_eq!(spec.broker_project, None);
@@ -129,8 +157,11 @@ fn hands_the_change_over_as_a_diff_beside_the_ticket() {
         changes(),
         remote(),
         &[],
-        Amount::Usd(Usd(3.0)),
-        &role(),
+        Allotment {
+            model: model(),
+            budget: Amount::Usd(Usd(3.0)),
+        },
+        charge(),
     );
 
     let RunInput::Review { ticket, diff } = spec.input else {

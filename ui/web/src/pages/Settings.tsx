@@ -52,7 +52,11 @@ function Delete() {
   return (
     <section className="box danger-zone" aria-label="Delete workspace">
       <h2>Delete {workspace.name}</h2>
-      <p>Its members lose access at once, and its repositories can go to another workspace.</p>
+      <p>
+        Its members lose access and its model credentials go at once. Fournil then erases the
+        mirrors, clones, artifacts and transcripts of its runs; another workspace can attach its
+        repositories.
+      </p>
       <form className="filters" onSubmit={submit}>
         <div className="field">
           <label htmlFor={typedId}>

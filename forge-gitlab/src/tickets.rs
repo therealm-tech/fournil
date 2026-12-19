@@ -95,6 +95,7 @@ impl<T: Transport> GitlabForge<T> {
             milestone,
             depends_on,
             unresolved_depends_on,
+            profile_labels: vec![],
         }))
     }
 
@@ -443,6 +444,7 @@ mod tests {
                 }),
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
+                profile_labels: vec![],
             }]
         );
     }

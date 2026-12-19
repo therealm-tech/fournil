@@ -337,6 +337,10 @@ fn trigger_name(trigger: Trigger) -> &'static str {
         Trigger::RebasedCleanly => "rebased_cleanly",
         Trigger::MergeConflict { .. } => "merge_conflict",
         Trigger::SensitivePathTouched => "sensitive_path_touched",
+        Trigger::ProfileLabelsConflict => "profile_labels_conflict",
+        Trigger::UnknownProfile => "unknown_profile",
+        Trigger::ModelUnavailable => "model_unavailable",
+        Trigger::ModelUnpriced => "model_unpriced",
     }
 }
 
@@ -601,6 +605,9 @@ pub struct CiRestarted {
 #[serde(rename_all = "camelCase")]
 pub struct DailyBudgetExceeded {
     pub day: jiff::civil::Date,
+    /// The profile whose cap it is; absent for the workspace's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(flatten)]
     pub spending: Spending,
 }
@@ -611,6 +618,9 @@ pub struct MilestoneBudgetExceeded {
     #[serde(flatten)]
     pub repository: Repository,
     pub milestone: String,
+    /// The profile whose cap it is; absent for the workspace's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(flatten)]
     pub spending: Spending,
 }

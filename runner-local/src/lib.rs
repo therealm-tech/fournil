@@ -22,6 +22,7 @@ use domain::ports::broker::{Broker, BrokerAccess, Grant};
 use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
+use domain::repo::RepoRef;
 use domain::run::{
     Bundle, Manifest, MirrorHead, ReleaseRun, ReleaseSpec, RunEnd, RunId, RunSpec, SessionId,
 };
@@ -334,6 +335,16 @@ where
         }
     }
 
+    /// Erases the runner's mirror of `repo`, waiting for a fetch of it under way; the next
+    /// run on it fetches it whole again.
+    ///
+    /// # Errors
+    ///
+    /// A repository whose name cannot be a directory, or a mirror that cannot be removed.
+    pub async fn forget_repository(&self, repo: &RepoRef) -> PortResult<()> {
+        self.inner.shared.forget(repo).await
+    }
+
     /// Stops every engine and waits for them, when fournil stops. Their manifests keep no
     /// end: the next scheduler resumes their sessions.
     pub async fn shutdown(&self) {
@@ -492,7 +503,8 @@ where
             ticket: spec.ticket.clone(),
             role: spec.role,
             milestone: spec.milestone.clone(),
-            model: spec.model.clone(),
+            charge: Some(spec.charge.clone()),
+            model: spec.model.id.clone(),
             base: spec.workspace.target.base.clone(),
             mirrors: spec
                 .workspace

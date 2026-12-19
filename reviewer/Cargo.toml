@@ -17,6 +17,7 @@ publisher = { path = "../publisher" }
 domain = { path = "../domain", features = ["mock"] }
 mockall.workspace = true
 tempfile.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

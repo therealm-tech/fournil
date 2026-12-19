@@ -105,6 +105,7 @@ mod tests {
                 milestone: None,
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
+                profile_labels: vec![],
             },
             dependencies: vec![],
             comments: vec![],

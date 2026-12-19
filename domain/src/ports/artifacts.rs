@@ -47,4 +47,8 @@ pub trait ArtifactStore: Send + Sync {
 
     /// The directory the engine keeps its state in for this run, created if missing.
     fn engine_state_dir(&self, run: &RunId) -> impl Future<Output = PortResult<PathBuf>> + Send;
+
+    /// Erases all the store keeps of the run: its manifest, its bundle and its engine state,
+    /// the transcript included. A run it does not have erases nothing.
+    fn erase(&self, run: &RunId) -> impl Future<Output = PortResult<()>> + Send;
 }

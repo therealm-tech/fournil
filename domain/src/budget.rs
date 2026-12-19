@@ -1,6 +1,7 @@
 //! What a run uses, and the unit a budget counts it in: dollars or tokens.
 
 use std::fmt;
+use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
 
@@ -197,6 +198,20 @@ impl fmt::Display for Amount {
             Self::Tokens(tokens) => write!(f, "{} tokens", tokens.0),
         }
     }
+}
+
+/// What a ticket may spend, its amounts all in `unit`: every run of the ticket counts in it,
+/// whichever role it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Budget {
+    pub unit: Unit,
+    /// Covers every attempt at a ticket.
+    pub per_ticket: Amount,
+    pub attempts: NonZeroU32,
+    /// What the tickets counted against this budget spend together in a day, UTC.
+    pub daily: Option<Amount>,
+    /// What the tickets counted against this budget spend together in one milestone.
+    pub per_milestone: Option<Amount>,
 }
 
 #[cfg(test)]

@@ -132,7 +132,7 @@ async fn keeps_the_slugs_of_a_deleted_workspace(pool: PgPool) {
         .rename(acme.id, "acme-corp", "Acme Corp")
         .await
         .unwrap();
-    workspaces.delete(acme.id).await.unwrap();
+    workspaces.delete(acme.id, now()).await.unwrap();
 
     let squatter = workspaces.create("acme", "Not Acme", mara).await;
 
@@ -144,7 +144,7 @@ async fn finds_no_workspace_by_a_slug_of_a_deleted_one(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
     let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
-    workspaces.delete(acme.id).await.unwrap();
+    workspaces.delete(acme.id, now()).await.unwrap();
 
     let found = workspaces.by_slug("acme").await.unwrap();
 
@@ -327,7 +327,7 @@ async fn frees_the_repositories_of_a_deleted_workspace(pool: PgPool) {
         .await
         .unwrap();
 
-    workspaces.delete(acme.id).await.unwrap();
+    workspaces.delete(acme.id, now()).await.unwrap();
 
     assert_eq!(workspaces.holdings().await.unwrap(), []);
 }

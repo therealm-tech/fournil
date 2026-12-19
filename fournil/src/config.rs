@@ -1,9 +1,11 @@
-//! Reads the operator's configuration file at start-up, and its budgets again before each tick.
+//! Reads the operator's configuration file at start-up.
 
 use std::path::{Path, PathBuf};
 
-use domain::config::{Budgets, ConfigError, OperatorConfig, Roles};
-use domain::run::Model;
+use domain::config::{ConfigError, OperatorConfig};
+
+/// The sections that moved to each workspace's *Profiles* page.
+const MOVED: [&str; 2] = ["roles", "budgets"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -25,19 +27,34 @@ pub enum LoadError {
         #[source]
         source: ConfigError,
     },
+    #[error(
+        "the configuration file {path} sets `[{section}]`, which moved to each workspace: set \
+         its models and budgets on the workspace's Profiles page, then remove the section"
+    )]
+    Moved {
+        path: PathBuf,
+        section: &'static str,
+    },
 }
 
 /// The operator's configuration, in TOML, checked for what its types alone cannot hold.
 ///
 /// # Errors
 ///
-/// A file that cannot be read, that is not the configuration's TOML, or that names a forge it
-/// does not define or puts a repository in two projects.
+/// A file that cannot be read, that is not the configuration's TOML, that sets the models or
+/// budgets workspaces now hold, or that names a forge it does not define or puts a repository
+/// in two projects.
 pub fn load(path: &Path) -> Result<OperatorConfig, LoadError> {
     let text = std::fs::read_to_string(path).map_err(|source| LoadError::Read {
         path: path.to_owned(),
         source,
     })?;
+    if let Some(section) = moved(&text) {
+        return Err(LoadError::Moved {
+            path: path.to_owned(),
+            section,
+        });
+    }
     let config = parse(&text).map_err(|source| LoadError::Parse {
         path: path.to_owned(),
         source: Box::new(source),
@@ -62,33 +79,18 @@ fn parse(text: &str) -> Result<OperatorConfig, toml::de::Error> {
     toml::from_str(text)
 }
 
-/// The budgets of the file as it is now, for the `roles` fournil started with: every other
-/// setting is read at start-up only.
-///
-/// # Errors
-///
-/// What [`load`] refuses, and a dollar budget over a role whose model has no price.
-pub fn reload_budgets(
-    path: &Path,
-    roles: &Roles,
-    priced: impl Fn(&Model) -> bool,
-) -> Result<Budgets, LoadError> {
-    let budgets = load(path)?.budgets;
-    budgets
-        .check_prices(roles, priced)
-        .map_err(|source| LoadError::Inconsistent {
-            path: path.to_owned(),
-            source,
-        })?;
-    Ok(budgets)
+/// The first section of `text` that moved to the workspaces, when it is valid TOML: otherwise
+/// parsing it says what is wrong.
+fn moved(text: &str) -> Option<&'static str> {
+    let table: toml::Table = toml::from_str(text).ok()?;
+    MOVED
+        .into_iter()
+        .find(|section| table.contains_key(*section))
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
-
-    use domain::budget::{Amount, Tokens};
-    use domain::run::Usd;
 
     use super::*;
 
@@ -119,13 +121,11 @@ path = "acme/shop"
 auto_merge = true
 auto_release = { enabled = true, grace = "30m" }
 
-[roles]
-spec_check = { model = "anthropic/claude-haiku-5-5" }
-author = { model = "anthropic/claude-opus-5-5" }
-reviewer = { model = "anthropic/claude-opus-5-5" }
+[model_providers]
+key_file = "/run/secrets/fournil-credential-key"
 
 [engines.pi]
-pass_env = ["ANTHROPIC_OAUTH_TOKEN"]
+pass_env = ["HTTPS_PROXY"]
 
 [runner]
 env = { UV_CACHE_DIR = "/var/cache/uv" }
@@ -137,10 +137,6 @@ home = "/etc/fournil/agent-home"
 
 [runner.local.pi]
 program = "/opt/pi/bin/pi"
-
-[budgets]
-per_ticket = 10.0
-daily = 50.0
 
 [timing]
 poll_interval = "30s"
@@ -160,7 +156,7 @@ url_file = "/run/secrets/slack-webhook"
         assert!(repo.auto_merge);
         assert_eq!(repo.auto_release.grace, Duration::from_mins(30));
         assert_eq!(config.timing.poll_interval, Duration::from_secs(30));
-        assert_eq!(config.engines.pi.pass_env, ["ANTHROPIC_OAUTH_TOKEN"]);
+        assert_eq!(config.engines.pi.pass_env, ["HTTPS_PROXY"]);
         assert_eq!(config.runner.env["UV_CACHE_DIR"], "/var/cache/uv");
         assert_eq!(config.runner.identity.name, "fournil-bot");
         assert_eq!(config.runner.stop_grace, Duration::from_secs(30));
@@ -231,46 +227,20 @@ url_file = "/run/secrets/slack-webhook"
     }
 
     #[test]
-    fn reads_the_budgets_again_as_the_file_now_sets_them() {
-        let started = parse(EXAMPLE).unwrap();
-        let (_dir, path) = written(&EXAMPLE.replace("per_ticket = 10.0", "per_ticket = 4.0"));
+    fn refuses_roles_and_budgets_and_says_where_they_moved() {
+        let sections = [
+            "[roles]\nauthor = { model = \"m\" }\n",
+            "[budgets]\nper_ticket = 10.0\n",
+        ];
 
-        let budgets = reload_budgets(&path, &started.roles, |_| true).unwrap();
+        for section in sections {
+            let (_dir, path) = written(&format!("{EXAMPLE}\n{section}"));
 
-        assert_eq!(budgets.per_ticket, Amount::Usd(Usd(4.0)));
-    }
+            let loaded = load(&path);
 
-    #[test]
-    fn refuses_budgets_in_dollars_over_a_model_with_no_price() {
-        let started = parse(EXAMPLE).unwrap();
-        let (_dir, path) = written(EXAMPLE);
-
-        let budgets = reload_budgets(&path, &started.roles, |model| {
-            model.0 != "anthropic/claude-opus-5-5"
-        });
-
-        assert!(
-            matches!(
-                budgets,
-                Err(LoadError::Inconsistent {
-                    source: ConfigError::UnpricedModel { .. },
-                    ..
-                })
-            ),
-            "{budgets:?}"
-        );
-    }
-
-    #[test]
-    fn lets_budgets_in_tokens_cover_a_model_with_no_price() {
-        let started = parse(EXAMPLE).unwrap();
-        let tokens = "[budgets]\nunit = \"tokens\"\nper_ticket = 2000000\nper_release = 500000\n";
-        let (_dir, path) =
-            written(&EXAMPLE.replace("[budgets]\nper_ticket = 10.0\ndaily = 50.0\n", tokens));
-
-        let budgets = reload_budgets(&path, &started.roles, |_| false).unwrap();
-
-        assert_eq!(budgets.per_ticket, Amount::Tokens(Tokens(2_000_000)));
+            let message = loaded.map(drop).unwrap_err().to_string();
+            assert!(message.contains("Profiles page"), "{section}: {message}");
+        }
     }
 
     #[test]

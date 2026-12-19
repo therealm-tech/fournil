@@ -232,6 +232,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daily = new_event(DailyBudgetExceeded {
             day: "2026-12-13".parse().unwrap(),
+            profile: None,
             spending: Spending::new(Amount::Usd(Usd(50.0)), Amount::Usd(Usd(50.0))),
         });
         let log = log_with(

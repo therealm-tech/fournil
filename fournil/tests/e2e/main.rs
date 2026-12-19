@@ -8,6 +8,7 @@ mod github;
 mod gitlab;
 mod log;
 mod sandbox;
+mod workspace;
 
 use std::future::Future;
 use std::sync::Arc;
@@ -122,9 +123,11 @@ async fn scenario<S, Fut>(
         .await;
     let config = config::operator(
         dir.path().join("state"),
+        secrets.path().join("credential-key"),
         &[&forge],
         vec![repository.on(&forge)],
     );
+    workspace::seed(&config, &forge, &suffix).await;
     let fournil = Arc::new(Fournil::start(dir.path(), &config));
     let ticket = Ticket {
         sandbox: Arc::clone(&sandbox),

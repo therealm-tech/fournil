@@ -89,6 +89,30 @@ pub enum Trigger {
         allowance: Allowance,
     },
     SensitivePathTouched,
+
+    /// Two `fournil::profile::*` labels a maintainer applied, before a run.
+    ProfileLabelsConflict,
+    /// A `fournil::profile::*` label naming no profile of the workspace, before a run.
+    UnknownProfile,
+    /// The credential of the run's provider cannot be opened, or the provider is gone.
+    ModelUnavailable,
+    /// The run's model has no price, and its budget counts dollars.
+    ModelUnpriced,
+}
+
+impl Trigger {
+    /// Whether the trigger is the workspace's settings keeping a run from starting, which
+    /// sends a ticket to `needs-human` from any state a run starts in.
+    #[must_use]
+    pub fn is_settings_problem(self) -> bool {
+        matches!(
+            self,
+            Self::ProfileLabelsConflict
+                | Self::UnknownProfile
+                | Self::ModelUnavailable
+                | Self::ModelUnpriced
+        )
+    }
 }
 
 /// Where a ticket goes.
@@ -177,6 +201,10 @@ pub fn next(state: TicketState, trigger: Trigger) -> Result<Next, InvalidTransit
             },
         ) => back_to_author(allowance),
 
+        (state, trigger) if trigger.is_settings_problem() && state != S::NeedsHuman => {
+            Next::To(S::NeedsHuman)
+        }
+
         (S::Ci, T::CiGreen) => Next::To(S::Review),
         (S::Review, T::Approved { auto_merge }) => Next::To(if auto_merge {
             S::Merging
@@ -196,7 +224,7 @@ mod tests {
     use TicketState as S;
     use Trigger as T;
 
-    const ALL_TRIGGERS: [Trigger; 31] = [
+    const ALL_TRIGGERS: [Trigger; 35] = [
         T::MarkedReady,
         T::Unlabelled,
         T::IssueClosed,
@@ -240,6 +268,10 @@ mod tests {
         T::RebasedCleanly,
         T::MergeConflict { allowance: Left },
         T::SensitivePathTouched,
+        T::ProfileLabelsConflict,
+        T::UnknownProfile,
+        T::ModelUnavailable,
+        T::ModelUnpriced,
     ];
 
     /// Every arrow of the ticket lifecycle in ARCHITECTURE.md, with an allowance left.
@@ -452,10 +484,23 @@ mod tests {
 
         let accepted = pairs
             .filter(|(state, trigger)| next(*state, *trigger).is_ok())
-            .filter(|(_, trigger)| !person_trigger(*trigger))
+            .filter(|(_, trigger)| !person_trigger(*trigger) && !trigger.is_settings_problem())
             .count();
 
         assert_eq!(accepted, ARROWS.len());
+    }
+
+    #[test]
+    fn a_workspace_that_cannot_run_the_ticket_sends_it_to_a_person_from_any_working_state() {
+        let working = TicketState::ALL.into_iter().filter(|s| *s != S::NeedsHuman);
+
+        for state in working {
+            for trigger in ALL_TRIGGERS.into_iter().filter(|t| t.is_settings_problem()) {
+                let next = next(state, trigger);
+
+                assert_eq!(next, Ok(Next::To(S::NeedsHuman)), "{state} on {trigger:?}");
+            }
+        }
     }
 
     fn has_allowance(trigger: Trigger) -> bool {

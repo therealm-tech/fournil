@@ -52,20 +52,32 @@ impl Message {
                 details: vec![spent(spending)],
                 link: issue(ticket, "Open the issue"),
             },
-            EventKind::DailyBudgetExceeded(DailyBudgetExceeded { spending, .. }) => Self {
-                headline: "The daily budget is spent".to_owned(),
+            EventKind::DailyBudgetExceeded(DailyBudgetExceeded {
+                profile, spending, ..
+            }) => Self {
+                headline: match profile {
+                    Some(profile) => format!("The daily budget of profile {profile} is spent"),
+                    None => "The daily budget is spent".to_owned(),
+                },
                 details: vec![spent(spending)],
                 link: None,
             },
             EventKind::MilestoneBudgetExceeded(MilestoneBudgetExceeded {
                 repository,
                 milestone,
+                profile,
                 spending,
             }) => Self {
-                headline: format!(
-                    "Milestone {milestone} of {} spent its budget",
-                    repository.repository
-                ),
+                headline: match profile {
+                    Some(profile) => format!(
+                        "Milestone {milestone} of {} spent the budget of profile {profile}",
+                        repository.repository
+                    ),
+                    None => format!(
+                        "Milestone {milestone} of {} spent its budget",
+                        repository.repository
+                    ),
+                },
                 details: vec![spent(spending)],
                 link: None,
             },
@@ -392,6 +404,7 @@ mod tests {
             (
                 DailyBudgetExceeded {
                     day: "2026-12-13".parse().unwrap(),
+                    profile: None,
                     spending: dollars(),
                 }
                 .into(),
@@ -401,6 +414,7 @@ mod tests {
                 MilestoneBudgetExceeded {
                     repository: repository("acme/shop"),
                     milestone: "1.2.0".into(),
+                    profile: None,
                     spending: dollars(),
                 }
                 .into(),

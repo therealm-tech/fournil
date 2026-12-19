@@ -386,7 +386,10 @@ async fn deletes_a_workspace_whose_defaults_use_its_providers(pool: PgPool) {
         .await
         .unwrap();
 
-    Workspaces::new(pool.clone()).delete(acme).await.unwrap();
+    Workspaces::new(pool.clone())
+        .delete(acme, Timestamp::now())
+        .await
+        .unwrap();
 
     let left = providers.providers(acme, WINDOW).await.unwrap();
     assert_eq!(left.total, 0);

@@ -34,6 +34,12 @@ impl EngineProcess {
             .args(&invocation.args)
             .env_clear()
             .envs(env)
+            .envs(
+                invocation
+                    .secret_env
+                    .iter()
+                    .map(|(name, value)| (name, value.expose())),
+            )
             .current_dir(workspace)
             .stdin(if invocation.stdin.is_some() {
                 Stdio::piped()

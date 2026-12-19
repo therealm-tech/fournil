@@ -7,7 +7,7 @@ use crate::auth::tests::{Browser, Instance};
 mod isolation;
 mod updates;
 
-const SHOP: &str = "github%3Aacme%2Fshop";
+pub(crate) const SHOP: &str = "github%3Aacme%2Fshop";
 
 /// `browser`'s workspace `slug`, which it owns.
 pub(crate) async fn workspace(ui: &Instance, browser: &mut Browser, slug: &str) {

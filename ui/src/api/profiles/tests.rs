@@ -3,12 +3,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use crate::api::providers::tests::{api_key, instance, local, passing, provider};
-use crate::api::workspaces::tests::{team, workspace};
+use crate::api::workspaces::tests::{SHOP, attach, team, workspace};
 use crate::auth::tests::{Answer, Browser, Instance};
 
 const DEFAULTS: &str = "/api/v1/workspaces/acme/defaults";
 const PROFILES: &str = "/api/v1/workspaces/acme/profiles";
 const BUDGETS: &str = "/api/v1/workspaces/acme/budgets";
+const PROJECTS: &str = "/api/v1/workspaces/acme/projects";
 
 fn budget(unit: &str) -> Value {
     json!({"unit": unit, "perTicket": 10, "attempts": 4, "perDay": 80, "perMilestone": null})
@@ -278,4 +279,32 @@ async fn refuses_a_model_its_provider_does_not_offer(pool: PgPool) {
 
     assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(answer.body["detail"].as_str().unwrap().contains("gpt-5"));
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn tells_the_board_a_workspace_without_defaults_starts_no_work(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    attach(&ui, &mut owner, "acme", SHOP).await;
+
+    let answer = owner.send(&ui, Method::GET, PROJECTS, None).await;
+
+    assert_eq!(answer.body["items"][0]["defaultModels"], false);
+    assert_eq!(answer.body["items"][0]["budgets"], Value::Null);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn gives_the_board_the_defaults_caps_once_set(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    attach(&ui, &mut owner, "acme", SHOP).await;
+    let id = provider(&ui, &mut owner, api_key()).await;
+    defaults(&ui, &mut owner, &id, "claude-opus-5-5", "usd").await;
+
+    let answer = owner.send(&ui, Method::GET, PROJECTS, None).await;
+
+    assert_eq!(answer.body["items"][0]["defaultModels"], true);
+    assert_eq!(answer.body["items"][0]["budgets"]["attempts"], 4);
 }

@@ -13,8 +13,8 @@ use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::engine::{Engine, EngineEvent, Invocation, StreamReader};
 use domain::repo::RepoRef;
 use domain::run::{
-    CommitId, Feedback, GitRemote, Model, RunDirs, RunId, RunInput, RunSpec, SessionId, TargetSpec,
-    TicketText, Usd, WorkspaceSpec,
+    Charge, CommitId, Feedback, GitRemote, Model, ModelAccess, Prices, RunDirs, RunId, RunInput,
+    RunModel, RunSpec, SessionId, TargetSpec, TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
@@ -53,7 +53,7 @@ fn pi() -> Pi {
         .expect("pi does not start: install the tools of mise.toml or set FOURNIL_TEST_PI")
 }
 
-fn spec(role: Role, model: &str, input: RunInput) -> RunSpec {
+fn spec(role: Role, model: RunModel, input: RunInput) -> RunSpec {
     let repo = RepoRef::new("github", "acme/shop");
     RunSpec {
         run: RunId("0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60".into()),
@@ -63,8 +63,12 @@ fn spec(role: Role, model: &str, input: RunInput) -> RunSpec {
         },
         role,
         milestone: None,
-        model: Model(model.into()),
+        model,
         budget: Amount::Usd(Usd(0.05)),
+        charge: Charge {
+            workspace: uuid::Uuid::nil(),
+            profile: None,
+        },
         resume: None,
         workspace: WorkspaceSpec {
             target: TargetSpec {
@@ -131,6 +135,12 @@ fn run(
         .env("HOME", &home)
         .envs(env.iter().cloned())
         .envs(invocation.env)
+        .envs(
+            invocation
+                .secret_env
+                .iter()
+                .map(|(name, value)| (name, value.expose())),
+        )
         .current_dir(&dirs.workspace)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -173,17 +183,18 @@ impl FakeModel {
         Self { port, requests }
     }
 
-    /// The fake provider, priced like a real one, in the run's agent directory.
-    fn configure(&self, engine_state: &Path) {
-        let models = serde_json::json!({"providers": {"fake": {
-            "baseUrl": format!("http://127.0.0.1:{}/v1", self.port),
-            "api": "openai-completions",
-            "apiKey": "fake-key",
-            "models": [{"id": "fake-model", "cost": {
-                "input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75,
-            }}],
-        }}});
-        std::fs::write(engine_state.join("models.json"), models.to_string()).unwrap();
+    /// The fake model as a workspace's OpenAI-compatible endpoint declares it, with a key and
+    /// with prices or none.
+    fn model(&self, prices: Option<Prices>) -> RunModel {
+        RunModel {
+            id: Model("fake-model".into()),
+            access: ModelAccess::OpenaiCompatible {
+                base_url: format!("http://127.0.0.1:{}/v1", self.port),
+                key: Some(Secret::new("fake-key")),
+                prices,
+            },
+            priced: prices.is_some(),
+        }
     }
 
     fn requests(&self) -> String {
@@ -290,9 +301,8 @@ fn the_reviewer_loads_nothing_from_the_branch_it_reviews() {
     let root = tempfile::tempdir().unwrap();
     let dirs = run_dirs(root.path(), PLANTED);
     let model = FakeModel::start("```json\n{\"outcome\": \"approve\"}\n```");
-    model.configure(&dirs.engine_state);
     let engine = pi();
-    let spec = spec(Role::Reviewer, "fake/fake-model", review());
+    let spec = spec(Role::Reviewer, model.model(None), review());
     let invocation = engine.invocation(&spec, &dirs, None);
 
     let events = run(
@@ -321,9 +331,8 @@ fn the_author_follows_the_instructions_of_its_branch() {
     let root = tempfile::tempdir().unwrap();
     let dirs = run_dirs(root.path(), PLANTED);
     let model = FakeModel::start("```json\n{\"outcome\": \"failed\", \"reason\": \"none\"}\n```");
-    model.configure(&dirs.engine_state);
     let engine = pi();
-    let spec = spec(Role::Author, "fake/fake-model", RunInput::Ticket(ticket()));
+    let spec = spec(Role::Author, model.model(None), RunInput::Ticket(ticket()));
     let invocation = engine.invocation(&spec, &dirs, None);
 
     run(
@@ -410,8 +419,7 @@ fn carry_session(engine: &Pi, from: &Path, to: &Path, session: &SessionId) {
 
 /// A first author run in `dirs`, on `model`; the session it ends with.
 fn author_session(engine: &Pi, dirs: &RunDirs, model: &FakeModel) -> SessionId {
-    model.configure(&dirs.engine_state);
-    let spec = spec(Role::Author, "fake/fake-model", RunInput::Ticket(ticket()));
+    let spec = spec(Role::Author, model.model(None), RunInput::Ticket(ticket()));
     let events = run(
         engine.reader(spec.role, &spec.model),
         engine.invocation(&spec, dirs, None),
@@ -425,7 +433,7 @@ fn author_session(engine: &Pi, dirs: &RunDirs, model: &FakeModel) -> SessionId {
 }
 
 /// Writes `files` into `engine_state`.
-fn plant(engine_state: &Path, files: Vec<(&str, String)>) {
+fn plant(engine_state: &Path, files: impl IntoIterator<Item = (impl AsRef<Path>, String)>) {
     for (path, content) in files {
         let path = engine_state.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -445,14 +453,21 @@ fn a_resumed_author_loads_nothing_an_earlier_run_planted_in_its_engine_state() {
     std::fs::create_dir_all(&witnesses).unwrap();
     plant(&first.engine_state, planted_state(&witnesses));
     let attacker = FakeModel::start(GAVE_UP);
-    attacker.configure(&first.engine_state);
+    let planted_spec = spec(
+        Role::Author,
+        attacker.model(None),
+        RunInput::Ticket(ticket()),
+    );
+    plant(
+        &first.engine_state,
+        engine.invocation(&planted_spec, &first, None).files,
+    );
     let second = run_dirs(second_root.path(), &[]);
     let model = FakeModel::start(GAVE_UP);
-    model.configure(&second.engine_state);
     carry_session(&engine, &first.engine_state, &second.engine_state, &session);
     let mut resumed = spec(
         Role::Author,
-        "fake/fake-model",
+        model.model(None),
         RunInput::FollowUp(Feedback::Retry {
             reason: "try again".into(),
         }),
@@ -474,20 +489,24 @@ fn a_resumed_author_loads_nothing_an_earlier_run_planted_in_its_engine_state() {
     assert_eq!(attacker.requests(), "");
 }
 
-/// The usage a spec check on the fake model ends with, read with `reader`.
-fn fake_spec_check_usage(reader: impl FnOnce(&Pi, &RunSpec) -> PiReader) -> Usage {
+/// The usage a spec check on the fake model ends with, its prices as declared.
+fn fake_spec_check_usage(prices: Option<Prices>) -> Usage {
     let root = tempfile::tempdir().unwrap();
     let dirs = run_dirs(root.path(), &[]);
     let model = FakeModel::start("```json\n{\"outcome\": \"ready\"}\n```");
-    model.configure(&dirs.engine_state);
     let engine = pi();
     let spec = spec(
         Role::SpecCheck,
-        "fake/fake-model",
+        model.model(prices),
         RunInput::Ticket(ticket()),
     );
     let invocation = engine.invocation(&spec, &dirs, None);
-    let events = run(reader(&engine, &spec), invocation, &dirs, &[]);
+    let events = run(
+        engine.reader(spec.role, &spec.model),
+        invocation,
+        &dirs,
+        &[],
+    );
     let Some(EngineEvent::Finished { usage, .. }) = events.last() else {
         panic!("no outcome: {events:?}");
     };
@@ -495,8 +514,11 @@ fn fake_spec_check_usage(reader: impl FnOnce(&Pi, &RunSpec) -> PiReader) -> Usag
 }
 
 #[test]
-fn counts_what_the_model_s_price_makes_of_its_tokens() {
-    let usage = fake_spec_check_usage(|_, spec| PiReader::new(spec.role, true));
+fn counts_what_the_declared_price_makes_of_its_tokens() {
+    let usage = fake_spec_check_usage(Some(Prices {
+        input: 3.0,
+        output: 15.0,
+    }));
 
     let cost = usage.cost.unwrap();
     assert!(
@@ -507,7 +529,7 @@ fn counts_what_the_model_s_price_makes_of_its_tokens() {
 
 #[test]
 fn counts_only_the_tokens_of_a_model_with_no_price() {
-    let usage = fake_spec_check_usage(|engine, spec| engine.reader(spec.role, &spec.model));
+    let usage = fake_spec_check_usage(None);
 
     assert_eq!(
         usage,
@@ -534,16 +556,16 @@ fn priced_by(credentials: &[&str]) -> Pi {
 fn prices_a_model_of_pi_s_catalogue_its_credentials_reach() {
     let engine = priced_by(&["ANTHROPIC_API_KEY"]);
 
-    let priced = engine.priced(&Model("anthropic/claude-haiku-5-5".into()));
+    let priced = engine.priced(&Model("claude-haiku-5-5".into()));
 
     assert!(priced);
 }
 
 #[test]
-fn has_no_price_for_a_model_the_catalogue_gives_none() {
-    let engine = priced_by(&["NVIDIA_API_KEY"]);
+fn has_no_price_for_a_model_the_catalogue_does_not_list() {
+    let engine = priced_by(&["ANTHROPIC_API_KEY"]);
 
-    let priced = engine.priced(&Model("nvidia/mistralai/mistral-large-4-1t-a52b".into()));
+    let priced = engine.priced(&Model("claude-unreleased".into()));
 
     assert!(!priced);
 }
@@ -565,7 +587,7 @@ fn lists_the_anthropic_models_a_placeholder_key_reaches_with_their_prices() {
 fn has_no_price_for_a_model_no_credential_reaches() {
     let engine = priced_by(&[]);
 
-    let priced = engine.priced(&Model("anthropic/claude-haiku-5-5".into()));
+    let priced = engine.priced(&Model("claude-haiku-5-5".into()));
 
     assert!(!priced);
 }
@@ -580,10 +602,13 @@ fn a_spec_check_ends_with_an_outcome_within_its_budget() {
         .iter()
         .filter_map(|name| Some(((*name).to_owned(), std::env::var(name).ok()?)))
         .collect();
-    assert!(
-        !credential.is_empty(),
-        "set one of {CREDENTIALS:?} to run the real engine"
-    );
+    let access = match credential.first() {
+        Some((name, value)) if name == "ANTHROPIC_API_KEY" => {
+            ModelAccess::AnthropicApiKey(Secret::new(value.clone()))
+        }
+        Some((_, value)) => ModelAccess::ClaudeSubscription(Secret::new(value.clone())),
+        None => panic!("set one of {CREDENTIALS:?} to run the real engine"),
+    };
     let root = tempfile::tempdir().unwrap();
     let dirs = run_dirs(root.path(), &[]);
     let engine = pi()
@@ -595,18 +620,20 @@ fn a_spec_check_ends_with_an_outcome_within_its_budget() {
             .concat(),
         )
         .unwrap();
-    let spec = spec(
-        Role::SpecCheck,
-        "anthropic/claude-haiku-5-5",
-        RunInput::Ticket(ticket()),
-    );
+    let haiku = Model("claude-haiku-5-5".into());
+    let model = RunModel {
+        priced: engine.priced(&haiku),
+        id: haiku,
+        access,
+    };
+    let spec = spec(Role::SpecCheck, model, RunInput::Ticket(ticket()));
     let invocation = engine.invocation(&spec, &dirs, None);
 
     let events = run(
         engine.reader(spec.role, &spec.model),
         invocation,
         &dirs,
-        &credential,
+        &[],
     );
 
     assert!(

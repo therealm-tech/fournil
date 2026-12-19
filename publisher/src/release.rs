@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use domain::budget::Amount;
 use domain::config::{AutoRelease, RepositoryConfig};
 use domain::event::{
     Cause, MilestoneClosed, MilestoneStuck, ReleaseNoteSource, ReleasePublished,
@@ -25,7 +24,9 @@ use domain::release::{
     self, Release, ReleasePullRequest, ReleaseStep, ReleaseView, Stuck, Version,
 };
 use domain::repo::RepoRef;
-use domain::run::{Bundle, CommitId, Model, ReleaseRun, ReleaseSpec, RunEnd, RunId, TargetSpec};
+use domain::run::{
+    Allotment, Bundle, CommitId, ReleaseRun, ReleaseSpec, RunEnd, RunId, TargetSpec,
+};
 use domain::ticket::Milestone;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
@@ -187,12 +188,6 @@ fn failure(end: &RunEnd) -> String {
     }
 }
 
-/// The releaser's model. Its budget comes with each tick, read again before each release run.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReleaserSettings {
-    pub model: Model,
-}
-
 /// A release run that ended, kept until its pull request is open.
 #[derive(Clone)]
 struct Prepared {
@@ -229,7 +224,6 @@ fn lock(memory: &Mutex<Memory>) -> MutexGuard<'_, Memory> {
 pub struct ReleaseCircuit<F, A, E, R> {
     publisher: Arc<Publisher<F, A, E>>,
     runner: Arc<R>,
-    releaser: ReleaserSettings,
     memory: Arc<Mutex<Memory>>,
     runs: TaskTracker,
 }
@@ -241,11 +235,10 @@ where
     E: EventLog,
     R: Runner + 'static,
 {
-    pub fn new(publisher: Arc<Publisher<F, A, E>>, runner: R, releaser: ReleaserSettings) -> Self {
+    pub fn new(publisher: Arc<Publisher<F, A, E>>, runner: R) -> Self {
         Self {
             publisher,
             runner: Arc::new(runner),
-            releaser,
             memory: Arc::default(),
             runs: TaskTracker::new(),
         }
@@ -268,7 +261,7 @@ where
     }
 
     /// One tick for one repository, given its milestones, open and closed; a release run it
-    /// starts may spend `budget`.
+    /// starts works with `releaser`, read again before each tick, and none starts without one.
     ///
     /// # Errors
     ///
@@ -277,7 +270,7 @@ where
         &self,
         config: &RepositoryConfig,
         milestones: &[Milestone],
-        budget: Amount,
+        releaser: Option<Allotment>,
         now: jiff::Timestamp,
         cause: &Cause,
     ) -> PortResult<()> {
@@ -286,7 +279,7 @@ where
             self.auto_close(&repo, &config.auto_release, milestones, now, cause)
                 .await?;
         }
-        self.release(&repo, milestones, budget, cause).await
+        self.release(&repo, milestones, releaser, cause).await
     }
 
     async fn auto_close(
@@ -360,11 +353,11 @@ where
         &self,
         repo: &RepoRef,
         milestones: &[Milestone],
-        budget: Amount,
+        releaser: Option<Allotment>,
         cause: &Cause,
     ) -> PortResult<()> {
-        let released = self.latest_release(repo, milestones).await?;
-        let Some((version, milestone)) = release::pending(milestones, released.as_ref())
+        let latest = self.latest_release(repo, milestones).await?;
+        let Some((version, milestone)) = release::pending(milestones, latest.as_ref())
             .into_iter()
             .next()
         else {
@@ -385,7 +378,11 @@ where
         match (step, pull_request) {
             (ReleaseStep::Stuck(stuck), _) => self.stuck(&release, milestone, &stuck, cause).await,
             (ReleaseStep::Prepare, _) => {
-                self.prepare(&release, milestone, released.as_ref(), budget, cause)
+                let Some(releaser) = releaser else {
+                    debug!(%release, "no releaser can run, the release waits");
+                    return Ok(());
+                };
+                self.prepare(&release, milestone, latest.as_ref(), releaser, cause)
                     .await
             }
             (ReleaseStep::Publish { merge_commit }, Some(pull_request)) => self
@@ -394,7 +391,7 @@ where
                     &release,
                     &merge_commit,
                     &pull_request,
-                    released.as_ref(),
+                    latest.as_ref(),
                     cause,
                 )
                 .await
@@ -427,7 +424,7 @@ where
         release: &Release,
         milestone: &Milestone,
         previous: Option<&Version>,
-        budget: Amount,
+        releaser: Allotment,
         cause: &Cause,
     ) -> PortResult<()> {
         if self.memory().failed.contains(release) {
@@ -460,8 +457,8 @@ where
                 checkout: info.default_branch,
             },
             version: release.version.clone(),
-            model: self.releaser.model.clone(),
-            budget,
+            model: releaser.model,
+            budget: releaser.budget,
             pull_requests: pull_requests.clone(),
         };
         let run = spec.run.clone();

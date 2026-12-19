@@ -7,29 +7,27 @@ use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
 use broker::MessageBroker;
-use domain::config::{Budgets, ConfigError, KubernetesConfig, OperatorConfig, Roles};
+use domain::config::{KubernetesConfig, OperatorConfig};
 use domain::event::Event;
-use domain::outcome::Role;
-use domain::ports::engine::Engine;
 use domain::ports::event_log::EventLog;
 use engine_pi::{BinaryError, CatalogueError, Pi};
 use event_log_jsonl::{JsonlEventLog, read_events};
 use notifier_webhook::WebhookNotifier;
-use publisher::release::ReleaserSettings;
 use puller::Puller;
 use runner_kubernetes::{Pods, PodsConfig, PodsError};
 use runner_local::host::Host;
 use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
 use scheduler::{Ports, Scheduler};
+use store_postgres::credentials::{CredentialKey, KeyError};
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
-use crate::config::{LoadError, reload_budgets};
 use crate::events::Events;
 use crate::forges::{Forges, ForgesError};
-use crate::ports;
+use crate::purge::Purger;
+use crate::{ports, workspaces};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
@@ -56,7 +54,7 @@ pub enum RunError {
     #[error("cannot start the runs in Kubernetes pods")]
     Pods(#[from] PodsError),
     #[error(transparent)]
-    Budgets(#[from] ConfigError),
+    CredentialKey(#[from] KeyError),
     #[error(transparent)]
     Binary(#[from] BinaryError),
     #[error("cannot read the models pi reaches")]
@@ -69,24 +67,18 @@ fn state_dir_error(path: &Path) -> impl FnOnce(std::io::Error) -> RunError {
 }
 
 /// Reconciles until `shutdown` is cancelled, then stops the runs still going: their manifests
-/// keep no end, and the next `fournil run` resumes their sessions. The budgets are read again
-/// from `config_file` before each tick.
+/// keep no end, and the next `fournil run` resumes their sessions. Before each tick, it
+/// purges what deleted workspaces left, and reads the workspaces again.
 ///
 /// # Errors
 ///
 /// What keeps fournil from starting: a database it cannot reach or migrate, an instance lock
-/// another `fournil run` holds, a state directory it cannot prepare, a credential it cannot
-/// read, a pi binary that is not found or does not start, a pi that cannot list its models, a dollar budget over a model with no price.
-pub async fn run(
-    config_file: &Path,
-    config: OperatorConfig,
-    shutdown: CancellationToken,
-) -> Result<(), RunError> {
+/// another `fournil run` holds, a state directory it cannot prepare, a credential or key file
+/// it cannot read, a pi binary that is not found or does not start, a pi that cannot list its
+/// models.
+pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<(), RunError> {
     let engine = Pi::start(&config.runner.local.pi.program)?.with_prices(&pricing_env(&config))?;
-    config
-        .budgets
-        .check_prices(&config.roles, |model| engine.priced(model))?;
-    let budgets = BudgetsFile::new(config_file, &config.roles, engine.clone());
+    let key = credential_key(&config)?;
     let database = Database::connect(&config.database).await?;
     let lock = database.lock_instance(Heartbeat::default()).await?;
     let state_dir = &config.state_dir;
@@ -107,10 +99,12 @@ pub async fn run(
     let (events, broker_server) = start_broker(&config, log, history).await?;
     let settings = runner_config(&config)?;
     let started = Started {
-        budgets,
         config: &config,
         shutdown: &shutdown,
         lock: &lock,
+        database: &database,
+        key,
+        engine: engine.clone(),
         forges,
         artifacts,
         events,
@@ -152,23 +146,29 @@ type RunEvents = MessageBroker<Events<WebhookNotifier>>;
 
 /// What every runner reconciles with, once built.
 struct Started<'a> {
-    budgets: BudgetsFile<Pi>,
     config: &'a OperatorConfig,
     shutdown: &'a CancellationToken,
     lock: &'a InstanceLock,
+    database: &'a Database,
+    key: Option<CredentialKey>,
+    /// The engine as fournil's host runs it, which says which models have a price.
+    engine: Pi,
     forges: Forges,
     artifacts: LocalArtifactStore,
     events: RunEvents,
 }
 
 impl Started<'_> {
-    /// Reconciles with `runner` until the shutdown, then stops the runs still going.
+    /// Reconciles with `runner` until the shutdown, then stops the runs still going. Before
+    /// each tick, it purges what deleted workspaces left, and reads the workspaces again.
     async fn reconcile<H: Host>(self, runner: HostRunner<Pi, LocalArtifactStore, RunEvents, H>) {
         let Self {
-            mut budgets,
             config,
             shutdown,
             lock,
+            database,
+            key,
+            engine,
             forges,
             artifacts,
             events,
@@ -181,6 +181,16 @@ impl Started<'_> {
             events.clone(),
             state_dir,
         ));
+        let purger = Purger::new(
+            database.purges(),
+            database.workspaces(),
+            leased.clone(),
+            artifacts.clone(),
+            ports::Copies {
+                runner: runner.clone(),
+                publisher: Arc::clone(&publisher),
+            },
+        );
         let mut scheduler = Scheduler::new(
             Ports {
                 forge: forges.clone(),
@@ -191,15 +201,11 @@ impl Started<'_> {
                 reviewer: ports::Reviewer(reviewer::Reviewer::new(
                     Arc::clone(&publisher),
                     leased.clone(),
-                    config.roles.reviewer.clone(),
                 )),
                 releases: ports::ReleaseCircuit(publisher::release::ReleaseCircuit::new(
-                    publisher,
-                    leased,
-                    ReleaserSettings {
-                        model: config.roles.get(Role::Releaser).model.clone(),
-                    },
+                    publisher, leased,
                 )),
+                workspaces: workspaces::Workspaces::new(database.clone(), key, engine),
             },
             config.clone(),
         );
@@ -216,9 +222,7 @@ impl Started<'_> {
             shutdown,
             &mut lock.lease(),
             async || {
-                if let Some(read) = budgets.read() {
-                    scheduler.use_budgets(read);
-                }
+                purger.purge(jiff::Timestamp::now()).await;
                 let snapshot = puller.pull(jiff::Timestamp::now()).await;
                 scheduler.tick(&snapshot).await;
             },
@@ -229,66 +233,24 @@ impl Started<'_> {
     }
 }
 
-/// The budgets of the configuration file, read again before each tick, with the engine that
-/// says which models have a price.
-struct BudgetsFile<E> {
-    path: PathBuf,
-    roles: Roles,
-    engine: E,
-    /// The last refusal reported, so that a file left wrong is reported once.
-    refused: Option<String>,
+/// The key the workspaces' model credentials are sealed under, when the operator set one.
+fn credential_key(config: &OperatorConfig) -> Result<Option<CredentialKey>, KeyError> {
+    let Some(path) = &config.model_providers.key_file else {
+        info!(
+            "no `[model_providers] key_file`: a run on a provider with a credential cannot start"
+        );
+        return Ok(None);
+    };
+    CredentialKey::read(path).map(Some)
 }
 
-impl<E: Engine> BudgetsFile<E> {
-    fn new(path: &Path, roles: &Roles, engine: E) -> Self {
-        Self {
-            path: path.to_owned(),
-            roles: roles.clone(),
-            engine,
-            refused: None,
-        }
-    }
-
-    /// The budgets the file sets now, `None` when it cannot be read or they are refused: the
-    /// ticks go on with the budgets read last.
-    fn read(&mut self) -> Option<Budgets> {
-        match reload_budgets(&self.path, &self.roles, |model| self.engine.priced(model)) {
-            Ok(budgets) => {
-                if self.refused.take().is_some() {
-                    info!(path = %self.path.display(), "the budgets read again");
-                }
-                Some(budgets)
-            }
-            Err(error) => {
-                let reason = describe(&error);
-                if self.refused.as_ref() != Some(&reason) {
-                    tracing::warn!(%reason, "cannot read the budgets again, keeping those read last");
-                    self.refused = Some(reason);
-                }
-                None
-            }
-        }
-    }
-}
-
-/// The error and its causes, on one line.
-fn describe(error: &LoadError) -> String {
-    let mut reason = error.to_string();
-    let mut source = std::error::Error::source(error);
-    while let Some(cause) = source {
-        reason = format!("{reason}: {cause}");
-        source = cause.source();
-    }
-    reason
-}
-
-/// What pi gets to list its models: the credentials the runs get, and where to find node.
-fn pricing_env(config: &OperatorConfig) -> Vec<(String, String)> {
-    let mut env: Vec<_> = std::iter::once("PATH")
-        .chain(config.engines.pi.pass_env.iter().map(String::as_str))
-        .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
-        .collect();
+/// What pi gets to list the prices of its Anthropic models: where to find node, and a
+/// placeholder key, which reaches the whole catalogue as `PI_OFFLINE` keeps pi from calling
+/// anything.
+pub fn pricing_env(config: &OperatorConfig) -> Vec<(String, String)> {
+    let mut env = vec![("PATH".to_owned(), std::env::var("PATH").unwrap_or_default())];
     env.extend(config.runner.env.clone());
+    env.push(("ANTHROPIC_API_KEY".to_owned(), "placeholder".to_owned()));
     env
 }
 
@@ -510,12 +472,7 @@ mod tests {
             .await
             .unwrap();
 
-        let started = run(
-            &dir.path().join("fournil.toml"),
-            config,
-            CancellationToken::new(),
-        )
-        .await;
+        let started = run(config, CancellationToken::new()).await;
 
         assert!(
             matches!(started, Err(RunError::Lock(LockError::Held))),

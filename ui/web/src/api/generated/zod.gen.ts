@@ -15,10 +15,10 @@ export const zAmountResponse = z.union([
 ]);
 
 /**
- * The attempts a ticket used, of those the operator allows.
+ * The attempts a ticket used, of those its budget allows.
  */
 export const zAttemptsResponse = z.object({
-    limit: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    limit: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).nullish(),
     used: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
 });
 
@@ -895,7 +895,7 @@ export const zTicketResponse = z.object({
     baseCommit: z.string().nullish(),
     blocks: z.array(z.string()),
     branch: z.string().nullish(),
-    budget: zAmountResponse,
+    budget: zAmountResponse.nullish(),
     cost: zCostResponse,
     dependsOn: z.array(z.string()),
     id: z.string(),
@@ -920,7 +920,7 @@ export const zTicketSummaryResponse = z.object({
     activeRunId: z.string().nullish(),
     attempts: zAttemptsResponse,
     attention: zAttentionResponse.nullish(),
-    budget: zAmountResponse,
+    budget: zAmountResponse.nullish(),
     cost: zCostResponse,
     dependsOn: z.array(z.string()),
     id: z.string(),
@@ -1006,7 +1006,7 @@ export const zPage16 = z.object({
 export const zUnitResponse = z.enum(['usd', 'tokens']);
 
 /**
- * The operator's spending caps, which apply to every project, all in one unit.
+ * Spending caps, all in one unit.
  */
 export const zBudgetsResponse = z.object({
     attempts: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -1020,7 +1020,8 @@ export const zBudgetsResponse = z.object({
  * A project with a repository the workspace holds or held.
  */
 export const zProjectResponse = z.object({
-    budgets: zBudgetsResponse,
+    budgets: zBudgetsResponse.nullish(),
+    defaultModels: z.boolean(),
     name: z.string(),
     repositories: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
 });

@@ -42,8 +42,9 @@ pub struct TicketSummaryResponse {
     pub pull_request: Option<PullRequestResponse>,
     pub attempts: AttemptsResponse,
     pub cost: CostResponse,
-    /// The ticket's budget, which `cost` counts against in the budget's unit.
-    pub budget: AmountResponse,
+    /// The ticket's budget, which `cost` counts against in the budget's unit: its profile's,
+    /// or the defaults'; `null` while the workspace has no defaults.
+    pub budget: Option<AmountResponse>,
     pub active_run_id: Option<String>,
     /// The tickets it waits on, from `Depends-on:` and the forge's own links.
     pub depends_on: Vec<String>,
@@ -276,6 +277,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
     let runs = view.current_runs_of(ticket);
     let forge = view.live(&ticket.repo);
     let issue = forge.and_then(|f| f.issue(ticket));
+    let budget = view.budgets.of(issue);
     TicketSummaryResponse {
         id: ticket_id(ticket),
         repository_id: repository_id(&ticket.repo),
@@ -288,10 +290,10 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
         pull_request: forge.and_then(|f| f.pull_request(ticket)).map(pull_request),
         attempts: AttemptsResponse {
             used: attempts(&runs),
-            limit: view.config.budgets.attempts.get(),
+            limit: budget.map(|b| b.attempts.get()),
         },
         cost: Spent::of(runs.iter().copied()).into(),
-        budget: view.config.budgets.per_ticket.into(),
+        budget: budget.map(|b| b.per_ticket.into()),
         active_run_id: view
             .runs_of(ticket)
             .into_iter()

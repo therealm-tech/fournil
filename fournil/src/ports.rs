@@ -3,17 +3,23 @@
 
 use std::sync::Arc;
 
-use domain::budget::Amount;
 use domain::config::RepositoryConfig;
 use domain::event::Cause;
 use domain::outcome::Verdict;
 use domain::ports::artifacts::ArtifactStore;
+use domain::ports::broker::Broker;
+use domain::ports::engine::Engine;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequest, PullRequestId, Releases, Repositories};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
-use domain::run::{Manifest, MirrorSpec, ReleaseRun, ReleaseSpec, RunId, RunSpec};
+use domain::repo::RepoRef;
+use domain::run::{
+    Allotment, Charge, Manifest, MirrorSpec, ReleaseRun, ReleaseSpec, RunId, RunSpec,
+};
 use domain::ticket::{Issue, Milestone, TicketId};
+use runner_local::HostRunner;
+use runner_local::host::Host;
 use scheduler::ports::{Changes, Publication, Update};
 use store_postgres::Lease;
 
@@ -150,11 +156,12 @@ where
         run: RunId,
         issue: &Issue,
         pull_request: &PullRequest,
-        budget: Amount,
+        allotment: Allotment,
+        charge: Charge,
         mirrors: &[MirrorSpec],
     ) -> PortResult<()> {
         self.0
-            .start(run, issue, pull_request, budget, mirrors)
+            .start(run, issue, pull_request, allotment, charge, mirrors)
             .await
     }
 }
@@ -172,13 +179,35 @@ where
         &self,
         repository: &RepositoryConfig,
         milestones: &[Milestone],
-        budget: Amount,
+        releaser: Option<Allotment>,
         now: jiff::Timestamp,
         cause: &Cause,
     ) -> PortResult<()> {
         self.0
-            .advance(repository, milestones, budget, now, cause)
+            .advance(repository, milestones, releaser, now, cause)
             .await
+    }
+}
+
+/// The runner's mirrors and the publisher's clones, which a purge erases.
+pub struct Copies<E, A, B, H, F, PA, PE> {
+    pub runner: HostRunner<E, A, B, H>,
+    pub publisher: Arc<publisher::Publisher<F, PA, PE>>,
+}
+
+impl<E, A, B, H, F, PA, PE> crate::purge::Copies for Copies<E, A, B, H, F, PA, PE>
+where
+    E: Engine + 'static,
+    A: ArtifactStore + 'static,
+    B: Broker + 'static,
+    H: Host,
+    F: ChangeRequests + Repositories + Releases,
+    PA: ArtifactStore,
+    PE: EventLog,
+{
+    async fn forget(&self, repo: &RepoRef) -> PortResult<()> {
+        self.runner.forget_repository(repo).await?;
+        self.publisher.forget_repository(repo).await
     }
 }
 
@@ -186,11 +215,12 @@ where
 mod tests {
     use std::time::Duration;
 
+    use domain::budget::Amount;
     use domain::outcome::Role;
     use domain::ports::runner::MockRunner;
-    use domain::repo::RepoRef;
     use domain::run::{
-        CommitId, GitRemote, Model, RunInput, TargetSpec, TicketText, Usd, WorkspaceSpec,
+        CommitId, GitRemote, Model, ModelAccess, RunInput, RunModel, TargetSpec, TicketText, Usd,
+        WorkspaceSpec,
     };
     use domain::secret::Secret;
     use domain::ticket::IssueNumber;
@@ -206,6 +236,14 @@ mod tests {
         timeout: Duration::from_secs(5),
     };
 
+    fn model() -> RunModel {
+        RunModel {
+            id: Model("claude-opus-5-5".into()),
+            access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
+            priced: true,
+        }
+    }
+
     fn spec() -> RunSpec {
         let repo = RepoRef::new("github", "acme/shop");
         RunSpec {
@@ -216,8 +254,12 @@ mod tests {
             },
             role: Role::Author,
             milestone: None,
-            model: Model("claude-opus-5-5".into()),
+            model: model(),
             budget: Amount::Usd(Usd(5.0)),
+            charge: Charge {
+                workspace: uuid::Uuid::nil(),
+                profile: None,
+            },
             resume: None,
             workspace: WorkspaceSpec {
                 target: TargetSpec {
@@ -295,7 +337,7 @@ mod tests {
             run: RunId("release".into()),
             target: spec().workspace.target,
             version: "1.2.0".parse().unwrap(),
-            model: Model("claude-opus-5-5".into()),
+            model: model(),
             budget: Amount::Usd(Usd(1.0)),
             pull_requests: Vec::new(),
         };

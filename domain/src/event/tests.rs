@@ -267,6 +267,7 @@ fn only_what_a_person_must_act_on_needs_attention() {
         escalated().into(),
         DailyBudgetExceeded {
             day: "2026-12-13".parse().unwrap(),
+            profile: None,
             spending: Spending::new(Amount::Usd(Usd(10.0)), Amount::Usd(Usd(10.0))),
         }
         .into(),
@@ -293,6 +294,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         ticket: ticket(),
         role: Role::Author,
         milestone: Some("1.2.0".into()),
+        charge: None,
         model: Model("claude-opus-5-5".into()),
         base: CommitId("base".into()),
         mirrors: vec![],

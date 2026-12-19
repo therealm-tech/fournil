@@ -13,10 +13,11 @@ use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::forge::ForgeSnapshot;
 use crate::index::{EventIndex, Gained};
+use crate::models::Models;
 use crate::view::View;
 
-/// What every handler reads: the operator's settings, the indexed log, the forges' snapshot
-/// and the artifact store.
+/// What every handler reads: the operator's settings, the indexed log, the forges' snapshot,
+/// the artifact store and the model providers' runtime.
 #[derive(Debug, Clone)]
 pub struct AppState(Arc<Shared>);
 
@@ -27,6 +28,7 @@ struct Shared {
     index: RwLock<EventIndex>,
     forge: RwLock<ForgeSnapshot>,
     artifacts: LocalArtifactStore,
+    models: Models,
     /// How many events the index holds, for the update streams to wake on.
     events: watch::Sender<usize>,
     stopping: CancellationToken,
@@ -38,6 +40,7 @@ impl AppState {
         config: OperatorConfig,
         gate: Gate,
         artifacts: LocalArtifactStore,
+        models: Models,
         stopping: CancellationToken,
     ) -> Self {
         Self(Arc::new(Shared {
@@ -46,6 +49,7 @@ impl AppState {
             index: RwLock::default(),
             forge: RwLock::default(),
             artifacts,
+            models,
             events: watch::Sender::new(0),
             stopping,
         }))
@@ -79,6 +83,11 @@ impl AppState {
             #[cfg(test)]
             Gate::As(_) | Gate::Seated(..) => Err(ApiError::Unavailable),
         }
+    }
+
+    #[must_use]
+    pub fn models(&self) -> &Models {
+        &self.0.models
     }
 
     #[must_use]

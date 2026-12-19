@@ -4,7 +4,9 @@ mod invitations;
 mod members;
 mod messages;
 mod milestones;
+mod profiles;
 mod projects;
+mod providers;
 mod releases;
 mod repositories;
 pub(crate) mod runs;
@@ -48,6 +50,8 @@ const TAG_RELEASES: &str = "Releases";
 const TAG_UPDATES: &str = "Updates";
 const TAG_WORKSPACES: &str = "Workspaces";
 const TAG_MEMBERS: &str = "Members";
+const TAG_MODEL_PROVIDERS: &str = "Model providers";
+const TAG_PROFILES: &str = "Profiles";
 
 const SCHEME_SESSION: &str = "session";
 const SCHEME_BEARER: &str = "bearer";
@@ -119,6 +123,8 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
         .merge(workspaces::routes())
         .merge(members::routes())
         .merge(repositories::instance_routes())
+        .merge(providers::routes())
+        .merge(profiles::routes())
         .nest(
             "/workspaces/{workspaceSlug}",
             ApiRouter::new()
@@ -220,6 +226,15 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
         tag(
             TAG_MEMBERS,
             "Who belongs to a workspace, with which role, and their invitations.",
+        ),
+        tag(
+            TAG_MODEL_PROVIDERS,
+            "The accounts agents call models with, and the models each offers.",
+        ),
+        tag(
+            TAG_PROFILES,
+            "The model of each role and the budgets: the defaults, and the profiles a ticket \
+             can take instead.",
         ),
         tag(TAG_PROJECTS, "The repositories fournil manages together."),
         tag(

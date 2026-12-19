@@ -10,6 +10,7 @@ mod docs;
 mod error;
 mod forge;
 mod index;
+mod models;
 mod state;
 #[cfg(test)]
 mod testing;
@@ -37,6 +38,7 @@ pub use crate::api::openapi;
 use crate::auth::{Auth, Settings, SiteError, password::Hasher};
 pub use crate::forge::ForgeReader;
 use crate::index::LogFile;
+pub use crate::models::{CatalogueModel, ModelCatalogue};
 use crate::state::AppState;
 
 /// How often the UI looks for the lines the event log gained.
@@ -83,6 +85,10 @@ pub enum ServeError {
     AllowedOrigin(String),
     #[error(transparent)]
     Auth(#[from] SiteError),
+    #[error(transparent)]
+    CredentialsKey(#[from] store_postgres::credentials::KeyError),
+    #[error("cannot build the HTTP client that checks model providers")]
+    Http(#[source] reqwest::Error),
     #[error("cannot read the event log {path}")]
     EventLog {
         path: PathBuf,
@@ -188,18 +194,21 @@ fn app(state: AppState, cors: Option<CorsLayer>) -> axum::Router {
 }
 
 /// Serves the UI and its API until `shutdown` completes: writes the configuration's super
-/// admin to `accounts`, indexes the event log in the configuration's state directory, follows
-/// it, and polls `forges` for the tickets' state.
+/// admin to `accounts`, reads the Anthropic models of `catalogue` once, indexes the event log
+/// in the configuration's state directory, follows it, and polls `forges` for the tickets'
+/// state.
 ///
 /// # Errors
 ///
-/// No public URL off loopback, an allowed origin that is no origin, a session key, a login
-/// provider's secret or the super admin's password it cannot read, a database that fails, an
-/// event log it cannot read, an address it cannot listen on, or a server failure.
+/// No public URL off loopback, an allowed origin that is no origin, a session key, a model
+/// credentials key, a login provider's secret or the super admin's password it cannot read, a
+/// database that fails, an event log it cannot read, an address it cannot listen on, or a
+/// server failure.
 pub async fn serve<F: ForgeReader>(
     args: Args,
     config: OperatorConfig,
     forges: F,
+    catalogue: &impl ModelCatalogue,
     artifacts: LocalArtifactStore,
     accounts: Accounts,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -226,9 +235,25 @@ pub async fn serve<F: ForgeReader>(
         Hasher::default(),
     )?);
     auth.upsert_super_admin().await?;
+    let key = if let Some(path) = &config.model_providers.key_file {
+        Some(store_postgres::credentials::CredentialKey::read(path)?)
+    } else {
+        tracing::info!(
+            "no `model_providers.key_file`: model providers cannot be created or changed"
+        );
+        None
+    };
+    let models =
+        models::Models::new(key, models::anthropic_models(catalogue)).map_err(ServeError::Http)?;
     let stopping = CancellationToken::new();
     let log = LogFile::new(config.state_dir.join(JsonlEventLog::FILE_NAME));
-    let state = AppState::new(config, Gate::Accounts(auth), artifacts, stopping.clone());
+    let state = AppState::new(
+        config,
+        Gate::Accounts(auth),
+        artifacts,
+        models,
+        stopping.clone(),
+    );
     let (log, read) = read_log(&state, log).await;
     read.map_err(|source| ServeError::EventLog {
         path: log.path().to_owned(),

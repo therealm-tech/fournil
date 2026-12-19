@@ -13,6 +13,14 @@ fn args(listen: &str, public_url: Option<&str>) -> Args {
     }
 }
 
+fn catalogue() -> models::MockModelCatalogue {
+    let mut catalogue = models::MockModelCatalogue::new();
+    catalogue
+        .expect_anthropic_models()
+        .returning(|| Ok(Vec::new()));
+    catalogue
+}
+
 fn store(dir: &tempfile::TempDir) -> LocalArtifactStore {
     LocalArtifactStore::new(dir.path().join("artifacts")).unwrap()
 }
@@ -87,6 +95,7 @@ async fn refuses_a_session_key_shorter_than_32_bytes(pool: PgPool) {
         args,
         config(&dir),
         forge::tests::forge_tracking(Vec::new()),
+        &catalogue(),
         store(&dir),
         Accounts::new(pool),
         std::future::pending(),
@@ -106,6 +115,36 @@ async fn refuses_a_session_key_shorter_than_32_bytes(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_model_credentials_key_under_32_bytes(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("model-credentials.key");
+    std::fs::write(&key, [7; 31]).unwrap();
+    let mut config = config(&dir);
+    config.model_providers.key_file = Some(key);
+
+    let served = serve(
+        args("127.0.0.1:0", None),
+        config,
+        forge::tests::forge_tracking(Vec::new()),
+        &catalogue(),
+        store(&dir),
+        Accounts::new(pool),
+        std::future::pending(),
+    )
+    .await;
+
+    assert!(
+        matches!(
+            served,
+            Err(ServeError::CredentialsKey(
+                store_postgres::credentials::KeyError::TooShort(31)
+            ))
+        ),
+        "{served:?}"
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn refuses_to_start_without_a_super_admin(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
 
@@ -113,6 +152,7 @@ async fn refuses_to_start_without_a_super_admin(pool: PgPool) {
         args("127.0.0.1:0", None),
         testing::config(dir.path()),
         forge::tests::forge_tracking(Vec::new()),
+        &catalogue(),
         store(&dir),
         Accounts::new(pool),
         std::future::pending(),
@@ -134,6 +174,7 @@ async fn writes_the_super_admin_then_stops_once_shutdown_completes(pool: PgPool)
         args("127.0.0.1:0", None),
         config(&dir),
         forge::tests::forge_tracking(Vec::new()),
+        &catalogue(),
         store(&dir),
         accounts.clone(),
         std::future::ready(()),

@@ -252,6 +252,28 @@ async fn deletes_a_workspace_for_its_owner(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_the_slug_of_a_deleted_workspace(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    owner
+        .send(&ui, Method::DELETE, "/api/v1/workspaces/acme", None)
+        .await;
+
+    let answer = owner
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/workspaces",
+            Some(json!({"slug": "acme", "name": "Not Acme"})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    assert_eq!(answer.body["type"], "slug-taken");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn joins_with_the_role_of_the_invitation(pool: PgPool) {
     let ui = Instance::new(pool).await;
     let (_, _, mut viewer) = team(&ui, "viewer").await;

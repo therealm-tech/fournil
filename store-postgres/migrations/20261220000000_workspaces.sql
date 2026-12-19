@@ -1,6 +1,7 @@
 -- Workspaces: who belongs to each, under which role, how they join, and which managed
 -- repositories each one holds. Every slug a workspace ever had stays its own, so that an old
--- URL keeps leading to it and never to another workspace.
+-- URL keeps leading to it and never to another workspace; a deleted workspace's slugs stay
+-- taken, by no workspace, and their URLs answer 404.
 
 CREATE TABLE workspaces (
     id uuid PRIMARY KEY,
@@ -12,7 +13,7 @@ CREATE TABLE workspaces (
 
 CREATE TABLE workspace_slugs (
     slug text PRIMARY KEY,
-    workspace_id uuid NOT NULL REFERENCES workspaces ON DELETE CASCADE
+    workspace_id uuid REFERENCES workspaces ON DELETE SET NULL
 );
 
 CREATE INDEX workspace_slugs_workspace ON workspace_slugs (workspace_id);

@@ -124,6 +124,34 @@ async fn keeps_an_old_slug_from_another_workspace(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn keeps_the_slugs_of_a_deleted_workspace(pool: PgPool) {
+    let workspaces = Workspaces::new(pool.clone());
+    let mara = user(&pool, "mara@acme.example").await;
+    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    workspaces
+        .rename(acme.id, "acme-corp", "Acme Corp")
+        .await
+        .unwrap();
+    workspaces.delete(acme.id).await.unwrap();
+
+    let squatter = workspaces.create("acme", "Not Acme", mara).await;
+
+    assert!(matches!(squatter, Err(SlugError::Taken)), "{squatter:?}");
+}
+
+#[sqlx::test]
+async fn finds_no_workspace_by_a_slug_of_a_deleted_one(pool: PgPool) {
+    let workspaces = Workspaces::new(pool.clone());
+    let mara = user(&pool, "mara@acme.example").await;
+    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    workspaces.delete(acme.id).await.unwrap();
+
+    let found = workspaces.by_slug("acme").await.unwrap();
+
+    assert_eq!(found, None);
+}
+
+#[sqlx::test]
 async fn takes_back_one_of_its_own_old_slugs(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;

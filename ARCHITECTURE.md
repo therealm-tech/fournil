@@ -424,7 +424,10 @@ extractor reads the caller's role there on every request. A workspace the caller
 member of answers 404, like one that does not exist, so that a slug tells a stranger nothing. A
 renamed workspace keeps its earlier slugs, which no other workspace can take: one answers 308 to
 the same address under the current slug, after the membership check, and an old link never
-leads to another workspace. Removing a member takes effect at their next request: their sessions
+leads to another workspace. A deleted workspace's slugs stay taken, by no workspace, and answer
+404. Slugs are not secret: creating or renaming a workspace answers 409 `slug-taken` for a slug
+any workspace has or had, so a signed-in account can tell which slugs exist, and a slug alone
+reads nothing. Removing a member takes effect at their next request: their sessions
 no longer reach the workspace, and their API tokens for it are deleted.
 
 A member invitation is a link an owner or admin creates for a role they manage,
@@ -636,7 +639,8 @@ takes the UI's page or an allowed origin.
 | workspace content | a stranger guessing slugs | 404 alike for a missing workspace and one the caller is not a member of, before any redirect |
 | workspace content | a removed member's session or API token | the membership read on every request and before every batch of an open update stream; their tokens for the workspace deleted |
 | workspace content | an admin raising themselves or a friend | admins manage members and viewers only; owners alone grant admin or owner |
-| workspace content | an old link leading to another workspace | a slug stays its workspace's for good |
+| workspace content | an old link leading to another workspace | a slug stays its workspace's for good, and taken by none once it is deleted |
+| workspace slugs | an account listing them through `slug-taken` | slugs are not secret: one grants nothing without a membership |
 | workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
 | workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |

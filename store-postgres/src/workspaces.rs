@@ -424,7 +424,8 @@ impl Workspaces {
         Ok(row.map(Workspace::from))
     }
 
-    /// Deletes the workspace with its slugs, memberships, invitations and holdings.
+    /// Deletes the workspace with its memberships, invitations and holdings. Its slugs stay
+    /// taken, by no workspace, so that no old link of it ever leads to another one.
     ///
     /// # Errors
     ///

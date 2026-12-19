@@ -260,6 +260,7 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/users/{userId}/password-resets",
             "/api/v1/workspaces",
             "/api/v1/workspaces/{workspaceSlug}",
+            "/api/v1/workspaces/{workspaceSlug}/budgets",
             "/api/v1/workspaces/{workspaceSlug}/costs",
             "/api/v1/workspaces/{workspaceSlug}/defaults",
             "/api/v1/workspaces/{workspaceSlug}/events",

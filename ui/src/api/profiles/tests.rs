@@ -8,6 +8,7 @@ use crate::auth::tests::{Answer, Browser, Instance};
 
 const DEFAULTS: &str = "/api/v1/workspaces/acme/defaults";
 const PROFILES: &str = "/api/v1/workspaces/acme/profiles";
+const BUDGETS: &str = "/api/v1/workspaces/acme/budgets";
 
 fn budget(unit: &str) -> Value {
     json!({"unit": unit, "perTicket": 10, "attempts": 4, "perDay": 80, "perMilestone": null})
@@ -46,17 +47,59 @@ async fn create(ui: &Instance, owner: &mut Browser, body: Value) -> Answer {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn shows_a_viewer_the_default_budget(pool: PgPool) {
+async fn shows_a_viewer_every_budget(pool: PgPool) {
     let ui = instance(pool, passing()).await;
     let (mut owner, _, mut viewer) = team(&ui, "viewer").await;
     let id = provider(&ui, &mut owner, api_key()).await;
     defaults(&ui, &mut owner, &id, "claude-opus-5-5", "usd").await;
+    create(&ui, &mut owner, json!({"name": "fast"})).await;
+
+    let answer = viewer.send(&ui, Method::GET, BUDGETS, None).await;
+
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+    assert_eq!(answer.body["total"], 2);
+    assert_eq!(answer.body["items"][0]["profileName"], Value::Null);
+    assert_eq!(answer.body["items"][0]["budget"]["perRelease"], 5.0);
+    assert_eq!(answer.body["items"][1]["profileName"], "fast");
+    assert!(!answer.body.to_string().contains(&id), "{:?}", answer.body);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn names_the_models_without_a_price_a_budget_in_tokens_runs_with(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let anthropic = provider(&ui, &mut owner, api_key()).await;
+    let local = provider(&ui, &mut owner, local(None)).await;
+    defaults(&ui, &mut owner, &anthropic, "claude-opus-5-5", "usd").await;
+    create(
+        &ui,
+        &mut owner,
+        json!({
+            "name": "local",
+            "models": {"author": {"providerId": local, "model": "qwen3-coder"}},
+            "budget": budget("tokens"),
+        }),
+    )
+    .await;
+
+    let answer = owner.send(&ui, Method::GET, BUDGETS, None).await;
+
+    assert_eq!(answer.body["items"][0]["unpriced"], json!([]));
+    assert_eq!(
+        answer.body["items"][1]["unpriced"],
+        json!([{"providerName": "Local", "model": "qwen3-coder"}])
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_the_default_models_from_a_viewer(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let (_, _, mut viewer) = team(&ui, "viewer").await;
 
     let answer = viewer.send(&ui, Method::GET, DEFAULTS, None).await;
 
-    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
-    assert_eq!(answer.body["budget"]["perTicket"], 10.0);
-    assert_eq!(answer.body["models"]["author"]["providerName"], "Anthropic");
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

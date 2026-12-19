@@ -71,6 +71,8 @@ pub struct Run {
     pub ended: Option<RunEnded>,
     /// The version a `releaser` run makes the release commit of.
     pub release_version: Option<String>,
+    /// The profile whose budget it counts against, `None` for the workspace defaults.
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -367,12 +369,14 @@ impl EventIndex {
             started_at: event.time,
             ended: None,
             release_version: None,
+            profile: None,
         });
         run.role = text("role").unwrap_or_default();
         run.model = text("model");
         run.base = text("base");
         run.resumed_session = text("resumedSession");
         run.workspace = event.workspace.or(run.workspace);
+        run.profile = text("profile");
         run.started_at = event.time;
     }
 
@@ -409,6 +413,7 @@ impl EventIndex {
             started_at: event.timestamp("startedAt").unwrap_or(event.time),
             ended: None,
             release_version: None,
+            profile: None,
         });
         if run.role == RELEASER {
             run.release_version.clone_from(&ended.milestone);

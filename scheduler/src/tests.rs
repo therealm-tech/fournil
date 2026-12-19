@@ -867,6 +867,7 @@ mod ready {
                     model: "haiku".into(),
                     base: "main-head".into(),
                     resumed_session: None,
+                    profile: None,
                 }),
             ]
         );
@@ -2287,6 +2288,23 @@ mod workspaces {
         assert_eq!(spec.model.id, Model("fast-opus".into()));
         assert_eq!(spec.budget, Amount::Usd(Usd(3.0)));
         assert_eq!(spec.charge, charge(Some("fast")));
+    }
+
+    #[tokio::test]
+    async fn logs_the_profile_a_run_counts_against_when_it_starts() {
+        let world = with_fast_profile().with(labelled(queued(), &[label("fast", Access::Triage)]));
+
+        let calls = world.tick().await;
+
+        let profiles: Vec<_> = calls
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                EventKind::RunStarted(started) => Some(started.profile.as_deref()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(profiles, [Some("fast")]);
     }
 
     #[tokio::test]

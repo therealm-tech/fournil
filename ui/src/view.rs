@@ -38,19 +38,18 @@ pub struct Budgets {
 }
 
 impl Budgets {
-    /// The budget `issue`'s runs count against: that of the one profile a maintainer's label
-    /// names, else the defaults'. Labels the scheduler refuses fall back to the defaults too.
+    /// The profile whose budget `issue`'s runs count against: the one profile a maintainer's
+    /// label names. `None` for the defaults, which labels the scheduler refuses fall back to too.
     #[must_use]
-    pub fn of(&self, issue: Option<&Issue>) -> Option<&Budget> {
-        let mut counted = issue
-            .into_iter()
-            .flat_map(|i| &i.profile_labels)
-            .filter(|label| label.counts());
-        let profile = match (counted.next(), counted.next()) {
-            (Some(label), None) => self.profiles.get(&label.name),
+    pub fn profile_of(&self, issue: &Issue) -> Option<&str> {
+        let mut counted = issue.profile_labels.iter().filter(|label| label.counts());
+        match (counted.next(), counted.next()) {
+            (Some(label), None) => self
+                .profiles
+                .get_key_value(&label.name)
+                .map(|(name, _)| name.as_str()),
             _ => None,
-        };
-        profile.or(self.defaults.as_ref())
+        }
     }
 }
 
@@ -377,6 +376,26 @@ impl<'a> View<'a> {
             .filter(|t| self.logged_within(t));
         let tracked = self.tracked().map(|i| &i.ticket);
         logged.chain(tracked).collect()
+    }
+
+    /// The profile whose budget the ticket counts against, `None` for the defaults: its label's
+    /// while it is tracked, its latest run's once it is not.
+    #[must_use]
+    pub fn profile_of(&self, ticket: &TicketId) -> Option<&'a str> {
+        match self.live(&ticket.repo).and_then(|f| f.issue(ticket)) {
+            Some(issue) => self.budgets.profile_of(issue),
+            None => self.runs_of(ticket).last()?.profile.as_deref(),
+        }
+    }
+
+    /// The budget of the ticket's profile; `None` when the workspace has no defaults, or no
+    /// longer has the profile a closed ticket ran under.
+    #[must_use]
+    pub fn budget_of(&self, ticket: &TicketId) -> Option<&'a Budget> {
+        match self.profile_of(ticket) {
+            Some(profile) => self.budgets.profiles.get(profile),
+            None => self.budgets.defaults.as_ref(),
+        }
     }
 
     #[must_use]

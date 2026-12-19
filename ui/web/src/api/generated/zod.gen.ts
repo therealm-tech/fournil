@@ -569,6 +569,7 @@ export const zTicketStateResponse = z.union([
 export const zTicketsQuery = z.object({
     attention: z.boolean().nullish(),
     milestoneTitle: z.string().nullish(),
+    profileName: z.string().nullish(),
     projectName: z.string().nullish(),
     q: z.string().nullish(),
     repositoryId: z.string().nullish(),
@@ -901,6 +902,7 @@ export const zTicketResponse = z.object({
     id: z.string(),
     issue: z.int().gte(0),
     milestoneTitle: z.string().nullish(),
+    profileName: z.string().nullish(),
     pullRequest: zPullRequestResponse.nullish(),
     readyBy: z.string().nullish(),
     repositoryId: z.string(),
@@ -926,6 +928,7 @@ export const zTicketSummaryResponse = z.object({
     id: z.string(),
     issue: z.int().gte(0),
     milestoneTitle: z.string().nullish(),
+    profileName: z.string().nullish(),
     pullRequest: zPullRequestResponse.nullish(),
     repositoryId: z.string(),
     since: zTime.nullish(),
@@ -1785,6 +1788,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugTicketsPath = z.object({
 export const zGetApiV1WorkspacesByWorkspaceSlugTicketsQuery = z.object({
     attention: z.boolean().optional(),
     milestoneTitle: z.string().optional(),
+    profileName: z.string().optional(),
     projectName: z.string().optional(),
     q: z.string().optional(),
     repositoryId: z.string().optional(),

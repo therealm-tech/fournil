@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use domain::budget::{Amount, Unit};
 use domain::config::{
-    AuthConfig, AutoRelease, Budgets, ClaudeCodeConfig, DatabaseConfig, Engines, OperatorConfig,
+    AuthConfig, AutoRelease, Budgets, DatabaseConfig, Engines, OperatorConfig, PiConfig,
     ProjectConfig, RepositoryConfig, RoleConfig, Roles, RunnerConfig, Timing,
 };
 use domain::run::{Model, Usd};
@@ -45,7 +45,10 @@ pub fn operator(
 ) -> OperatorConfig {
     let role = RoleConfig {
         engine: domain::config::EngineKind::default(),
-        model: Model(setting_or("FOURNIL_E2E_MODEL", "claude-haiku-5-5")),
+        model: Model(setting_or(
+            "FOURNIL_E2E_MODEL",
+            "anthropic/claude-haiku-5-5",
+        )),
     };
     let budget = setting_or("FOURNIL_E2E_TICKET_BUDGET", "1.0");
     let budget = Usd(budget
@@ -69,12 +72,12 @@ pub fn operator(
             releaser: None,
         },
         engines: Engines {
-            claude_code: ClaudeCodeConfig {
+            pi: PiConfig {
                 pass_env: vec![
                     "ANTHROPIC_API_KEY".to_owned(),
-                    "CLAUDE_CODE_OAUTH_TOKEN".to_owned(),
+                    "ANTHROPIC_OAUTH_TOKEN".to_owned(),
                 ],
-                ..ClaudeCodeConfig::default()
+                ..PiConfig::default()
             },
         },
         runner: RunnerConfig::default(),

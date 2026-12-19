@@ -8,7 +8,7 @@ use domain::budget::{Amount, Usage};
 use domain::outcome::{Outcome, ReleaserOutcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
-use domain::ports::engine::{Engine, EngineEvent, StopReason};
+use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
 use domain::ports::{PortError, PortResult};
 use domain::release::Release;
 use domain::run::{Bundle, ReleaseRun, ReleaseSpec, RunEnd};
@@ -109,7 +109,7 @@ where
         .await
         .map_err(RunError::Spawn)?;
     let (end, usage) = follow(
-        &inner.engine,
+        inner.engine.reader(Role::Releaser, &spec.model),
         process,
         spec.budget,
         shared.config.release_timeout,
@@ -141,8 +141,8 @@ where
 
 /// Reads the releaser's output until it ends, spends `budget`, `timeout` passes or the runner
 /// stops it; returns how it ended and what it used.
-async fn follow<E: Engine>(
-    engine: &E,
+async fn follow(
+    mut reader: impl StreamReader,
     mut process: EngineProcess,
     budget: Amount,
     timeout: Duration,
@@ -167,7 +167,7 @@ async fn follow<E: Engine>(
             line = process.lines.next_line() => match line {
                 Ok(Some(line)) => {
                     process.log_line(&line).await;
-                    match engine.read_line(Role::Releaser, &line) {
+                    match reader.read_line(&line) {
                         Ok(Some(EngineEvent::Used { usage: used })) => {
                             usage = used;
                             if ending.is_none() && usage.spends(budget) {

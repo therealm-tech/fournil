@@ -89,8 +89,8 @@ it was not built.
 
 The code is a Cargo workspace: one crate per directory at the root, listed in
 [Cargo.toml](Cargo.toml). The tests are unit tests beside the code; apart from those against a
-real forge or the real `claude` CLI, below, they need nothing but the toolchain, Git and the
-database above, which `task test` starts.
+real forge or a real model, below, they need nothing but the tools of [mise.toml](mise.toml),
+`pi` among them, Git and the database above, which `task test` starts.
 
 The whole suite, which must be green before a pull request:
 
@@ -143,15 +143,16 @@ sandbox, about a minute:
 task test:sandbox:gitlab
 ```
 
-The tests that run the real `claude` CLI cost money, so `task test` leaves them out. They run on
-their own, with a model provider credential in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`
-(`claude setup-token` prints one), on a small model and a budget of a few cents:
+The engine's tests run the real `pi` against a fake model server, for free, in `task test`; the
+one that calls a real model costs money, so `task test` leaves it out. It runs on its own, with a
+model provider credential in `ANTHROPIC_API_KEY` or `ANTHROPIC_OAUTH_TOKEN`, on a small model and
+a budget of a few cents:
 
 ```sh
 task test:engine
 ```
 
-The end-to-end tests run `fournil run` on both sandboxes with the real `claude` CLI, so they cost
+The end-to-end tests run `fournil run` on both sandboxes with `pi` on a real model, so they cost
 money too and `task test` leaves them out. Each one files a ticket in a milestone of its own,
 labels it `fournil::ready` as a person, and follows it: on each forge, a ticket goes through the
 spec check, the author, CI and the reviewer to a merged pull request, then its milestone is
@@ -161,14 +162,14 @@ check asks is answered and the ticket resumes. Each test then stops fournil with
 removes the milestones, issues, pull requests, branches, releases and tags it created, failed or
 not; the commits merged on a sandbox's default branch stay. They need, beside the settings of the adapter tests above:
 
-- a model provider credential in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, which fournil
+- a model provider credential in `ANTHROPIC_API_KEY` or `ANTHROPIC_OAUTH_TOKEN`, which fournil
   passes to the agents;
 - a person's GitHub token with write access to the GitHub sandbox in `FOURNIL_E2E_GITHUB_TOKEN`,
   `gh auth token` by default, since fournil ignores a `fournil::ready` that a bot applied;
-- `git`, `mise` and `claude` on the `PATH`;
+- `git`, `mise` and `pi` on the `PATH`;
 - the database of `DATABASE_URL`, which `task test:e2e` starts.
 
-The agents run on `claude-haiku-5-5` unless `FOURNIL_E2E_MODEL` names another model, with a budget
+The agents run on `anthropic/claude-haiku-5-5` unless `FOURNIL_E2E_MODEL` names another model, with a budget
 of one dollar per ticket and per release unless `FOURNIL_E2E_TICKET_BUDGET` sets another. A test
 waits for agents and CI runs, from ten minutes to half an hour; one that fails keeps fournil's
 state directory, `fournil.log` included, and prints where:

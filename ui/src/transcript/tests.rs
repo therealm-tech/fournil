@@ -6,18 +6,24 @@ use super::*;
 
 const SESSION: &str = "5f1c2a9e-0d4b-4c7e-9a31-2b6f8e4d1c07";
 
+fn message(at: &str, message: &serde_json::Value) -> serde_json::Value {
+    json!({"type": "message", "id": "e1", "parentId": null, "timestamp": at, "message": message})
+}
+
 fn session_lines() -> Vec<String> {
     [
-        json!({"type": "user", "timestamp": "2026-12-13T10:00:00Z", "message": {"role": "user", "content": "Add a --json flag"}}),
-        json!({"type": "assistant", "timestamp": "2026-12-13T10:00:05Z", "message": {"role": "assistant", "content": [
+        json!({"type": "session", "version": 3, "id": SESSION, "cwd": "/runs/r1/workspace"}),
+        message("2026-12-13T10:00:00Z", &json!({"role": "system", "content": "You implement…"})),
+        message("2026-12-13T10:00:00Z", &json!({"role": "user", "content": "Add a --json flag"})),
+        message("2026-12-13T10:00:05Z", &json!({"role": "assistant", "content": [
             {"type": "thinking", "thinking": "hmm"},
             {"type": "text", "text": "I will read the CLI first."},
-            {"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {"command": "cargo test\necho done", "description": "Run the tests"}},
-        ]}}),
-        json!({"type": "user", "timestamp": "2026-12-13T10:00:09Z", "message": {"role": "user", "content": [
-            {"type": "tool_result", "tool_use_id": "toolu_1", "content": [{"type": "text", "text": "running 3 tests\ntest result: ok"}]},
-        ]}}),
-        json!({"type": "summary", "summary": "Adding a flag"}),
+            {"type": "toolCall", "id": "call_1", "name": "bash", "arguments": {"command": "cargo test\necho done"}},
+        ]})),
+        message("2026-12-13T10:00:09Z", &json!({"role": "toolResult", "toolCallId": "call_1", "toolName": "bash", "isError": false,
+            "content": [{"type": "text", "text": "running 3 tests\ntest result: ok"}],
+        })),
+        json!({"type": "compaction", "summary": "Adding a flag"}),
     ]
     .iter()
     .map(|l| format!("{l}\n"))
@@ -63,7 +69,7 @@ fn shows_what_a_tool_was_called_on_and_keeps_its_input_for_later() {
     let entries = TranscriptFile::new(path).read_new().unwrap();
 
     let call = &entries[2];
-    assert_eq!(call.tool.as_deref(), Some("Bash"));
+    assert_eq!(call.tool.as_deref(), Some("bash"));
     assert_eq!(call.text, "cargo test");
     assert!(call.detail.as_deref().unwrap().contains("echo done"));
 }
@@ -75,7 +81,7 @@ fn names_the_tool_a_result_answers() {
     let entries = TranscriptFile::new(path).read_new().unwrap();
 
     let result = &entries[3];
-    assert_eq!(result.tool.as_deref(), Some("Bash"));
+    assert_eq!(result.tool.as_deref(), Some("bash"));
     assert_eq!(result.text, "running 3 tests");
     assert_eq!(
         result.detail.as_deref(),
@@ -85,7 +91,10 @@ fn names_the_tool_a_result_answers() {
 
 #[test]
 fn keeps_markup_in_what_the_agent_wrote_as_text() {
-    let line = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "<script>alert(1)</script>"}]}});
+    let line = message(
+        "2026-12-13T10:00:05Z",
+        &json!({"role": "assistant", "content": [{"type": "text", "text": "<script>alert(1)</script>"}]}),
+    );
     let (_dir, path) = transcript_with(&[format!("{line}\n")]);
 
     let entries = TranscriptFile::new(path).read_new().unwrap();
@@ -96,26 +105,26 @@ fn keeps_markup_in_what_the_agent_wrote_as_text() {
 #[test]
 fn reads_only_the_entries_appended_since_the_last_read_and_numbers_them_on() {
     let lines = session_lines();
-    let (_dir, path) = transcript_with(&lines[..2]);
+    let (_dir, path) = transcript_with(&lines[..4]);
     let mut file = TranscriptFile::new(path.clone());
     file.read_new().unwrap();
     let mut appended = std::fs::OpenOptions::new()
         .append(true)
         .open(&path)
         .unwrap();
-    appended.write_all(lines[2].as_bytes()).unwrap();
+    appended.write_all(lines[4].as_bytes()).unwrap();
 
     let entries = file.read_new().unwrap();
 
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].index, 3);
-    assert_eq!(entries[0].tool.as_deref(), Some("Bash"));
+    assert_eq!(entries[0].tool.as_deref(), Some("bash"));
 }
 
 #[test]
 fn waits_for_the_end_of_a_partial_last_line() {
     let lines = session_lines();
-    let (_dir, path) = transcript_with(&[lines[0].clone(), lines[1][..30].to_owned()]);
+    let (_dir, path) = transcript_with(&[lines[2].clone(), lines[3][..30].to_owned()]);
     let mut file = TranscriptFile::new(path);
 
     let entries = file.read_new().unwrap();
@@ -126,13 +135,14 @@ fn waits_for_the_end_of_a_partial_last_line() {
 #[test]
 fn finds_the_transcript_of_a_session_in_the_engine_state() {
     let dir = tempfile::tempdir().unwrap();
-    let workspace = dir.path().join("projects/-runs-r1-workspace");
+    let workspace = dir.path().join("sessions/--runs-r1-workspace--");
     std::fs::create_dir_all(&workspace).unwrap();
-    std::fs::write(workspace.join(format!("{SESSION}.jsonl")), "").unwrap();
+    let file = workspace.join(format!("2026-12-13T10-00-00-000Z_{SESSION}.jsonl"));
+    std::fs::write(&file, "").unwrap();
 
     let found = locate(dir.path(), SESSION).unwrap();
 
-    assert_eq!(found, Some(workspace.join(format!("{SESSION}.jsonl"))));
+    assert_eq!(found, Some(file));
 }
 
 #[test]

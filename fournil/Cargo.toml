@@ -11,7 +11,7 @@ artifact-store-local = { path = "../artifact-store-local" }
 broker = { path = "../broker" }
 clap.workspace = true
 domain = { path = "../domain" }
-engine-claude-code = { path = "../engine-claude-code" }
+engine-pi = { path = "../engine-pi" }
 event-log-jsonl = { path = "../event-log-jsonl" }
 forge-github = { path = "../forge-github" }
 forge-gitlab = { path = "../forge-gitlab" }

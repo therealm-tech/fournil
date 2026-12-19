@@ -1,4 +1,4 @@
-//! `fournil run` against real forges and a real `claude`, ignored by default: `task test:e2e`
+//! `fournil run` against real forges and a real `pi`, ignored by default: `task test:e2e`
 //! runs them, one at a time. Each scenario walks a ticket through its lifecycle on a sandbox
 //! repository, then removes what it created, failed or not.
 
@@ -299,7 +299,7 @@ const MANUAL: Repository = Repository {
 };
 
 #[tokio::test]
-#[ignore = "drives a real claude on a real forge: `task test:e2e`"]
+#[ignore = "drives a real pi on a real forge: `task test:e2e`"]
 async fn e2e_github_merges_and_releases_a_ticket() {
     scenario(
         Github::from_env(),
@@ -312,7 +312,7 @@ async fn e2e_github_merges_and_releases_a_ticket() {
 }
 
 #[tokio::test]
-#[ignore = "drives a real claude on a real forge: `task test:e2e`"]
+#[ignore = "drives a real pi on a real forge: `task test:e2e`"]
 async fn e2e_github_sends_a_red_ci_back_to_the_author() {
     scenario(
         Github::from_env(),
@@ -325,7 +325,7 @@ async fn e2e_github_sends_a_red_ci_back_to_the_author() {
 }
 
 #[tokio::test]
-#[ignore = "drives a real claude on a real forge: `task test:e2e`"]
+#[ignore = "drives a real pi on a real forge: `task test:e2e`"]
 async fn e2e_github_resumes_a_question_with_the_reply() {
     scenario(
         Github::from_env(),
@@ -338,7 +338,7 @@ async fn e2e_github_resumes_a_question_with_the_reply() {
 }
 
 #[tokio::test]
-#[ignore = "drives a real claude on a real forge: `task test:e2e`"]
+#[ignore = "drives a real pi on a real forge: `task test:e2e`"]
 async fn e2e_gitlab_merges_and_releases_a_ticket() {
     scenario(
         Gitlab::from_env(),
@@ -351,7 +351,7 @@ async fn e2e_gitlab_merges_and_releases_a_ticket() {
 }
 
 #[tokio::test]
-#[ignore = "drives a real claude on a real forge: `task test:e2e`"]
+#[ignore = "drives a real pi on a real forge: `task test:e2e`"]
 async fn e2e_gitlab_sends_a_red_ci_back_to_the_author() {
     scenario(
         Gitlab::from_env(),
@@ -364,7 +364,7 @@ async fn e2e_gitlab_sends_a_red_ci_back_to_the_author() {
 }
 
 #[tokio::test]
-#[ignore = "drives a real claude on a real forge: `task test:e2e`"]
+#[ignore = "drives a real pi on a real forge: `task test:e2e`"]
 async fn e2e_gitlab_resumes_a_question_with_the_reply() {
     scenario(
         Gitlab::from_env(),

@@ -6,7 +6,7 @@ use artifact_store_local::LocalArtifactStore;
 use domain::budget::{Amount, Tokens, Usage};
 use domain::outcome::{AuthorOutcome, Outcome, ReleaserOutcome};
 use domain::ports::broker::{BrokerAccess, MockBroker};
-use domain::ports::engine::{EngineEvent, Invocation, MockEngine, StopReason};
+use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader, StopReason};
 use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
 use domain::repo::RepoRef;
 use domain::run::{
@@ -147,6 +147,7 @@ fn engine(script: &str) -> MockEngine {
             args: vec!["-c".into(), release_script.clone()],
             env: vec![("STATE".into(), engine_state.display().to_string())],
             stdin: Some("the release".into()),
+            files: Vec::new(),
         });
     engine
         .expect_invocation()
@@ -162,10 +163,13 @@ fn engine(script: &str) -> MockEngine {
                 ),
             ],
             stdin: Some("the ticket".into()),
+            files: vec![("engine-file".into(), "from the engine".into())],
         });
-    engine
-        .expect_read_line()
-        .returning(|_, line| read_fake_line(line));
+    engine.expect_reader().returning(|_, _| {
+        let mut reader = MockStreamReader::new();
+        reader.expect_read_line().returning(read_fake_line);
+        reader
+    });
     engine
 }
 
@@ -430,6 +434,16 @@ async fn keeps_what_a_cancelled_run_reported_it_used() {
         (manifest.end, manifest.usage.tokens),
         (Some(RunEnd::Cancelled), Tokens(600))
     );
+}
+
+#[tokio::test]
+async fn writes_the_engine_s_files_into_its_state_before_starting_it() {
+    let fx = Fixture::new();
+    let runner = fx.runner("cp \"$STATE/engine-file\" \"$STATE/seen\"; echo needs_input");
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(fx.read_state("r1", "seen").await, "from the engine");
 }
 
 #[tokio::test]

@@ -70,12 +70,12 @@ tasks:
       - cargo test -p forge-gitlab --test sandbox --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
 
   test:engine:
-    desc: Run the engine tests that call the real claude CLI, which cost money
+    desc: Run the engine tests that call a real model through pi, which cost money
     cmds:
-      - cargo test --package engine-claude-code --locked -- --ignored {{.CLI_ARGS}}
+      - cargo test --package engine-pi --locked -- --ignored {{.CLI_ARGS}}
 
   test:e2e:
-    desc: Run fournil end to end on the sandbox repositories with the real claude CLI, which costs money
+    desc: Run fournil end to end on the sandbox repositories with pi on a real model, which costs money
     deps:
       - db
     vars:

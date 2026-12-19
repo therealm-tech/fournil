@@ -120,12 +120,12 @@ auto_merge = true
 auto_release = { enabled = true, grace = "30m" }
 
 [roles]
-spec_check = { model = "claude-haiku-5-5" }
-author = { model = "claude-opus-5-5" }
-reviewer = { model = "claude-opus-5-5" }
+spec_check = { model = "anthropic/claude-haiku-5-5" }
+author = { model = "anthropic/claude-opus-5-5" }
+reviewer = { model = "anthropic/claude-opus-5-5" }
 
-[engines.claude_code]
-pass_env = ["CLAUDE_CODE_OAUTH_TOKEN"]
+[engines.pi]
+pass_env = ["ANTHROPIC_OAUTH_TOKEN"]
 
 [runner]
 home = "/etc/fournil/agent-home"
@@ -155,10 +155,7 @@ url_file = "/run/secrets/slack-webhook"
         assert!(repo.auto_merge);
         assert_eq!(repo.auto_release.grace, Duration::from_mins(30));
         assert_eq!(config.timing.poll_interval, Duration::from_secs(30));
-        assert_eq!(
-            config.engines.claude_code.pass_env,
-            ["CLAUDE_CODE_OAUTH_TOKEN"]
-        );
+        assert_eq!(config.engines.pi.pass_env, ["ANTHROPIC_OAUTH_TOKEN"]);
         assert_eq!(config.runner.env["UV_CACHE_DIR"], "/var/cache/uv");
         assert_eq!(config.runner.identity.name, "fournil-bot");
         assert_eq!(config.runner.stop_grace, Duration::from_secs(30));
@@ -235,7 +232,9 @@ url_file = "/run/secrets/slack-webhook"
         let started = parse(EXAMPLE).unwrap();
         let (_dir, path) = written(EXAMPLE);
 
-        let budgets = reload_budgets(&path, &started.roles, |model| model.0 != "claude-opus-5-5");
+        let budgets = reload_budgets(&path, &started.roles, |model| {
+            model.0 != "anthropic/claude-opus-5-5"
+        });
 
         assert!(
             matches!(

@@ -1,8 +1,7 @@
-//! A run's session transcript as Claude Code writes it in the run's engine state:
-//! `projects/<workspace>/<session>.jsonl`, one JSON object per line. Everything in it was
+//! A run's session as pi writes it in the run's engine state:
+//! `sessions/<workspace>/<time>_<session>.jsonl`, one JSON entry per line. Everything in it was
 //! written or read by an agent: it is mapped to text, never followed or interpreted.
 
-use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -11,20 +10,12 @@ use serde_json::Value;
 use crate::api::runs::{TranscriptEntryKind, TranscriptEntryResponse};
 use crate::api::shared::Time;
 
-const PROJECTS: &str = "projects";
+const SESSIONS: &str = "sessions";
 const SUMMARY_CHARS: usize = 200;
-/// The input keys that best say what a tool was called on, most telling first.
-const TOOL_SUBJECTS: &[&str] = &[
-    "command",
-    "file_path",
-    "path",
-    "pattern",
-    "url",
-    "query",
-    "description",
-];
+/// The arguments that best say what a tool was called on, most telling first.
+const TOOL_SUBJECTS: &[&str] = &["command", "path", "pattern", "url", "query"];
 
-/// The transcript of `session` in the engine state `engine_dir`, if Claude Code wrote one.
+/// The transcript of `session` in the engine state `engine_dir`, if pi wrote one.
 ///
 /// # Errors
 ///
@@ -38,16 +29,26 @@ pub fn locate(engine_dir: &Path, session: &str) -> io::Result<Option<PathBuf>> {
         tracing::warn!(session, "not a session id, no transcript read");
         return Ok(None);
     }
-    let file = format!("{session}.jsonl");
-    let workspaces = match std::fs::read_dir(engine_dir.join(PROJECTS)) {
+    let suffix = format!("_{session}.jsonl");
+    let workspaces = match std::fs::read_dir(engine_dir.join(SESSIONS)) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
     for workspace in workspaces {
-        let path = workspace?.path().join(&file);
-        if path.is_file() {
-            return Ok(Some(path));
+        let workspace = workspace?.path();
+        if !workspace.is_dir() {
+            continue;
+        }
+        for file in std::fs::read_dir(&workspace)? {
+            let path = file?.path();
+            let named = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(&suffix));
+            if named && path.is_file() {
+                return Ok(Some(path));
+            }
         }
     }
     Ok(None)
@@ -98,19 +99,15 @@ impl TranscriptFile {
     }
 }
 
-/// Turns transcript lines into entries, numbered from 0, remembering which tool each call
-/// went to so that its result names it.
+/// Turns transcript lines into entries, numbered from 0.
 #[derive(Debug, Default)]
 struct EntryReader {
-    tools: HashMap<String, String>,
     next: u64,
 }
 
 impl EntryReader {
     fn entries(&mut self, line: &Value) -> Vec<TranscriptEntryResponse> {
-        if line.get("isSidechain").and_then(Value::as_bool) == Some(true)
-            || line.get("isMeta").and_then(Value::as_bool) == Some(true)
-        {
+        if line.get("type").and_then(Value::as_str) != Some("message") {
             return Vec::new();
         }
         let at = line
@@ -118,18 +115,22 @@ impl EntryReader {
             .and_then(Value::as_str)
             .and_then(|t| t.parse().ok())
             .map(Time);
-        let content = line.get("message").and_then(|m| m.get("content"));
-        let steps = match (line.get("type").and_then(Value::as_str), content) {
+        let Some(message) = line.get("message") else {
+            return Vec::new();
+        };
+        let content = message.get("content");
+        let steps = match (message.get("role").and_then(Value::as_str), content) {
             (Some("user"), Some(Value::String(text))) => {
                 vec![Step::text(TranscriptEntryKind::Input, text)]
             }
-            (Some("user"), Some(Value::Array(blocks))) => {
-                blocks.iter().filter_map(|b| self.user_block(b)).collect()
-            }
-            (Some("assistant"), Some(Value::Array(blocks))) => blocks
+            (Some("user"), Some(Value::Array(blocks))) => blocks
                 .iter()
-                .filter_map(|b| self.assistant_block(b))
+                .filter_map(|b| text_block(b).map(|t| Step::text(TranscriptEntryKind::Input, t)))
                 .collect(),
+            (Some("assistant"), Some(Value::Array(blocks))) => {
+                blocks.iter().filter_map(assistant_block).collect()
+            }
+            (Some("toolResult"), _) => vec![tool_result(message)],
             _ => Vec::new(),
         };
         steps
@@ -148,66 +149,57 @@ impl EntryReader {
             })
             .collect()
     }
+}
 
-    fn user_block(&self, block: &Value) -> Option<Step> {
-        match block.get("type")?.as_str()? {
-            "text" => Some(Step::text(
-                TranscriptEntryKind::Input,
-                block.get("text")?.as_str()?,
-            )),
-            "tool_result" => {
-                let output = match block.get("content") {
-                    Some(Value::String(text)) => text.clone(),
-                    Some(Value::Array(parts)) => parts
-                        .iter()
-                        .filter_map(|p| p.get("text").and_then(Value::as_str))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    _ => String::new(),
-                };
-                let tool = block
-                    .get("tool_use_id")
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.tools.get(id))
-                    .cloned();
-                let text = summary(&output);
-                let detail = (text != output).then_some(output);
-                Some(Step {
-                    kind: TranscriptEntryKind::ToolResult,
-                    tool,
-                    text,
-                    detail,
-                })
-            }
-            _ => None,
-        }
+fn text_block(block: &Value) -> Option<&str> {
+    (block.get("type")?.as_str()? == "text")
+        .then(|| block.get("text")?.as_str())
+        .flatten()
+}
+
+fn tool_result(message: &Value) -> Step {
+    let output = message
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(text_block)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = summary(&output);
+    let detail = (text != output).then_some(output);
+    Step {
+        kind: TranscriptEntryKind::ToolResult,
+        tool: message
+            .get("toolName")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        text,
+        detail,
     }
+}
 
-    fn assistant_block(&mut self, block: &Value) -> Option<Step> {
-        match block.get("type")?.as_str()? {
-            "text" => {
-                let text = block.get("text")?.as_str()?;
-                (!text.trim().is_empty()).then(|| Step::text(TranscriptEntryKind::Agent, text))
-            }
-            "tool_use" => {
-                let name = block.get("name")?.as_str()?.to_owned();
-                if let Some(id) = block.get("id").and_then(Value::as_str) {
-                    self.tools.insert(id.to_owned(), name.clone());
-                }
-                let input = block.get("input").cloned().unwrap_or(Value::Null);
-                let subject = TOOL_SUBJECTS
-                    .iter()
-                    .find_map(|key| input.get(key).and_then(Value::as_str))
-                    .map_or_else(|| summary(&input.to_string()), summary);
-                Some(Step {
-                    kind: TranscriptEntryKind::ToolCall,
-                    tool: Some(name),
-                    text: subject,
-                    detail: serde_json::to_string_pretty(&input).ok(),
-                })
-            }
-            _ => None,
+fn assistant_block(block: &Value) -> Option<Step> {
+    match block.get("type")?.as_str()? {
+        "text" => {
+            let text = block.get("text")?.as_str()?;
+            (!text.trim().is_empty()).then(|| Step::text(TranscriptEntryKind::Agent, text))
         }
+        "toolCall" => {
+            let name = block.get("name")?.as_str()?.to_owned();
+            let arguments = block.get("arguments").cloned().unwrap_or(Value::Null);
+            let subject = TOOL_SUBJECTS
+                .iter()
+                .find_map(|key| arguments.get(key).and_then(Value::as_str))
+                .map_or_else(|| summary(&arguments.to_string()), summary);
+            Some(Step {
+                kind: TranscriptEntryKind::ToolCall,
+                tool: Some(name),
+                text: subject,
+                detail: serde_json::to_string_pretty(&arguments).ok(),
+            })
+        }
+        _ => None,
     }
 }
 

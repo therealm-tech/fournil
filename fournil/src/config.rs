@@ -70,6 +70,10 @@ mod tests {
     const EXAMPLE: &str = r#"
 state_dir = "/var/lib/fournil"
 
+[database]
+url = "postgres://fournil@db.example/fournil?sslmode=verify-full"
+password_file = "/run/secrets/postgres-password"
+
 [forges.github]
 kind = "github"
 app_id = 1234

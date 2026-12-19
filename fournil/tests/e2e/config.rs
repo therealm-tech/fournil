@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use domain::config::{
-    AutoRelease, Budgets, ClaudeCodeConfig, Engines, OperatorConfig, ProjectConfig,
+    AutoRelease, Budgets, ClaudeCodeConfig, DatabaseConfig, Engines, OperatorConfig, ProjectConfig,
     RepositoryConfig, RoleConfig, Roles, RunnerConfig, Timing, UiConfig,
 };
 use domain::run::{Model, Usd};
@@ -35,8 +35,8 @@ impl Repository {
     }
 }
 
-/// One project over `repositories`, the agents on `FOURNIL_E2E_MODEL` and each ticket and
-/// release capped at `FOURNIL_E2E_TICKET_BUDGET`.
+/// One project over `repositories`, the agents on `FOURNIL_E2E_MODEL`, each ticket and
+/// release capped at `FOURNIL_E2E_TICKET_BUDGET`, and the database at `DATABASE_URL`.
 pub fn operator(
     state_dir: PathBuf,
     forges: &[&ForgeSection],
@@ -92,6 +92,10 @@ pub fn operator(
         webhooks: Vec::new(),
         ui: UiConfig::default(),
         state_dir,
+        database: DatabaseConfig {
+            url: std::env::var("DATABASE_URL").expect("DATABASE_URL names the e2e database"),
+            password_file: None,
+        },
     }
 }
 

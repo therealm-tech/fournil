@@ -24,6 +24,7 @@ reviewer = { path = "../reviewer" }
 runner-local = { path = "../runner-local" }
 scheduler = { path = "../scheduler" }
 serde_json.workspace = true
+store-postgres = { path = "../store-postgres" }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -37,6 +38,7 @@ domain = { path = "../domain", features = ["mock"] }
 nix.workspace = true
 reqwest.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

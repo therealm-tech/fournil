@@ -325,6 +325,7 @@ fn config() -> OperatorConfig {
         "budgets": {"per_ticket": 10.0, "attempts": 3},
         "timing": {"reminder_interval": "1h", "ci_timeout": "30m", "stuck_after": "1h"},
         "state_dir": "/var/lib/fournil",
+        "database": {"url": "postgres://fournil@localhost/fournil"},
     }))
     .unwrap()
 }

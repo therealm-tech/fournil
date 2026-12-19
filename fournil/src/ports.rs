@@ -1,18 +1,66 @@
-//! The scheduler's own ports, served by the publisher, the reviewer and the release circuit.
+//! The scheduler's own ports, served by the publisher, the reviewer and the release circuit,
+//! and the runner it drives, which starts nothing while the instance lock is lost.
 
 use std::sync::Arc;
 
 use domain::config::RepositoryConfig;
 use domain::event::Cause;
 use domain::outcome::Verdict;
-use domain::ports::PortResult;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequest, PullRequestId, Releases, Repositories};
 use domain::ports::runner::Runner;
-use domain::run::{Manifest, MirrorSpec, RunId, Usd};
+use domain::ports::{PortError, PortResult};
+use domain::run::{Manifest, MirrorSpec, ReleaseRun, ReleaseSpec, RunId, RunSpec, Usd};
 use domain::ticket::{Issue, Milestone, TicketId};
 use scheduler::ports::{Changes, Publication, Update};
+use store_postgres::Lease;
+
+#[derive(Debug, thiserror::Error)]
+#[error("the instance lock is lost: another instance may hold it")]
+struct LockLost;
+
+/// The runner, refusing to start a run while the instance lock is lost: another instance may
+/// have taken it, and would start the same run.
+#[derive(Debug, Clone)]
+pub struct Leased<R> {
+    runner: R,
+    lease: Lease,
+}
+
+impl<R> Leased<R> {
+    pub fn new(runner: R, lease: Lease) -> Self {
+        Self { runner, lease }
+    }
+
+    fn check(&self) -> PortResult<()> {
+        if self.lease.is_held() {
+            Ok(())
+        } else {
+            Err(PortError::Transient(Box::new(LockLost)))
+        }
+    }
+}
+
+impl<R: Runner> Runner for Leased<R> {
+    async fn start(&self, spec: RunSpec) -> PortResult<()> {
+        self.check()?;
+        self.runner.start(spec).await
+    }
+
+    async fn list_active(&self) -> PortResult<Vec<RunId>> {
+        self.runner.list_active().await
+    }
+
+    async fn cancel(&self, run: &RunId) -> PortResult<()> {
+        self.runner.cancel(run).await
+    }
+
+    async fn release(&self, spec: ReleaseSpec) -> PortResult<ReleaseRun> {
+        self.check()?;
+        self.runner.release(spec).await
+    }
+}
 
 pub struct Publisher<F, A, E>(pub Arc<publisher::Publisher<F, A, E>>);
 
@@ -127,5 +175,158 @@ where
         cause: &Cause,
     ) -> PortResult<()> {
         self.0.advance(repository, milestones, now, cause).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use domain::outcome::Role;
+    use domain::ports::runner::MockRunner;
+    use domain::repo::RepoRef;
+    use domain::run::{
+        CommitId, GitRemote, Model, RunInput, TargetSpec, TicketText, WorkspaceSpec,
+    };
+    use domain::secret::Secret;
+    use domain::ticket::IssueNumber;
+    use sqlx::PgPool;
+    use store_postgres::{Database, Heartbeat, InstanceLock};
+    use tokio::sync::watch;
+
+    use super::*;
+
+    /// Slow enough that a lost lock reads lost for a while before it is taken again.
+    const HEARTBEAT: Heartbeat = Heartbeat {
+        every: Duration::from_millis(500),
+        timeout: Duration::from_secs(5),
+    };
+
+    fn spec() -> RunSpec {
+        let repo = RepoRef::new("github", "acme/shop");
+        RunSpec {
+            run: RunId("r1".into()),
+            ticket: TicketId {
+                repo: repo.clone(),
+                issue: IssueNumber(7),
+            },
+            role: Role::Author,
+            milestone: None,
+            model: Model("claude-opus-5-5".into()),
+            budget: Usd(5.0),
+            resume: None,
+            workspace: WorkspaceSpec {
+                target: TargetSpec {
+                    repo,
+                    remote: GitRemote {
+                        url: "https://github.com/acme/shop.git".into(),
+                        username: "x-access-token".into(),
+                        token: Secret::new("forge-token"),
+                    },
+                    base: CommitId("0123abc".into()),
+                    checkout: "0123abc".into(),
+                },
+                mirrors: Vec::new(),
+            },
+            input: RunInput::Ticket(TicketText {
+                title: "Add a file".into(),
+                body: "Add f.txt.".into(),
+            }),
+            broker_project: None,
+        }
+    }
+
+    fn runner_starting(times: usize) -> MockRunner {
+        let mut runner = MockRunner::new();
+        runner
+            .expect_start()
+            .times(times)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        runner
+    }
+
+    /// The lock of `pool`'s database, whose connection was just dropped: its lease reads lost.
+    async fn lost_lock(pool: PgPool) -> InstanceLock {
+        let lock = Database::migrate(pool.clone())
+            .await
+            .unwrap()
+            .lock_instance(HEARTBEAT)
+            .await
+            .unwrap();
+        sqlx::query(
+            "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let lease = lock.lease();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while lease.is_held() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the lease never read lost");
+        lock
+    }
+
+    #[tokio::test]
+    async fn starts_a_run_while_the_lock_is_held() {
+        let (_held, lease) = watch::channel(true);
+        let runner = Leased::new(runner_starting(1), Lease::from(lease));
+
+        let started = runner.start(spec()).await;
+
+        assert!(started.is_ok(), "{started:?}");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_release_run_while_the_lock_is_lost() {
+        let (_held, lease) = watch::channel(false);
+        let mut inner = MockRunner::new();
+        inner.expect_release().never();
+        let runner = Leased::new(inner, Lease::from(lease));
+        let spec = ReleaseSpec {
+            run: RunId("release".into()),
+            target: spec().workspace.target,
+            version: "1.2.0".parse().unwrap(),
+            model: Model("claude-opus-5-5".into()),
+            budget: Usd(1.0),
+            pull_requests: Vec::new(),
+        };
+
+        let released = runner.release(spec).await;
+
+        assert!(
+            matches!(released, Err(PortError::Transient(_))),
+            "{released:?}"
+        );
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn starts_no_run_once_the_lock_s_connection_drops(pool: PgPool) {
+        let lock = lost_lock(pool).await;
+        let runner = Leased::new(runner_starting(0), lock.lease());
+
+        let started = runner.start(spec()).await;
+
+        assert!(
+            matches!(started, Err(PortError::Transient(_))),
+            "{started:?}"
+        );
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn starts_runs_again_once_the_lock_is_held_again(pool: PgPool) {
+        let lock = lost_lock(pool).await;
+        let runner = Leased::new(runner_starting(1), lock.lease());
+        tokio::time::timeout(Duration::from_secs(10), lock.lease().held())
+            .await
+            .expect("the lock was never held again");
+
+        let started = runner.start(spec()).await;
+
+        assert!(started.is_ok(), "{started:?}");
     }
 }

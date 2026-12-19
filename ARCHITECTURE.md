@@ -569,7 +569,9 @@ the account's, proves nothing. Changing or resetting a password, and disabling a
 one to the epoch, which drops every session of the account at once, on every instance and
 across restarts; a password change signs its own browser in again with the new epoch. An update
 stream is authorized for five minutes at most, then ends, and the browser reconnects with its
-`Last-Event-ID` to be checked again.
+`Last-Event-ID` to be checked again. Before each batch it sends, a stream also reads the
+caller's membership, role and the workspace's repositories again: it ends once the caller is no
+member, and what it sends next follows a new role or a repository detached meanwhile.
 
 Both cookies are `HttpOnly`, `SameSite=Lax` and `Path=/`, whatever path the public URL has. When
 the public URL is `https`, they are `Secure` and named `__Host-fournil_session` and
@@ -632,7 +634,7 @@ takes the UI's page or an allowed origin.
 | session cookies | theft | `HttpOnly`, `Secure` and `__Host-` over https, eight hours, logout revocation, the epoch |
 | session cookies | another site acting as the person | `SameSite=Lax`, the origin check on every change, a CSP with no inline script |
 | workspace content | a stranger guessing slugs | 404 alike for a missing workspace and one the caller is not a member of, before any redirect |
-| workspace content | a removed member's session or API token | the membership read on every request; their tokens for the workspace deleted |
+| workspace content | a removed member's session or API token | the membership read on every request and before every batch of an open update stream; their tokens for the workspace deleted |
 | workspace content | an admin raising themselves or a friend | admins manage members and viewers only; owners alone grant admin or owner |
 | workspace content | an old link leading to another workspace | a slug stays its workspace's for good |
 | workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |

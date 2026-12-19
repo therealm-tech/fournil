@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use crate::auth::tests::{Browser, Instance};
 
 mod isolation;
+mod updates;
 
 const SHOP: &str = "github%3Aacme%2Fshop";
 

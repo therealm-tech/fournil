@@ -102,9 +102,10 @@ fn message(update: &UpdateResponse, cursor: Option<&Cursor>) -> Option<Event> {
 }
 
 /// One client's stream: what the log gains, the transcript of `run` while it runs, and a
-/// heartbeat when nothing else goes out. Ends when the client leaves, the UI stops, or the
-/// viewer expires: the client then reconnects with `Last-Event-ID`, and its request is
-/// authorized afresh.
+/// heartbeat when nothing else goes out. The caller's membership, role and the repositories
+/// the workspace reads are read again before each batch. Ends when the client leaves, the UI
+/// stops, the caller is no member any more, or the viewer expires: the client then reconnects
+/// with `Last-Event-ID`, and its request is authorized afresh.
 struct Follower {
     state: AppState,
     seat: Seat,
@@ -155,7 +156,7 @@ impl Follower {
 
     /// Sends the entries the transcript gained; `false` once the client left.
     async fn send_transcript(&mut self) -> bool {
-        let Some(run) = self.run.clone() else {
+        let Some(run) = self.run.clone().filter(|_| self.seat.reads_agents()) else {
             return true;
         };
         if self.transcript.is_none() {
@@ -215,6 +216,18 @@ impl Follower {
             .unwrap_or_default();
         let expiry = Instant::now() + left;
         loop {
+            match self.seat.again(&self.state).await {
+                Ok(Some(seat)) => self.seat = seat,
+                Ok(None) => {
+                    tracing::debug!("update stream ended: its caller left the workspace");
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "update stream ended: cannot read its caller's seat");
+                    return;
+                }
+            }
+            log.borrow_and_update();
             let Some(more) = self.send_events().await else {
                 return;
             };

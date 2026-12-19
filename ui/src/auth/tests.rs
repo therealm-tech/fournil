@@ -227,6 +227,19 @@ impl Browser {
         self.send_body(ui, Method::POST, uri, body).await
     }
 
+    /// Opens `uri` and hands back its body as it streams, for the update stream.
+    pub(crate) async fn stream(
+        &self,
+        ui: &Instance,
+        uri: &str,
+    ) -> (StatusCode, axum::body::BodyDataStream) {
+        let response = crate::app(ui.state.clone(), None)
+            .oneshot(self.request(&Method::GET, uri, None))
+            .await
+            .unwrap();
+        (response.status(), response.into_body().into_data_stream())
+    }
+
     async fn send_body(
         &mut self,
         ui: &Instance,
@@ -234,39 +247,8 @@ impl Browser {
         uri: &str,
         body: Option<(&str, String)>,
     ) -> Answer {
-        let mut request = Request::builder()
-            .method(method.clone())
-            .uri(uri)
-            .header("host", "ui.example")
-            .header("x-forwarded-for", self.ip);
-        if let Some(origin) = self.origin {
-            let site = if origin == PUBLIC_URL {
-                "same-origin"
-            } else {
-                "cross-site"
-            };
-            request = request.header("sec-fetch-site", site);
-            if method != Method::GET {
-                request = request.header("origin", origin);
-            }
-        }
-        if !self.cookies.is_empty() {
-            let cookies: Vec<_> = self
-                .cookies
-                .iter()
-                .map(|(name, value)| format!("{name}={value}"))
-                .collect();
-            request = request.header("cookie", cookies.join("; "));
-        }
-        if let Some(token) = &self.bearer {
-            request = request.header("authorization", format!("Bearer {token}"));
-        }
-        let request = match body {
-            Some((kind, body)) => request.header("content-type", kind).body(Body::from(body)),
-            None => request.body(Body::empty()),
-        };
         let response = crate::app(ui.state.clone(), None)
-            .oneshot(request.unwrap())
+            .oneshot(self.request(&method, uri, body))
             .await
             .unwrap();
         for set in response.headers().get_all("set-cookie") {
@@ -289,6 +271,41 @@ impl Browser {
             headers,
             body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
         }
+    }
+
+    fn request(&self, method: &Method, uri: &str, body: Option<(&str, String)>) -> Request<Body> {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("host", "ui.example")
+            .header("x-forwarded-for", self.ip);
+        if let Some(origin) = self.origin {
+            let site = if origin == PUBLIC_URL {
+                "same-origin"
+            } else {
+                "cross-site"
+            };
+            request = request.header("sec-fetch-site", site);
+            if *method != Method::GET {
+                request = request.header("origin", origin);
+            }
+        }
+        if !self.cookies.is_empty() {
+            let cookies: Vec<_> = self
+                .cookies
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            request = request.header("cookie", cookies.join("; "));
+        }
+        if let Some(token) = &self.bearer {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        match body {
+            Some((kind, body)) => request.header("content-type", kind).body(Body::from(body)),
+            None => request.body(Body::empty()),
+        }
+        .unwrap()
     }
 
     async fn log_in(&mut self, ui: &Instance, email: &str, password: &str) -> Answer {

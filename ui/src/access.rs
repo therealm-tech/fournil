@@ -236,6 +236,36 @@ impl Seat {
     pub fn reads_agents(&self) -> bool {
         self.role.at_least(WorkspaceRole::Member)
     }
+
+    /// The seat as the database has it now: the caller's role in the same workspace and the
+    /// repositories it reads, `None` once the caller is no member of it or it is gone.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unavailable`] when the database cannot answer.
+    pub async fn again(&self, state: &AppState) -> Result<Option<Self>, ApiError> {
+        match state.gate() {
+            Gate::Accounts(auth) => {
+                let workspaces = auth.accounts().workspaces();
+                let Some(workspace) = workspaces.workspace(self.workspace.id).await? else {
+                    return Ok(None);
+                };
+                let Some((role, scope)) =
+                    standing(&workspaces, workspace.id, self.caller.user.id).await?
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(Self {
+                    caller: self.caller.clone(),
+                    workspace,
+                    role,
+                    scope,
+                }))
+            }
+            #[cfg(test)]
+            Gate::As(_) | Gate::Seated(..) => Ok(Some(self.clone())),
+        }
+    }
 }
 
 impl FromRequestParts<AppState> for Seat {
@@ -303,18 +333,9 @@ async fn seat(
                 .await?
                 .filter(|w| caller.workspace.is_none_or(|token| token == w.id))
                 .ok_or_else(not_found)?;
-            let role = workspaces
-                .role_of(workspace.id, caller.user.id)
+            let (role, scope) = standing(&workspaces, workspace.id, caller.user.id)
                 .await?
                 .ok_or_else(not_found)?;
-            let mut scope = Scope::default();
-            for held in workspaces.repositories(workspace.id).await? {
-                scope.add(
-                    domain::repo::RepoRef::new(&held.forge, &held.path),
-                    held.attached_at,
-                    held.detached_at,
-                );
-            }
             Ok((workspace, role, scope))
         }
         #[cfg(test)]
@@ -322,6 +343,27 @@ async fn seat(
         #[cfg(test)]
         Gate::Seated(_, role) => test_seat(state, slug, *role),
     }
+}
+
+/// The role of `user` in the workspace and the repositories it reads, `None` for someone who is
+/// not a member.
+async fn standing(
+    workspaces: &store_postgres::workspaces::Workspaces,
+    workspace: uuid::Uuid,
+    user: uuid::Uuid,
+) -> Result<Option<(WorkspaceRole, Scope)>, ApiError> {
+    let Some(role) = workspaces.role_of(workspace, user).await? else {
+        return Ok(None);
+    };
+    let mut scope = Scope::default();
+    for held in workspaces.repositories(workspace).await? {
+        scope.add(
+            domain::repo::RepoRef::new(&held.forge, &held.path),
+            held.attached_at,
+            held.detached_at,
+        );
+    }
+    Ok(Some((role, scope)))
 }
 
 #[cfg(test)]

@@ -44,10 +44,12 @@ const PLANTED: &[(&str, &str)] = &[
 ];
 
 /// The binary `FOURNIL_TEST_PI` names, as `[runner.local.pi]` would, or `pi` on the `PATH`.
+fn program() -> PathBuf {
+    std::env::var_os("FOURNIL_TEST_PI").map_or_else(|| "pi".into(), Into::into)
+}
+
 fn pi() -> Pi {
-    let program: PathBuf =
-        std::env::var_os("FOURNIL_TEST_PI").map_or_else(|| "pi".into(), Into::into);
-    Pi::start(&program)
+    Pi::start(&program())
         .expect("pi does not start: install the tools of mise.toml or set FOURNIL_TEST_PI")
 }
 
@@ -544,6 +546,19 @@ fn has_no_price_for_a_model_the_catalogue_gives_none() {
     let priced = engine.priced(&Model("nvidia/mistralai/mistral-large-4-1t-a52b".into()));
 
     assert!(!priced);
+}
+
+#[test]
+fn lists_the_anthropic_models_a_placeholder_key_reaches_with_their_prices() {
+    let env = [
+        ("PATH".to_owned(), std::env::var("PATH").unwrap()),
+        ("ANTHROPIC_API_KEY".to_owned(), "placeholder".to_owned()),
+    ];
+
+    let models = engine_pi::provider_models(&program(), &env, "anthropic").unwrap();
+
+    let haiku = models.iter().find(|m| m.id == "claude-haiku-5-5").unwrap();
+    assert!(haiku.input_usd_per_mtok > 0.0 && haiku.output_usd_per_mtok > 0.0);
 }
 
 #[test]

@@ -2,9 +2,9 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
-import { type FakeData, runId, sampleData } from "../fake/data";
+import { ACME, type FakeData, runId, sampleData } from "../fake/data";
 
-/** The sample data, plus a repository on the GitLab forge with the same path as acme/web. */
+/** The sample data, plus a repository acme holds on the GitLab forge with the same path as acme/web. */
 function withTwinOnGitLab(): FakeData {
   const data = sampleData();
   data.repositories.push({
@@ -18,6 +18,7 @@ function withTwinOnGitLab(): FakeData {
     autoMerge: true,
     autoRelease: false,
   });
+  data.holders["gitlab:acme/web"] = ACME;
   return data;
 }
 

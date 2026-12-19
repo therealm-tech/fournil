@@ -369,8 +369,9 @@ either.
 email_allowlist = ["ada@example.com", "@acme.example"]
 ```
 
-Anyone signed in creates a workspace and owns it. Its owners and admins attach repositories of
-the configuration under *Repositories*, one workspace at a time, and invite people under
+Anyone signed in creates a workspace and owns it. An instance admin attaches repositories of the
+configuration to it under *Admin*, one workspace at a time; its owners and admins detach them
+under *Repositories*, and invite people under
 *Members* with a link that works once, for 7 days, for someone who already has an account. The
 link shows the workspace's name and the role, and joins only once the person clicks *Join*. A
 role says what each member does:
@@ -382,8 +383,8 @@ role says what each member does:
 | member | everything, transcripts and agents' messages included | nothing |
 | viewer | the board, tickets, costs and history, without what agents wrote | nothing |
 
-The last owner can neither leave nor be demoted. An instance admin reads no workspace it is not
-a member of. `fournil run` works every repository of the configuration, whichever workspace holds
+The last owner can neither leave nor be demoted. An instance admin attaches repositories to any
+workspace, and reads none it is not a member of. `fournil run` works every repository of the configuration, whichever workspace holds
 it.
 
 A login lasts eight hours. Draw a session key so that a restart keeps people logged in:

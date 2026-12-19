@@ -3,6 +3,7 @@ import { markLoggedOut, resetAuth } from "./auth";
 import { apiPath, send, sendJson } from "./client";
 import {
   zGetApiV1InvitationsResponse,
+  zGetApiV1RepositoriesResponse,
   zGetApiV1TokensResponse,
   zGetApiV1UsersResponse,
   zPatchApiV1UsersByUserIdResponse,
@@ -153,5 +154,34 @@ export function useDeleteInvitation() {
   return useMutation({
     mutationFn: (invitationId: string) => send("DELETE", apiPath("invitations", invitationId)),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["invitations"] }),
+  });
+}
+
+/** Every repository of the instance, with the workspace holding it. */
+export function useInstanceRepositories() {
+  return useQuery({
+    queryKey: ["instance-repositories"],
+    queryFn: ({ signal }) =>
+      allPages(apiPath("repositories"), {}, zGetApiV1RepositoriesResponse, signal),
+  });
+}
+
+export function useAttachRepository() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      repositoryId,
+      workspaceSlug,
+    }: {
+      repositoryId: string;
+      workspaceSlug: string;
+    }) => send("PUT", apiPath("repositories", repositoryId, "workspace"), { workspaceSlug }),
+    onSettled: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["instance-repositories"] }),
+        queryClient.invalidateQueries({ queryKey: ["repositories"] }),
+        queryClient.invalidateQueries({ queryKey: ["projects"] }),
+      ]);
+    },
   });
 }

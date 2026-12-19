@@ -416,8 +416,9 @@ reads its board, tickets, costs and history, without what agents wrote. The last
 neither leave nor be demoted, checked under a lock on the workspace's row, so that two owners
 demoting each other at once cannot both succeed. A role change, a removal and a new member
 invitation read the role of the account asking, and of the member it touches, under that same
-lock: an admin's change racing an owner's promotion finds the promoted owner and is refused. An instance admin manages accounts, not
-workspaces: it reads none it is not a member of.
+lock: an admin's change racing an owner's promotion finds the promoted owner and is refused. An instance admin manages accounts and
+which workspace holds each repository, not what a workspace shows: it reads none it is not a
+member of.
 
 Every read of what fournil observed sits under `/api/v1/workspaces/{slug}`, and the `Seat`
 extractor reads the caller's role there on every request. A workspace the caller is not a
@@ -443,7 +444,14 @@ out, on the click on a login provider below that same name and role. A look-alik
 link therefore cannot make a person a member, and collect what they enter there, without them
 seeing whose workspace it is.
 
-A workspace holds repositories of the configuration, one workspace at a time, and reads of each
+A workspace holds repositories of the configuration, one workspace at a time. Only an instance
+admin attaches one, at `PUT /api/v1/repositories/{id}/workspace`, and only an instance admin
+lists them all, with the workspace holding each, at `GET /api/v1/repositories`: an account that
+creates a workspace, and owns it, cannot attach to it a repository whose tickets, runs and
+transcripts it should not read. A workspace lists only the repositories it holds, and its owners
+and admins detach them. The attachment lives at the repository's address rather than the
+workspace's because the instance admin who sets it need not be a member, and a `PUT` of the
+holder states the outcome, so that a retry attaches nothing twice. A workspace reads of each
 what the log recorded from the moment it attached it until it detached it: tickets, runs,
 messages and who read them, releases, milestones and events from before, or while another
 workspace held it, stay out. What the forges say now, a ticket's label, title, pull request and
@@ -646,6 +654,7 @@ takes the UI's page or an allowed origin.
 | workspace content | an admin raising themselves or a friend | admins manage members and viewers only; owners alone grant admin or owner |
 | workspace content | an old link leading to another workspace | a slug stays its workspace's for good, and taken by none once it is deleted |
 | workspace slugs | an account listing them through `slug-taken` | slugs are not secret: one grants nothing without a membership |
+| workspace content | an account attaching repositories it should not read | only an instance admin attaches, and lists the instance's repositories |
 | workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
 | workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |

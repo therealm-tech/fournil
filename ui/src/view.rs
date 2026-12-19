@@ -182,6 +182,17 @@ pub fn repository_id(repo: &RepoRef) -> String {
     repo.to_string()
 }
 
+/// Where the forge shows `repo`.
+#[must_use]
+pub fn repository_url(config: &OperatorConfig, repo: &RepoRef) -> String {
+    config
+        .forges
+        .get(&repo.forge)
+        .map_or_else(String::new, |f| {
+            format!("{}/{}", f.web_url().trim_end_matches('/'), repo.path)
+        })
+}
+
 #[must_use]
 pub fn parse_repository_id(id: &str) -> Option<RepoRef> {
     let (forge, path) = id.split_once(':')?;
@@ -294,12 +305,7 @@ impl<'a> View<'a> {
 
     #[must_use]
     pub fn repository_url(&self, repo: &RepoRef) -> String {
-        self.config
-            .forges
-            .get(&repo.forge)
-            .map_or_else(String::new, |f| {
-                format!("{}/{}", f.web_url().trim_end_matches('/'), repo.path)
-            })
+        repository_url(self.config, repo)
     }
 
     #[must_use]

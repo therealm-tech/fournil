@@ -262,8 +262,8 @@ pub fn routes() -> ApiRouter<AppState> {
                     op.tag(TAG_WORKSPACES)
                         .summary("Delete a workspace")
                         .description(
-                            "Owners only. Its members lose access at once, and another workspace \
-                         may attach its repositories.",
+                            "Owners only. Its members lose access at once, and its repositories \
+                             can go to another workspace.",
                         )
                         .security_requirement(SCHEME_SESSION)
                         .response::<204, ()>(),

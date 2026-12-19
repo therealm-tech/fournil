@@ -133,6 +133,8 @@ pub struct HeldRepository {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Holding {
     pub workspace_id: Uuid,
+    pub workspace_slug: String,
+    pub workspace_name: String,
     pub forge: String,
     pub path: String,
 }
@@ -266,6 +268,8 @@ struct HeldRow {
 #[derive(sqlx::FromRow)]
 struct HoldingRow {
     workspace_id: Uuid,
+    workspace_slug: String,
+    workspace_name: String,
     forge: String,
     #[sqlx(rename = "repository_path")]
     path: String,
@@ -749,7 +753,7 @@ impl Workspaces {
             .collect())
     }
 
-    /// Every repository some workspace holds now.
+    /// Every repository some workspace holds now, with that workspace's slug and name.
     ///
     /// # Errors
     ///
@@ -764,6 +768,8 @@ impl Workspaces {
             .into_iter()
             .map(|row| Holding {
                 workspace_id: row.workspace_id,
+                workspace_slug: row.workspace_slug,
+                workspace_name: row.workspace_name,
                 forge: row.forge,
                 path: row.path,
             })

@@ -1,12 +1,12 @@
 import type {
   EventResponse,
+  InstanceRepositoryResponse,
   InvitationResponse,
   MemberInvitationResponse,
   MemberResponse,
   MessageResponse,
   MilestoneResponse,
   ProjectResponse,
-  ReachableRepositoryResponse,
   ReleaseResponse,
   RepositoryResponse,
   RunResponse,
@@ -19,8 +19,8 @@ import type {
   WorkspaceRole,
 } from "../api/types";
 
-/** A repository the instance reaches; who holds it comes from `FakeData.holders`. */
-export type FakeReachable = Omit<ReachableRepositoryResponse, "holder">;
+/** A repository of the instance; who holds it comes from `FakeData.holders`. */
+export type FakeInstanceRepository = Omit<InstanceRepositoryResponse, "workspace">;
 
 export interface FakeData {
   session: SessionResponse;
@@ -34,7 +34,7 @@ export interface FakeData {
   members: Record<string, MemberResponse[]>;
   /** By workspace id. */
   memberInvitations: Record<string, MemberInvitationResponse[]>;
-  reachable: FakeReachable[];
+  instanceRepositories: FakeInstanceRepository[];
   /** The id of the workspace holding each repository, by repository id. */
   holders: Record<string, string>;
   users: UserResponse[];
@@ -568,7 +568,7 @@ export function sampleData(): FakeData {
       ],
       [LABS]: [],
     },
-    reachable: [
+    instanceRepositories: [
       ...["api", "web", "worker", "infra", "billing"].map((name) => ({
         id: repositoryId(name),
         forgeId: "github",

@@ -123,13 +123,13 @@ export const zForgeResponse = z.object({
 });
 
 /**
- * Who holds a repository the workspace could attach.
+ * The workspace that holds a repository.
  */
-export const zHolderResponse = z.union([
-    z.literal('this'),
-    z.literal('other'),
-    z.literal('none')
-]);
+export const zHolderResponse = z.object({
+    id: z.string(),
+    name: z.string(),
+    slug: z.string()
+});
 
 export const zIdentityPath = z.object({
     identityId: z.uuid()
@@ -142,6 +142,17 @@ export const zIdentityResponse = z.object({
     handle: z.string(),
     id: z.string(),
     providerId: z.string()
+});
+
+/**
+ * A repository of the configuration, as an instance admin sees it to attach it.
+ */
+export const zInstanceRepositoryResponse = z.object({
+    forgeId: z.string(),
+    id: z.string(),
+    path: z.string(),
+    url: z.string(),
+    workspace: zHolderResponse.nullish()
 });
 
 export const zInstanceRoleResponse = z.union([
@@ -211,6 +222,16 @@ export const zPage15 = z.object({
 });
 
 /**
+ * One page of a collection.
+ */
+export const zPage6 = z.object({
+    items: z.array(zInstanceRepositoryResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
+});
+
+/**
  * Which page of a collection to return. A handler takes it as a query of its own, beside its
  * filters: `serde_urlencoded` cannot read numbers through `#[serde(flatten)]`.
  */
@@ -265,27 +286,6 @@ export const zPullRequestResponse = z.object({
     number: z.int().gte(0),
     state: zPullRequestStateResponse,
     url: z.string()
-});
-
-/**
- * A repository the instance reaches, which a workspace may attach.
- */
-export const zReachableRepositoryResponse = z.object({
-    forgeId: z.string(),
-    holder: zHolderResponse,
-    id: z.string(),
-    path: z.string(),
-    url: z.string()
-});
-
-/**
- * One page of a collection.
- */
-export const zPage7 = z.object({
-    items: z.array(zReachableRepositoryResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
 });
 
 export const zReleaseCheck = z.enum([
@@ -834,11 +834,18 @@ export const zProjectResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage6 = z.object({
+export const zPage7 = z.object({
     items: z.array(zProjectResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     total: z.int().gte(0)
+});
+
+/**
+ * The workspace to hold a repository.
+ */
+export const zUpdateRepositoryWorkspaceRequest = z.object({
+    workspaceSlug: z.string()
 });
 
 /**
@@ -1255,6 +1262,30 @@ export const zPostApiV1MembershipsBody = zCreateMembershipRequest;
  */
 export const zPostApiV1MembershipsResponse = zWorkspaceResponse;
 
+export const zGetApiV1RepositoriesQuery = z.object({
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1RepositoriesResponse = zPage6;
+
+/**
+ * The workspace to hold a repository.
+ */
+export const zPutApiV1RepositoriesByRepositoryIdWorkspaceBody = zUpdateRepositoryWorkspaceRequest;
+
+export const zPutApiV1RepositoriesByRepositoryIdWorkspacePath = z.object({
+    repositoryId: z.string()
+});
+
+/**
+ * no content
+ */
+export const zPutApiV1RepositoriesByRepositoryIdWorkspaceResponse = z.void();
+
 export const zGetApiV1WorkspacesByWorkspaceSlugProjectsPath = z.object({
     workspaceSlug: z.string()
 });
@@ -1267,7 +1298,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugProjectsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugProjectsResponse = zPage6;
+export const zGetApiV1WorkspacesByWorkspaceSlugProjectsResponse = zPage7;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNamePath = z.object({
     workspaceSlug: z.string(),
@@ -1278,20 +1309,6 @@ export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNamePath = z.obj
  * A project with a repository the workspace holds or held.
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameResponse = zProjectResponse;
-
-export const zGetApiV1WorkspacesByWorkspaceSlugReachableRepositoriesPath = z.object({
-    workspaceSlug: z.string()
-});
-
-export const zGetApiV1WorkspacesByWorkspaceSlugReachableRepositoriesQuery = z.object({
-    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
-    perPage: z.int().gte(1).lte(100).optional()
-});
-
-/**
- * One page of a collection.
- */
-export const zGetApiV1WorkspacesByWorkspaceSlugReachableRepositoriesResponse = zPage7;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesPath = z.object({
     workspaceSlug: z.string()
@@ -1328,16 +1345,6 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdPath = 
  * A repository fournil manages, which the caller can read.
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdResponse = zRepositoryResponse;
-
-export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdPath = z.object({
-    workspaceSlug: z.string(),
-    repositoryId: z.string()
-});
-
-/**
- * no content
- */
-export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdResponse = z.void();
 
 export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesPath = z.object({
     workspaceSlug: z.string(),

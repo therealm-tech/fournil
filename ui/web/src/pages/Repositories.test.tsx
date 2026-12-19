@@ -4,8 +4,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
 import { server } from "../../test/setup";
-import { repositoryId } from "../fake/data";
-import { problem } from "../fake/handlers";
+import { repositoryId, sampleData } from "../fake/data";
 
 const REPOSITORIES = "/w/acme/repositories";
 
@@ -16,32 +15,20 @@ async function row(path: string) {
   return within(found);
 }
 
+function plainAccount() {
+  const data = sampleData();
+  const user = data.session.user;
+  if (!user) throw new Error("the sample data has a session");
+  data.session = { ...data.session, user: { ...user, instanceRole: null } };
+  return data;
+}
+
 describe("Repositories", () => {
-  it("attaches a repository no workspace holds", async () => {
-    let attached: unknown;
-    server.use(
-      http.put("/api/v1/workspaces/:slug/repositories/:repositoryId", ({ params }) => {
-        attached = params.repositoryId;
-        return new HttpResponse(null, { status: 204 });
-      }),
-    );
-    const user = userEvent.setup();
+  it("lists the repositories the workspace holds", async () => {
     renderAt(REPOSITORIES);
-    const infra = await row("acme/infra");
 
-    await user.click(infra.getByRole("button", { name: "Attach" }));
-
-    await waitFor(() => expect(attached).toBe(repositoryId("infra")));
-  });
-
-  it("shows the state the repository is in once attached", async () => {
-    const user = userEvent.setup();
-    renderAt(REPOSITORIES);
-    const infra = await row("acme/infra");
-
-    await user.click(infra.getByRole("button", { name: "Attach" }));
-
-    expect(await infra.findByRole("cell", { name: "Attached" })).toBeInTheDocument();
+    expect(await row("acme/api")).toBeDefined();
+    expect(screen.queryByRole("rowheader", { name: /^acme\/infra / })).not.toBeInTheDocument();
   });
 
   it("detaches a repository once confirmed", async () => {
@@ -66,29 +53,36 @@ describe("Repositories", () => {
     await waitFor(() => expect(detached).toBe(repositoryId("api")));
   });
 
-  it("keeps a repository another workspace holds from being attached, without naming it", async () => {
-    renderAt(REPOSITORIES);
-
-    const billing = await row("acme/billing");
-
-    expect(billing.getByRole("button", { name: "Attach" })).toBeDisabled();
-    expect(billing.getByRole("cell", { name: "In another workspace" })).toBeInTheDocument();
-  });
-
-  it("says when another workspace took the repository first", async () => {
-    server.use(
-      http.put("/api/v1/workspaces/:slug/repositories/:repositoryId", () =>
-        problem(409, "held-elsewhere"),
-      ),
-    );
+  it("drops a detached repository from the list", async () => {
     const user = userEvent.setup();
     renderAt(REPOSITORIES);
-    const infra = await row("acme/infra");
+    const api = await row("acme/api");
+    await user.click(api.getByRole("button", { name: "Detach" }));
 
-    await user.click(infra.getByRole("button", { name: "Attach" }));
-
-    expect(await infra.findByRole("alert")).toHaveTextContent(
-      "Another workspace holds this repository now.",
+    await user.click(
+      within(api.getByRole("group", { name: "Detach acme/api?" })).getByRole("button", {
+        name: "Detach",
+      }),
     );
+
+    await waitFor(() =>
+      expect(screen.queryByRole("rowheader", { name: /^acme\/api / })).not.toBeInTheDocument(),
+    );
+  });
+
+  it("links an instance admin to where repositories are attached", async () => {
+    renderAt(REPOSITORIES);
+
+    expect(await screen.findByRole("link", { name: "Attach one" })).toHaveAttribute(
+      "href",
+      "/admin",
+    );
+  });
+
+  it("says who attaches repositories, with no link for an account that is no instance admin", async () => {
+    renderAt(REPOSITORIES, plainAccount());
+
+    expect(await screen.findByText("An instance admin attaches repositories.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Attach one" })).not.toBeInTheDocument();
   });
 });

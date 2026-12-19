@@ -49,7 +49,7 @@ export type MemberResponse = z.infer<typeof schemas.zMemberResponse>;
 export type MembershipPreviewResponse = z.infer<typeof schemas.zMembershipPreviewResponse>;
 export type MemberInvitationResponse = z.infer<typeof schemas.zMemberInvitationResponse>;
 export type CreateMemberInvitationRequest = z.input<typeof schemas.zCreateMemberInvitationRequest>;
-export type ReachableRepositoryResponse = z.infer<typeof schemas.zReachableRepositoryResponse>;
+export type InstanceRepositoryResponse = z.infer<typeof schemas.zInstanceRepositoryResponse>;
 
 export type TicketsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugTicketsQuery>;
 export type RunsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugRunsQuery>;

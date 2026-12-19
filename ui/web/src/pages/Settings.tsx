@@ -52,7 +52,7 @@ function Delete() {
   return (
     <section className="box danger-zone" aria-label="Delete workspace">
       <h2>Delete {workspace.name}</h2>
-      <p>Its members lose access at once, and another workspace can attach its repositories.</p>
+      <p>Its members lose access at once, and its repositories can go to another workspace.</p>
       <form className="filters" onSubmit={submit}>
         <div className="field">
           <label htmlFor={typedId}>

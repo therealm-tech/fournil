@@ -4,7 +4,7 @@ import { apiPath, getJson, send, sendJson, workspaceApiPath } from "./client";
 import {
   zGetApiV1WorkspacesByWorkspaceSlugInvitationsResponse,
   zGetApiV1WorkspacesByWorkspaceSlugMembersResponse,
-  zGetApiV1WorkspacesByWorkspaceSlugReachableRepositoriesResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
   zGetApiV1WorkspacesByWorkspaceSlugResponse,
   zGetApiV1WorkspacesResponse,
   zPostApiV1MembershipPreviewsResponse,
@@ -206,30 +206,29 @@ export function useDeleteMemberInvitation() {
   });
 }
 
-export function useReachableRepositories() {
+/** Every repository the workspace holds. */
+export function useHeldRepositories() {
   const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["reachable-repositories", slug],
+    queryKey: ["repositories", slug, "held"],
     queryFn: ({ signal }) =>
       allPages(
-        workspaceApiPath(slug, "reachable-repositories"),
+        workspaceApiPath(slug, "repositories"),
         {},
-        zGetApiV1WorkspacesByWorkspaceSlugReachableRepositoriesResponse,
+        zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
         signal,
       ),
   });
 }
 
-/** Attaches a repository to the workspace, or, with `attach` false, detaches it. */
-export function useAttachRepository() {
+export function useDetachRepository() {
   const { slug } = useWorkspace();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ repositoryId, attach }: { repositoryId: string; attach: boolean }) =>
-      send(attach ? "PUT" : "DELETE", workspaceApiPath(slug, "repositories", repositoryId)),
+    mutationFn: (repositoryId: string) =>
+      send("DELETE", workspaceApiPath(slug, "repositories", repositoryId)),
     onSettled: async () => {
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["reachable-repositories", slug] }),
         queryClient.invalidateQueries({ queryKey: ["repositories", slug] }),
         queryClient.invalidateQueries({ queryKey: ["projects", slug] }),
       ]);

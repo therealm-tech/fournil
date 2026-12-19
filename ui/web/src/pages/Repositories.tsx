@@ -1,73 +1,51 @@
-import { ApiError } from "../api/client";
-import type { ReachableRepositoryResponse } from "../api/types";
-import { useAttachRepository, useReachableRepositories } from "../api/workspaces";
+import { Link } from "react-router";
+import { useSession } from "../api/queries";
+import type { RepositoryResponse } from "../api/types";
+import { useDetachRepository, useHeldRepositories } from "../api/workspaces";
 import { Confirm } from "../components/Confirm";
 import { ForgeLabel } from "../components/repository";
 import { Empty, Failure, Loaded } from "../components/states";
+import { managesWorkspace } from "../roles";
+import { useWorkspace } from "../workspace";
 
-const STATES: Record<ReachableRepositoryResponse["holder"], string> = {
-  this: "Attached",
-  none: "Not attached",
-  other: "In another workspace",
-};
-
-function attachFailure(error: unknown) {
-  if (error instanceof ApiError && error.kind === "held-elsewhere") {
-    return (
-      <p className="error" role="alert">
-        Another workspace holds this repository now.
-      </p>
-    );
-  }
-  return <Failure error={error} />;
-}
-
-function RepositoryRow({ repository }: { repository: ReachableRepositoryResponse }) {
-  const attach = useAttachRepository();
-  const change = (attached: boolean) =>
-    attach.mutate({ repositoryId: repository.id, attach: attached });
+function RepositoryRow({
+  repository,
+  manages,
+}: {
+  repository: RepositoryResponse;
+  manages: boolean;
+}) {
+  const detach = useDetachRepository();
   return (
-    <tr className={repository.holder === "other" ? "unavailable" : undefined}>
+    <tr>
       <th scope="row">
         <span className="repository">
-          {repository.holder === "other" ? (
-            <span>{repository.path}</span>
-          ) : (
-            <a href={repository.url}>{repository.path}</a>
-          )}{" "}
-          <ForgeLabel forgeId={repository.forgeId} />
+          <a href={repository.url}>{repository.path}</a> <ForgeLabel forgeId={repository.forgeId} />
         </span>
-        {attach.error ? attachFailure(attach.error) : null}
+        {detach.error ? <Failure error={detach.error} /> : null}
       </th>
-      <td>{STATES[repository.holder]}</td>
       <td className="right">
-        {repository.holder === "this" ? (
+        {manages ? (
           <Confirm
             label="Detach"
             question={`Detach ${repository.path}?`}
-            pending={attach.isPending}
-            onConfirm={() => change(false)}
+            pending={detach.isPending}
+            onConfirm={() => detach.mutate(repository.id)}
           >
             <p className="meta">No ticket of it starts any more. Its history stays readable.</p>
           </Confirm>
-        ) : (
-          <button
-            type="button"
-            className="button small"
-            disabled={repository.holder === "other" || attach.isPending}
-            onClick={() => change(true)}
-          >
-            Attach
-          </button>
-        )}
+        ) : null}
       </td>
     </tr>
   );
 }
 
-/** The repositories the instance reaches, which the workspace attaches or detaches. */
+/** The repositories the workspace holds, which its owners and admins detach. */
 export function Repositories() {
-  const reachable = useReachableRepositories();
+  const held = useHeldRepositories();
+  const { role } = useWorkspace();
+  const instanceAdmin = useSession().data?.user?.instanceRole;
+  const manages = managesWorkspace(role);
   return (
     <main className="page">
       <div className="page-head">
@@ -75,17 +53,25 @@ export function Repositories() {
           <h1>Repositories</h1>
         </div>
       </div>
-      <Loaded query={reachable}>
+      <p className="meta">
+        An instance admin attaches repositories.
+        {instanceAdmin ? (
+          <>
+            {" "}
+            <Link to="/admin">Attach one</Link>
+          </>
+        ) : null}
+      </p>
+      <Loaded query={held}>
         {(items) =>
           items.length === 0 ? (
-            <Empty>No repository reachable.</Empty>
+            <Empty>No repository attached.</Empty>
           ) : (
             <div className="scroll">
               <table className="table">
                 <thead>
                   <tr>
                     <th scope="col">Repository</th>
-                    <th scope="col">State</th>
                     <th scope="col" className="right">
                       <span className="visually-hidden">Actions</span>
                     </th>
@@ -93,7 +79,7 @@ export function Repositories() {
                 </thead>
                 <tbody>
                   {items.map((repository) => (
-                    <RepositoryRow key={repository.id} repository={repository} />
+                    <RepositoryRow key={repository.id} repository={repository} manages={manages} />
                   ))}
                 </tbody>
               </table>

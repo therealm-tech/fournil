@@ -4,6 +4,7 @@ import type {
   CreatedTokenResponse,
   CreateTokenRequest,
   EventResponse,
+  InstanceRepositoryResponse,
   InvitationResponse,
   LinkResponse,
   MemberInvitationResponse,
@@ -14,7 +15,6 @@ import type {
   Page,
   ProblemResponse,
   ProjectResponse,
-  ReachableRepositoryResponse,
   ReleaseResponse,
   RepositoryResponse,
   RunResponse,
@@ -309,31 +309,6 @@ export function createHandlers(data: FakeData) {
       return noContent();
     }),
 
-    http.get(`${W}/reachable-repositories`, ({ params, request }) => {
-      const found = workspace(params);
-      if (found === undefined) return notFound("workspace");
-      const items = data.reachable.map((repository): ReachableRepositoryResponse => {
-        const holder = data.holders[repository.id];
-        return {
-          ...repository,
-          holder: holder === undefined ? "none" : holder === found.id ? "this" : "other",
-        };
-      });
-      return HttpResponse.json<Page<ReachableRepositoryResponse>>(
-        paginate(items, new URL(request.url)),
-      );
-    }),
-
-    http.put(`${W}/repositories/:repositoryId`, ({ params }) => {
-      const found = workspace(params);
-      if (found === undefined) return notFound("workspace");
-      const id = String(params.repositoryId);
-      const holder = data.holders[id];
-      if (holder !== undefined && holder !== found.id) return problem(409, "held-elsewhere");
-      data.holders[id] = found.id;
-      return noContent();
-    }),
-
     http.delete(`${W}/repositories/:repositoryId`, ({ params }) => {
       const found = workspace(params);
       if (found === undefined) return notFound("workspace");
@@ -367,12 +342,14 @@ export function createHandlers(data: FakeData) {
       return milestone ? HttpResponse.json<MilestoneResponse>(milestone) : notFound("milestone");
     }),
 
-    http.get(`${W}/repositories`, ({ request }) => {
+    http.get(`${W}/repositories`, ({ params, request }) => {
+      const holder = workspace(params)?.id;
       const url = new URL(request.url);
       const project = url.searchParams.get("projectName");
       const q = url.searchParams.get("q")?.toLowerCase();
       const repositories = data.repositories.filter(
         (r) =>
+          data.holders[r.id] === holder &&
           (project === null || r.projectName === project) &&
           (!q || r.path.toLowerCase().includes(q)),
       );
@@ -551,6 +528,32 @@ export function createHandlers(data: FakeData) {
     }),
 
     http.delete("/api/v1/tokens/:tokenId", () => new HttpResponse(null, { status: 204 })),
+
+    http.get("/api/v1/repositories", ({ request }) => {
+      const items = data.instanceRepositories.map((repository): InstanceRepositoryResponse => {
+        const holder = [...data.workspaces, ...data.joinable].find(
+          (candidate) => candidate.id === data.holders[repository.id],
+        );
+        return {
+          ...repository,
+          workspace: holder ? { id: holder.id, slug: holder.slug, name: holder.name } : null,
+        };
+      });
+      return HttpResponse.json<Page<InstanceRepositoryResponse>>(
+        paginate(items, new URL(request.url)),
+      );
+    }),
+
+    http.put("/api/v1/repositories/:repositoryId/workspace", async ({ params, request }) => {
+      const body = (await request.json()) as { workspaceSlug?: string };
+      const found = data.workspaces.find((candidate) => candidate.slug === body.workspaceSlug);
+      if (found === undefined) return notFound("workspace");
+      const id = String(params.repositoryId);
+      const holder = data.holders[id];
+      if (holder !== undefined && holder !== found.id) return problem(409, "held-elsewhere");
+      data.holders[id] = found.id;
+      return noContent();
+    }),
 
     http.get("/api/v1/users", ({ request }) =>
       HttpResponse.json<Page<UserResponse>>(paginate(data.users, new URL(request.url))),

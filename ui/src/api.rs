@@ -118,6 +118,7 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
         .merge(tokens::routes())
         .merge(workspaces::routes())
         .merge(members::routes())
+        .merge(repositories::instance_routes())
         .nest(
             "/workspaces/{workspaceSlug}",
             ApiRouter::new()
@@ -223,7 +224,7 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
         tag(TAG_PROJECTS, "The repositories fournil manages together."),
         tag(
             TAG_REPOSITORIES,
-            "The repositories a workspace holds, and those it may attach.",
+            "The repositories of the instance, and those a workspace holds.",
         ),
         tag(TAG_MILESTONES, "Milestones, each releasing a version."),
         tag(

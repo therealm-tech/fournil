@@ -1,12 +1,15 @@
-import { useState } from "react";
+import { type FormEvent, useId, useState } from "react";
 import {
+  useAttachRepository,
   useCreateInvitation,
   useCreateReset,
   useDeleteInvitation,
+  useInstanceRepositories,
   useInvitations,
   useUpdateUser,
   useUsers,
 } from "../api/accounts";
+import { ApiError } from "../api/client";
 import { useSession } from "../api/queries";
 import type { SessionResponse, UserResponse } from "../api/types";
 import { Shown } from "../components/Shown";
@@ -172,7 +175,92 @@ function Invitations() {
   );
 }
 
-/** The accounts of the instance and their invitations, for its admins. */
+function attachFailure(error: unknown) {
+  const known =
+    error instanceof ApiError && error.kind === "held-elsewhere"
+      ? "Another workspace holds this repository. Its owners or admins detach it first."
+      : error instanceof ApiError && error.status === 404
+        ? "No workspace has this slug."
+        : undefined;
+  return known ? (
+    <p className="error" role="alert">
+      {known}
+    </p>
+  ) : (
+    <Failure error={error} />
+  );
+}
+
+function AttachRepository() {
+  const repositories = useInstanceRepositories();
+  const attach = useAttachRepository();
+  const repositoryId = useId();
+  const workspaceId = useId();
+  const [repository, setRepository] = useState("");
+  const [workspaceSlug, setWorkspaceSlug] = useState("");
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    attach.mutate({ repositoryId: repository, workspaceSlug });
+  };
+
+  return (
+    <section className="section stack" aria-label="Repositories">
+      <h2>Attach a repository to a workspace</h2>
+      <Loaded query={repositories}>
+        {(items) =>
+          items.length === 0 ? (
+            <Empty>No repository in the configuration.</Empty>
+          ) : (
+            <form className="filters" onSubmit={submit}>
+              <div className="field">
+                <label htmlFor={repositoryId}>Repository</label>
+                <select
+                  id={repositoryId}
+                  required
+                  value={repository}
+                  onChange={(event) => setRepository(event.target.value)}
+                >
+                  <option value="" disabled>
+                    Choose one
+                  </option>
+                  {items.map((candidate) => (
+                    <option key={candidate.id} value={candidate.id}>
+                      {candidate.workspace
+                        ? `${candidate.path} (in ${candidate.workspace.slug})`
+                        : candidate.path}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor={workspaceId}>Workspace slug</label>
+                <input
+                  id={workspaceId}
+                  required
+                  placeholder="acme"
+                  value={workspaceSlug}
+                  onChange={(event) => setWorkspaceSlug(event.target.value)}
+                />
+              </div>
+              <button type="submit" className="button primary" disabled={attach.isPending}>
+                Attach
+              </button>
+            </form>
+          )
+        }
+      </Loaded>
+      {attach.error ? attachFailure(attach.error) : null}
+      {attach.isSuccess ? (
+        <p className="meta" role="status">
+          Attached.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** The accounts of the instance, their invitations and the repositories' workspaces, for its admins. */
 export function Admin() {
   const session = useSession();
   return (
@@ -188,6 +276,7 @@ export function Admin() {
             <>
               <Accounts session={data} me={data.user} />
               <Invitations />
+              <AttachRepository />
             </>
           ) : (
             <Empty>Only admins of this instance manage its accounts.</Empty>

@@ -155,6 +155,26 @@ describe("Providers", () => {
     );
   });
 
+  it("asks for the key again when an endpoint holding one moves", async () => {
+    const data = sampleDataAs("admin");
+    for (const provider of Object.values(data.modelProviders).flat()) {
+      provider.credentialStored = true;
+    }
+    renderAt(PROVIDERS, data);
+    const user = userEvent.setup();
+    await user.click((await row("acme-llm")).getByRole("button", { name: "Edit" }));
+    const form = within(screen.getByRole("region", { name: "Edit provider" }));
+    await user.clear(form.getByLabelText("Base URL"));
+    await user.type(form.getByLabelText("Base URL"), "https://gpu.acme.example/v1");
+    await user.type(form.getByLabelText("API key"), "sk-gpu");
+
+    await user.click(form.getByRole("button", { name: "Save" }));
+
+    expect(
+      await screen.findByRole("rowheader", { name: /gpu\.acme\.example/ }),
+    ).toBeInTheDocument();
+  });
+
   it("changes an Anthropic provider's name alone", async () => {
     let sent: unknown;
     server.use(

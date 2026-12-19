@@ -495,7 +495,9 @@ OpenAI-compatible one declares in `provider_models`: an Anthropic API key, a Cla
 token, or an endpoint speaking the API of OpenAI. Owners and admins alone read and change them,
 through `/api/v1/workspaces/{slug}/model-providers`; members and viewers get 403. A credential
 enters through the API and never leaves it: answers say whether one is stored, a change without
-one keeps it, and neither the logs nor the errors carry it.
+one keeps it, and neither the logs nor the errors carry it. A stored key goes nowhere but the
+base URL it came with: a change of an endpoint's base URL takes its key again, or is refused
+with a 422 on `credential` before any request leaves.
 
 Before a provider is saved, a new credential or base URL is proven with one call listing the
 provider's models, which costs nothing: `GET /v1/models` on the Anthropic API, with `x-api-key`
@@ -510,9 +512,10 @@ service the operator did not name. The check sits behind the `ProviderCheck` tra
 A credential is sealed by [store-postgres/src/credentials.rs](store-postgres/src/credentials.rs)
 with AES-256-GCM, a fresh 96-bit nonce from the OS for each seal, under a key HKDF-SHA256 derives
 from `model_providers.key_file` with the info `fournil model credentials v1`, so it shares
-nothing with the session key. The associated data binds the ciphertext to its row:
-`fournil-provider`, the workspace's id and the provider's id, so a ciphertext copied to another
-row or workspace does not open. Without the key file, `fournil ui` starts and every change to a
+nothing with the session key. The associated data binds the ciphertext to its row and to where
+it goes: `fournil-provider`, the workspace's id, the provider's id and its base URL, so a
+ciphertext copied to another row or workspace, or left on a row whose base URL changed, does not
+open. Without the key file, `fournil ui` starts and every change to a
 provider answers 409 `no-credentials-key`; a key file under 32 bytes stops it at start-up.
 
 The Anthropic kinds offer pi's Anthropic models with their prices, which `fournil ui` reads once
@@ -715,6 +718,7 @@ takes the UI's page or an allowed origin.
 | provider logins | another site starting a login, to sign a browser in to an account it controls | a login starts only from a form the UI's own pages post, checked by its `Origin` |
 | model credentials | a copy of the database | AES-256-GCM under a key that lives in a file of the operator's, never in the database |
 | model credentials | a sealed row copied to another provider or workspace | the associated data names the workspace and the provider: it does not open there |
+| model credentials | an admin, or a stolen admin session, moving an endpoint's base URL to send its stored key elsewhere | a new base URL takes the key again, refused before any request without it; the associated data names the base URL, so the stored key does not open for another |
 | model credentials | an admin, or a stolen admin session, reading one back | no answer, log or error carries it; a change only replaces it |
 | model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
 | model credentials key | a copy of the database without the key file | the credentials stay sealed |

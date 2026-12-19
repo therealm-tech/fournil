@@ -148,6 +148,7 @@ struct ModelRow {
 
 #[derive(sqlx::FromRow)]
 struct SealedRow {
+    base_url: Option<String>,
     nonce: Vec<u8>,
     ciphertext: Vec<u8>,
 }
@@ -164,7 +165,8 @@ impl ModelProviders {
         Self { pool }
     }
 
-    /// Creates a provider in the workspace, its credential sealed under `key` for its row.
+    /// Creates a provider in the workspace, its credential sealed under `key` for its row and
+    /// its base URL.
     ///
     /// # Errors
     ///
@@ -178,7 +180,7 @@ impl ModelProviders {
         let id = Uuid::now_v7();
         let sealed = new
             .credential
-            .map(|credential| key.seal(workspace, id, credential))
+            .map(|credential| key.seal(workspace, id, new.base_url, credential))
             .transpose()?;
         let mut tx = self.pool.begin().await.map_err(StoreError)?;
         sqlx::query(include_str!("../queries/providers/insert_provider.sql"))
@@ -232,8 +234,10 @@ impl ModelProviders {
         Ok(self.with_models(row.into_iter().collect()).await?.pop())
     }
 
-    /// Changes what `change` sets of the provider, a new credential sealed under `key`.
-    /// `None` for a provider the workspace does not have.
+    /// Changes what `change` sets of the provider, a new credential sealed under `key` for
+    /// the base URL the provider has after the change. `None` for a provider the workspace
+    /// does not have. A new base URL with no new credential leaves the stored one sealed for
+    /// the former, which then no longer opens.
     ///
     /// # Errors
     ///
@@ -245,11 +249,21 @@ impl ModelProviders {
         id: Uuid,
         change: ProviderChange<'_>,
     ) -> Result<Option<Provider>, ProviderError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError)?;
+        let Some(stored_base_url): Option<Option<String>> =
+            sqlx::query_scalar(include_str!("../queries/providers/lock_provider.sql"))
+                .bind(workspace)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+        else {
+            return Ok(None);
+        };
+        let base_url = change.base_url.or(stored_base_url.as_deref());
         let sealed = change
             .credential
-            .map(|credential| key.seal(workspace, id, credential))
+            .map(|credential| key.seal(workspace, id, base_url, credential))
             .transpose()?;
-        let mut tx = self.pool.begin().await.map_err(StoreError)?;
         let updated: Option<Uuid> =
             sqlx::query_scalar(include_str!("../queries/providers/update_provider.sql"))
                 .bind(workspace)
@@ -299,6 +313,7 @@ impl ModelProviders {
             key.open(
                 workspace,
                 id,
+                row.base_url.as_deref(),
                 &Sealed {
                     nonce: row.nonce,
                     ciphertext: row.ciphertext,

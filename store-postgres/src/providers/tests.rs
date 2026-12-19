@@ -211,6 +211,119 @@ async fn keeps_the_credential_a_change_leaves_out(pool: PgPool) {
     );
 }
 
+const INTERNAL: &str = "https://llm.internal.example/v1";
+
+/// An OpenAI-compatible provider at [`INTERNAL`] with a key.
+async fn internal(providers: &ModelProviders, workspace: Uuid, owner: Uuid) -> Provider {
+    providers
+        .create(
+            &key(),
+            workspace,
+            NewProvider {
+                name: "Internal",
+                kind: ProviderKind::OpenaiCompatible,
+                base_url: Some(INTERNAL),
+                credential: Some(&Secret::new("sk-internal")),
+                models: &[DeclaredModel {
+                    model: "qwen3-coder".into(),
+                    input_usd_per_mtok: None,
+                    output_usd_per_mtok: None,
+                }],
+                created_by: owner,
+            },
+        )
+        .await
+        .unwrap()
+}
+
+#[sqlx::test]
+async fn does_not_open_a_credential_left_on_a_new_base_url(pool: PgPool) {
+    let (acme, owner) = workspace(&pool, "acme").await;
+    let providers = ModelProviders::new(pool);
+    let provider = internal(&providers, acme, owner).await;
+    providers
+        .update(
+            &key(),
+            acme,
+            provider.id,
+            ProviderChange {
+                base_url: Some("https://llm.internal.example/attacker/v1"),
+                ..ProviderChange::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let credential = providers.credential(&key(), acme, provider.id).await;
+
+    assert!(
+        matches!(
+            credential,
+            Err(ProviderError::Credential(CredentialError::Open))
+        ),
+        "{credential:?}"
+    );
+}
+
+#[sqlx::test]
+async fn opens_a_credential_sent_with_a_new_base_url(pool: PgPool) {
+    let (acme, owner) = workspace(&pool, "acme").await;
+    let providers = ModelProviders::new(pool);
+    let provider = internal(&providers, acme, owner).await;
+    providers
+        .update(
+            &key(),
+            acme,
+            provider.id,
+            ProviderChange {
+                base_url: Some("https://llm.internal.example/v2"),
+                credential: Some(&Secret::new("sk-internal-v2")),
+                ..ProviderChange::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let credential = providers
+        .credential(&key(), acme, provider.id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        credential.as_ref().map(Secret::expose),
+        Some("sk-internal-v2")
+    );
+}
+
+#[sqlx::test]
+async fn seals_a_new_credential_for_the_base_url_it_keeps(pool: PgPool) {
+    let (acme, owner) = workspace(&pool, "acme").await;
+    let providers = ModelProviders::new(pool);
+    let provider = internal(&providers, acme, owner).await;
+    providers
+        .update(
+            &key(),
+            acme,
+            provider.id,
+            ProviderChange {
+                credential: Some(&Secret::new("sk-internal-rotated")),
+                ..ProviderChange::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let credential = providers
+        .credential(&key(), acme, provider.id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        credential.as_ref().map(Secret::expose),
+        Some("sk-internal-rotated")
+    );
+}
+
 #[sqlx::test]
 async fn keeps_the_declared_models_with_their_prices(pool: PgPool) {
     let (acme, owner) = workspace(&pool, "acme").await;

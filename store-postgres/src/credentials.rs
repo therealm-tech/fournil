@@ -1,7 +1,7 @@
 //! The model providers' credentials, sealed with AES-256-GCM under a key derived from the
-//! operator's key file, which never enters the database. Each ciphertext is bound to its row:
-//! its workspace and its provider are the associated data, so that one copied to another row
-//! does not open.
+//! operator's key file, which never enters the database. Each ciphertext is bound to its row
+//! and to where it goes: its workspace, its provider and its base URL are the associated data,
+//! so that one copied to another row, or left on a row whose base URL changed, does not open.
 
 use std::path::{Path, PathBuf};
 
@@ -34,7 +34,7 @@ pub enum KeyError {
 pub enum CredentialError {
     #[error("the system's random generator failed")]
     Random,
-    #[error("the credential does not open with this key, workspace and provider")]
+    #[error("the credential does not open with this key, workspace, provider and base URL")]
     Open,
     #[error("the credential cannot be sealed")]
     Seal,
@@ -92,8 +92,8 @@ impl CredentialKey {
         Self::derive(&master)
     }
 
-    /// Seals `credential` for the provider `provider` of the workspace `workspace`, under a
-    /// fresh nonce.
+    /// Seals `credential` for the provider `provider` of the workspace `workspace`, sent to
+    /// `base_url`, under a fresh nonce.
     ///
     /// # Errors
     ///
@@ -102,10 +102,11 @@ impl CredentialKey {
         &self,
         workspace: Uuid,
         provider: Uuid,
+        base_url: Option<&str>,
         credential: &Secret,
     ) -> Result<Sealed, CredentialError> {
         let nonce = Nonce::<Aes256Gcm>::try_generate().map_err(|_| CredentialError::Random)?;
-        let aad = associated_data(workspace, provider);
+        let aad = associated_data(workspace, provider, base_url);
         let ciphertext = self
             .0
             .encrypt(
@@ -122,20 +123,23 @@ impl CredentialKey {
         })
     }
 
-    /// Opens a credential sealed for the provider `provider` of the workspace `workspace`.
+    /// Opens a credential sealed for the provider `provider` of the workspace `workspace`,
+    /// sent to `base_url`.
     ///
     /// # Errors
     ///
-    /// [`CredentialError::Open`] for one sealed under another key, or for another row.
+    /// [`CredentialError::Open`] for one sealed under another key, for another row or for
+    /// another base URL.
     pub fn open(
         &self,
         workspace: Uuid,
         provider: Uuid,
+        base_url: Option<&str>,
         sealed: &Sealed,
     ) -> Result<Secret, CredentialError> {
         let nonce = Nonce::<Aes256Gcm>::try_from(sealed.nonce.as_slice())
             .map_err(|_| CredentialError::Open)?;
-        let aad = associated_data(workspace, provider);
+        let aad = associated_data(workspace, provider, base_url);
         let plaintext = self
             .0
             .decrypt(
@@ -152,8 +156,21 @@ impl CredentialKey {
     }
 }
 
-fn associated_data(workspace: Uuid, provider: Uuid) -> Vec<u8> {
-    [AAD_PREFIX, workspace.as_bytes(), provider.as_bytes()].concat()
+/// The base URL comes last, after a byte saying whether there is one, so that no two
+/// combinations make the same bytes.
+fn associated_data(workspace: Uuid, provider: Uuid, base_url: Option<&str>) -> Vec<u8> {
+    let (present, url): (&[u8], &[u8]) = match base_url {
+        Some(url) => (&[1], url.as_bytes()),
+        None => (&[0], &[]),
+    };
+    [
+        AAD_PREFIX,
+        workspace.as_bytes(),
+        provider.as_bytes(),
+        present,
+        url,
+    ]
+    .concat()
 }
 
 #[cfg(test)]
@@ -164,9 +181,16 @@ mod tests {
         CredentialKey::derive(&[byte; 32]).unwrap()
     }
 
+    const BASE_URL: Option<&str> = Some("https://llm.internal.example/v1");
+
     fn sealed(key: &CredentialKey, workspace: Uuid, provider: Uuid) -> Sealed {
-        key.seal(workspace, provider, &Secret::new("sk-ant-api03-secret"))
-            .unwrap()
+        key.seal(
+            workspace,
+            provider,
+            BASE_URL,
+            &Secret::new("sk-ant-api03-secret"),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -175,7 +199,7 @@ mod tests {
         let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
         let sealed = sealed(&key, workspace, provider);
 
-        let opened = key.open(workspace, provider, &sealed).unwrap();
+        let opened = key.open(workspace, provider, BASE_URL, &sealed).unwrap();
 
         assert_eq!(opened.expose(), "sk-ant-api03-secret");
     }
@@ -210,7 +234,7 @@ mod tests {
         let provider = Uuid::now_v7();
         let sealed = sealed(&key, Uuid::now_v7(), provider);
 
-        let opened = key.open(Uuid::now_v7(), provider, &sealed);
+        let opened = key.open(Uuid::now_v7(), provider, BASE_URL, &sealed);
 
         assert!(matches!(opened, Err(CredentialError::Open)));
     }
@@ -221,7 +245,34 @@ mod tests {
         let workspace = Uuid::now_v7();
         let sealed = sealed(&key, workspace, Uuid::now_v7());
 
-        let opened = key.open(workspace, Uuid::now_v7(), &sealed);
+        let opened = key.open(workspace, Uuid::now_v7(), BASE_URL, &sealed);
+
+        assert!(matches!(opened, Err(CredentialError::Open)));
+    }
+
+    #[test]
+    fn does_not_open_for_another_base_url() {
+        let key = key(7);
+        let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
+        let sealed = sealed(&key, workspace, provider);
+
+        let opened = key.open(
+            workspace,
+            provider,
+            Some("https://llm.internal.example/attacker/v1"),
+            &sealed,
+        );
+
+        assert!(matches!(opened, Err(CredentialError::Open)));
+    }
+
+    #[test]
+    fn does_not_open_without_the_base_url_it_was_sealed_for() {
+        let key = key(7);
+        let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
+        let sealed = sealed(&key, workspace, provider);
+
+        let opened = key.open(workspace, provider, None, &sealed);
 
         assert!(matches!(opened, Err(CredentialError::Open)));
     }
@@ -231,7 +282,7 @@ mod tests {
         let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
         let sealed = sealed(&key(7), workspace, provider);
 
-        let opened = key(8).open(workspace, provider, &sealed);
+        let opened = key(8).open(workspace, provider, BASE_URL, &sealed);
 
         assert!(matches!(opened, Err(CredentialError::Open)));
     }

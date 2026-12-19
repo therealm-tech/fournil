@@ -262,16 +262,20 @@ function EditProvider({
   const update = useUpdateModelProvider(provider.id);
   const [name, setName] = useState(provider.name);
   const [baseUrl, setBaseUrl] = useState(provider.baseUrl ?? "");
+  const [credential, setCredential] = useState("");
   const [models, setModels] = useState<ModelDraft[]>(() => provider.models.map(draftOf));
   const openai = provider.kind === "openaiCompatible";
+  const movedTo = baseUrl.trim();
+  const moved = openai && movedTo !== provider.baseUrl;
+  const keyAgain = moved && provider.credentialStored;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const movedTo = baseUrl.trim();
     update.mutate(
       {
         name: name.trim(),
-        ...(openai && movedTo !== provider.baseUrl ? { baseUrl: movedTo } : {}),
+        ...(moved ? { baseUrl: movedTo } : {}),
+        ...(keyAgain ? { credential } : {}),
         ...(openai ? { models: declared(models) } : {}),
       },
       { onSuccess: onDone },
@@ -306,6 +310,21 @@ function EditProvider({
               />
             )}
           </Field>
+          {keyAgain ? (
+            <Field label="API key" hint="Needed again for a new base URL.">
+              {(id, describedBy) => (
+                <input
+                  id={id}
+                  type="password"
+                  autoComplete="off"
+                  required
+                  aria-describedby={describedBy}
+                  value={credential}
+                  onChange={(event) => setCredential(event.target.value)}
+                />
+              )}
+            </Field>
+          ) : null}
           <DeclaredModels models={models} onChange={setModels} />
         </>
       ) : null}

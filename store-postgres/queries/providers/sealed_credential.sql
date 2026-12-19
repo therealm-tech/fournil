@@ -1,4 +1,5 @@
 SELECT
+    base_url,
     nonce,
     ciphertext
 FROM model_providers

@@ -1,6 +1,7 @@
 //! The workspace's model providers. A credential goes in and never comes out: the answers say
-//! whether one is stored, and a change without one keeps it. Each new credential or base URL
-//! is proven by one free call listing the provider's models before anything is saved.
+//! whether one is stored, and a change without one keeps it. A stored key only ever goes to
+//! the base URL it came with: a new base URL takes the key again. Each new credential or base
+//! URL is proven by one free call listing the provider's models before anything is saved.
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -437,19 +438,17 @@ async fn update_provider(
         .base_url
         .as_deref()
         .map(|value| parsed_base_url(&state, value))
-        .transpose()?;
+        .transpose()?
+        .filter(|url| current.base_url.as_deref() != Some(url.as_str()));
     let models = request.models.map(declared).transpose()?;
     let credential = request.credential.map(Secret::new);
+    if base_url.is_some() && credential.is_none() && current.has_credential {
+        return Err(ApiError::field(
+            "credential",
+            "send the key again with a new base URL",
+        ));
+    }
     if credential.is_some() || base_url.is_some() {
-        let credential = match credential.clone() {
-            Some(credential) => Some(credential),
-            None => {
-                auth.accounts()
-                    .providers()
-                    .credential(key, seat.workspace.id, current.id)
-                    .await?
-            }
-        };
         let base = match &base_url {
             Some(url) => Some(url.clone()),
             None => current
@@ -458,7 +457,7 @@ async fn update_provider(
                 .map(|value| parsed_base_url(&state, value))
                 .transpose()?,
         };
-        let probe = probe(current.kind, base, credential)
+        let probe = probe(current.kind, base, credential.clone())
             .ok_or_else(|| ApiError::field("credential", "this kind of provider needs one"))?;
         prove(&state, current.kind, probe).await?;
     }
@@ -599,8 +598,10 @@ fn update_docs(op: TransformOperation<'_>) -> TransformOperation<'_> {
                         .description(
                             "Owners and admins. A field left out keeps its value: without \
                              `credential`, the stored credential stays, since it is never shown. \
-                             A new credential or base URL is proven first. `models` replaces \
-                             every declared model.",
+                             A new `baseUrl` takes `credential` too when one is stored, since a \
+                             stored key goes nowhere else than where it came with. A new \
+                             credential or base URL is proven first. `models` replaces every \
+                             declared model.",
                         )
                         .security_requirement(SCHEME_SESSION),
                     CHANGE,
@@ -608,9 +609,7 @@ fn update_docs(op: TransformOperation<'_>) -> TransformOperation<'_> {
                 SAVE,
             ),
             "`no-credentials-key`, `name-taken`; `provider-in-use`: the defaults or a profile use \
-             a model the change removes or leaves without a price, which `detail` names; \
-             `credential-unreadable`: the stored credential does not open with the current key \
-             file, so send it again.",
+             a model the change removes or leaves without a price, which `detail` names.",
         ),
         "`provider-unavailable`: the Anthropic API did not answer.",
     )

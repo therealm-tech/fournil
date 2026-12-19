@@ -339,6 +339,10 @@ export function createHandlers(data: FakeData) {
       if (body.credential === "refused") {
         return problem(422, "invalid", "credential: the provider refused this credential");
       }
+      const moved = body.baseUrl !== undefined && body.baseUrl !== provider.baseUrl;
+      if (moved && provider.credentialStored && !body.credential) {
+        return problem(422, "invalid", "credential: send the key again with a new base URL");
+      }
       if (body.models) {
         const kept = new Set(body.models.map((model) => model.id));
         const users = usedBy(found, provider.id, (model) => !kept.has(model));

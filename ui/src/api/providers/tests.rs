@@ -227,3 +227,103 @@ async fn creates_no_provider_without_a_credentials_key(pool: PgPool) {
     assert_eq!(answer.status, StatusCode::CONFLICT);
     assert_eq!(answer.body["type"], "no-credentials-key");
 }
+
+/// An OpenAI-compatible provider at `https://{MODEL_HOST}/v1` with the key `STORED_KEY`.
+fn keyed() -> Value {
+    let mut body = local(None);
+    body["credential"] = json!(STORED_KEY);
+    body
+}
+
+const STORED_KEY: &str = "sk-stored";
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn asks_for_the_key_again_with_a_new_base_url(pool: PgPool) {
+    let mut check = MockProviderCheck::new();
+    check
+        .expect_check()
+        .times(1)
+        .returning(|_| Box::pin(async { Ok(()) }));
+    let ui = instance(pool, check).await;
+    let (mut owner, _, mut admin) = team(&ui, "admin").await;
+    let id = provider(&ui, &mut owner, keyed()).await;
+
+    let answer = admin
+        .send(
+            &ui,
+            Method::PATCH,
+            &format!("{PROVIDERS}/{id}"),
+            Some(json!({"baseUrl": format!("https://{MODEL_HOST}/other-tenant/v1")})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        answer.body["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("credential"),
+        "{:?}",
+        answer.body
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn proves_a_new_base_url_with_the_key_sent_along(pool: PgPool) {
+    let moved = format!("https://{MODEL_HOST}/v2");
+    let mut check = MockProviderCheck::new();
+    check
+        .expect_check()
+        .withf(|probe| {
+            matches!(probe, Probe::OpenaiCompatible { key: Some(key), .. }
+                if key.expose() == STORED_KEY)
+        })
+        .times(1)
+        .returning(|_| Box::pin(async { Ok(()) }));
+    let expected = moved.clone();
+    check
+        .expect_check()
+        .withf(move |probe| {
+            matches!(probe, Probe::OpenaiCompatible { base_url, key: Some(key) }
+                if base_url.as_str() == expected && key.expose() == "sk-new")
+        })
+        .times(1)
+        .returning(|_| Box::pin(async { Ok(()) }));
+    let ui = instance(pool, check).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let id = provider(&ui, &mut owner, keyed()).await;
+
+    let answer = owner
+        .send(
+            &ui,
+            Method::PATCH,
+            &format!("{PROVIDERS}/{id}"),
+            Some(json!({"baseUrl": moved, "credential": "sk-new"})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+    assert_eq!(answer.body["baseUrl"], moved);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn moves_a_provider_with_no_key_to_a_new_base_url(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let id = provider(&ui, &mut owner, local(None)).await;
+    let moved = format!("https://{MODEL_HOST}/v2");
+
+    let answer = owner
+        .send(
+            &ui,
+            Method::PATCH,
+            &format!("{PROVIDERS}/{id}"),
+            Some(json!({"baseUrl": moved})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+    assert_eq!(answer.body["baseUrl"], moved);
+}

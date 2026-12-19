@@ -2,7 +2,7 @@ import { useSession } from "../api/queries";
 import type { ForgeResponse, RepositoryResponse } from "../api/types";
 import { repositoryName } from "../format";
 
-const KIND_LABELS: Record<ForgeResponse["kind"], string> = {
+export const FORGE_KIND_LABELS: Record<ForgeResponse["kind"], string> = {
   github: "GitHub",
   gitlab: "GitLab",
 };
@@ -14,7 +14,7 @@ export function ForgeLabel({ forgeId }: { forgeId: string }) {
   return (
     <span
       className={`forge ${forge?.kind ?? ""}`}
-      title={forge ? `${KIND_LABELS[forge.kind]} · ${forge.url}` : undefined}
+      title={forge ? `${FORGE_KIND_LABELS[forge.kind]} · ${forge.url}` : undefined}
     >
       {forgeId}
     </span>

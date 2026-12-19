@@ -28,6 +28,7 @@ import { Reset } from "./pages/Reset";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
 import { Settings } from "./pages/Settings";
+import { Setup } from "./pages/Setup";
 import { Ticket } from "./pages/Ticket";
 import { Tickets } from "./pages/Tickets";
 import { Tokens } from "./pages/Tokens";
@@ -94,6 +95,7 @@ export function AppRoutes() {
             <Route path="providers" element={<ModelProviders />} />
             <Route path="profiles" element={<Profiles />} />
             <Route path="settings" element={<Settings />} />
+            <Route path="setup" element={<Setup />} />
           </Route>
           <Route path="*" element={<NotFound />} />
         </Route>

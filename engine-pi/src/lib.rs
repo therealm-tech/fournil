@@ -14,7 +14,7 @@ use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{Engine, Invocation};
 use domain::run::{Model, ReleaseSpec, RunDirs, RunId, RunSpec, SessionId};
 
-pub use catalogue::CatalogueError;
+pub use catalogue::{CatalogueError, ListedModel, provider_models};
 pub use stream::PiReader;
 
 /// pi's own calls to pi.dev, its version check and model catalogue refresh: a run prices its

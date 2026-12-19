@@ -413,6 +413,19 @@ fn has_no_price_for_a_model_the_catalogue_gives_none() {
 }
 
 #[test]
+fn lists_the_anthropic_models_a_placeholder_key_reaches_with_their_prices() {
+    let env = [
+        ("PATH".to_owned(), std::env::var("PATH").unwrap()),
+        ("ANTHROPIC_API_KEY".to_owned(), "placeholder".to_owned()),
+    ];
+
+    let models = engine_pi::provider_models(Path::new("pi"), &env, "anthropic").unwrap();
+
+    let haiku = models.iter().find(|m| m.id == "claude-haiku-5-5").unwrap();
+    assert!(haiku.input_usd_per_mtok > 0.0 && haiku.output_usd_per_mtok > 0.0);
+}
+
+#[test]
 fn has_no_price_for_a_model_no_credential_reaches() {
     let engine = priced_by(&[]);
 

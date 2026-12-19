@@ -15,7 +15,7 @@ use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{
-    Allotment, Charge, Manifest, MirrorSpec, ReleaseRun, ReleaseSpec, RunId, RunSpec,
+    Allotment, Charge, Manifest, MirrorSpec, ReleaseRun, ReleaseSpec, Releaser, RunId, RunSpec,
 };
 use domain::ticket::{Issue, Milestone, TicketId};
 use runner_local::HostRunner;
@@ -179,7 +179,7 @@ where
         &self,
         repository: &RepositoryConfig,
         milestones: &[Milestone],
-        releaser: Option<Allotment>,
+        releaser: Option<Releaser>,
         now: jiff::Timestamp,
         cause: &Cause,
     ) -> PortResult<()> {
@@ -339,6 +339,7 @@ mod tests {
             version: "1.2.0".parse().unwrap(),
             model: model(),
             budget: Amount::Usd(Usd(1.0)),
+            workspace: uuid::Uuid::nil(),
             pull_requests: Vec::new(),
         };
 

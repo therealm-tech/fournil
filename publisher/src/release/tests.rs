@@ -19,7 +19,7 @@ use domain::ports::forge::{
 use domain::ports::runner::MockRunner;
 use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
 use domain::run::{
-    Allotment, Bundle, CommitId, Model, ModelAccess, ReleaseRun, RunEnd, RunModel, Usd,
+    Allotment, Bundle, CommitId, Model, ModelAccess, ReleaseRun, Releaser, RunEnd, RunModel, Usd,
 };
 use domain::secret::Secret;
 use domain::ticket::Milestone;
@@ -135,14 +135,17 @@ fn circuit(
 }
 
 /// The releaser of the workspace's defaults.
-fn releaser() -> Allotment {
-    Allotment {
-        model: RunModel {
-            id: Model("claude-sonnet-5-5".into()),
-            access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
-            priced: true,
+fn releaser() -> Releaser {
+    Releaser {
+        allotment: Allotment {
+            model: RunModel {
+                id: Model("claude-sonnet-5-5".into()),
+                access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
+                priced: true,
+            },
+            budget: budget(),
         },
-        budget: budget(),
+        workspace: uuid::Uuid::nil(),
     }
 }
 

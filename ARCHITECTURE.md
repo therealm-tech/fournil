@@ -485,13 +485,15 @@ Deleting a workspace records, in the transaction that deletes it, one row of
 `repository_purges` per stay of a repository in it: the repository, and when the stay began and
 ended. `fournil run` takes the pending purges before each pass
 ([fournil/src/purge.rs](fournil/src/purge.rs)): it cancels the workspace's runs still going on
-the repository, erases the directory of each run the workspace made there, bundle, manifest,
-transcript and engine state, and, unless another workspace holds the repository now, the
-runner's mirror and the publisher's clone of it; then it marks the purge done. A run's manifest
-records the workspace its budget counts against, which is how a purge tells the deleted
-workspace's runs from those another workspace made since; a manifest that records none counts as
-the deleted workspace's when its run started during the stay. A purge that fails is taken again
-on the next pass, and erasing what is already gone changes nothing.
+the repository, release runs included, erases the directory of each run the workspace made
+there, bundle, manifests, transcript and engine state, and, unless another workspace holds the
+repository now, the runner's mirror and the publisher's clone of it; then it marks the purge
+done. A ticket run's manifest records the workspace its budget counts against, and a release
+run's manifest the workspace whose releaser it runs, which is how a purge tells the deleted
+workspace's runs from those another workspace made since. A run that recorded no workspace counts
+as the deleted workspace's when it started on the repository during the stay: a ticket run from
+its manifest, a release run from its `run.ended` in the event log. A purge that fails is taken
+again on the next pass, and erasing what is already gone changes nothing.
 
 The single-page app lives in [ui/web/](ui/web/): React and TypeScript, built by Vite into
 `ui/web/dist`, which [ui/build.rs](ui/build.rs) embeds in the crate and
@@ -1089,8 +1091,9 @@ itself, with an outcome or on the spent budget; a cancelled or interrupted run r
 and a crash can come before the engine reports one, so `costComplete` is true only for the
 first two.
 
-A release run has no ticket and no manifest: the release circuit reports its `run.ended` once the
-runner returns it, from the publisher, with no `issue`, the version it releases as its
+A release run has no ticket and no ticket manifest: its `release.json` records its repository,
+version, workspace and start, and nothing the caps count. The release circuit reports its
+`run.ended` once the runner returns it, from the publisher, with no `issue`, the version it releases as its
 `milestone`, and the release as its subject. A release run the runner could not start spent
 nothing and has none.
 
@@ -1431,9 +1434,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   requests since a tag, not up to a commit.
 - **A release run counts against the defaults' `per_release` alone**: it belongs to no ticket,
   so the daily and per-milestone caps leave it out.
-- **A purge leaves a release run's engine state and the event log.** A release run writes no
-  manifest naming its workspace, so its directory stays in the artifact store; the event log is
-  history, shared by every workspace, and keeps the deleted workspace's events.
+- **A purge leaves the event log.** The event log is history, shared by every workspace, and
+  keeps the deleted workspace's events.
 - **A closed milestone whose title is not semver is not released.**
 - **Costs are the engines' own estimates** and can differ from the provider's bill: pi prices a
   model's tokens with the catalogue of the pinned version.

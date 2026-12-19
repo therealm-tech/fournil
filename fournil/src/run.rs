@@ -26,7 +26,7 @@ use tracing::info;
 
 use crate::events::Events;
 use crate::forges::{Forges, ForgesError};
-use crate::purge::Purger;
+use crate::purge::{EventLogReleases, Purger};
 use crate::{ports, workspaces};
 
 #[derive(Debug, thiserror::Error)]
@@ -189,6 +189,9 @@ impl Started<'_> {
             ports::Copies {
                 runner: runner.clone(),
                 publisher: Arc::clone(&publisher),
+            },
+            EventLogReleases {
+                path: state_dir.join(JsonlEventLog::FILE_NAME),
             },
         );
         let mut scheduler = Scheduler::new(

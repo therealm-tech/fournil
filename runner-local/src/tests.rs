@@ -10,8 +10,8 @@ use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReade
 use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
 use domain::repo::RepoRef;
 use domain::run::{
-    Charge, CommitId, GitRemote, MirrorSpec, Model, ModelAccess, RunInput, RunModel, TargetSpec,
-    TicketText, Usd, WorkspaceSpec,
+    Charge, CommitId, GitRemote, MirrorSpec, Model, ModelAccess, ReleaseManifest, RunInput,
+    RunModel, TargetSpec, TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
 use domain::ticket::IssueNumber;
@@ -1090,6 +1090,7 @@ fn release_spec(fx: &Fixture) -> ReleaseSpec {
         version: "1.2.0".parse().unwrap(),
         model: model("claude-sonnet-5-5"),
         budget: Amount::Usd(Usd(2.0)),
+        workspace: uuid::Uuid::nil(),
         pull_requests: Vec::new(),
     }
 }
@@ -1157,6 +1158,31 @@ async fn keeps_an_empty_release_commit() {
     let released = runner.release(release_spec(&fx)).await.unwrap();
 
     assert_ne!(released.bundle.unwrap().tip, fx.base);
+}
+
+#[tokio::test]
+async fn records_the_workspace_a_release_run_belongs_to() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo release_failed");
+    let spec = release_spec(&fx);
+
+    let released = runner.release(spec.clone()).await.unwrap();
+
+    let recorded = fx
+        .artifacts
+        .release_manifests_since(jiff::Timestamp::MIN)
+        .await
+        .unwrap();
+    assert_eq!(
+        recorded,
+        [ReleaseManifest {
+            run: spec.run,
+            repo: spec.target.repo,
+            version: spec.version,
+            workspace: spec.workspace,
+            started_at: released.started_at,
+        }]
+    );
 }
 
 #[tokio::test]

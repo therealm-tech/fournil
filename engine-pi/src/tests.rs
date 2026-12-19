@@ -445,6 +445,7 @@ fn release_spec(titles: &[(u64, &str)]) -> ReleaseSpec {
         version: "1.2.0".parse().unwrap(),
         model: anthropic("claude-sonnet-5-5"),
         budget: Amount::Usd(Usd(1.5)),
+        workspace: uuid::Uuid::nil(),
         pull_requests: titles
             .iter()
             .map(|(number, title)| MergedPullRequest {

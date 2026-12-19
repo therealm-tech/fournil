@@ -105,7 +105,7 @@ struct Calls {
     reruns: Vec<PullRequestId>,
     releases: Vec<RepoRef>,
     /// What each release step may start a release run with.
-    releasers: Vec<Option<(Model, Amount)>>,
+    releasers: Vec<Option<(Model, Amount, Uuid)>>,
 }
 
 impl Calls {
@@ -602,7 +602,7 @@ fn components(
             calls.releases.push(repository.repo());
             calls
                 .releasers
-                .push(releaser.map(|r| (r.model.id, r.budget)));
+                .push(releaser.map(|r| (r.allotment.model.id, r.allotment.budget, r.workspace)));
             calls.chains.push(cause.clone());
             Box::pin(async { Ok(()) })
         });
@@ -2341,12 +2341,12 @@ mod workspaces {
     }
 
     #[tokio::test]
-    async fn releases_with_the_defaults_releaser_and_per_release_budget() {
+    async fn releases_with_the_defaults_releaser_and_per_release_budget_for_the_workspace() {
         let world = with_fast_profile();
 
         let calls = world.tick().await;
 
-        let releaser = Some((Model("opus".into()), Amount::Usd(Usd(5.0))));
+        let releaser = Some((Model("opus".into()), Amount::Usd(Usd(5.0)), workspace_id()));
         assert_eq!(calls.releasers, [releaser.clone(), releaser]);
     }
 

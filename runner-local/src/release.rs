@@ -11,7 +11,7 @@ use domain::ports::broker::Broker;
 use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
 use domain::ports::{PortError, PortResult};
 use domain::release::Release;
-use domain::run::{Bundle, ReleaseRun, ReleaseSpec, RunEnd};
+use domain::run::{Bundle, ReleaseManifest, ReleaseRun, ReleaseSpec, RunEnd};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -151,6 +151,16 @@ where
 {
     let shared = &inner.shared;
     let started_at = jiff::Timestamp::now();
+    inner
+        .artifacts
+        .save_release_manifest(&ReleaseManifest {
+            run: spec.run.clone(),
+            repo: spec.target.repo.clone(),
+            version: spec.version.clone(),
+            workspace: spec.workspace,
+            started_at,
+        })
+        .await?;
     let started = match place.spawn().await {
         Ok(process) => Output::new(process, engine_state).await,
         Err(error) => Err(error),

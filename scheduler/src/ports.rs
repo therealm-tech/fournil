@@ -7,7 +7,7 @@ use domain::event::Cause;
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
 use domain::ports::forge::{PullRequest, PullRequestId};
-use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel};
+use domain::run::{Allotment, Charge, Manifest, MirrorSpec, Releaser, RunId, RunModel};
 use domain::ticket::{Issue, Milestone, TicketId};
 use domain::workspace::{Directory, ModelChoice};
 use uuid::Uuid;
@@ -114,7 +114,7 @@ pub trait ReleaseCircuit: Send + Sync {
         &self,
         repository: &RepositoryConfig,
         milestones: &[Milestone],
-        releaser: Option<Allotment>,
+        releaser: Option<Releaser>,
         now: jiff::Timestamp,
         cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;

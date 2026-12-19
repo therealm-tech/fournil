@@ -203,11 +203,13 @@ version = "0.0.0"
 dependencies = [
  "domain",
  "jiff 1.1.1",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -2591,6 +2593,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -24,9 +24,7 @@ use domain::release::{
     self, Release, ReleasePullRequest, ReleaseStep, ReleaseView, Stuck, Version,
 };
 use domain::repo::RepoRef;
-use domain::run::{
-    Allotment, Bundle, CommitId, ReleaseRun, ReleaseSpec, RunEnd, RunId, TargetSpec,
-};
+use domain::run::{Bundle, CommitId, ReleaseRun, ReleaseSpec, Releaser, RunEnd, RunId, TargetSpec};
 use domain::ticket::Milestone;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
@@ -270,7 +268,7 @@ where
         &self,
         config: &RepositoryConfig,
         milestones: &[Milestone],
-        releaser: Option<Allotment>,
+        releaser: Option<Releaser>,
         now: jiff::Timestamp,
         cause: &Cause,
     ) -> PortResult<()> {
@@ -353,7 +351,7 @@ where
         &self,
         repo: &RepoRef,
         milestones: &[Milestone],
-        releaser: Option<Allotment>,
+        releaser: Option<Releaser>,
         cause: &Cause,
     ) -> PortResult<()> {
         let latest = self.latest_release(repo, milestones).await?;
@@ -424,7 +422,7 @@ where
         release: &Release,
         milestone: &Milestone,
         previous: Option<&Version>,
-        releaser: Allotment,
+        releaser: Releaser,
         cause: &Cause,
     ) -> PortResult<()> {
         if self.memory().failed.contains(release) {
@@ -457,8 +455,9 @@ where
                 checkout: info.default_branch,
             },
             version: release.version.clone(),
-            model: releaser.model,
-            budget: releaser.budget,
+            model: releaser.allotment.model,
+            budget: releaser.allotment.budget,
+            workspace: releaser.workspace,
             pull_requests: pull_requests.clone(),
         };
         let run = spec.run.clone();

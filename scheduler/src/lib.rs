@@ -30,7 +30,7 @@ use domain::ports::forge::{ChangeRequests, Repositories, Tickets};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel};
+use domain::run::{Allotment, Charge, Manifest, MirrorSpec, Releaser, RunId, RunModel};
 use domain::ticket::{TicketId, TicketState};
 use domain::workspace::{Directory, Workspace};
 use tracing::{debug, info, warn};
@@ -320,23 +320,26 @@ where
         }
     }
 
-    /// The defaults' releaser model and per-release budget, or none when the model cannot
-    /// run: reported once per workspace.
+    /// The defaults' releaser model and per-release budget, for the workspace, or none when
+    /// the model cannot run: reported once per workspace.
     async fn releaser(
         &mut self,
         tick: &mut Tick<'_>,
         workspace: &Workspace,
         defaults: &domain::workspace::Defaults,
-    ) -> Option<Allotment> {
+    ) -> Option<Releaser> {
         let choice = defaults.models.get(&Role::Releaser)?;
         let unit = defaults.budget.unit;
         let refused = match self.model(tick, workspace.id, choice).await {
             Ok(Ok(model)) if unit == Unit::Usd && !model.priced => unpriced(&model),
             Ok(Ok(model)) => {
                 self.memory.reported_releasers.remove(&workspace.id);
-                return Some(Allotment {
-                    model,
-                    budget: defaults.per_release,
+                return Some(Releaser {
+                    allotment: Allotment {
+                        model,
+                        budget: defaults.per_release,
+                    },
+                    workspace: workspace.id,
                 });
             }
             Ok(Err(unavailable)) => unavailable.to_string(),

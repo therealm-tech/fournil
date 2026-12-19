@@ -123,6 +123,14 @@ pub struct Allotment {
     pub budget: Amount,
 }
 
+/// What a release run works with: the defaults' releaser of the workspace holding the
+/// repository.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Releaser {
+    pub allotment: Allotment,
+    pub workspace: uuid::Uuid,
+}
+
 /// How to reach a repository with git, on the operator side only: it never enters a sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitRemote {
@@ -238,6 +246,8 @@ pub struct ReleaseSpec {
     pub version: Version,
     pub model: RunModel,
     pub budget: Amount,
+    /// The workspace the release belongs to, which its manifest records.
+    pub workspace: uuid::Uuid,
     /// The pull requests merged since the previous release, which the note covers.
     pub pull_requests: Vec<MergedPullRequest>,
 }
@@ -291,6 +301,17 @@ pub enum RunEnd {
     Crashed {
         reason: String,
     },
+}
+
+/// The record of a release run in the artifact store, written before its engine starts: the
+/// workspace it belongs to, whose purge erases it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseManifest {
+    pub run: RunId,
+    pub repo: RepoRef,
+    pub version: Version,
+    pub workspace: uuid::Uuid,
+    pub started_at: jiff::Timestamp,
 }
 
 /// The record of a run in the artifact store, written when it starts and when it ends.

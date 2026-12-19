@@ -144,7 +144,6 @@ impl Shared {
     }
 }
 
-/// Writes the files an engine asks for into its state, over any the seed brought.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
 ) -> PortResult<T> {
@@ -154,6 +153,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| PortError::Other(e.into()))
 }
 
+/// Writes the files an engine asks for into its state, over any the seed brought.
 async fn write_files(engine_state: &Path, files: &[(PathBuf, String)]) -> PortResult<()> {
     for (path, content) in files {
         tokio::fs::write(engine_state.join(path), content)

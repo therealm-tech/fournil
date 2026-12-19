@@ -221,7 +221,9 @@ The session is one file, `sessions/<workspace>/<time>_<session>.jsonl`, and it i
 run gets of the agent directory before it: the author runs with `--approve`, so an `AGENTS.md`,
 an extension or a `settings.json` left there would be loaded, and a `models.json` would send the
 run's requests, and its credential, to another endpoint. A session id that could name a path
-holds no file, since `--fork` reads a session from a path.
+holds no file, since `--fork` reads a session from a path. What pi would restore from a session,
+its model, tools and thinking level, the resumed run sets itself: `--model`, `--tools`, and
+`--thinking medium`, pi's default, unless the model's name carries a level.
 `PI_OFFLINE` keeps pi from calling pi.dev: it prices messages with the model catalogue of the
 pinned version. The message goes on standard input; the role's instructions go through
 `--append-system-prompt`, and end with the JSON schema of the role's outcome. pi has no
@@ -1166,6 +1168,9 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **A message reaches an agent when it reads.** The unread messages come with each start and
   resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
   with `done`; nothing interrupts it mid-run.
+- **A resumed session is what the earlier run's agent left of it.** pi replays every turn of the
+  session file to the model, a system turn included, and the agent of that run could write any:
+  a run that resumes a session reads instructions its earlier run may have planted.
 - **No atomic change across repositories.** Linked tickets merge one at a time, in dependency
   order.
 - **No coordinated release of a project.** Each repository releases on its own milestones and

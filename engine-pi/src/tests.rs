@@ -136,6 +136,32 @@ fn resumes_a_session_by_forking_it_into_the_new_run() {
     assert_eq!(option(&invocation, "--session-id"), Some("r1"));
 }
 
+fn resumed(model: &str) -> Invocation {
+    let mut spec = spec(
+        Role::Author,
+        RunInput::FollowUp(Feedback::Retry {
+            reason: "tests time out".into(),
+        }),
+    );
+    spec.model = Model(model.into());
+    spec.resume = Some(SessionId("r0".into()));
+    engine().invocation(&spec, &dirs(), None)
+}
+
+#[test]
+fn resumes_a_session_at_the_default_thinking_level_rather_than_the_one_it_last_set() {
+    let invocation = resumed("anthropic/claude-opus-5-5");
+
+    assert_eq!(option(&invocation, "--thinking"), Some("medium"));
+}
+
+#[test]
+fn resumes_a_session_at_the_thinking_level_its_model_name_sets() {
+    let invocation = resumed("anthropic/claude-opus-5-5:high");
+
+    assert_eq!(option(&invocation, "--thinking"), None);
+}
+
 #[test]
 fn keeps_pi_from_calling_home() {
     let invocation = author();

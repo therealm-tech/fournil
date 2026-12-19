@@ -112,6 +112,9 @@ impl Git {
     }
 
     /// A bare copy of `cache` at `into`, its branch `branch` at `commit` and its `HEAD` on it.
+    /// The copy holds only what the cache's branches and tags reach: `--no-local` sends it
+    /// through git's own transport instead of hard-linking the whole object store, which
+    /// keeps what a force-push or a deleted branch left in the cache.
     pub(crate) async fn snapshot(
         &self,
         cache: &Path,
@@ -128,6 +131,7 @@ impl Git {
                 "clone",
                 "--quiet",
                 "--bare",
+                "--no-local",
                 &cache.display().to_string(),
                 &into.display().to_string(),
             ],

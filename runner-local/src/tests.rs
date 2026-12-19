@@ -639,6 +639,60 @@ async fn forgets_the_mirror_of_a_repository() {
 }
 
 #[tokio::test]
+async fn keeps_the_mirror_of_a_repository_whose_name_differs_by_an_extension() {
+    let fx = Fixture::new();
+    let (js, _) = forge_repo(fx.dir.path(), "shop.js", &[("index.js", "1")]);
+    let runner = fx.runner("echo needs_input");
+    let mut spec = fx.spec("r1");
+    spec.workspace.mirrors = vec![MirrorSpec {
+        repo: RepoRef::new("github", "acme/shop.js"),
+        remote: remote(&js),
+        head: CommitId(git(&js, &["rev-parse", "HEAD"])),
+        default_branch: "main".into(),
+        description: None,
+    }];
+    run_to_end(&runner, &fx.artifacts, spec).await;
+
+    runner
+        .forget_repository(&RepoRef::new("github", "acme/shop.js"))
+        .await
+        .unwrap();
+
+    assert!(
+        fx.dir
+            .path()
+            .join("runner/cache/github/acme/shop.git")
+            .exists()
+    );
+    assert!(
+        !fx.dir
+            .path()
+            .join("runner/cache/github/acme/shop.js.git")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn copies_none_of_what_the_repository_s_refs_no_longer_reach() {
+    let fx = Fixture::new();
+    git(&fx.target, &["checkout", "--quiet", "-b", "gone"]);
+    std::fs::write(fx.target.join("secret.txt"), "deleted").unwrap();
+    git(&fx.target, &["add", "secret.txt"]);
+    git(&fx.target, &["commit", "--quiet", "--message", "secret"]);
+    let gone = git(&fx.target, &["rev-parse", "HEAD"]);
+    git(&fx.target, &["checkout", "--quiet", "main"]);
+    run_to_end(&fx.runner("echo needs_input"), &fx.artifacts, fx.spec("r1")).await;
+    git(&fx.target, &["branch", "--quiet", "-D", "gone"]);
+    let runner = fx.runner(&format!(
+        "git cat-file -e {gone} 2>/dev/null && echo yes > \"$STATE/reached\"; echo needs_input"
+    ));
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r2")).await;
+
+    assert_eq!(fx.read_state("r2", "reached").await, "");
+}
+
+#[tokio::test]
 async fn records_the_budget_the_run_counts_against() {
     let fx = Fixture::new();
     let runner = fx.runner("echo needs_input");

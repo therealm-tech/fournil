@@ -13,6 +13,7 @@ import type {
   ProfileResponse,
 } from "../api/types";
 import { Confirm } from "../components/Confirm";
+import { budgetDraft, DefaultsForm } from "../components/Defaults";
 import {
   BudgetFields,
   type Choice,
@@ -31,7 +32,6 @@ import {
   showAmount,
 } from "../models";
 import { WorkspaceLink } from "../workspace";
-import { budgetDraft } from "./Budget";
 
 type ProfileModels = Partial<Record<ProfileRole, ModelChoiceRequest>>;
 
@@ -144,7 +144,15 @@ function ProfileForm({ defaults, choices, profile, onDone }: ProfileFormProps) {
   );
 }
 
-function ProfileRow({ profile, onEdit }: { profile: ProfileResponse; onEdit: () => void }) {
+function ProfileRow({
+  profile,
+  defaults,
+  onEdit,
+}: {
+  profile: ProfileResponse;
+  defaults: DefaultsResponse;
+  onEdit: () => void;
+}) {
   const remove = useDeleteProfile();
   return (
     <tr>
@@ -157,7 +165,18 @@ function ProfileRow({ profile, onEdit }: { profile: ProfileResponse; onEdit: () 
       </th>
       {PROFILE_ROLES.map((role) => {
         const choice = profile.models[role];
-        return <td key={role}>{choice ? showChoice(choice) : "Default"}</td>;
+        const fallback = defaults.models[role];
+        return (
+          <td key={role}>
+            {choice ? (
+              showChoice(choice)
+            ) : (
+              <>
+                <span className="meta">default</span> {fallback?.model ?? ""}
+              </>
+            )}
+          </td>
+        );
       })}
       <td>{budgetSummary(profile)}</td>
       <td className="right">
@@ -181,9 +200,11 @@ function ProfileRow({ profile, onEdit }: { profile: ProfileResponse; onEdit: () 
 
 function ProfileList({
   profiles,
+  defaults,
   onEdit,
 }: {
   profiles: ProfileResponse[];
+  defaults: DefaultsResponse;
   onEdit: (profile: ProfileResponse) => void;
 }) {
   if (profiles.length === 0) return <Empty>No profiles. Every ticket runs on the defaults.</Empty>;
@@ -207,7 +228,12 @@ function ProfileList({
           </thead>
           <tbody>
             {profiles.map((profile) => (
-              <ProfileRow key={profile.name} profile={profile} onEdit={() => onEdit(profile)} />
+              <ProfileRow
+                key={profile.name}
+                profile={profile}
+                defaults={defaults}
+                onEdit={() => onEdit(profile)}
+              />
             ))}
           </tbody>
         </table>
@@ -218,18 +244,12 @@ function ProfileList({
 
 type Editing = { kind: "new" } | { kind: "edit"; profile: ProfileResponse } | undefined;
 
-function ProfilesOf({ defaults }: { defaults: DefaultsResponse }) {
+function ProfilesOf({ defaults, choices }: { defaults: DefaultsResponse; choices: Choice[] }) {
   const profiles = useProfiles();
-  const choices = useChoices();
   const [editing, setEditing] = useState<Editing>(undefined);
   if (!defaults.budget) {
-    return (
-      <Empty>
-        A profile changes the defaults: <WorkspaceLink to="/budget">set them first</WorkspaceLink>.
-      </Empty>
-    );
+    return <Empty>A profile changes the workspace defaults: save them first.</Empty>;
   }
-  if (choices === undefined) return <Loading />;
   return (
     <>
       {editing ? (
@@ -259,6 +279,7 @@ function ProfilesOf({ defaults }: { defaults: DefaultsResponse }) {
         {(list) => (
           <ProfileList
             profiles={list}
+            defaults={defaults}
             onEdit={(profile) => setEditing({ kind: "edit", profile })}
           />
         )}
@@ -267,7 +288,30 @@ function ProfilesOf({ defaults }: { defaults: DefaultsResponse }) {
   );
 }
 
-/** The profiles a ticket takes by label, each changing some roles' models and the budget. */
+function Workspace({ defaults }: { defaults: DefaultsResponse }) {
+  const choices = useChoices();
+  if (choices === undefined) return <Loading />;
+  if (choices.length === 0) {
+    return (
+      <Empty>
+        No models to choose from.{" "}
+        <WorkspaceLink to="/providers">Add a model provider</WorkspaceLink>
+      </Empty>
+    );
+  }
+  return (
+    <>
+      <section className="box" aria-label="Workspace defaults">
+        <h2>Workspace defaults</h2>
+        <p className="meta">Every ticket, unless a profile changes a role.</p>
+        <DefaultsForm current={defaults} choices={choices} />
+      </section>
+      <ProfilesOf defaults={defaults} choices={choices} />
+    </>
+  );
+}
+
+/** The workspace defaults, and the profiles a ticket takes by label instead. */
 export function Profiles() {
   const defaults = useDefaults();
   return (
@@ -277,7 +321,11 @@ export function Profiles() {
           <h1>Profiles</h1>
         </div>
       </div>
-      <Loaded query={defaults}>{(current) => <ProfilesOf defaults={current} />}</Loaded>
+      <p className="meta">
+        Each role runs with a model of a provider. A profile changes some roles and has its own
+        budget, for the tickets that carry its label.
+      </p>
+      <Loaded query={defaults}>{(current) => <Workspace defaults={current} />}</Loaded>
     </main>
   );
 }

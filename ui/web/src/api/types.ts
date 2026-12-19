@@ -76,3 +76,5 @@ export type UpdateDefaultsRequest = z.input<typeof schemas.zUpdateDefaultsReques
 export type ProfileResponse = z.infer<typeof schemas.zProfileResponse>;
 export type CreateProfileRequest = z.input<typeof schemas.zCreateProfileRequest>;
 export type UpdateProfileRequest = z.input<typeof schemas.zUpdateProfileRequest>;
+export type ProfileBudgetResponse = z.infer<typeof schemas.zProfileBudgetResponse>;
+export type UnpricedModelResponse = z.infer<typeof schemas.zUnpricedModelResponse>;

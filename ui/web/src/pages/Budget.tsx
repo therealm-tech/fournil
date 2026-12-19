@@ -1,195 +1,91 @@
-import { type FormEvent, useState } from "react";
-import { useDefaults, useSaveDefaults } from "../api/models";
-import type { BudgetResponse, DefaultsResponse, ModelChoiceRequest } from "../api/types";
-import {
-  BudgetFields,
-  type Choice,
-  ModelFailure,
-  ModelSelect,
-  showChoice,
-  useChoices,
-} from "../components/models";
-import { Empty, Loaded, Loading } from "../components/states";
-import {
-  amount,
-  type BudgetDraft,
-  draftAmount,
-  MODEL_ROLES,
-  type ModelRole,
-  ROLE_LABELS,
-  SUGGESTED_BUDGET,
-  showAmount,
-  suggestedModels,
-} from "../models";
+import { useBudgets } from "../api/models";
+import type { ProfileBudgetResponse } from "../api/types";
+import { Empty, Loaded } from "../components/states";
+import { showAmount } from "../models";
 import { managesWorkspace } from "../roles";
 import { useWorkspace, WorkspaceLink } from "../workspace";
 
-type RoleModels = Partial<Record<ModelRole, ModelChoiceRequest>>;
-
-export function budgetDraft(budget: BudgetResponse | null | undefined): BudgetDraft {
-  if (!budget) return SUGGESTED_BUDGET;
-  return {
-    unit: budget.unit,
-    perTicket: draftAmount(budget.perTicket),
-    attempts: String(budget.attempts),
-    perDay: draftAmount(budget.perDay),
-    perMilestone: draftAmount(budget.perMilestone),
-    perRelease: draftAmount(budget.perRelease),
-  };
+function unpricedNote(row: ProfileBudgetResponse): string | undefined {
+  if (row.budget.unit !== "tokens" || row.unpriced.length === 0) return undefined;
+  const models = row.unpriced
+    .map(({ providerName, model }) => `${providerName ?? "unknown provider"} · ${model}`)
+    .join(", ");
+  return `Can't count dollars: ${models} ${row.unpriced.length === 1 ? "has" : "have"} no price.`;
 }
 
-/** The models the defaults name, or those suggested for the workspace's first provider. */
-function initialModels(current: DefaultsResponse, choices: readonly Choice[]): RoleModels {
-  if (current.budget !== null && current.budget !== undefined) {
-    const models: RoleModels = {};
-    for (const role of MODEL_ROLES) {
-      const choice = current.models[role];
-      if (choice) models[role] = { providerId: choice.providerId, model: choice.model };
-    }
-    return models;
-  }
-  const first =
-    choices.find(({ provider }) => provider.kind !== "openaiCompatible")?.provider ??
-    choices[0]?.provider;
-  if (first === undefined) return {};
-  return suggestedModels(
-    first,
-    choices.filter(({ provider }) => provider.id === first.id).map(({ model }) => model),
+function BudgetRow({ row }: { row: ProfileBudgetResponse }) {
+  const { budget } = row;
+  const note = unpricedNote(row);
+  return (
+    <tr>
+      <th scope="row">
+        <span className="stack">
+          {row.profileName ?? "defaults"}
+          <span className="meta mono">
+            {row.profileName ? `fournil::profile::${row.profileName}` : "no label"}
+          </span>
+          {note ? <span className="meta">{note}</span> : null}
+        </span>
+      </th>
+      <td>{budget.unit === "usd" ? "Dollars" : "Tokens"}</td>
+      <td className="num">{showAmount(budget.unit, budget.perTicket)}</td>
+      <td className="num">{budget.attempts}</td>
+      <td className="num">{showAmount(budget.unit, budget.perDay)}</td>
+      <td className="num">{showAmount(budget.unit, budget.perMilestone)}</td>
+      <td className="num">{row.profileName ? "—" : showAmount(budget.unit, budget.perRelease)}</td>
+    </tr>
   );
 }
 
-function DefaultsForm({ current, choices }: { current: DefaultsResponse; choices: Choice[] }) {
-  const save = useSaveDefaults();
-  const [models, setModels] = useState(() => initialModels(current, choices));
-  const [budget, setBudget] = useState(() => budgetDraft(current.budget));
-  const [saved, setSaved] = useState(false);
-
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    const { specCheck, author, reviewer, releaser } = models;
-    if (!specCheck || !author || !reviewer || !releaser) return;
-    setSaved(false);
-    save.mutate(
-      {
-        models: { specCheck, author, reviewer, releaser },
-        budget: {
-          unit: budget.unit,
-          perTicket: Number(budget.perTicket),
-          attempts: Number(budget.attempts),
-          perDay: amount(budget.perDay),
-          perMilestone: amount(budget.perMilestone),
-          perRelease: Number(budget.perRelease),
-        },
-      },
-      { onSuccess: () => setSaved(true) },
-    );
-  };
-
+function BudgetTable({ rows }: { rows: ProfileBudgetResponse[] }) {
+  if (rows.length === 0) return <Empty>No budget set.</Empty>;
   return (
-    <form className="stack-l" onSubmit={submit}>
-      <fieldset className="stack-l">
-        <legend>Models</legend>
-        <div className="filters">
-          {MODEL_ROLES.map((role) => (
-            <ModelSelect
-              key={role}
-              label={ROLE_LABELS[role]}
-              choices={choices}
-              value={models[role]}
-              onChange={(choice) => setModels({ ...models, [role]: choice })}
-            />
-          ))}
-        </div>
-      </fieldset>
-      <BudgetFields draft={budget} release onChange={setBudget} />
-      <p className="meta">For tickets without a profile, and for releases.</p>
-      <span className="row">
-        <button type="submit" className="button primary" disabled={save.isPending}>
-          Save
-        </button>
-        {saved ? <span role="status">Saved</span> : null}
-      </span>
-      {save.error ? <ModelFailure error={save.error} /> : null}
-    </form>
-  );
-}
-
-function Editor({ current }: { current: DefaultsResponse }) {
-  const choices = useChoices();
-  if (choices === undefined) return <Loading />;
-  if (choices.length === 0) {
-    return (
-      <Empty>
-        No models to choose from.{" "}
-        <WorkspaceLink to="/providers">Add a model provider</WorkspaceLink>
-      </Empty>
-    );
-  }
-  return <DefaultsForm current={current} choices={choices} />;
-}
-
-function Summary({ current }: { current: DefaultsResponse }) {
-  const budget = current.budget;
-  if (!budget) return <Empty>No default models or budget. Owners and admins set them.</Empty>;
-  const rows: [string, string][] = [
-    ["Unit", budget.unit === "usd" ? "Dollars" : "Tokens"],
-    ["Per ticket", showAmount(budget.unit, budget.perTicket)],
-    ["Attempts", String(budget.attempts)],
-    ["Per day", showAmount(budget.unit, budget.perDay)],
-    ["Per milestone", showAmount(budget.unit, budget.perMilestone)],
-    ["Per release", showAmount(budget.unit, budget.perRelease)],
-  ];
-  return (
-    <div className="stack-l">
-      <section className="section" aria-label="Models">
-        <h2>Models</h2>
+    <section className="section" aria-label="Budgets">
+      <div className="scroll">
         <table className="table">
+          <thead>
+            <tr>
+              <th scope="col">Profile</th>
+              <th scope="col">Unit</th>
+              <th scope="col">Per ticket</th>
+              <th scope="col">Attempts</th>
+              <th scope="col">Per day</th>
+              <th scope="col">Per milestone</th>
+              <th scope="col">Per release</th>
+            </tr>
+          </thead>
           <tbody>
-            {MODEL_ROLES.map((role) => {
-              const choice = current.models[role];
-              return (
-                <tr key={role}>
-                  <th scope="row">{ROLE_LABELS[role]}</th>
-                  <td>{choice ? showChoice(choice) : "—"}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </section>
-      <section className="section" aria-label="Budget">
-        <h2>Budget</h2>
-        <table className="table">
-          <tbody>
-            {rows.map(([label, value]) => (
-              <tr key={label}>
-                <th scope="row">{label}</th>
-                <td className="num">{value}</td>
-              </tr>
+            {rows.map((row) => (
+              <BudgetRow key={row.profileName ?? ""} row={row} />
             ))}
           </tbody>
         </table>
-      </section>
-    </div>
+      </div>
+    </section>
   );
 }
 
-/** The default model of each role and the default budget: changed by owners and admins. */
+/** What the defaults and each profile may spend, for everyone in the workspace. */
 export function Budget() {
   const { role } = useWorkspace();
-  const defaults = useDefaults();
+  const budgets = useBudgets();
   return (
     <main className="page">
       <div className="page-head">
         <div className="page-title">
           <h1>Budget</h1>
         </div>
+        {managesWorkspace(role) ? (
+          <WorkspaceLink to="/profiles" className="button">
+            Edit on Profiles
+          </WorkspaceLink>
+        ) : null}
       </div>
-      <Loaded query={defaults}>
-        {(current) =>
-          managesWorkspace(role) ? <Editor current={current} /> : <Summary current={current} />
-        }
-      </Loaded>
+      <p className="meta">
+        Each profile has its own budget, in its own unit, counted apart. Tickets without a profile
+        label, and releases, use the workspace defaults.
+      </p>
+      <Loaded query={budgets}>{(rows) => <BudgetTable rows={rows} />}</Loaded>
     </main>
   );
 }

@@ -2,6 +2,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { useWorkspace } from "../workspace";
 import { getJson, send, sendJson, workspaceApiPath } from "./client";
 import {
+  zGetApiV1WorkspacesByWorkspaceSlugBudgetsResponse,
   zGetApiV1WorkspacesByWorkspaceSlugDefaultsResponse,
   zGetApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdModelsResponse,
   zGetApiV1WorkspacesByWorkspaceSlugModelProvidersResponse,
@@ -63,7 +64,7 @@ function useModelsChanged() {
   const queryClient = useQueryClient();
   return () =>
     Promise.all(
-      ["model-providers", "defaults", "profiles"].map((key) =>
+      ["model-providers", "defaults", "profiles", "budgets"].map((key) =>
         queryClient.invalidateQueries({ queryKey: [key, slug] }),
       ),
     );
@@ -132,7 +133,10 @@ export function useSaveDefaults() {
         request,
         zPutApiV1WorkspacesByWorkspaceSlugDefaultsResponse,
       ),
-    onSuccess: (defaults) => queryClient.setQueryData(["defaults", slug], defaults),
+    onSuccess: async (defaults) => {
+      queryClient.setQueryData(["defaults", slug], defaults);
+      await queryClient.invalidateQueries({ queryKey: ["budgets", slug] });
+    },
   });
 }
 
@@ -153,7 +157,12 @@ export function useProfiles() {
 function useProfilesChanged() {
   const { slug } = useWorkspace();
   const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: ["profiles", slug] });
+  return () =>
+    Promise.all(
+      ["profiles", "budgets"].map((key) =>
+        queryClient.invalidateQueries({ queryKey: [key, slug] }),
+      ),
+    );
 }
 
 export function useCreateProfile() {
@@ -192,5 +201,20 @@ export function useDeleteProfile() {
   return useMutation({
     mutationFn: (name: string) => send("DELETE", workspaceApiPath(slug, "profiles", name)),
     onSuccess: changed,
+  });
+}
+
+/** The defaults' budget and each profile's, which every member and viewer reads. */
+export function useBudgets() {
+  const { slug } = useWorkspace();
+  return useQuery({
+    queryKey: ["budgets", slug],
+    queryFn: ({ signal }) =>
+      allPages(
+        workspaceApiPath(slug, "budgets"),
+        {},
+        zGetApiV1WorkspacesByWorkspaceSlugBudgetsResponse,
+        signal,
+      ),
   });
 }

@@ -38,7 +38,7 @@ pub struct Git {
 }
 
 impl Git {
-    pub fn new(program: PathBuf, env: BaseEnv) -> Self {
+    pub(crate) fn new(program: PathBuf, env: BaseEnv) -> Self {
         Self { program, env }
     }
 
@@ -69,12 +69,17 @@ impl Git {
         }
     }
 
+    /// Runs git with `args` in `dir`; returns its output, trimmed.
+    ///
+    /// # Errors
+    ///
+    /// git cannot start, or fails.
     pub async fn run(&self, dir: &Path, args: &[&str]) -> Result<String, GitError> {
         self.output(self.command(dir), args).await
     }
 
     /// Brings the bare repository at `cache` up to date with every branch and tag of `remote`.
-    pub async fn fetch(&self, cache: &Path, remote: &GitRemote) -> Result<(), PortError> {
+    pub(crate) async fn fetch(&self, cache: &Path, remote: &GitRemote) -> Result<(), PortError> {
         if !cache.join("HEAD").exists() {
             tokio::fs::create_dir_all(cache)
                 .await
@@ -107,7 +112,7 @@ impl Git {
     }
 
     /// A bare copy of `cache` at `into`, its branch `branch` at `commit` and its `HEAD` on it.
-    pub async fn snapshot(
+    pub(crate) async fn snapshot(
         &self,
         cache: &Path,
         into: &Path,
@@ -138,18 +143,18 @@ impl Git {
         Ok(())
     }
 
-    pub async fn head(&self, dir: &Path) -> Result<CommitId, GitError> {
+    pub(crate) async fn head(&self, dir: &Path) -> Result<CommitId, GitError> {
         self.run(dir, &["rev-parse", "HEAD"]).await.map(CommitId)
     }
 
-    pub async fn is_ancestor(&self, dir: &Path, ancestor: &CommitId, of: &CommitId) -> bool {
+    pub(crate) async fn is_ancestor(&self, dir: &Path, ancestor: &CommitId, of: &CommitId) -> bool {
         self.run(dir, &["merge-base", "--is-ancestor", &ancestor.0, &of.0])
             .await
             .is_ok()
     }
 
     /// Writes to `into` the bundle of the commits between `base` and `tip`, as branch `branch`.
-    pub async fn bundle(
+    pub(crate) async fn bundle(
         &self,
         dir: &Path,
         branch: &str,

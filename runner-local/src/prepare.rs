@@ -1,7 +1,6 @@
-//! Laying a run's directory out before anything runs in it: the ticket's repository checked
-//! out, the mirrors with their catalogue, then `mise install` from the ticket's repository.
+//! Laying a run's directory out on the operator side before anything runs in it: the ticket's
+//! repository checked out, and the mirrors with their catalogue.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,41 +8,19 @@ use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{CommitId, GitRemote, MirrorSpec, TargetSpec};
 use serde::Serialize;
-use tokio::process::Command;
 use tracing::debug;
 
 use crate::Shared;
-use crate::env::{BaseEnv, Env};
 use crate::tree;
 
 pub const CATALOGUE: &str = "catalogue.json";
 const CACHE: &str = "cache";
-const ORIGIN: &str = "origin.git";
+pub const ORIGIN: &str = "origin.git";
 pub const WORKSPACE: &str = "workspace";
 pub const MIRRORS: &str = "mirrors";
 
-/// Where mise looks for a project's tools, relative to the project.
-const MISE_CONFIGS: &[&str] = &[
-    "mise.toml",
-    ".mise.toml",
-    "mise/config.toml",
-    ".mise/config.toml",
-    ".config/mise.toml",
-    ".config/mise/config.toml",
-    ".tool-versions",
-];
-
 #[derive(Debug, thiserror::Error)]
 pub enum PrepareError {
-    #[error("cannot run {program}: {source}")]
-    Spawn {
-        program: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("mise {step} failed: {output}")]
-    Mise { step: &'static str, output: String },
-    #[error("unreadable `mise env --json`: {0}")]
-    MiseEnv(serde_json::Error),
     #[error("writing the catalogue: {0}")]
     Catalogue(std::io::Error),
 }
@@ -185,65 +162,5 @@ impl Shared {
             .map_err(PrepareError::Catalogue)?;
         debug!(mirrors = mirrors.len(), dir = %dir.display(), "mirrors ready");
         Ok(dir)
-    }
-
-    /// Installs the tools of the workspace's mise configuration, with no more than the agent
-    /// may do, and returns the environment mise gives them, the workspace's trust included:
-    /// a run's home has no trust list, and mise's shims refuse a configuration not trusted.
-    pub async fn mise(&self, workspace: &Path) -> PortResult<Env> {
-        if !MISE_CONFIGS.iter().any(|c| workspace.join(c).exists()) {
-            debug!(workspace = %workspace.display(), "no mise configuration");
-            return Ok(Env::new());
-        }
-        // Trusts this workspace's configuration for these two commands alone, rather than
-        // recording it in the trust list of the account fournil runs as.
-        let trust = (
-            "MISE_TRUSTED_CONFIG_PATHS".to_owned(),
-            workspace.display().to_string(),
-        );
-        let mut env = BaseEnv::inherited();
-        env.extend(self.base_env.isolation());
-        env.push(trust.clone());
-        env.push(("MISE_YES".to_owned(), "1".to_owned()));
-        self.run_mise(workspace, &env, "install", &["install"])
-            .await?;
-        let json = self
-            .run_mise(workspace, &env, "env", &["env", "--json"])
-            .await?;
-        let vars: BTreeMap<String, String> =
-            serde_json::from_str(&json).map_err(PrepareError::MiseEnv)?;
-        debug!(workspace = %workspace.display(), vars = vars.len(), "mise installed");
-        Ok(vars.into_iter().chain([trust]).collect())
-    }
-
-    async fn run_mise(
-        &self,
-        workspace: &Path,
-        env: &Env,
-        step: &'static str,
-        args: &[&str],
-    ) -> PortResult<String> {
-        let output = Command::new(&self.config.mise)
-            .args(args)
-            .env_clear()
-            .envs(env.iter().cloned())
-            .current_dir(workspace)
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(|source| PrepareError::Spawn {
-                program: self.config.mise.clone(),
-                source,
-            })?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-        } else {
-            Err(PrepareError::Mise {
-                step,
-                output: crate::tail(&String::from_utf8_lossy(&output.stderr)),
-            }
-            .into())
-        }
     }
 }

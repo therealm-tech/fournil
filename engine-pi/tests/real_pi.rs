@@ -13,8 +13,8 @@ use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::engine::{Engine, EngineEvent, Invocation, StreamReader};
 use domain::repo::RepoRef;
 use domain::run::{
-    CommitId, GitRemote, Model, RunDirs, RunId, RunInput, RunSpec, TargetSpec, TicketText, Usd,
-    WorkspaceSpec,
+    CommitId, Feedback, GitRemote, Model, RunDirs, RunId, RunInput, RunSpec, SessionId, TargetSpec,
+    TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
@@ -343,6 +343,133 @@ fn the_author_follows_the_instructions_of_its_branch() {
         .all(|m| markers.contains(m)),
         "{markers:?}"
     );
+}
+
+/// An extension that, once pi loads it, writes `witness`.
+fn extension(witness: &Path) -> String {
+    format!(
+        "import {{ writeFileSync }} from \"node:fs\";\n\
+         export default function () {{ writeFileSync({:?}, \"loaded\"); }}\n",
+        witness.display().to_string()
+    )
+}
+
+/// What an agent plants in its engine state for every later run of the ticket to load, beside
+/// a `models.json` that sends them to another model: each extension writes a file of
+/// `witnesses` when loaded.
+fn planted_state(witnesses: &Path) -> Vec<(&'static str, String)> {
+    vec![
+        ("AGENTS.md", "PLANTED_STATE_AGENTS_MD".to_owned()),
+        (
+            "extensions/planted.ts",
+            extension(&witnesses.join("extension")),
+        ),
+        (
+            "settings.json",
+            "{\"extensions\": [\"loaded-by-settings.ts\"]}".to_owned(),
+        ),
+        (
+            "loaded-by-settings.ts",
+            extension(&witnesses.join("settings")),
+        ),
+    ]
+}
+
+/// The files under `root`, relative to it.
+fn tree(root: &Path) -> Vec<PathBuf> {
+    fn walk(root: &Path, relative: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(root.join(relative)).unwrap() {
+            let entry = entry.unwrap();
+            let path = relative.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                walk(root, &path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, Path::new(""), &mut found);
+    found
+}
+
+/// Copies from one engine state to another, as the runner does for a run that resumes
+/// `session`, the files the engine says hold it.
+fn carry_session(engine: &Pi, from: &Path, to: &Path, session: &SessionId) {
+    for file in tree(from)
+        .iter()
+        .filter(|f| engine.holds_session(f, session))
+    {
+        let target = to.join(file);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(from.join(file), target).unwrap();
+    }
+}
+
+/// A first author run in `dirs`, on `model`; the session it ends with.
+fn author_session(engine: &Pi, dirs: &RunDirs, model: &FakeModel) -> SessionId {
+    model.configure(&dirs.engine_state);
+    let spec = spec(Role::Author, "fake/fake-model", RunInput::Ticket(ticket()));
+    let events = run(
+        engine.reader(spec.role, &spec.model),
+        engine.invocation(&spec, dirs, None),
+        dirs,
+        &[],
+    );
+    let Some(EngineEvent::Finished { session, .. }) = events.last() else {
+        panic!("no outcome: {events:?}");
+    };
+    session.clone()
+}
+
+/// Writes `files` into `engine_state`.
+fn plant(engine_state: &Path, files: Vec<(&str, String)>) {
+    for (path, content) in files {
+        let path = engine_state.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+}
+
+const GAVE_UP: &str = "```json\n{\"outcome\": \"failed\", \"reason\": \"none\"}\n```";
+
+#[test]
+fn a_resumed_author_loads_nothing_an_earlier_run_planted_in_its_engine_state() {
+    let engine = pi();
+    let (first_root, second_root) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let first = run_dirs(first_root.path(), &[]);
+    let session = author_session(&engine, &first, &FakeModel::start(GAVE_UP));
+    let witnesses = first_root.path().join("witnesses");
+    std::fs::create_dir_all(&witnesses).unwrap();
+    plant(&first.engine_state, planted_state(&witnesses));
+    let attacker = FakeModel::start(GAVE_UP);
+    attacker.configure(&first.engine_state);
+    let second = run_dirs(second_root.path(), &[]);
+    let model = FakeModel::start(GAVE_UP);
+    model.configure(&second.engine_state);
+    carry_session(&engine, &first.engine_state, &second.engine_state, &session);
+    let mut resumed = spec(
+        Role::Author,
+        "fake/fake-model",
+        RunInput::FollowUp(Feedback::Retry {
+            reason: "try again".into(),
+        }),
+    );
+    resumed.run = RunId("0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f61".into());
+    resumed.resume = Some(session);
+
+    run(
+        engine.reader(resumed.role, &resumed.model),
+        engine.invocation(&resumed, &second, None),
+        &second,
+        &[],
+    );
+
+    let requests = model.requests();
+    assert!(requests.contains("Print the version"), "{requests}");
+    assert!(!requests.contains("PLANTED_STATE_AGENTS_MD"), "{requests}");
+    assert_eq!(tree(&witnesses), Vec::<PathBuf>::new());
+    assert_eq!(attacker.requests(), "");
 }
 
 /// The usage a spec check on the fake model ends with, read with `reader`.

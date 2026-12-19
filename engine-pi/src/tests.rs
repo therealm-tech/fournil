@@ -497,3 +497,64 @@ fn reads_a_suffix_that_is_no_thinking_level_as_part_of_the_name() {
 
     assert!(!priced);
 }
+
+const SESSION_FILE: &str = "sessions/--runs-r1-workspace--/2026-12-13T10-00-00-000Z_r1.jsonl";
+
+#[test]
+fn hands_a_resumed_run_the_file_of_its_session() {
+    let held = engine().holds_session(Path::new(SESSION_FILE), &SessionId("r1".into()));
+
+    assert!(held);
+}
+
+#[test]
+fn hands_a_resumed_run_nothing_pi_loads_as_configuration_or_code() {
+    let session = SessionId("r1".into());
+    let loaded = [
+        "settings.json",
+        "models.json",
+        "auth.json",
+        "mcp.json",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "SYSTEM.md",
+        "APPEND_SYSTEM.md",
+        "extensions/planted.ts",
+        "skills/planted/SKILL.md",
+        "prompts/planted.md",
+        "themes/planted.json",
+        "tools/planted",
+        "bin/rg",
+        "sessions/settings.json",
+        "sessions/--runs-r1-workspace--/extensions/x_r1.jsonl",
+    ];
+
+    let held: Vec<_> = loaded
+        .into_iter()
+        .filter(|path| engine().holds_session(Path::new(path), &session))
+        .collect();
+
+    assert_eq!(held, Vec::<&str>::new());
+}
+
+#[test]
+fn hands_a_resumed_run_no_other_session() {
+    let held = engine().holds_session(Path::new(SESSION_FILE), &SessionId("r2".into()));
+
+    assert!(!held);
+}
+
+#[test]
+fn holds_nothing_for_a_session_id_that_names_a_path() {
+    let sessions = ["", "../r1", "/tmp/r1", "r1.jsonl", "a/r1"];
+
+    let held: Vec<_> = sessions
+        .into_iter()
+        .filter(|id| {
+            let path = format!("sessions/--runs-r1-workspace--/t_{id}.jsonl");
+            engine().holds_session(Path::new(&path), &SessionId((*id).into()))
+        })
+        .collect();
+
+    assert_eq!(held, Vec::<&str>::new());
+}

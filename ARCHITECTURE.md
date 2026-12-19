@@ -119,11 +119,13 @@ to the artifact store, with the bundle of the commits on top of the base commit 
 the scheduler reads a run's result there. The manifest is written before `start` returns and
 names the run's session as soon as the engine reports it; a run stays in `list_active` until its
 final manifest is written. Only the author works on a branch, `fournil/<issue>`; the spec check
-and the reviewer get their commit detached. A run that resumes a session starts from a copy of
-the engine state of the run that held it, its transcript included. Before it starts the engine,
-the runner writes the files the engine asks for into the run's engine state, over any the copy
-brought. It stops a run whose engine reports the budget spent, since the engine does not stop
-by itself.
+and the reviewer get their commit detached. A run that resumes a session starts from the files of
+that session alone, which the engine names (`Engine::holds_session`), copied from the engine
+state of the run that held it: the transcript, and nothing the engine loads as configuration or
+code, which that run's agent could have written there for every later run of the ticket to load.
+A session the run kept no file of cannot be resumed. Before it starts the engine, the runner
+writes the files the engine asks for into the run's engine state. It stops a run whose engine
+reports the budget spent, since the engine does not stop by itself.
 
 The local process runner runs the engine as a child process in a process group of its own, with
 an emptied environment: `PATH`, the locale, what `mise` sets for the repository's tools and
@@ -215,6 +217,11 @@ The engine is [pi](https://github.com/earendil-works/pi), run as `pi --mode json
 session is named after the run (`--session-id`). pi looks a session id up among the sessions of
 the working directory only, and each run has a workspace of its own, so a run that resumes a
 session forks it into its own (`--fork <session>`), which carries the whole conversation over.
+The session is one file, `sessions/<workspace>/<time>_<session>.jsonl`, and it is all a resumed
+run gets of the agent directory before it: the author runs with `--approve`, so an `AGENTS.md`,
+an extension or a `settings.json` left there would be loaded, and a `models.json` would send the
+run's requests, and its credential, to another endpoint. A session id that could name a path
+holds no file, since `--fork` reads a session from a path.
 `PI_OFFLINE` keeps pi from calling pi.dev: it prices messages with the model catalogue of the
 pinned version. The message goes on standard input; the role's instructions go through
 `--append-system-prompt`, and end with the JSON schema of the role's outcome. pi has no
@@ -1081,6 +1088,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **The reviewer never loads instructions from the branch it reviews**: no skill, no `AGENTS.md`,
   no `CLAUDE.md`, nothing under `.pi/`, no extension and no MCP server from the pull request. Nor
   does the spec check, from the ticket's repository.
+- **A run inherits nothing from an earlier run but the session it resumes.** No configuration,
+  instruction or code an agent leaves in its engine state reaches a later run of the ticket.
 - **Preparing a workspace runs with the agent's privileges, never more.** Trusting the
   repository's `mise.toml` is safe only because it grants nothing the agent does not already have.
   Instructions and `mise.toml` come from the ticket's repository alone, never from a mirror.

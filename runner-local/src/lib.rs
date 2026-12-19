@@ -145,6 +145,15 @@ impl Shared {
 }
 
 /// Writes the files an engine asks for into its state, over any the seed brought.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> PortResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| PortError::Other(e.into()))?
+        .map_err(|e| PortError::Other(e.into()))
+}
+
 async fn write_files(engine_state: &Path, files: &[(PathBuf, String)]) -> PortResult<()> {
     for (path, content) in files {
         tokio::fs::write(engine_state.join(path), content)
@@ -363,24 +372,40 @@ where
         done.send_replace(true);
     }
 
-    /// Gives the new run the engine state of the run that holds `session`.
+    /// Gives the new run the files of `session` from the engine state of the run that holds
+    /// it, and nothing else that run left there.
     async fn seed(&self, spec: &RunSpec, session: &SessionId, into: &Path) -> PortResult<()> {
+        let no_session = || RunError::NoSession {
+            ticket: spec.ticket.clone(),
+            session: session.0.clone(),
+        };
         let runs = self.artifacts.manifests(&spec.ticket).await?;
         let previous = runs
             .iter()
             .rev()
             .find(|m| m.run != spec.run && m.session.as_ref() == Some(session))
-            .ok_or_else(|| RunError::NoSession {
-                ticket: spec.ticket.clone(),
-                session: session.0.clone(),
-            })?;
+            .ok_or_else(no_session)?;
         let from = self.artifacts.engine_state_dir(&previous.run).await?;
+        let listed = blocking({
+            let from = from.clone();
+            move || tree::files(&from)
+        })
+        .await?;
+        let (kept, left): (Vec<_>, Vec<_>) = listed
+            .into_iter()
+            .partition(|file| self.engine.holds_session(file, session));
+        if kept.is_empty() {
+            return Err(no_session().into());
+        }
         let into = into.to_owned();
-        tokio::task::spawn_blocking(move || tree::copy(&from, &into))
-            .await
-            .map_err(|e| PortError::Other(e.into()))?
-            .map_err(|e| PortError::Other(e.into()))?;
-        debug!(run = %spec.run, from = %previous.run, session = %session.0, "engine state seeded");
+        blocking(move || tree::copy_files(&from, &into, &kept)).await?;
+        debug!(
+            run = %spec.run,
+            from = %previous.run,
+            session = %session.0,
+            left = left.len(),
+            "session seeded"
+        );
         Ok(())
     }
 

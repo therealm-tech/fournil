@@ -17,7 +17,7 @@ pub struct Invocation {
     pub env: Vec<(String, String)>,
     pub stdin: Option<String>,
     /// Files the runner writes before it starts the engine, each path relative to the run's
-    /// engine state, replacing any copied from the session it resumes.
+    /// engine state.
     pub files: Vec<(PathBuf, String)>,
 }
 
@@ -93,6 +93,11 @@ pub trait Engine: Send + Sync {
     /// The releaser's invocation, in a workspace on the default branch, its engine state in
     /// `engine_state`.
     fn release_invocation(&self, spec: &ReleaseSpec, engine_state: &Path) -> Invocation;
+
+    /// Whether the file at `path`, relative to a run's engine state, is part of `session`. A
+    /// run that resumes the session is given these files alone: never one the engine loads as
+    /// configuration or code, which the agent of an earlier run could have written.
+    fn holds_session(&self, path: &Path, session: &SessionId) -> bool;
 
     /// Whether `model` has a price, so that the run's usage has a cost: a dollar budget
     /// refuses a model without one.

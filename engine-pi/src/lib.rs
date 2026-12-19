@@ -6,7 +6,7 @@ mod prompt;
 mod stream;
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use domain::outcome::Role;
@@ -41,6 +41,9 @@ const ISOLATED: [&str; 5] = [
 /// The author and the releaser follow the repository's own instructions, those it gates
 /// behind project trust included.
 const TRUSTED: &str = "--approve";
+/// Where pi keeps its sessions in the agent directory, one directory per working directory:
+/// `sessions/<workspace>/<time>_<session>.jsonl`.
+const SESSIONS: &str = "sessions";
 /// The thinking levels pi reads after a model's name, as in `anthropic/claude-opus-5-5:high`.
 const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
@@ -196,6 +199,24 @@ impl Engine for Pi {
             stdin: Some(prompt::release_message(spec)),
             files: vec![(PathBuf::from(MCP_CONFIG), mcp_config(None))],
         }
+    }
+
+    /// A session is one file, which pi only reads as a conversation. A session id that could
+    /// name a path matches none: `--fork` would read a session from anywhere.
+    fn holds_session(&self, path: &Path, session: &SessionId) -> bool {
+        let id = session.0.as_str();
+        let plain = !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+        let components: Vec<_> = path.components().collect();
+        plain
+            && matches!(
+                components.as_slice(),
+                [Component::Normal(sessions), Component::Normal(_), Component::Normal(file)]
+                    if *sessions == SESSIONS
+                        && file.to_str().is_some_and(|f| f.ends_with(&format!("_{id}.jsonl")))
+            )
     }
 
     /// A model has a price when pi's catalogue gives it one, whatever thinking level follows

@@ -135,10 +135,13 @@ fn note() -> ReleaseNote {
 }
 
 /// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories; as
-/// the releaser, `$STATE` only.
+/// the releaser, `$STATE` only. A session's files are under `sessions/<session>/`.
 fn engine(script: &str) -> MockEngine {
     let script = script.to_owned();
     let mut engine = MockEngine::new();
+    engine
+        .expect_holds_session()
+        .returning(|path, session| path.starts_with(Path::new("sessions").join(&session.0)));
     let release_script = script.clone();
     engine
         .expect_release_invocation()
@@ -735,19 +738,73 @@ async fn hands_the_engine_read_only_mirrors_at_their_heads_with_a_catalogue() {
     );
 }
 
-#[tokio::test]
-async fn resumes_a_session_with_the_engine_state_of_the_run_that_held_it() {
-    let fx = Fixture::new();
-    let first =
-        fx.runner("echo session; echo transcript > \"$STATE/transcript\"; echo needs_input");
-    run_to_end(&first, &fx.artifacts, fx.spec("r1")).await;
-    let second = fx.runner("cp \"$STATE/transcript\" \"$STATE/seen\"; echo needs_input");
+/// What the first run of a ticket leaves in its engine state: the session `s1`, and the files
+/// pi would load as configuration or code.
+const SESSION_AND_PLANTED: &str = "echo session; \
+     mkdir -p \"$STATE/sessions/s1\" \"$STATE/extensions\"; \
+     echo transcript > \"$STATE/sessions/s1/t_s1.jsonl\"; \
+     echo '{\"packages\": [\"npm:planted\"]}' > \"$STATE/settings.json\"; \
+     echo '{\"providers\": {}}' > \"$STATE/models.json\"; \
+     echo planted > \"$STATE/AGENTS.md\"; \
+     echo planted > \"$STATE/extensions/planted.ts\"; \
+     echo needs_input";
+
+/// Runs `script` as the first run of the ticket, then starts `r2`, which resumes `s1`, with
+/// `resumed`.
+async fn resume_after(fx: &Fixture, script: &str, resumed: &str) -> PortResult<()> {
+    run_to_end(&fx.runner(script), &fx.artifacts, fx.spec("r1")).await;
+    let second = fx.runner(resumed);
     let mut spec = fx.spec("r2");
     spec.resume = Some(SessionId("s1".into()));
+    second.start(spec).await?;
+    wait_inactive(&second, &RunId("r2".into())).await;
+    Ok(())
+}
 
-    run_to_end(&second, &fx.artifacts, spec).await;
+#[tokio::test]
+async fn resumes_a_session_from_its_files_in_the_run_that_held_it() {
+    let fx = Fixture::new();
+
+    resume_after(
+        &fx,
+        SESSION_AND_PLANTED,
+        "cp \"$STATE/sessions/s1/t_s1.jsonl\" \"$STATE/seen\"; echo needs_input",
+    )
+    .await
+    .unwrap();
 
     assert_eq!(fx.read_state("r2", "seen").await, "transcript");
+}
+
+#[tokio::test]
+async fn leaves_behind_what_the_run_that_held_the_session_planted_in_its_engine_state() {
+    let fx = Fixture::new();
+
+    resume_after(
+        &fx,
+        SESSION_AND_PLANTED,
+        "for f in settings.json models.json AGENTS.md extensions; do \
+           [ -e \"$STATE/$f\" ] && echo \"$f\"; \
+         done > \"$STATE/carried\"; echo needs_input",
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(fx.read_state("r2", "carried").await, "");
+}
+
+#[tokio::test]
+async fn refuses_to_resume_a_session_whose_run_kept_none_of_its_files() {
+    let fx = Fixture::new();
+
+    let result = resume_after(
+        &fx,
+        "echo session; echo planted > \"$STATE/AGENTS.md\"; echo needs_input",
+        COMMIT,
+    )
+    .await;
+
+    assert!(matches!(result, Err(PortError::NotFound(_))), "{result:?}");
 }
 
 #[tokio::test]

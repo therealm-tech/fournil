@@ -68,6 +68,39 @@ pub fn copy(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The regular files under `root`, relative to it; symbolic links are neither listed nor
+/// followed.
+pub fn files(root: &Path) -> io::Result<Vec<PathBuf>> {
+    fn walk(root: &Path, relative: &Path, found: &mut Vec<PathBuf>) -> io::Result<()> {
+        for entry in fs::read_dir(root.join(relative))? {
+            let entry = entry?;
+            let path = relative.join(entry.file_name());
+            let kind = entry.file_type()?;
+            if kind.is_dir() {
+                walk(root, &path, found)?;
+            } else if kind.is_file() {
+                found.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut found = Vec::new();
+    walk(root, Path::new(""), &mut found)?;
+    Ok(found)
+}
+
+/// Copies each of `files`, relative to `from`, to the same place under `to`.
+pub fn copy_files(from: &Path, to: &Path, files: &[PathBuf]) -> io::Result<()> {
+    for file in files {
+        let target = to.join(file);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(from.join(file), target)?;
+    }
+    Ok(())
+}
+
 fn set_writable(path: &Path, writable: bool) -> io::Result<()> {
     let meta = fs::symlink_metadata(path)?;
     if meta.file_type().is_symlink() {
@@ -138,6 +171,23 @@ mod tests {
         let dirs = repos.map(|r| repo_dir(Path::new("/cache"), &r));
 
         assert!(dirs.iter().all(Result::is_err), "{dirs:?}");
+    }
+
+    #[test]
+    fn lists_the_files_of_a_tree_without_following_its_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside");
+        fs::create_dir_all(outside.join("sub")).unwrap();
+        fs::write(outside.join("secret"), "x").unwrap();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("sub")).unwrap();
+        fs::write(tree.join("sub/file"), "x").unwrap();
+        std::os::unix::fs::symlink(outside.join("secret"), tree.join("link")).unwrap();
+        std::os::unix::fs::symlink(&outside, tree.join("dir-link")).unwrap();
+
+        let listed = files(&tree).unwrap();
+
+        assert_eq!(listed, [PathBuf::from("sub/file")]);
     }
 
     #[test]

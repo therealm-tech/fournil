@@ -1214,6 +1214,64 @@ async fn keeps_an_empty_release_commit() {
     assert_ne!(released.bundle.unwrap().tip, fx.base);
 }
 
+/// A release run of `fx` whose tools take 30 seconds to install, started in the background
+/// once its preparation is under way.
+async fn release_being_prepared(
+    fx: &Fixture,
+) -> (TestRunner, tokio::task::JoinHandle<PortResult<ReleaseRun>>) {
+    let mise = fx.dir.path().join("slow-mise");
+    let installing = fx.dir.path().join("installing");
+    std::fs::write(
+        &mise,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = install ] && touch '{}' && sleep 30\nexit 0\n",
+            installing.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&mise, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut config = fx.config();
+    config.mise = mise;
+    let runner = fx.runner_with(config, "echo release_done");
+    let released = tokio::spawn({
+        let runner = runner.clone();
+        let spec = release_spec(fx);
+        async move { runner.release(spec).await }
+    });
+    wait_for_file(&installing).await;
+    (runner, released)
+}
+
+#[tokio::test]
+async fn records_the_workspace_of_a_release_run_before_preparing_it() {
+    let fx = Fixture::with_files(&[("mise.toml", "[tools]\n")]);
+    let (runner, _released) = release_being_prepared(&fx).await;
+
+    let recorded = fx
+        .artifacts
+        .release_manifests_since(jiff::Timestamp::MIN)
+        .await
+        .unwrap();
+
+    runner.shutdown().await;
+    let workspaces: Vec<_> = recorded.iter().map(|r| (&r.run.0, r.workspace)).collect();
+    assert_eq!(workspaces, [(&"rel1".to_owned(), uuid::Uuid::nil())]);
+}
+
+#[tokio::test]
+async fn stops_a_release_run_cancelled_while_it_is_prepared_and_erases_its_directory() {
+    let fx = Fixture::with_files(&[("mise.toml", "[tools]\n")]);
+    let (runner, released) = release_being_prepared(&fx).await;
+
+    runner.cancel(&RunId("rel1".into())).await.unwrap();
+
+    assert!(matches!(
+        released.await.unwrap(),
+        Err(PortError::Transient(_))
+    ));
+    assert!(!fx.dir.path().join("runner/runs/rel1").exists());
+}
+
 #[tokio::test]
 async fn records_the_workspace_a_release_run_belongs_to() {
     let fx = Fixture::new();

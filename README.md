@@ -246,7 +246,7 @@ the events themselves, one per line.
 
 ### Watching from a browser
 
-`fournil ui` serves a read-only web UI: the board of a milestone and its live flow from the
+`fournil ui` serves a web UI that shows, per workspace, the board of a milestone and its live flow from the
 queue to the merge, what waits on a person, the runs with their transcripts and costs, the
 messages agents shared, the history, and the releases.
 Its API is public: the reference is at `/docs` on the UI's own address. It reads the same configuration file as
@@ -254,8 +254,8 @@ Its API is public: the reference is at `/docs` on the UI's own address. It reads
 reads the forges with the same credentials, once every `timing.poll_interval`, which adds to
 what `fournil run` spends of their API quota.
 
-Everyone who uses it has an account, and every account reads everything the UI shows. The
-first one is the super admin, set in the configuration file and written to the database at every
+Everyone who uses it has an account, and reads the workspaces they are a member of. The
+first account is the super admin, set in the configuration file and written to the database at every
 start: its password is the file's content, which a restart restores.
 
 ```toml
@@ -308,6 +308,22 @@ either.
 email_allowlist = ["ada@example.com", "@acme.example"]
 ```
 
+Anyone signed in creates a workspace and owns it. Its owners and admins attach repositories of
+the configuration under *Repositories*, one workspace at a time, and invite people under
+*Members* with a link that works once, for 7 days, for someone who already has an account. A
+role says what each member does:
+
+| Role | Reads | Manages |
+| --- | --- | --- |
+| owner | everything | the workspace, deleting it included, and every member |
+| admin | everything | its settings, members and viewers |
+| member | everything, transcripts and agents' messages included | nothing |
+| viewer | the board, tickets, costs and history, without what agents wrote | nothing |
+
+The last owner can neither leave nor be demoted. An instance admin reads no workspace it is not
+a member of. `fournil run` works every repository of the configuration, whichever workspace holds
+it.
+
 A login lasts eight hours. Draw a session key so that a restart keeps people logged in:
 
 ```sh
@@ -332,15 +348,17 @@ behind a reverse proxy, set `--client-ip-header`, or every person counts as the 
 
 ### Calling the API from a script
 
-A script calls the API with an API token. Create one in the UI, under *API tokens*: it is
-shown once, and expires after 1 to 90 days. Send it in the `Authorization` header:
+A script calls the API with an API token. Create one in the UI, under *API tokens*, for one of
+your workspaces: it is shown once, and expires after 1 to 90 days. Send it in the
+`Authorization` header:
 
 ```sh
-curl -H "Authorization: Bearer $FOURNIL_TOKEN" https://fournil.example.com/api/v1/repositories
+curl -H "Authorization: Bearer $FOURNIL_TOKEN" https://fournil.example.com/api/v1/workspaces/acme/repositories
 ```
 
-A token reads what its account reads. It manages neither accounts nor tokens: that takes a
-browser session. Revoke it from the same page; changing the password keeps it working.
+A token reads its workspace with your role there, and no other. It manages nothing: that takes
+a browser session. Revoke it from the same page; changing the password keeps it working, and
+leaving the workspace deletes it.
 
 ## Contributing
 

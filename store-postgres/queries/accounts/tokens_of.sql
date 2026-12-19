@@ -1,6 +1,7 @@
 SELECT
     id,
     user_id,
+    workspace_id,
     title,
     created_at,
     expires_at,

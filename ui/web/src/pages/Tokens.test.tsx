@@ -4,6 +4,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
 import { server } from "../../test/setup";
+import { ACME, LABS } from "../fake/data";
 
 describe("Tokens", () => {
   it("lists the tokens of the account", async () => {
@@ -47,7 +48,7 @@ describe("Tokens", () => {
     await user.click(screen.getByRole("button", { name: "Create token" }));
 
     await screen.findByRole("alert");
-    expect(sent).toEqual({ name: "deploy", expiresInDays: 7 });
+    expect(sent).toEqual({ name: "deploy", expiresInDays: 7, workspaceId: ACME });
   });
 
   it("revokes a token", async () => {
@@ -65,5 +66,35 @@ describe("Tokens", () => {
 
     await screen.findByRole("rowheader", { name: "ci" });
     expect(revoked).toBe("0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f");
+  });
+
+  it("makes a token for the workspace chosen", async () => {
+    let sent: unknown;
+    server.use(
+      http.post("/api/v1/tokens", async ({ request }) => {
+        sent = await request.json();
+        return HttpResponse.json(
+          { type: "invalid", title: "invalid", status: 422 },
+          { status: 422 },
+        );
+      }),
+    );
+    const user = userEvent.setup();
+    renderAt("/tokens");
+    await user.type(await screen.findByLabelText("Name"), "deploy");
+    await user.selectOptions(screen.getByLabelText("Workspace"), "Acme Labs");
+
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+
+    await screen.findByRole("alert");
+    expect(sent).toEqual({ name: "deploy", expiresInDays: 30, workspaceId: LABS });
+  });
+
+  it("shows the workspace of each token", async () => {
+    renderAt("/tokens");
+
+    const row = (await screen.findByRole("rowheader", { name: "ci" })).closest("tr");
+
+    expect(row).toHaveTextContent("Acme");
   });
 });

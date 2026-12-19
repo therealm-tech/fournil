@@ -1,11 +1,10 @@
 import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Outlet, Route, Routes } from "react-router";
-import { markLoggedOut, useLoggedOut } from "./api/auth";
+import { Navigate, Route, Routes } from "react-router";
+import { markLoggedOut } from "./api/auth";
 import { ApiError } from "./api/client";
-import { UpdatesProvider } from "./api/updates";
 import { Login } from "./components/Login";
-import { Nav } from "./components/Nav";
+import { AccountLayout, ManagersOnly, SignedIn, WorkspaceLayout } from "./components/Shell";
 import { Empty } from "./components/states";
 import { Account } from "./pages/Account";
 import { Admin } from "./pages/Admin";
@@ -13,13 +12,19 @@ import { Attention } from "./pages/Attention";
 import { Board } from "./pages/Board";
 import { Flow } from "./pages/Flow";
 import { History } from "./pages/History";
+import { Home } from "./pages/Home";
 import { Invite } from "./pages/Invite";
+import { Join } from "./pages/Join";
+import { Members } from "./pages/Members";
 import { Messages } from "./pages/Messages";
 import { Milestone } from "./pages/Milestone";
+import { NewWorkspace } from "./pages/NewWorkspace";
 import { Releases } from "./pages/Releases";
+import { Repositories } from "./pages/Repositories";
 import { Reset } from "./pages/Reset";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
+import { Settings } from "./pages/Settings";
 import { Ticket } from "./pages/Ticket";
 import { Tokens } from "./pages/Tokens";
 
@@ -42,19 +47,6 @@ export function createQueryClient(): QueryClient {
   });
 }
 
-function Layout() {
-  const loggedOut = useLoggedOut();
-  if (loggedOut) return <Login />;
-  return (
-    <UpdatesProvider>
-      <div className="shell">
-        <Nav />
-        <Outlet />
-      </div>
-    </UpdatesProvider>
-  );
-}
-
 function NotFound() {
   return (
     <main className="page">
@@ -70,21 +62,34 @@ export function AppRoutes() {
       <Route path="login" element={<Login />} />
       <Route path="invite" element={<Invite />} />
       <Route path="reset" element={<Reset />} />
-      <Route element={<Layout />}>
-        <Route index element={<Board />} />
-        <Route path="flow" element={<Flow />} />
-        <Route path="attention" element={<Attention />} />
-        <Route path="runs" element={<Runs />} />
-        <Route path="runs/:runId" element={<Run />} />
-        <Route path="tickets/:ticketId" element={<Ticket />} />
-        <Route path="messages" element={<Messages />} />
-        <Route path="history" element={<History />} />
-        <Route path="releases" element={<Releases />} />
-        <Route path="account" element={<Account />} />
-        <Route path="tokens" element={<Tokens />} />
-        <Route path="admin" element={<Admin />} />
-        <Route path="projects/:projectName/milestones/:milestoneTitle" element={<Milestone />} />
-        <Route path="*" element={<NotFound />} />
+      <Route path="join" element={<Join />} />
+      <Route element={<SignedIn />}>
+        <Route element={<AccountLayout />}>
+          <Route index element={<Home />} />
+          <Route path="workspaces/new" element={<NewWorkspace />} />
+          <Route path="account" element={<Account />} />
+          <Route path="tokens" element={<Tokens />} />
+          <Route path="admin" element={<Admin />} />
+        </Route>
+        <Route path="w/:slug" element={<WorkspaceLayout />}>
+          <Route index element={<Board />} />
+          <Route path="flow" element={<Flow />} />
+          <Route path="attention" element={<Attention />} />
+          <Route path="runs" element={<Runs />} />
+          <Route path="runs/:runId" element={<Run />} />
+          <Route path="tickets/:ticketId" element={<Ticket />} />
+          <Route path="messages" element={<Messages />} />
+          <Route path="history" element={<History />} />
+          <Route path="releases" element={<Releases />} />
+          <Route path="projects/:projectName/milestones/:milestoneTitle" element={<Milestone />} />
+          <Route element={<ManagersOnly />}>
+            <Route path="members" element={<Members />} />
+            <Route path="repositories" element={<Repositories />} />
+            <Route path="settings" element={<Settings />} />
+          </Route>
+          <Route path="*" element={<NotFound />} />
+        </Route>
+        <Route path="*" element={<Navigate replace to="/" />} />
       </Route>
     </Routes>
   );

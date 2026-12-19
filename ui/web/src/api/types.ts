@@ -41,12 +41,21 @@ export type CreateUserRequest = z.input<typeof schemas.zCreateUserRequest>;
 export type UpdateUserRequest = z.input<typeof schemas.zUpdateUserRequest>;
 export type CreatePasswordChangeRequest = z.input<typeof schemas.zCreatePasswordChangeRequest>;
 
-export type TicketsQuery = z.input<typeof schemas.zGetApiV1TicketsQuery>;
-export type RunsQuery = z.input<typeof schemas.zGetApiV1RunsQuery>;
-export type MessagesQuery = z.input<typeof schemas.zGetApiV1MessagesQuery>;
-export type EventsQuery = z.input<typeof schemas.zGetApiV1EventsQuery>;
-export type CostsQuery = z.input<typeof schemas.zGetApiV1CostsQuery>;
-export type ReleasesQuery = z.input<typeof schemas.zGetApiV1ReleasesQuery>;
+export type WorkspaceResponse = z.infer<typeof schemas.zWorkspaceResponse>;
+export type WorkspaceRole = z.infer<typeof schemas.zWorkspaceRoleResponse>;
+export type CreateWorkspaceRequest = z.input<typeof schemas.zCreateWorkspaceRequest>;
+export type UpdateWorkspaceRequest = z.input<typeof schemas.zUpdateWorkspaceRequest>;
+export type MemberResponse = z.infer<typeof schemas.zMemberResponse>;
+export type MemberInvitationResponse = z.infer<typeof schemas.zMemberInvitationResponse>;
+export type CreateMemberInvitationRequest = z.input<typeof schemas.zCreateMemberInvitationRequest>;
+export type ReachableRepositoryResponse = z.infer<typeof schemas.zReachableRepositoryResponse>;
+
+export type TicketsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugTicketsQuery>;
+export type RunsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugRunsQuery>;
+export type MessagesQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugMessagesQuery>;
+export type EventsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugEventsQuery>;
+export type CostsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugCostsQuery>;
+export type ReleasesQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugReleasesQuery>;
 
 /** One page of any collection. */
 export type Page<Item> = Omit<z.infer<typeof schemas.zPage>, "items"> & { items: Item[] };

@@ -6,11 +6,14 @@ import type {
   EventResponse,
   InvitationResponse,
   LinkResponse,
+  MemberInvitationResponse,
+  MemberResponse,
   MessageResponse,
   MilestoneResponse,
   Page,
   ProblemResponse,
   ProjectResponse,
+  ReachableRepositoryResponse,
   ReleaseResponse,
   RepositoryResponse,
   RunResponse,
@@ -22,9 +25,17 @@ import type {
   TranscriptEntryResponse,
   UpdateUserRequest,
   UserResponse,
+  WorkspaceResponse,
+  WorkspaceRole,
 } from "../api/types";
+import { managesMember } from "../roles";
 import { sumCosts } from "../spend";
 import type { FakeData } from "./data";
+
+const W = "/api/v1/workspaces/:slug";
+
+/** The event types of broker messages, which viewers do not read. */
+const BROKER_EVENTS = "tech.therealm.fournil.message.";
 
 /** One page of `items`, as the API cuts it from `page` and `perPage`. */
 function paginate<Item>(items: Item[], url: URL) {
@@ -39,7 +50,7 @@ function paginate<Item>(items: Item[], url: URL) {
 }
 
 /** A link the fake API hands out, its secret after the `#`. */
-function link(page: "invite" | "reset"): LinkResponse {
+function link(page: "invite" | "reset" | "join"): LinkResponse {
   return {
     id: "0193c4e2-0000-7000-8000-0000000000c1",
     url: `${window.location.origin}/${page}#c2FtcGxlLXNlY3JldC1mb3ItdGhlLWZha2UtYXBp`,
@@ -47,12 +58,30 @@ function link(page: "invite" | "reset"): LinkResponse {
   };
 }
 
-function notFound(what: string): Response {
-  const problem: ProblemResponse = { type: "not-found", title: `${what} not found`, status: 404 };
-  return Response.json(problem, {
-    status: 404,
+export function problem(status: number, type: string): Response {
+  const body: ProblemResponse = { type, title: type, status };
+  return Response.json(body, {
+    status,
     headers: { "Content-Type": "application/problem+json" },
   });
+}
+
+function notFound(what: string): Response {
+  return problem(404, `${what}-not-found`);
+}
+
+function forbidden(): Response {
+  return problem(403, "forbidden");
+}
+
+function noContent(): Response {
+  return new HttpResponse(null, { status: 204 });
+}
+
+function stripFreeText<Ticket extends TicketSummaryResponse>(ticket: Ticket): Ticket {
+  if (!ticket.attention) return ticket;
+  const { detail: _, ...attention } = ticket.attention;
+  return { ...ticket, attention: { ...attention, questions: [] } };
 }
 
 /** A filter on a comma-separated query parameter: no parameter keeps everything. */
@@ -81,19 +110,237 @@ export function createHandlers(data: FakeData) {
       .filter((r) => projectName === null || r.projectName === projectName)
       .map((r) => r.id);
 
+  const me = () => data.session.user?.id ?? "";
+
+  /** The caller's workspace a slug names, current or earlier. */
+  const workspace = (params: Record<string, unknown>): WorkspaceResponse | undefined => {
+    const slug = String(params.slug);
+    const current = data.renamed[slug] ?? slug;
+    return data.workspaces.find((candidate) => candidate.slug === current);
+  };
+
+  const forReader =
+    (params: Record<string, unknown>) =>
+    <Ticket extends TicketSummaryResponse>(found: Ticket): Ticket =>
+      workspace(params)?.role === "viewer" ? stripFreeText(found) : found;
+
+  const membersOf = (id: string) => data.members[id] ?? [];
+
+  const taken = (slug: string) =>
+    data.workspaces.some((candidate) => candidate.slug === slug) ||
+    data.joinable.some((candidate) => candidate.slug === slug) ||
+    slug in data.renamed;
+
+  /** Why the caller may not give `role` to the member `userId`, or remove them. */
+  const refusal = (
+    seat: WorkspaceResponse,
+    userId: string,
+    role: WorkspaceRole | undefined,
+  ): Response | undefined => {
+    const members = membersOf(seat.id);
+    const target = members.find((candidate) => candidate.userId === userId);
+    if (target === undefined) return notFound("member");
+    const self = userId === me();
+    if (!self || role !== undefined) {
+      if (!managesMember(seat.role, target.role)) return forbidden();
+      if (role !== undefined && !managesMember(seat.role, role)) return forbidden();
+    }
+    const owners = members.filter((candidate) => candidate.role === "owner").length;
+    if (target.role === "owner" && role !== "owner" && owners === 1) {
+      return problem(409, "last-owner");
+    }
+    return undefined;
+  };
+
   return [
     http.get("/api/v1/session", () => HttpResponse.json<SessionResponse>(data.session)),
 
-    http.get("/api/v1/projects", ({ request }) =>
+    http.get("/api/v1/workspaces", () => HttpResponse.json<WorkspaceResponse[]>(data.workspaces)),
+
+    http.post("/api/v1/workspaces", async ({ request }) => {
+      const body = (await request.json()) as { slug: string; name: string };
+      if (taken(body.slug)) return problem(409, "slug-taken");
+      const created: WorkspaceResponse = {
+        id: crypto.randomUUID(),
+        slug: body.slug,
+        name: body.name,
+        role: "owner",
+        createdAt: new Date().toISOString(),
+      };
+      data.workspaces.push(created);
+      data.members[created.id] = [
+        {
+          userId: me(),
+          email: data.session.user?.email ?? "",
+          role: "owner",
+          joinedAt: created.createdAt,
+          password: true,
+          providers: [],
+        },
+      ];
+      return HttpResponse.json<WorkspaceResponse>(created, { status: 201 });
+    }),
+
+    http.post("/api/v1/memberships", () => {
+      const joined = data.joinable.shift();
+      if (joined === undefined) {
+        const mine = data.workspaces[0];
+        return mine ? HttpResponse.json<WorkspaceResponse>(mine) : problem(422, "invalid-link");
+      }
+      data.workspaces.push(joined);
+      return HttpResponse.json<WorkspaceResponse>(joined, { status: 201 });
+    }),
+
+    http.all(`${W}/*`, ({ params }) => (workspace(params) ? undefined : notFound("workspace"))),
+
+    http.get(W, ({ params }) => {
+      const found = workspace(params);
+      return found ? HttpResponse.json<WorkspaceResponse>(found) : notFound("workspace");
+    }),
+
+    http.put(W, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (found.role !== "owner" && found.role !== "admin") return forbidden();
+      const body = (await request.json()) as { slug: string; name: string };
+      if (body.slug !== found.slug && taken(body.slug)) return problem(409, "slug-taken");
+      if (body.slug !== found.slug) data.renamed[found.slug] = body.slug;
+      for (const [earlier, current] of Object.entries(data.renamed)) {
+        if (current === found.slug) data.renamed[earlier] = body.slug;
+      }
+      found.slug = body.slug;
+      found.name = body.name;
+      return HttpResponse.json<WorkspaceResponse>(found);
+    }),
+
+    http.delete(W, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (found.role !== "owner") return forbidden();
+      data.workspaces = data.workspaces.filter((candidate) => candidate.id !== found.id);
+      return noContent();
+    }),
+
+    http.get(`${W}/members`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (found.role !== "owner" && found.role !== "admin") return forbidden();
+      return HttpResponse.json<Page<MemberResponse>>(
+        paginate(membersOf(found.id), new URL(request.url)),
+      );
+    }),
+
+    http.put(`${W}/members/:userId`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      const { role } = (await request.json()) as { role: WorkspaceRole };
+      const userId = String(params.userId);
+      const refused = refusal(found, userId, role);
+      if (refused) return refused;
+      data.members[found.id] = membersOf(found.id).map((candidate) =>
+        candidate.userId === userId ? { ...candidate, role } : candidate,
+      );
+      if (userId === me()) found.role = role;
+      return noContent();
+    }),
+
+    http.delete(`${W}/members/:userId`, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      const userId = String(params.userId);
+      const refused = refusal(found, userId, undefined);
+      if (refused) return refused;
+      data.members[found.id] = membersOf(found.id).filter(
+        (candidate) => candidate.userId !== userId,
+      );
+      if (userId === me()) {
+        data.workspaces = data.workspaces.filter((candidate) => candidate.id !== found.id);
+      }
+      return noContent();
+    }),
+
+    http.get(`${W}/invitations`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      return HttpResponse.json<Page<MemberInvitationResponse>>(
+        paginate(data.memberInvitations[found.id] ?? [], new URL(request.url)),
+      );
+    }),
+
+    http.post(`${W}/invitations`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      const body = (await request.json()) as { email: string; role: WorkspaceRole };
+      if (!managesMember(found.role, body.role)) return forbidden();
+      const created = link("join");
+      data.memberInvitations[found.id] = [
+        {
+          id: crypto.randomUUID(),
+          email: body.email,
+          role: body.role,
+          creatorId: me(),
+          createdAt: new Date().toISOString(),
+          expiresAt: created.expiresAt,
+          usedAt: null,
+          userId: null,
+        },
+        ...(data.memberInvitations[found.id] ?? []),
+      ];
+      return HttpResponse.json<LinkResponse>(created, { status: 201 });
+    }),
+
+    http.delete(`${W}/invitations/:invitationId`, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      data.memberInvitations[found.id] = (data.memberInvitations[found.id] ?? []).filter(
+        (candidate) => candidate.id !== params.invitationId,
+      );
+      return noContent();
+    }),
+
+    http.get(`${W}/reachable-repositories`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      const items = data.reachable.map((repository): ReachableRepositoryResponse => {
+        const holder = data.holders[repository.id];
+        return {
+          ...repository,
+          holder: holder === undefined ? "none" : holder === found.id ? "this" : "other",
+        };
+      });
+      return HttpResponse.json<Page<ReachableRepositoryResponse>>(
+        paginate(items, new URL(request.url)),
+      );
+    }),
+
+    http.put(`${W}/repositories/:repositoryId`, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      const id = String(params.repositoryId);
+      const holder = data.holders[id];
+      if (holder !== undefined && holder !== found.id) return problem(409, "held-elsewhere");
+      data.holders[id] = found.id;
+      return noContent();
+    }),
+
+    http.delete(`${W}/repositories/:repositoryId`, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      const id = String(params.repositoryId);
+      if (data.holders[id] === found.id) delete data.holders[id];
+      return noContent();
+    }),
+
+    http.get(`${W}/projects`, ({ request }) =>
       HttpResponse.json<Page<ProjectResponse>>(paginate(data.projects, new URL(request.url))),
     ),
 
-    http.get("/api/v1/projects/:projectName", ({ params }) => {
+    http.get(`${W}/projects/:projectName`, ({ params }) => {
       const project = data.projects.find((p) => p.name === params.projectName);
       return project ? HttpResponse.json<ProjectResponse>(project) : notFound("project");
     }),
 
-    http.get("/api/v1/projects/:projectName/milestones", ({ params, request }) => {
+    http.get(`${W}/projects/:projectName/milestones`, ({ params, request }) => {
       const url = new URL(request.url);
       const state = url.searchParams.get("state");
       const milestones = data.milestones.filter(
@@ -102,14 +349,14 @@ export function createHandlers(data: FakeData) {
       return HttpResponse.json<Page<MilestoneResponse>>(paginate(milestones, url));
     }),
 
-    http.get("/api/v1/projects/:projectName/milestones/:milestoneTitle", ({ params }) => {
+    http.get(`${W}/projects/:projectName/milestones/:milestoneTitle`, ({ params }) => {
       const milestone = data.milestones.find(
         (m) => m.projectName === params.projectName && m.title === params.milestoneTitle,
       );
       return milestone ? HttpResponse.json<MilestoneResponse>(milestone) : notFound("milestone");
     }),
 
-    http.get("/api/v1/repositories", ({ request }) => {
+    http.get(`${W}/repositories`, ({ request }) => {
       const url = new URL(request.url);
       const project = url.searchParams.get("projectName");
       const q = url.searchParams.get("q")?.toLowerCase();
@@ -121,15 +368,16 @@ export function createHandlers(data: FakeData) {
       return HttpResponse.json<Page<RepositoryResponse>>(paginate(repositories, url));
     }),
 
-    http.get("/api/v1/repositories/:repositoryId", ({ params }) => {
+    http.get(`${W}/repositories/:repositoryId`, ({ params }) => {
       const repository = data.repositories.find((r) => r.id === params.repositoryId);
       return repository
         ? HttpResponse.json<RepositoryResponse>(repository)
         : notFound("repository");
     }),
 
-    http.get("/api/v1/tickets", ({ request }) => {
+    http.get(`${W}/tickets`, ({ params, request }) => {
       const url = new URL(request.url);
+      const shown = forReader(params);
       const inProject = repositoryIds(url.searchParams.get("projectName"));
       const milestone = url.searchParams.get("milestoneTitle");
       const attention = flag(url, "attention");
@@ -144,15 +392,17 @@ export function createHandlers(data: FakeData) {
           (attention === undefined ||
             (t.attention !== null && t.attention !== undefined) === attention),
       );
-      return HttpResponse.json<Page<TicketSummaryResponse>>(paginate(tickets, url));
+      return HttpResponse.json<Page<TicketSummaryResponse>>(paginate(tickets.map(shown), url));
     }),
 
-    http.get("/api/v1/tickets/:ticketId", ({ params }) => {
+    http.get(`${W}/tickets/:ticketId`, ({ params }) => {
       const found = ticket(String(params.ticketId));
-      return found ? HttpResponse.json<TicketResponse>(found) : notFound("ticket");
+      return found
+        ? HttpResponse.json<TicketResponse>(forReader(params)(found))
+        : notFound("ticket");
     }),
 
-    http.get("/api/v1/runs", ({ request }) => {
+    http.get(`${W}/runs`, ({ request }) => {
       const url = new URL(request.url);
       const inProject = repositoryIds(url.searchParams.get("projectName"));
       const repositories = oneOf(url, "repositoryId");
@@ -173,19 +423,21 @@ export function createHandlers(data: FakeData) {
       return HttpResponse.json<Page<RunSummaryResponse>>(paginate(runs, url));
     }),
 
-    http.get("/api/v1/runs/:runId", ({ params }) => {
+    http.get(`${W}/runs/:runId`, ({ params }) => {
       const run = data.runs.find((r) => r.id === params.runId);
       return run ? HttpResponse.json<RunResponse>(run) : notFound("run");
     }),
 
-    http.get("/api/v1/runs/:runId/transcript", ({ params, request }) => {
+    http.get(`${W}/runs/:runId/transcript`, ({ params, request }) => {
+      if (workspace(params)?.role === "viewer") return forbidden();
       const entries = data.transcripts[String(params.runId)];
       return entries
         ? HttpResponse.json<Page<TranscriptEntryResponse>>(paginate(entries, new URL(request.url)))
         : notFound("run");
     }),
 
-    http.get("/api/v1/messages", ({ request }) => {
+    http.get(`${W}/messages`, ({ params, request }) => {
+      if (workspace(params)?.role === "viewer") return forbidden();
       const url = new URL(request.url);
       const project = url.searchParams.get("projectName");
       const repositories = oneOf(url, "repositoryId");
@@ -208,8 +460,9 @@ export function createHandlers(data: FakeData) {
       return HttpResponse.json<Page<MessageResponse>>(paginate(messages, url));
     }),
 
-    http.get("/api/v1/events", ({ request }) => {
+    http.get(`${W}/events`, ({ params, request }) => {
       const url = new URL(request.url);
+      const viewer = workspace(params)?.role === "viewer";
       const types = oneOf(url, "type");
       const repositories = oneOf(url, "repositoryId");
       const ticketId = url.searchParams.get("ticketId");
@@ -218,6 +471,7 @@ export function createHandlers(data: FakeData) {
       const events = data.events.filter(
         (e) =>
           types(e.type) &&
+          !(viewer && e.type.startsWith(BROKER_EVENTS)) &&
           (url.searchParams.get("repositoryId") === null || repositories(e.repositoryId)) &&
           (ticketId === null || e.ticketId === ticketId) &&
           (runId === null || e.runId === runId) &&
@@ -226,7 +480,7 @@ export function createHandlers(data: FakeData) {
       return HttpResponse.json<Page<EventResponse>>(paginate(events, url));
     }),
 
-    http.get("/api/v1/costs", ({ request }) => {
+    http.get(`${W}/costs`, ({ request }) => {
       const url = new URL(request.url);
       const since = url.searchParams.get("since");
       const runs = data.runs.filter((r) => since === null || r.startedAt >= since);
@@ -244,7 +498,7 @@ export function createHandlers(data: FakeData) {
       return HttpResponse.json<Page<CostGroupResponse>>(paginate(items, url));
     }),
 
-    http.get("/api/v1/releases", ({ request }) => {
+    http.get(`${W}/releases`, ({ request }) => {
       const url = new URL(request.url);
       const inProject = repositoryIds(url.searchParams.get("projectName"));
       const repositories = oneOf(url, "repositoryId");
@@ -274,6 +528,7 @@ export function createHandlers(data: FakeData) {
       const created: TokenResponse = {
         id: "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e20",
         name: body.name,
+        workspaceId: body.workspaceId,
         createdAt: now.toISOString(),
         expiresAt: new Date(now.getTime() + body.expiresInDays * 24 * 3_600_000).toISOString(),
         lastUsedAt: null,

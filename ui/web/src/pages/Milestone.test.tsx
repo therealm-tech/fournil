@@ -4,7 +4,7 @@ import { renderAt } from "../../test/render";
 
 describe("Milestone", () => {
   it("lists a closed milestone's tickets with what they cost", async () => {
-    renderAt("/projects/shop/milestones/0.3.1");
+    renderAt("/w/acme/projects/shop/milestones/0.3.1");
 
     const ticket = await screen.findByRole("link", { name: "#132 Rate limit headers" });
 
@@ -12,7 +12,7 @@ describe("Milestone", () => {
   });
 
   it("sums the attempts and costs of its tickets", async () => {
-    renderAt("/projects/shop/milestones/0.3.1");
+    renderAt("/w/acme/projects/shop/milestones/0.3.1");
 
     const total = await screen.findByRole("rowheader", { name: "Total" });
 

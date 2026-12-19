@@ -8,7 +8,7 @@ use validator::Validate;
 
 use super::shared::{Page, PageQuery, Time};
 use super::{TAG_EVENTS, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::LoggedEvent;
 use crate::state::AppState;
@@ -60,8 +60,21 @@ pub struct EventsQuery {
     pub since: Option<Time>,
 }
 
+/// The fields of an event's data where agents or people wrote free text, which a viewer does
+/// not read: they keep the codes beside them.
+const FREE_TEXT: [&str; 6] = ["questions", "reason", "text", "note", "summary", "comments"];
+
 impl EventResponse {
-    pub fn new(event: &LoggedEvent) -> Self {
+    /// The event as `view` reads it: without its free text for a viewer.
+    pub fn new(view: &View<'_>, event: &LoggedEvent) -> Self {
+        let mut data = event.data.clone();
+        if !view.reads_agents
+            && let serde_json::Value::Object(fields) = &mut data
+        {
+            for field in FREE_TEXT {
+                fields.remove(field);
+            }
+        }
         Self {
             id: event.id.clone(),
             kind: event.kind.clone(),
@@ -73,30 +86,31 @@ impl EventResponse {
             ticket_id: event.ticket().as_ref().map(ticket_id),
             run_id: event.run_id.clone(),
             needs_attention: event.needs_attention,
-            data: event.data.clone(),
+            data,
         }
     }
 }
 
-/// Whether the event shows: it is about a managed repository, or about none, such as the
-/// operator's spend.
+/// Whether the event shows: it is about a repository the workspace held then, and it is no
+/// broker message for a reader who does not read them.
 pub fn shows(view: &View<'_>, event: &LoggedEvent) -> bool {
     event
         .repository
         .as_ref()
-        .is_none_or(|repo| view.repository(repo).is_some())
+        .is_some_and(|repo| view.covers(repo, event.time))
+        && (view.reads_agents || !event.kind.starts_with("tech.therealm.fournil.message."))
 }
 
 async fn list_events(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(query): Query<EventsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<EventResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
     let types = list(query.kind.as_deref());
-    state.with_view(|view| {
+    state.with_view(&seat, |view| {
         let events = view.index.events();
         let end = match &query.until_id {
             Some(id) => view
@@ -147,7 +161,7 @@ async fn list_events(
                     && query.since.is_none_or(|since| event.time >= since.0)
             })
             .collect();
-        Ok(Json(page.page(matching, EventResponse::new)))
+        Ok(Json(page.page(matching, |e| EventResponse::new(view, e))))
     })
 }
 

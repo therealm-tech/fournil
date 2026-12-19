@@ -19,7 +19,7 @@ function tile(label: string) {
 }
 
 async function renderRuns() {
-  renderAt("/runs");
+  renderAt("/w/acme/runs");
   await screen.findByRole("link", { name: "Rate-limit login attempts" });
 }
 

@@ -10,7 +10,7 @@ function region(name: string) {
 
 describe("Flow", () => {
   it("shows how many slots of a repository are in use", async () => {
-    renderAt("/flow");
+    renderAt("/w/acme/flow");
 
     const web = await screen.findByRole("region", { name: "web github 0 of 2 slots in use" });
 
@@ -18,17 +18,17 @@ describe("Flow", () => {
   });
 
   it("shows a running ticket in a slot of its repository, linked to its run", async () => {
-    renderAt("/flow");
+    renderAt("/w/acme/flow");
 
     const slot = await screen.findByRole("link", { name: /^#147 Webhook delivery table/ });
 
     expect(region("worker")).toHaveAccessibleName("worker github 1 of 2 slots in use");
-    expect(slot).toHaveAttribute("href", `/runs/${runId("7f3a2c")}`);
+    expect(slot).toHaveAttribute("href", `/w/acme/runs/${runId("7f3a2c")}`);
     expect(slot).toHaveTextContent("try 2/4 · $4.93 · 887.4K tokenspartial · 14 min · CI red");
   });
 
   it("names the ticket a blocked one waits on, in the queue", async () => {
-    renderAt("/flow");
+    renderAt("/w/acme/flow");
 
     const blocked = await screen.findByRole("link", {
       name: /^#149 Retry failed webhooks with backoff blocked by #147/,
@@ -37,12 +37,12 @@ describe("Flow", () => {
     expect(blocked).toHaveClass("blocked");
     expect(blocked).toHaveAttribute(
       "href",
-      `/tickets/${encodeURIComponent(ticketId("worker", 149))}`,
+      `/w/acme/tickets/${encodeURIComponent(ticketId("worker", 149))}`,
     );
   });
 
   it("lists what waits on a person under A person decides", async () => {
-    renderAt("/flow");
+    renderAt("/w/acme/flow");
 
     const person = await screen.findByRole("region", { name: "A person decides" });
 
@@ -58,7 +58,7 @@ describe("Flow", () => {
   });
 
   it("sums up the milestone in tiles", async () => {
-    renderAt("/flow");
+    renderAt("/w/acme/flow");
 
     await screen.findByRole("region", { name: "A person decides" });
 
@@ -70,7 +70,7 @@ describe("Flow", () => {
   });
 
   it("counts the merged tickets of the milestone against its total, latest first", async () => {
-    renderAt("/flow");
+    renderAt("/w/acme/flow");
 
     const merged = await screen.findByRole("region", { name: "Merged" });
 
@@ -81,7 +81,7 @@ describe("Flow", () => {
 
   it("fills a free slot when the update stream reports an event", async () => {
     const data = sampleData();
-    renderAt("/flow", data);
+    renderAt("/w/acme/flow", data);
     await screen.findByRole("region", { name: "web github 0 of 2 slots in use" });
     const refund = data.tickets.find((ticket) => ticket.id === ticketId("web", 146));
     if (refund === undefined) throw new Error("the sample data has no web#146");
@@ -102,7 +102,7 @@ describe("Flow", () => {
     const data = sampleData();
     data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");
 
-    renderAt("/flow", data);
+    renderAt("/w/acme/flow", data);
 
     const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
     expect(within(release).getByText("to merge")).toBeInTheDocument();

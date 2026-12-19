@@ -13,7 +13,7 @@ use validator::Validate;
 
 use super::shared::{AmountResponse, AttemptsResponse, CostResponse, Page, PageQuery, Time};
 use super::{TAG_TICKETS, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::view::{
@@ -236,7 +236,9 @@ fn attention(
             let questions = history.and_then(|h| h.questions.as_ref());
             Some(AttentionResponse {
                 reason: AttentionReason::Questions,
-                questions: questions.map_or_default(|q| q.0.clone()),
+                questions: questions
+                    .filter(|_| view.reads_agents)
+                    .map_or_default(|q| q.0.clone()),
                 detail: None,
                 since: Time(since),
                 reminder_at: questions.and_then(|q| {
@@ -247,7 +249,9 @@ fn attention(
         Standing::Tracked(TicketState::NeedsHuman) => Some(AttentionResponse {
             reason: AttentionReason::Stopped,
             questions: Vec::new(),
-            detail: history.and_then(|h| h.escalation.clone()),
+            detail: history
+                .filter(|_| view.reads_agents)
+                .and_then(|h| h.escalation.clone()),
             since: Time(since),
             reminder_at: None,
         }),
@@ -309,7 +313,7 @@ fn parse_states(filter: Option<&str>) -> Result<Option<BTreeSet<&str>>, ApiError
 
 async fn list_tickets(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(query): Query<TicketsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<TicketSummaryResponse>>, ApiError> {
@@ -317,7 +321,7 @@ async fn list_tickets(
     let states = parse_states(query.state.as_deref())?;
     let repositories = list(query.repository_id.as_deref());
     let needle = query.q.as_deref().map(str::to_lowercase);
-    let answer = state.with_view(|view| {
+    let answer = state.with_view(&seat, |view| {
         let mut tickets: Vec<_> = view
             .tickets()
             .into_iter()
@@ -367,13 +371,13 @@ async fn list_tickets(
 
 async fn get_ticket(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Path(path): Path<TicketPath>,
 ) -> Result<Json<TicketResponse>, ApiError> {
     let not_found = || ApiError::NotFound(format!("ticket {}", path.ticket_id));
     let ticket = parse_ticket_id(&path.ticket_id).ok_or_else(not_found)?;
     state
-        .with_view(|view| {
+        .with_view(&seat, |view| {
             if !view.tickets().contains(&ticket) {
                 return None;
             }

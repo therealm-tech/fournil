@@ -13,6 +13,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 use crate::access::Gate;
+use crate::api::workspace_tests::{invitation, workspace};
 use crate::state::AppState;
 
 const PUBLIC_URL: &str = "http://ui.example";
@@ -26,7 +27,7 @@ fn cheap() -> Params {
 }
 
 /// A UI over a database of its own, its super admin written.
-struct Instance {
+pub(crate) struct Instance {
     _dir: tempfile::TempDir,
     state: AppState,
     auth: Arc<Auth>,
@@ -49,7 +50,7 @@ impl Default for Setup {
 }
 
 impl Instance {
-    async fn new(pool: PgPool) -> Self {
+    pub(crate) async fn new(pool: PgPool) -> Self {
         Self::with(pool, Setup::default()).await
     }
 
@@ -92,7 +93,7 @@ impl Instance {
         }
     }
 
-    async fn root(&self) -> Browser {
+    pub(crate) async fn root(&self) -> Browser {
         self.signed_in(ROOT, ROOT_PASSWORD).await
     }
 
@@ -117,7 +118,7 @@ impl Instance {
     }
 
     /// An account made from an invitation, and the browser it signed in.
-    async fn account(&self, email: &str) -> (Uuid, Browser) {
+    pub(crate) async fn account(&self, email: &str) -> (Uuid, Browser) {
         let invitation = self.invitation().await;
         let mut browser = Browser::default();
         let answer = browser
@@ -133,13 +134,34 @@ impl Instance {
         (id, browser)
     }
 
-    async fn token(&self, browser: &mut Browser) -> String {
+    /// A token of the browser's account for its first workspace, made for it when it has none.
+    pub(crate) async fn token(&self, browser: &mut Browser) -> String {
+        let mut workspaces = browser
+            .send(self, Method::GET, "/api/v1/workspaces", None)
+            .await
+            .body;
+        if workspaces.as_array().is_none_or(Vec::is_empty) {
+            let slug = format!("w{}", Uuid::now_v7().simple());
+            let created = browser
+                .send(
+                    self,
+                    Method::POST,
+                    "/api/v1/workspaces",
+                    Some(json!({"slug": slug, "name": "Tokens"})),
+                )
+                .await;
+            workspaces = json!([created.body]);
+        }
+        self.token_for(browser, &workspaces[0]["id"]).await
+    }
+
+    pub(crate) async fn token_for(&self, browser: &mut Browser, workspace: &Value) -> String {
         let answer = browser
             .send(
                 self,
                 Method::POST,
                 "/api/v1/tokens",
-                Some(json!({"name": "ci", "expiresInDays": 30})),
+                Some(json!({"name": "ci", "expiresInDays": 30, "workspaceId": workspace})),
             )
             .await;
         assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
@@ -148,16 +170,16 @@ impl Instance {
 }
 
 #[derive(Debug)]
-struct Answer {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Value,
 }
 
 /// A browser on a page of the UI: it keeps its cookies, and sends the UI's `Origin` with
 /// whatever changes something.
 #[derive(Debug, Clone)]
-struct Browser {
+pub(crate) struct Browser {
     cookies: BTreeMap<String, String>,
     origin: Option<&'static str>,
     bearer: Option<String>,
@@ -176,7 +198,7 @@ impl Default for Browser {
 }
 
 impl Browser {
-    fn script(token: &str) -> Self {
+    pub(crate) fn script(token: &str) -> Self {
         Self {
             origin: None,
             bearer: Some(token.to_owned()),
@@ -184,12 +206,29 @@ impl Browser {
         }
     }
 
-    async fn send(
+    pub(crate) async fn send(
         &mut self,
         ui: &Instance,
         method: Method,
         uri: &str,
         body: Option<Value>,
+    ) -> Answer {
+        let body = body.map(|body| ("application/json", body.to_string()));
+        self.send_body(ui, method, uri, body).await
+    }
+
+    /// Submits a form of the UI, as a browser does: `form` is URL-encoded.
+    pub(crate) async fn submit(&mut self, ui: &Instance, uri: &str, form: &str) -> Answer {
+        let body = Some(("application/x-www-form-urlencoded", form.to_owned()));
+        self.send_body(ui, Method::POST, uri, body).await
+    }
+
+    async fn send_body(
+        &mut self,
+        ui: &Instance,
+        method: Method,
+        uri: &str,
+        body: Option<(&str, String)>,
     ) -> Answer {
         let mut request = Request::builder()
             .method(method.clone())
@@ -219,9 +258,7 @@ impl Browser {
             request = request.header("authorization", format!("Bearer {token}"));
         }
         let request = match body {
-            Some(body) => request
-                .header("content-type", "application/json")
-                .body(Body::from(body.to_string())),
+            Some((kind, body)) => request.header("content-type", kind).body(Body::from(body)),
             None => request.body(Body::empty()),
         };
         let response = crate::app(ui.state.clone(), None)
@@ -260,9 +297,9 @@ impl Browser {
         .await
     }
 
-    /// Whether the browser reads what fournil observed.
+    /// Whether the browser reads what its account may.
     async fn reads(&mut self, ui: &Instance) -> StatusCode {
-        self.send(ui, Method::GET, "/api/v1/projects", None)
+        self.send(ui, Method::GET, "/api/v1/workspaces", None)
             .await
             .status
     }
@@ -957,12 +994,23 @@ async fn through_provider(
     code: &str,
     link: bool,
 ) -> String {
-    let start = if link {
-        "/auth/sso/login?link=true&returnTo=/account"
+    let form = if link {
+        "link=true&returnTo=/account"
     } else {
-        "/auth/sso/login"
+        ""
     };
-    let started = browser.send(ui, Method::GET, start, None).await;
+    through_provider_with(provider, ui, browser, code, form).await
+}
+
+/// [`through_provider`], the login started with `form`.
+async fn through_provider_with(
+    provider: &Provider,
+    ui: &Instance,
+    browser: &mut Browser,
+    code: &str,
+    form: &str,
+) -> String {
+    let started = browser.submit(ui, "/auth/sso/login", form).await;
     assert_eq!(started.status, StatusCode::SEE_OTHER, "{:?}", started.body);
     let authorize = Url::parse(started.headers["location"].to_str().unwrap()).unwrap();
     provider.authorize(&authorize);
@@ -987,10 +1035,7 @@ async fn signs_up_through_a_provider_with_an_allowed_verified_email(pool: PgPool
     let provider = Provider::start().await;
     provider.person("c1", "u-1", "ada@acme.example").await;
     let ui = provider_instance(pool, &provider).await;
-    let mut browser = Browser {
-        origin: None,
-        ..Browser::default()
-    };
+    let mut browser = Browser::default();
 
     let landed = through_provider(&provider, &ui, &mut browser, "c1", false).await;
 
@@ -1062,7 +1107,7 @@ async fn refuses_to_start_a_link_without_a_session(pool: PgPool) {
     let ui = provider_instance(pool, &provider).await;
 
     let started = Browser::default()
-        .send(&ui, Method::GET, "/auth/sso/login?link=true", None)
+        .submit(&ui, "/auth/sso/login", "link=true")
         .await;
 
     assert_eq!(
@@ -1077,9 +1122,7 @@ async fn refuses_a_callback_whose_state_does_not_match(pool: PgPool) {
     provider.person("c1", "u-1", "ada@acme.example").await;
     let ui = provider_instance(pool, &provider).await;
     let mut browser = Browser::default();
-    browser
-        .send(&ui, Method::GET, "/auth/sso/login", None)
-        .await;
+    browser.submit(&ui, "/auth/sso/login", "").await;
 
     let back = browser
         .send(
@@ -1180,14 +1223,77 @@ async fn refuses_to_start_a_link_from_another_site(pool: PgPool) {
         ..root
     };
 
-    let started = lured
-        .send(&ui, Method::GET, "/auth/sso/login?link=true", None)
-        .await;
+    let started = lured.submit(&ui, "/auth/sso/login", "link=true").await;
 
     assert_eq!(
         started.headers["location"],
-        format!("{PUBLIC_URL}/account?error=session-required").as_str()
+        format!("{PUBLIC_URL}/account?error=start-again").as_str()
     );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_start_a_login_from_another_site(pool: PgPool) {
+    let provider = Provider::start().await;
+    let ui = provider_instance(pool, &provider).await;
+    let mut lured = Browser {
+        origin: Some("https://evil.example"),
+        ..Browser::default()
+    };
+
+    let started = lured.submit(&ui, "/auth/sso/login", "").await;
+
+    assert_eq!(
+        started.headers["location"],
+        format!("{PUBLIC_URL}/login?error=start-again").as_str()
+    );
+    assert!(lured.cookies.is_empty());
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn joins_the_workspace_of_an_invitation_once_signed_in_through_a_provider(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider.person("c1", "u-1", "ada@acme.example").await;
+    let ui = provider_instance(pool, &provider).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let secret = invitation(&ui, &mut owner, "acme", "member").await;
+    let mut browser = Browser::default();
+
+    let landed = through_provider_with(
+        &provider,
+        &ui,
+        &mut browser,
+        "c1",
+        &format!("invitation={secret}"),
+    )
+    .await;
+
+    assert_eq!(landed, format!("{PUBLIC_URL}/w/acme"));
+    let joined = browser
+        .send(&ui, Method::GET, "/api/v1/workspaces/acme", None)
+        .await;
+    assert_eq!(joined.body["role"], "member");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn signs_in_and_names_the_invitation_that_no_longer_works(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider.person("c1", "u-1", "ada@acme.example").await;
+    let ui = provider_instance(pool, &provider).await;
+    let mut browser = Browser::default();
+    let unknown = "A".repeat(43);
+
+    let landed = through_provider_with(
+        &provider,
+        &ui,
+        &mut browser,
+        "c1",
+        &format!("invitation={unknown}"),
+    )
+    .await;
+
+    assert_eq!(landed, format!("{PUBLIC_URL}/join?error=invalid-link"));
+    assert_eq!(browser.reads(&ui).await, StatusCode::OK);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -1197,9 +1303,7 @@ async fn refuses_a_link_whose_browser_signed_in_as_someone_else_meanwhile(pool: 
     let ui = provider_instance(pool, &provider).await;
     ui.account("ada@acme.example").await;
     let mut browser = ui.root().await;
-    let started = browser
-        .send(&ui, Method::GET, "/auth/sso/login?link=true", None)
-        .await;
+    let started = browser.submit(&ui, "/auth/sso/login", "link=true").await;
     let authorize = Url::parse(started.headers["location"].to_str().unwrap()).unwrap();
     provider.authorize(&authorize);
     let state = authorize

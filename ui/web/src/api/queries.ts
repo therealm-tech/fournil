@@ -1,22 +1,23 @@
 import { keepPreviousData, useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import type { z } from "zod";
-import { apiPath, getJson, type Query, withQuery } from "./client";
+import { useWorkspace } from "../workspace";
+import { getJson, type Query, withQuery, workspaceApiPath } from "./client";
 import {
-  zGetApiV1CostsResponse,
-  zGetApiV1EventsResponse,
-  zGetApiV1MessagesResponse,
-  zGetApiV1ProjectsByProjectNameMilestonesByMilestoneTitleResponse,
-  zGetApiV1ProjectsByProjectNameMilestonesResponse,
-  zGetApiV1ProjectsResponse,
-  zGetApiV1ReleasesResponse,
-  zGetApiV1RepositoriesByRepositoryIdResponse,
-  zGetApiV1RepositoriesResponse,
-  zGetApiV1RunsByRunIdResponse,
-  zGetApiV1RunsByRunIdTranscriptResponse,
-  zGetApiV1RunsResponse,
   zGetApiV1SessionResponse,
-  zGetApiV1TicketsByTicketIdResponse,
-  zGetApiV1TicketsResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugCostsResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugEventsResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugMessagesResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesByMilestoneTitleResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugProjectsResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugReleasesResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugRunsByRunIdResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugRunsByRunIdTranscriptResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugRunsResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugTicketsByTicketIdResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugTicketsResponse,
 } from "./generated/zod.gen";
 import type {
   CostsQuery,
@@ -82,17 +83,30 @@ export function useSession() {
 }
 
 export function useProjects() {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["projects"],
-    queryFn: ({ signal }) => allPages(apiPath("projects"), {}, zGetApiV1ProjectsResponse, signal),
+    queryKey: ["projects", slug],
+    queryFn: ({ signal }) =>
+      allPages(
+        workspaceApiPath(slug, "projects"),
+        {},
+        zGetApiV1WorkspacesByWorkspaceSlugProjectsResponse,
+        signal,
+      ),
   });
 }
 
 export function useRepositories(projectName: string | undefined) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["repositories", projectName],
+    queryKey: ["repositories", slug, projectName],
     queryFn: ({ signal }) =>
-      allPages(apiPath("repositories"), { projectName }, zGetApiV1RepositoriesResponse, signal),
+      allPages(
+        workspaceApiPath(slug, "repositories"),
+        { projectName },
+        zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
+        signal,
+      ),
     enabled: projectName !== undefined,
   });
 }
@@ -106,12 +120,13 @@ export function useRepositoryIndex(
 }
 
 export function useRepository(repositoryId: string | undefined) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["repositories", "one", repositoryId],
+    queryKey: ["repositories", slug, "one", repositoryId],
     queryFn: ({ signal }) =>
       getJson(
-        apiPath("repositories", repositoryId ?? ""),
-        zGetApiV1RepositoriesByRepositoryIdResponse,
+        workspaceApiPath(slug, "repositories", repositoryId ?? ""),
+        zGetApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdResponse,
         signal,
       ),
     enabled: repositoryId !== undefined,
@@ -120,12 +135,16 @@ export function useRepository(repositoryId: string | undefined) {
 }
 
 export function useMilestones(projectName: string | undefined, state?: "open" | "closed") {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["milestones", projectName, state],
+    queryKey: ["milestones", slug, projectName, state],
     queryFn: ({ signal }) =>
       getJson(
-        withQuery(apiPath("projects", projectName ?? "", "milestones"), { state, perPage: 20 }),
-        zGetApiV1ProjectsByProjectNameMilestonesResponse,
+        withQuery(workspaceApiPath(slug, "projects", projectName ?? "", "milestones"), {
+          state,
+          perPage: 20,
+        }),
+        zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesResponse,
         signal,
       ),
     enabled: projectName !== undefined,
@@ -133,12 +152,13 @@ export function useMilestones(projectName: string | undefined, state?: "open" | 
 }
 
 export function useMilestone(projectName: string | undefined, title: string | undefined) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["milestone", projectName, title],
+    queryKey: ["milestone", slug, projectName, title],
     queryFn: ({ signal }) =>
       getJson(
-        apiPath("projects", projectName ?? "", "milestones", title ?? ""),
-        zGetApiV1ProjectsByProjectNameMilestonesByMilestoneTitleResponse,
+        workspaceApiPath(slug, "projects", projectName ?? "", "milestones", title ?? ""),
+        zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesByMilestoneTitleResponse,
         signal,
       ),
     enabled: projectName !== undefined && title !== undefined,
@@ -146,12 +166,13 @@ export function useMilestone(projectName: string | undefined, title: string | un
 }
 
 export function useTicketPages(query: TicketsQuery, perPage: number, enabled = true) {
+  const { slug } = useWorkspace();
   return useInfiniteQuery({
-    queryKey: ["tickets", query, perPage],
+    queryKey: ["tickets", slug, query, perPage],
     queryFn: ({ pageParam, signal }) =>
       getJson(
-        withQuery(apiPath("tickets"), { ...query, page: pageParam, perPage }),
-        zGetApiV1TicketsResponse,
+        withQuery(workspaceApiPath(slug, "tickets"), { ...query, page: pageParam, perPage }),
+        zGetApiV1WorkspacesByWorkspaceSlugTicketsResponse,
         signal,
       ),
     initialPageParam: 1,
@@ -163,21 +184,29 @@ export function useTicketPages(query: TicketsQuery, perPage: number, enabled = t
 
 /** Every ticket of the query: only for one a milestone or a state keeps small. */
 export function useAllTickets(query: TicketsQuery, enabled = true) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["tickets", query, "all"],
-    queryFn: ({ signal }) => allPages(apiPath("tickets"), query, zGetApiV1TicketsResponse, signal),
+    queryKey: ["tickets", slug, query, "all"],
+    queryFn: ({ signal }) =>
+      allPages(
+        workspaceApiPath(slug, "tickets"),
+        query,
+        zGetApiV1WorkspacesByWorkspaceSlugTicketsResponse,
+        signal,
+      ),
     enabled,
   });
 }
 
 /** How many tickets the query finds, from a one-ticket page. */
 export function useTicketCount(query: TicketsQuery, enabled = true) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["tickets", query, "count"],
+    queryKey: ["tickets", slug, query, "count"],
     queryFn: ({ signal }) =>
       getJson(
-        withQuery(apiPath("tickets"), { ...query, perPage: 1 }),
-        zGetApiV1TicketsResponse,
+        withQuery(workspaceApiPath(slug, "tickets"), { ...query, perPage: 1 }),
+        zGetApiV1WorkspacesByWorkspaceSlugTicketsResponse,
         signal,
       ),
     select: (page) => page.total,
@@ -187,33 +216,44 @@ export function useTicketCount(query: TicketsQuery, enabled = true) {
 
 /** How many runs the query finds, from a one-run page. */
 export function useRunCount(query: RunsQuery, enabled = true) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["runs", query, "count"],
+    queryKey: ["runs", slug, query, "count"],
     queryFn: ({ signal }) =>
-      getJson(withQuery(apiPath("runs"), { ...query, perPage: 1 }), zGetApiV1RunsResponse, signal),
+      getJson(
+        withQuery(workspaceApiPath(slug, "runs"), { ...query, perPage: 1 }),
+        zGetApiV1WorkspacesByWorkspaceSlugRunsResponse,
+        signal,
+      ),
     select: (page) => page.total,
     enabled,
   });
 }
 
-function ticketQuery(ticketId: string | undefined) {
+function ticketQuery(slug: string, ticketId: string | undefined) {
   return {
-    queryKey: ["ticket", ticketId],
+    queryKey: ["ticket", slug, ticketId],
     queryFn: ({ signal }: { signal: AbortSignal }) =>
-      getJson(apiPath("tickets", ticketId ?? ""), zGetApiV1TicketsByTicketIdResponse, signal),
+      getJson(
+        workspaceApiPath(slug, "tickets", ticketId ?? ""),
+        zGetApiV1WorkspacesByWorkspaceSlugTicketsByTicketIdResponse,
+        signal,
+      ),
     enabled: ticketId !== undefined,
     staleTime: 30_000,
   };
 }
 
 export function useTicket(ticketId: string | undefined) {
-  return useQuery(ticketQuery(ticketId));
+  const { slug } = useWorkspace();
+  return useQuery(ticketQuery(slug, ticketId));
 }
 
 /** Several tickets by id, each one cached as `useTicket` caches it. */
 export function useTicketIndex(ticketIds: readonly string[]) {
+  const { slug } = useWorkspace();
   return useQueries({
-    queries: ticketIds.map((id) => ticketQuery(id)),
+    queries: ticketIds.map((id) => ticketQuery(slug, id)),
     combine: (results) => {
       const byId = new Map(
         results.flatMap((result) => (result.data ? [[result.data.id, result.data] as const] : [])),
@@ -224,40 +264,58 @@ export function useTicketIndex(ticketIds: readonly string[]) {
 }
 
 export function useRuns(query: RunsQuery, perPage = MAX_PAGE, enabled = true) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["runs", query, perPage],
+    queryKey: ["runs", slug, query, perPage],
     queryFn: ({ signal }) =>
-      getJson(withQuery(apiPath("runs"), { ...query, perPage }), zGetApiV1RunsResponse, signal),
+      getJson(
+        withQuery(workspaceApiPath(slug, "runs"), { ...query, perPage }),
+        zGetApiV1WorkspacesByWorkspaceSlugRunsResponse,
+        signal,
+      ),
     enabled,
   });
 }
 
 export function useAllRuns(query: RunsQuery, enabled = true) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["runs", query, "all"],
-    queryFn: ({ signal }) => allPages(apiPath("runs"), query, zGetApiV1RunsResponse, signal),
+    queryKey: ["runs", slug, query, "all"],
+    queryFn: ({ signal }) =>
+      allPages(
+        workspaceApiPath(slug, "runs"),
+        query,
+        zGetApiV1WorkspacesByWorkspaceSlugRunsResponse,
+        signal,
+      ),
     enabled,
   });
 }
 
 export function useRun(runId: string | undefined) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["run", runId],
+    queryKey: ["run", slug, runId],
     queryFn: ({ signal }) =>
-      getJson(apiPath("runs", runId ?? ""), zGetApiV1RunsByRunIdResponse, signal),
+      getJson(
+        workspaceApiPath(slug, "runs", runId ?? ""),
+        zGetApiV1WorkspacesByWorkspaceSlugRunsByRunIdResponse,
+        signal,
+      ),
     enabled: runId !== undefined,
   });
 }
 
 /** The whole transcript: its page after page, oldest first. */
 export function useTranscript(runId: string | undefined) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["transcript", runId],
+    queryKey: ["transcript", slug, runId],
     queryFn: ({ signal }) =>
       allPages(
-        apiPath("runs", runId ?? "", "transcript"),
+        workspaceApiPath(slug, "runs", runId ?? "", "transcript"),
         {},
-        zGetApiV1RunsByRunIdTranscriptResponse,
+        zGetApiV1WorkspacesByWorkspaceSlugRunsByRunIdTranscriptResponse,
         signal,
       ),
     enabled: runId !== undefined,
@@ -265,12 +323,13 @@ export function useTranscript(runId: string | undefined) {
 }
 
 export function useMessagePages(query: MessagesQuery, perPage = 50) {
+  const { slug } = useWorkspace();
   return useInfiniteQuery({
-    queryKey: ["messages", query, perPage],
+    queryKey: ["messages", slug, query, perPage],
     queryFn: ({ pageParam, signal }) =>
       getJson(
-        withQuery(apiPath("messages"), { ...query, page: pageParam, perPage }),
-        zGetApiV1MessagesResponse,
+        withQuery(workspaceApiPath(slug, "messages"), { ...query, page: pageParam, perPage }),
+        zGetApiV1WorkspacesByWorkspaceSlugMessagesResponse,
         signal,
       ),
     initialPageParam: 1,
@@ -280,12 +339,13 @@ export function useMessagePages(query: MessagesQuery, perPage = 50) {
 }
 
 export function useMessageCount(query: MessagesQuery, enabled = true) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["messages", query, "count"],
+    queryKey: ["messages", slug, query, "count"],
     queryFn: ({ signal }) =>
       getJson(
-        withQuery(apiPath("messages"), { ...query, perPage: 1 }),
-        zGetApiV1MessagesResponse,
+        withQuery(workspaceApiPath(slug, "messages"), { ...query, perPage: 1 }),
+        zGetApiV1WorkspacesByWorkspaceSlugMessagesResponse,
         signal,
       ),
     select: (page) => page.total,
@@ -303,17 +363,18 @@ interface EventsPage {
  * stay put while the log grows.
  */
 export function useEventPages(query: EventsQuery, perPage = 50) {
+  const { slug } = useWorkspace();
   return useInfiniteQuery({
-    queryKey: ["events", query, perPage],
+    queryKey: ["events", slug, query, perPage],
     queryFn: async ({ pageParam, signal }) =>
       getJson(
-        withQuery(apiPath("events"), {
+        withQuery(workspaceApiPath(slug, "events"), {
           ...query,
           page: pageParam.page,
           perPage,
           untilId: pageParam.untilId,
         }),
-        zGetApiV1EventsResponse,
+        zGetApiV1WorkspacesByWorkspaceSlugEventsResponse,
         signal,
       ),
     initialPageParam: { page: 1 } as EventsPage,
@@ -329,12 +390,13 @@ export function useEventPages(query: EventsQuery, perPage = 50) {
 }
 
 export function useCosts(query: CostsQuery, enabled = true) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["costs", query],
+    queryKey: ["costs", slug, query],
     queryFn: ({ signal }) =>
       getJson(
-        withQuery(apiPath("costs"), { ...query, perPage: MAX_PAGE }),
-        zGetApiV1CostsResponse,
+        withQuery(workspaceApiPath(slug, "costs"), { ...query, perPage: MAX_PAGE }),
+        zGetApiV1WorkspacesByWorkspaceSlugCostsResponse,
         signal,
       ),
     enabled,
@@ -346,10 +408,16 @@ export function useCosts(query: CostsQuery, enabled = true) {
  * announces: they are read again every minute.
  */
 export function useReleases(query: ReleasesQuery, enabled = true) {
+  const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["releases", query],
+    queryKey: ["releases", slug, query],
     queryFn: ({ signal }) =>
-      allPages(apiPath("releases"), query, zGetApiV1ReleasesResponse, signal),
+      allPages(
+        workspaceApiPath(slug, "releases"),
+        query,
+        zGetApiV1WorkspacesByWorkspaceSlugReleasesResponse,
+        signal,
+      ),
     enabled,
     refetchInterval: 60_000,
   });

@@ -1,20 +1,23 @@
 //! Who is asking, as handlers take it: [`authenticate`] reads the request's API token or
-//! session cookie once, and the extractors below refuse what the caller may not do. Every
-//! signed-in account reads everything the UI shows.
+//! session cookie once, and the extractors below refuse what the caller may not do. What a
+//! signed-in account reads is the workspaces it belongs to, under its role in each: a
+//! [`Seat`].
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri, RawPathParams, Request, State};
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use jiff::Timestamp;
 use store_postgres::accounts::{InstanceRole, User};
+use store_postgres::workspaces::{Workspace, WorkspaceRole};
 
 use crate::auth::{Auth, SessionId};
 use crate::error::ApiError;
 use crate::state::AppState;
+use crate::view::Scope;
 
 /// Who a request proved to be.
 #[derive(Debug, Clone)]
@@ -24,6 +27,9 @@ pub struct Caller {
     pub session: Option<SessionId>,
     /// When the caller must be checked again: a stream that serves them ends then.
     pub until: Timestamp,
+    /// The one workspace an API token reads; `None` for a session, which reads every
+    /// workspace of its account.
+    pub workspace: Option<uuid::Uuid>,
 }
 
 impl Caller {
@@ -43,9 +49,13 @@ impl Caller {
 pub enum Gate {
     /// [`authenticate`] reads the request's credential against the accounts.
     Accounts(Arc<Auth>),
-    /// Every request is this caller, or nobody.
+    /// Every request is this caller, or nobody, seated as an owner in the one workspace
+    /// `acme`, which holds every repository of the configuration.
     #[cfg(test)]
     As(Option<Caller>),
+    /// Every request is this caller, seated in `acme` with this role.
+    #[cfg(test)]
+    Seated(Caller, WorkspaceRole),
 }
 
 /// The address the request comes from, as [`Auth::client_ip`] reads it.
@@ -84,6 +94,8 @@ fn caller(parts: &Parts, state: &AppState) -> Option<Caller> {
         Gate::Accounts(_) => parts.extensions.get::<Caller>().cloned(),
         #[cfg(test)]
         Gate::As(caller) => caller.clone(),
+        #[cfg(test)]
+        Gate::Seated(caller, _) => Some(caller.clone()),
     }
 }
 
@@ -103,6 +115,27 @@ impl FromRequestParts<AppState> for MaybeCaller {
 }
 
 impl aide::OperationInput for MaybeCaller {}
+
+/// A signed-in account, proven by its browser session or an API token. 401 for nobody.
+#[derive(Debug, Clone)]
+pub struct Signed(pub Caller);
+
+impl FromRequestParts<AppState> for Signed {
+    type Rejection = ApiError;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> impl Future<Output = Result<Self, ApiError>> + Send {
+        std::future::ready(
+            caller(parts, state)
+                .map(Self)
+                .ok_or(ApiError::Unauthenticated),
+        )
+    }
+}
+
+impl aide::OperationInput for Signed {}
 
 /// A signed-in account proven by its browser session, not an API token: what manages accounts
 /// and credentials. 401 for nobody, 403 `session-required` for a token.
@@ -151,35 +184,187 @@ impl FromRequestParts<AppState> for InstanceAdmin {
 
 impl aide::OperationInput for InstanceAdmin {}
 
-/// What the read handlers answer for: a signed-in account, until it must be checked again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Viewer {
-    until: Timestamp,
+/// The path parameter naming the workspace of every route that reads or changes one.
+pub const WORKSPACE_PARAM: &str = "workspaceSlug";
+
+/// A signed-in account in the workspace its route names, with its role there and the
+/// repositories that workspace reads. A workspace the account is not a member of answers 404,
+/// as one that does not exist; one reached by an earlier slug answers 308 to its current one.
+#[derive(Debug, Clone)]
+pub struct Seat {
+    pub caller: Caller,
+    pub workspace: Workspace,
+    pub role: WorkspaceRole,
+    pub scope: Scope,
 }
 
-impl Viewer {
-    /// When the viewer must be checked again: a stream that serves them ends then.
+impl Seat {
+    /// 403 for a role below `role`.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Forbidden`].
+    pub fn require(&self, role: WorkspaceRole) -> Result<(), ApiError> {
+        if self.role.at_least(role) {
+            Ok(())
+        } else {
+            Err(ApiError::Forbidden)
+        }
+    }
+
+    /// What a change to the workspace takes: `role` at least, and a browser session, since an
+    /// API token manages nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::SessionRequired`] for an API token, [`ApiError::Forbidden`].
+    pub fn may_change(&self, role: WorkspaceRole) -> Result<(), ApiError> {
+        if self.caller.session.is_none() {
+            return Err(ApiError::SessionRequired);
+        }
+        self.require(role)
+    }
+
+    /// When the caller must be checked again: a stream that serves them ends then.
     #[must_use]
     pub fn expires(&self) -> Timestamp {
-        self.until
+        self.caller.until
+    }
+
+    /// Whether the role reads what agents wrote: transcripts and broker messages.
+    #[must_use]
+    pub fn reads_agents(&self) -> bool {
+        self.role.at_least(WorkspaceRole::Member)
     }
 }
 
-impl FromRequestParts<AppState> for Viewer {
+impl FromRequestParts<AppState> for Seat {
     type Rejection = ApiError;
 
-    fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> impl Future<Output = Result<Self, ApiError>> + Send {
-        let viewer = caller(parts, state)
-            .map(|c| Self { until: c.until })
-            .ok_or(ApiError::Unauthenticated);
-        std::future::ready(viewer)
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+        let caller = caller(parts, state).ok_or(ApiError::Unauthenticated)?;
+        let params = RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(|_| ApiError::NotFound("workspace".into()))?;
+        let slug = params
+            .iter()
+            .find(|(name, _)| *name == WORKSPACE_PARAM)
+            .map(|(_, value)| value.to_owned())
+            .ok_or_else(|| ApiError::NotFound("workspace".into()))?;
+        let (workspace, role, scope) = seat(state, &caller, &slug).await?;
+        if workspace.slug != slug {
+            let uri = parts
+                .extensions
+                .get::<OriginalUri>()
+                .map_or(&parts.uri, |OriginalUri(uri)| uri);
+            return Err(ApiError::Moved(moved(uri, &slug, &workspace.slug)));
+        }
+        Ok(Self {
+            caller,
+            workspace,
+            role,
+            scope,
+        })
     }
 }
 
-impl aide::OperationInput for Viewer {}
+/// Documents the path parameter a [`Seat`] reads.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+struct SeatPath {
+    /// The workspace's slug. An earlier one answers 308 to the same address under the
+    /// current one.
+    #[expect(dead_code, reason = "read by the extractor through the raw parameters")]
+    workspace_slug: String,
+}
+
+impl aide::OperationInput for Seat {
+    fn operation_input(
+        ctx: &mut aide::generate::GenContext,
+        operation: &mut aide::openapi::Operation,
+    ) {
+        <axum::extract::Path<SeatPath> as aide::OperationInput>::operation_input(ctx, operation);
+    }
+}
+
+/// The workspace `slug` names, the caller's role there and what it reads; 404 for a workspace
+/// that does not exist or that the caller is not a member of.
+async fn seat(
+    state: &AppState,
+    caller: &Caller,
+    slug: &str,
+) -> Result<(Workspace, WorkspaceRole, Scope), ApiError> {
+    let not_found = || ApiError::NotFound("workspace".into());
+    match state.gate() {
+        Gate::Accounts(auth) => {
+            let workspaces = auth.accounts().workspaces();
+            let workspace = workspaces
+                .by_slug(slug)
+                .await?
+                .filter(|w| caller.workspace.is_none_or(|token| token == w.id))
+                .ok_or_else(not_found)?;
+            let role = workspaces
+                .role_of(workspace.id, caller.user.id)
+                .await?
+                .ok_or_else(not_found)?;
+            let mut scope = Scope::default();
+            for held in workspaces.repositories(workspace.id).await? {
+                scope.add(
+                    domain::repo::RepoRef::new(&held.forge, &held.path),
+                    held.attached_at,
+                    held.detached_at,
+                );
+            }
+            Ok((workspace, role, scope))
+        }
+        #[cfg(test)]
+        Gate::As(_) => test_seat(state, slug, WorkspaceRole::Owner),
+        #[cfg(test)]
+        Gate::Seated(_, role) => test_seat(state, slug, *role),
+    }
+}
+
+#[cfg(test)]
+fn test_seat(
+    state: &AppState,
+    slug: &str,
+    role: WorkspaceRole,
+) -> Result<(Workspace, WorkspaceRole, Scope), ApiError> {
+    if slug != "acme" {
+        return Err(ApiError::NotFound("workspace".into()));
+    }
+    let workspace = Workspace {
+        id: uuid::Uuid::nil(),
+        slug: "acme".into(),
+        name: "Acme".into(),
+        created_by: None,
+        created_at: Timestamp::UNIX_EPOCH,
+    };
+    Ok((workspace, role, Scope::everything(state.config())))
+}
+
+/// `uri` with the workspace's earlier slug replaced by its current one.
+fn moved(uri: &axum::http::Uri, from: &str, to: &str) -> String {
+    let path = uri.path();
+    let needle = format!("/workspaces/{from}");
+    let path = match path.find(&needle) {
+        Some(at)
+            if path[at + needle.len()..].is_empty()
+                || path[at + needle.len()..].starts_with('/') =>
+        {
+            format!(
+                "{}/workspaces/{to}{}",
+                &path[..at],
+                &path[at + needle.len()..]
+            )
+        }
+        _ => path.to_owned(),
+    };
+    match uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path,
+    }
+}
 
 impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     type Rejection = std::convert::Infallible;

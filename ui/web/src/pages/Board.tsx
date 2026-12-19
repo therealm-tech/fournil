@@ -1,4 +1,3 @@
-import { Link } from "react-router";
 import {
   useAllTickets,
   useCosts,
@@ -38,6 +37,7 @@ import { href, joinList, splitList, useFilters } from "../filters";
 import { between, budget, duration, repositoryName, startOfToday } from "../format";
 import { useProject } from "../project";
 import { isNothing, NO_COST, share } from "../spend";
+import { WorkspaceLink } from "../workspace";
 
 const CI_LABELS = { none: "", pending: "CI pending", green: "CI green", red: "CI red" } as const;
 
@@ -249,9 +249,9 @@ function TicketTable({
             <tr key={ticket.id}>
               <th scope="row">
                 <div className="stack">
-                  <Link to={ticketPath(ticket.id)} className="row-title">
+                  <WorkspaceLink to={ticketPath(ticket.id)} className="row-title">
                     {ticket.title ?? `Issue #${ticket.issue}`}
-                  </Link>
+                  </WorkspaceLink>
                   <span className="meta row">
                     <RepositoryName
                       id={ticket.repositoryId}
@@ -306,13 +306,16 @@ function WaitingList({
         <ul className="plain-list panel-list">
           {waiting.map((ticket) => (
             <li key={ticket.id}>
-              <Link to={href("/attention", { project: projectName })} className="panel-link">
+              <WorkspaceLink
+                to={href("/attention", { project: projectName })}
+                className="panel-link"
+              >
                 <span className="row-title">{ticket.title ?? `Issue #${ticket.issue}`}</span>
                 <span className="meta">
                   {stateDetail(ticket)}
                   {ticket.attention && ` · ${duration(between(ticket.attention.since, now))}`}
                 </span>
-              </Link>
+              </WorkspaceLink>
             </li>
           ))}
         </ul>

@@ -10,7 +10,7 @@ use validator::Validate;
 
 use super::shared::{CostResponse, Page, PageQuery, Time};
 use super::{TAG_RELEASES, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::{NoteSource, RELEASER, ReleaseHistory, Run};
 use crate::state::AppState;
@@ -258,14 +258,14 @@ fn order(a: &ReleaseResponse, b: &ReleaseResponse) -> std::cmp::Ordering {
 
 async fn list_releases(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(query): Query<ReleasesQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<ReleaseResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
     let states = list(query.state.as_deref());
-    let answer = state.with_view(|view| {
+    let answer = state.with_view(&seat, |view| {
         let mut releases: Vec<_> = releases(view)
             .iter()
             .filter(|f| {

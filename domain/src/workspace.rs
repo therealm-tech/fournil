@@ -43,10 +43,17 @@ pub struct Workspace {
     pub profiles: BTreeMap<String, Profile>,
 }
 
+/// A workspace holding a repository, since it attached it last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stay {
+    pub workspace: Uuid,
+    pub since: jiff::Timestamp,
+}
+
 /// Every workspace that holds a repository, and which one holds each.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Directory {
-    pub holders: BTreeMap<RepoRef, Uuid>,
+    pub holders: BTreeMap<RepoRef, Stay>,
     pub workspaces: BTreeMap<Uuid, Workspace>,
 }
 
@@ -56,6 +63,6 @@ impl Directory {
     pub fn workspace_of(&self, repo: &RepoRef) -> Option<&Workspace> {
         self.holders
             .get(repo)
-            .and_then(|id| self.workspaces.get(id))
+            .and_then(|stay| self.workspaces.get(&stay.workspace))
     }
 }

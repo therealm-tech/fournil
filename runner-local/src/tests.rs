@@ -986,6 +986,25 @@ async fn refuses_to_resume_a_session_no_run_holds() {
 }
 
 #[tokio::test]
+async fn refuses_to_resume_a_session_a_run_of_another_workspace_holds() {
+    let fx = Fixture::new();
+    run_to_end(
+        &fx.runner(SESSION_AND_PLANTED),
+        &fx.artifacts,
+        fx.spec("r1"),
+    )
+    .await;
+    let runner = fx.runner("echo needs_input");
+    let mut spec = fx.spec("r2");
+    spec.resume = Some(SessionId("s1".into()));
+    spec.charge.workspace = uuid::Uuid::from_u128(2);
+
+    let result = runner.start(spec).await;
+
+    assert!(matches!(result, Err(PortError::NotFound(_))), "{result:?}");
+}
+
+#[tokio::test]
 async fn refuses_a_run_whose_repository_cannot_be_fetched() {
     let fx = Fixture::new();
     let runner = fx.runner(COMMIT);

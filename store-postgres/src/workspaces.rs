@@ -137,6 +137,8 @@ pub struct Holding {
     pub workspace_name: String,
     pub forge: String,
     pub path: String,
+    /// When the workspace's current stay of the repository began.
+    pub attached_at: Timestamp,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -273,6 +275,7 @@ struct HoldingRow {
     forge: String,
     #[sqlx(rename = "repository_path")]
     path: String,
+    attached_at: OffsetDateTime,
 }
 
 #[derive(sqlx::FromRow)]
@@ -781,6 +784,7 @@ impl Workspaces {
                 workspace_name: row.workspace_name,
                 forge: row.forge,
                 path: row.path,
+                attached_at: timestamp(row.attached_at),
             })
             .collect())
     }

@@ -125,7 +125,8 @@ and the reviewer get their commit detached. A run that resumes a session starts 
 that session alone, which the engine names (`Engine::holds_session`), copied from the engine
 state of the run that held it: the transcript, and nothing the engine loads as configuration or
 code, which that run's agent could have written there for every later run of the ticket to load.
-A session the run kept no file of cannot be resumed. Before it starts the engine, the runner
+A session the run kept no file of cannot be resumed, nor one a run charged to another workspace
+held. Before it starts the engine, the runner
 writes the files the engine asks for into the run's engine state. It stops a run whose engine
 reports the budget spent, since the engine does not stop by itself.
 
@@ -483,6 +484,15 @@ workspace holds each repository, with its defaults and profiles. A configured re
 workspace holds gets no work, and a workspace whose defaults lack a model for some role starts
 nothing and moves no ticket, without sending any to a person; each is logged once, at `info`.
 The board of such a workspace says so, from the `defaultModels` of its projects.
+
+A ticket's attempts, its spending and the session its next run resumes come from the runs of the
+workspace that holds its repository now: those charged to it, and those that recorded no
+workspace but started during its current stay. A ticket whose repository changes workspace keeps
+its label, its branch and its pull request, and starts its next run from the issue, in a session
+of its own: no conversation made under the former workspace, and no answer given to one of its
+questions, reaches the new one, and its attempts and spending start from zero there. The former
+workspace's runs counted against that workspace's own budget already, and setting `ready`
+resets the count anyway, so moving a repository frees nothing a maintainer could not.
 
 Deleting a workspace records, in the transaction that deletes it, one row of
 `repository_purges` per stay of a repository in it: the repository, and when the stay began and

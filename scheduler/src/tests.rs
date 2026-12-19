@@ -32,7 +32,7 @@ use domain::ticket::{
     Access, Account, Comment, DependencyStatus, Issue, IssueNumber, Milestone, ProfileLabel,
     TicketDraft, TicketId, TicketState,
 };
-use domain::workspace::{Defaults, Directory, ModelChoice, Profile, Workspace};
+use domain::workspace::{Defaults, Directory, ModelChoice, Profile, Stay, Workspace};
 use uuid::Uuid;
 
 use crate::ports::{
@@ -187,6 +187,14 @@ fn charge(profile: Option<&str>) -> Charge {
     }
 }
 
+/// The workspace holding a repository since the day before the tickets were ready.
+fn held() -> Stay {
+    Stay {
+        workspace: workspace_id(),
+        since: ready_at() - jiff::SignedDuration::from_hours(24),
+    }
+}
+
 /// One workspace holding both repositories of the `shop` project, with its defaults set.
 fn directory() -> Directory {
     let defaults = Defaults {
@@ -206,7 +214,7 @@ fn directory() -> Directory {
         profiles: BTreeMap::new(),
     };
     Directory {
-        holders: [(shop(), workspace_id()), (auth(), workspace_id())].into(),
+        holders: [(shop(), held()), (auth(), held())].into(),
         workspaces: [(workspace_id(), workspace)].into(),
     }
 }
@@ -882,10 +890,13 @@ mod ready {
     #[tokio::test]
     async fn mirrors_no_repository_of_the_project_another_workspace_holds() {
         let mut world = World::new().with(observed(1, TicketState::Ready));
-        world
-            .directory
-            .holders
-            .insert(auth(), Uuid::from_u128(0xbe));
+        world.directory.holders.insert(
+            auth(),
+            Stay {
+                workspace: Uuid::from_u128(0xbe),
+                ..held()
+            },
+        );
 
         let calls = world.tick().await;
 
@@ -1417,6 +1428,46 @@ mod running {
             spec.input,
             RunInput::FollowUp(Feedback::Retry { .. })
         ));
+    }
+
+    /// `run`, charged to a workspace that held the repository before the one that holds it now.
+    fn made_before_a_move(run: Manifest) -> Manifest {
+        Manifest {
+            charge: Some(Charge {
+                workspace: Uuid::from_u128(0xbe),
+                profile: None,
+            }),
+            ..run
+        }
+    }
+
+    #[tokio::test]
+    async fn starts_a_fresh_session_once_the_repository_moved_to_another_workspace() {
+        let world = running().runs([made_before_a_move(run("a1", Role::Author, 1, None))]);
+
+        let calls = world.tick().await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.resume, None);
+        assert!(
+            matches!(spec.input, RunInput::Ticket(_)),
+            "{:?}",
+            spec.input
+        );
+    }
+
+    #[tokio::test]
+    async fn counts_none_of_the_attempts_made_under_the_former_workspace() {
+        let world = running().runs([
+            made_before_a_move(failed_run("a1", 1)),
+            made_before_a_move(failed_run("a2", 10)),
+            made_before_a_move(failed_run("a3", 20)),
+        ]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.started_one().resume, None);
     }
 
     #[tokio::test]

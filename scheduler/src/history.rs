@@ -1,12 +1,14 @@
-//! A ticket's runs since `fournil::ready` was last applied, read from the artifact store: what
-//! it spent, how many attempts it made, and where its latest run of each role stands.
+//! A ticket's runs since `fournil::ready` was last applied, read from the artifact store: where
+//! its latest run of each role stands, and, of the runs its workspace made, what they spent,
+//! how many attempts they made, and which session the next run may resume.
 
 use std::collections::BTreeSet;
 
 use domain::budget::{Amount, Budget, Usage};
 use domain::lifecycle::Allowance;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
-use domain::run::{Manifest, RunEnd, RunId};
+use domain::run::{Manifest, RunEnd, RunId, SessionId};
+use domain::workspace::Stay;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunStatus<'a> {
@@ -28,15 +30,19 @@ pub fn status<'a>(run: &'a Manifest, active: &BTreeSet<RunId>) -> RunStatus<'a> 
 #[derive(Debug, Clone)]
 pub struct History<'a> {
     runs: Vec<&'a Manifest>,
+    /// The runs of `runs` the workspace that holds the repository now made.
+    own: Vec<&'a Manifest>,
     active: &'a BTreeSet<RunId>,
 }
 
 impl<'a> History<'a> {
     /// The runs started at or after `ready_at`: setting `ready` starts a ticket from scratch.
+    /// Of those, the ones made under `stay` are counted and resumed.
     #[must_use]
     pub fn new(
         manifests: &'a [Manifest],
         ready_at: Option<jiff::Timestamp>,
+        stay: Stay,
         active: &'a BTreeSet<RunId>,
     ) -> Self {
         let mut runs: Vec<_> = manifests
@@ -44,7 +50,17 @@ impl<'a> History<'a> {
             .filter(|m| ready_at.is_none_or(|at| m.started_at >= at))
             .collect();
         runs.sort_by_key(|m| m.started_at);
-        Self { runs, active }
+        let own = runs.iter().copied().filter(|m| made_in(m, stay)).collect();
+        Self { runs, own, active }
+    }
+
+    /// The session the next run of `role` continues: its latest run's, unless another workspace
+    /// made that run.
+    #[must_use]
+    pub fn session_of(&self, role: Role) -> Option<&'a SessionId> {
+        self.last_of(role)
+            .filter(|m| self.own.iter().any(|own| own.run == m.run))
+            .and_then(|m| m.session.as_ref())
     }
 
     #[must_use]
@@ -77,7 +93,7 @@ impl<'a> History<'a> {
     #[must_use]
     pub fn crashes_in_a_row(&self, role: Role) -> u32 {
         let crashes = self
-            .runs
+            .own
             .iter()
             .rev()
             .filter(|m| m.role == role)
@@ -86,10 +102,10 @@ impl<'a> History<'a> {
         u32::try_from(crashes).unwrap_or(u32::MAX)
     }
 
-    /// What every run of the ticket used, whichever role.
+    /// What every run of the ticket in its workspace used, whichever role.
     #[must_use]
     pub fn usage(&self) -> Usage {
-        self.runs.iter().map(|m| m.usage).sum()
+        self.own.iter().map(|m| m.usage).sum()
     }
 
     /// An author run is a new attempt when it follows nothing, or follows an author run that
@@ -99,7 +115,7 @@ impl<'a> History<'a> {
     pub fn attempts(&self) -> u32 {
         let mut attempts = 0;
         let mut previous: Option<&Manifest> = None;
-        for run in self.runs.iter().filter(|m| m.role == Role::Author) {
+        for run in self.own.iter().filter(|m| m.role == Role::Author) {
             if previous.is_none_or(|p| ends_an_attempt(p.end.as_ref())) {
                 attempts += 1;
             }
@@ -131,6 +147,15 @@ impl<'a> History<'a> {
     }
 }
 
+/// Whether the workspace of `stay` made `run`: the one it is charged to, or for a run charged to
+/// none, the one whose stay it started in.
+fn made_in(run: &Manifest, stay: Stay) -> bool {
+    match &run.charge {
+        Some(charge) => charge.workspace == stay.workspace,
+        None => run.started_at >= stay.since,
+    }
+}
+
 fn ends_an_attempt(end: Option<&RunEnd>) -> bool {
     matches!(
         end,
@@ -153,8 +178,10 @@ mod tests {
     use domain::budget::{Tokens, Unit};
     use domain::outcome::Outcome;
     use domain::repo::RepoRef;
-    use domain::run::{CommitId, Model, Usd};
+    use domain::run::{Charge, CommitId, Model, Usd};
     use domain::ticket::{IssueNumber, TicketId};
+
+    use uuid::Uuid;
 
     use super::*;
 
@@ -198,6 +225,29 @@ mod tests {
             ended_at: None,
             end,
             bundle: None,
+        }
+    }
+
+    fn ours() -> Uuid {
+        Uuid::from_u128(0xac)
+    }
+
+    /// The workspace `ours`, holding the repository since ever.
+    fn ever() -> Stay {
+        Stay {
+            workspace: ours(),
+            since: jiff::Timestamp::MIN,
+        }
+    }
+
+    /// `run`, charged to `workspace`.
+    fn charged(workspace: u128, run: Manifest) -> Manifest {
+        Manifest {
+            charge: Some(Charge {
+                workspace: Uuid::from_u128(workspace),
+                profile: None,
+            }),
+            ..run
         }
     }
 
@@ -260,7 +310,7 @@ mod tests {
         ];
         let active = BTreeSet::new();
 
-        let history = History::new(&manifests, Some(at(9)), &active);
+        let history = History::new(&manifests, Some(at(9)), ever(), &active);
 
         assert_eq!(history.last().map(|m| m.run.0.as_str()), Some("new"));
         assert_eq!(history.usage().cost, Some(Usd(1.0)));
@@ -274,7 +324,7 @@ mod tests {
             run("ended", Role::Author, 12, Some(failed()), 0.0),
         ];
         let active = BTreeSet::from([RunId("live".into())]);
-        let history = History::new(&manifests, None, &active);
+        let history = History::new(&manifests, None, ever(), &active);
 
         let statuses = manifests.each_ref().map(|m| history.status(m));
 
@@ -301,7 +351,7 @@ mod tests {
             run("a3", Role::Author, 14, None, 0.0),
         ];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, &active);
+        let history = History::new(&manifests, None, ever(), &active);
 
         let attempts = history.attempts();
 
@@ -315,7 +365,7 @@ mod tests {
             run("a2", Role::Author, 10, Some(failed()), 1.0),
         ];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, &active);
+        let history = History::new(&manifests, None, ever(), &active);
 
         let allowances = [budgets(10.0, 3), budgets(10.0, 2)].map(|b| history.allowance(&b));
 
@@ -330,7 +380,7 @@ mod tests {
             run("review", Role::Reviewer, 10, None, 3.0),
         ];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, &active);
+        let history = History::new(&manifests, None, ever(), &active);
 
         let allowance = history.allowance(&budgets(10.0, 3));
 
@@ -341,7 +391,7 @@ mod tests {
     fn has_nothing_left_once_the_runs_spent_a_token_budget() {
         let manifests = [unpriced("a1", 9, 600), unpriced("a2", 10, 400)];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, &active);
+        let history = History::new(&manifests, None, ever(), &active);
 
         let allowance = history.allowance(&tokens(1000));
 
@@ -361,7 +411,7 @@ mod tests {
             },
         )];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, &active);
+        let history = History::new(&manifests, None, ever(), &active);
 
         let remaining = history.remaining(&tokens(1000));
 
@@ -372,7 +422,7 @@ mod tests {
     fn cannot_count_in_dollars_a_run_with_no_price() {
         let manifests = [unpriced("a1", 9, 400)];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, &active);
+        let history = History::new(&manifests, None, ever(), &active);
 
         let remaining = history.remaining(&budgets(10.0, 3));
 
@@ -390,7 +440,7 @@ mod tests {
             run("s4", Role::SpecCheck, 12, engine_died(), 0.0),
         ];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, &active);
+        let history = History::new(&manifests, None, ever(), &active);
 
         let crashes = history.crashes_in_a_row(Role::SpecCheck);
 
@@ -406,10 +456,56 @@ mod tests {
         });
         let manifests = [first, run("a2", Role::Author, 10, Some(failed()), 0.0)];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, &active);
+        let history = History::new(&manifests, None, ever(), &active);
 
         let published = history.published();
 
         assert_eq!(published.map(|m| m.run.0.as_str()), Some("a1"));
+    }
+
+    #[test]
+    fn counts_no_attempt_another_workspace_made() {
+        let manifests = [
+            charged(0xbe, run("a1", Role::Author, 9, Some(failed()), 4.0)),
+            charged(0xbe, run("a2", Role::Author, 10, Some(failed()), 4.0)),
+            charged(0xac, run("a3", Role::Author, 11, Some(failed()), 1.0)),
+        ];
+        let active = BTreeSet::new();
+        let history = History::new(&manifests, None, ever(), &active);
+
+        let counted = (history.attempts(), history.usage().cost);
+
+        assert_eq!(counted, (1, Some(Usd(1.0))));
+    }
+
+    #[test]
+    fn resumes_no_session_another_workspace_made() {
+        let mut theirs = charged(0xbe, run("a1", Role::Author, 9, Some(questions()), 0.0));
+        theirs.session = Some(SessionId("s1".into()));
+        let manifests = [theirs];
+        let active = BTreeSet::new();
+        let history = History::new(&manifests, None, ever(), &active);
+
+        let session = history.session_of(Role::Author);
+
+        assert_eq!(session, None);
+    }
+
+    #[test]
+    fn counts_a_run_charged_to_no_workspace_only_from_the_stay_on() {
+        let manifests = [
+            run("a1", Role::Author, 9, Some(failed()), 4.0),
+            run("a2", Role::Author, 11, Some(failed()), 1.0),
+        ];
+        let stay = Stay {
+            since: at(10),
+            ..ever()
+        };
+        let active = BTreeSet::new();
+        let history = History::new(&manifests, None, stay, &active);
+
+        let spent = history.usage().cost;
+
+        assert_eq!(spent, Some(Usd(1.0)));
     }
 }

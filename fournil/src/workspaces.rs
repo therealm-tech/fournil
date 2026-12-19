@@ -9,7 +9,7 @@ use domain::outcome::Role;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{Model, ModelAccess, Prices, RunModel};
-use domain::workspace::{Defaults, Directory, ModelChoice, Profile, Workspace};
+use domain::workspace::{Defaults, Directory, ModelChoice, Profile, Stay, Workspace};
 use engine_pi::Pi;
 use scheduler::ports::Unavailable;
 use store_postgres::Database;
@@ -62,7 +62,11 @@ impl scheduler::ports::Workspaces for Workspaces {
         let mut directory = Directory::default();
         for holding in holdings {
             let repo = RepoRef::new(&holding.forge, &holding.path);
-            directory.holders.insert(repo, holding.workspace_id);
+            let stay = Stay {
+                workspace: holding.workspace_id,
+                since: holding.attached_at,
+            };
+            directory.holders.insert(repo, stay);
             if let Entry::Vacant(entry) = directory.workspaces.entry(holding.workspace_id) {
                 entry.insert(self.workspace(holding.workspace_id).await?);
             }

@@ -62,18 +62,18 @@ impl Request {
         }
     }
 
-    /// Continues the session of the last run of `role`; a run that recorded no session
-    /// starts over from the ticket.
+    /// Continues the session of the last run of `role`; a run that recorded no session, or that
+    /// another workspace made, starts over from the ticket.
     fn resume(
         role: Role,
         ticket: &TicketObservation,
         history: &History<'_>,
         feedback: Feedback,
     ) -> Self {
-        match history.last_of(role).and_then(|m| m.session.clone()) {
+        match history.session_of(role) {
             Some(session) => Self {
                 role,
-                resume: Some(session),
+                resume: Some(session.clone()),
                 input: RunInput::FollowUp(feedback),
             },
             None => Self::fresh(role, ticket),
@@ -125,7 +125,8 @@ where
             return self.restart(tick, ticket, &manifests).await;
         }
         let active = tick.active.clone();
-        let history = History::new(&manifests, ticket.issue.ready_at, &active);
+        let stay = tick.stay(&ticket.issue.ticket.repo);
+        let history = History::new(&manifests, ticket.issue.ready_at, stay, &active);
         debug!(
             ticket = %ticket.issue.ticket,
             state = %ticket.issue.state,
@@ -194,7 +195,8 @@ where
         )
         .await?;
         let active = tick.active.clone();
-        let history = History::new(manifests, ticket.issue.ready_at, &active);
+        let stay = tick.stay(&ticket.issue.ticket.repo);
+        let history = History::new(manifests, ticket.issue.ready_at, stay, &active);
         self.start_spec_check(
             tick,
             ticket,

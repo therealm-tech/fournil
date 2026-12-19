@@ -396,7 +396,8 @@ where
     }
 
     /// Gives the new run the files of `session` from the engine state of the run that holds
-    /// it, and nothing else that run left there.
+    /// it, and nothing else that run left there. A run charged to another workspace holds none
+    /// it may resume.
     async fn seed(&self, spec: &RunSpec, session: &SessionId, into: &Path) -> PortResult<()> {
         let no_session = || RunError::NoSession {
             ticket: spec.ticket.clone(),
@@ -406,7 +407,13 @@ where
         let previous = runs
             .iter()
             .rev()
-            .find(|m| m.run != spec.run && m.session.as_ref() == Some(session))
+            .find(|m| {
+                m.run != spec.run
+                    && m.session.as_ref() == Some(session)
+                    && m.charge
+                        .as_ref()
+                        .is_none_or(|c| c.workspace == spec.charge.workspace)
+            })
             .ok_or_else(no_session)?;
         let from = self.artifacts.engine_state_dir(&previous.run).await?;
         let listed = blocking({

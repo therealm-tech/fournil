@@ -32,7 +32,7 @@ use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{Allotment, Charge, Manifest, MirrorSpec, Releaser, RunId, RunModel};
 use domain::ticket::{TicketId, TicketState};
-use domain::workspace::{Directory, Workspace};
+use domain::workspace::{Directory, Stay, Workspace};
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -108,6 +108,15 @@ struct Tick<'s> {
 impl<'s> Tick<'s> {
     fn plan(&self) -> Plan<'s> {
         self.plan.expect("a ticket is advanced under its plan")
+    }
+
+    /// The stay of the workspace that holds `repo`, whose tickets are advanced.
+    fn stay(&self, repo: &RepoRef) -> Stay {
+        *self
+            .directory
+            .holders
+            .get(repo)
+            .expect("only the tickets of a held repository are advanced")
     }
 }
 
@@ -429,7 +438,7 @@ where
             return Ok(mirrors.clone());
         }
         let holders = &tick.directory.holders;
-        let holds = |repo: &RepoRef| holders.get(repo) == Some(&workspace);
+        let holds = |repo: &RepoRef| holders.get(repo).is_some_and(|s| s.workspace == workspace);
         let mirrors = workspace::project_repositories(&self.ports.forge, project, holds).await?;
         tick.projects.insert(key, mirrors.clone());
         Ok(mirrors)

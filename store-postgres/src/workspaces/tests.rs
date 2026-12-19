@@ -318,6 +318,36 @@ async fn keeps_the_stay_of_a_detached_repository(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn dates_a_holding_from_its_latest_attachment(pool: PgPool) {
+    let workspaces = Workspaces::new(pool.clone());
+    let mara = user(&pool, "mara@acme.example").await;
+    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    workspaces
+        .attach(acme.id, "github", "acme/shop", now())
+        .await
+        .unwrap();
+    workspaces
+        .detach(
+            acme.id,
+            "github",
+            "acme/shop",
+            now() + SignedDuration::from_hours(1),
+        )
+        .await
+        .unwrap();
+    let again = now() + SignedDuration::from_hours(2);
+    workspaces
+        .attach(acme.id, "github", "acme/shop", again)
+        .await
+        .unwrap();
+
+    let holdings = workspaces.holdings().await.unwrap();
+
+    let since: Vec<_> = holdings.iter().map(|h| h.attached_at).collect();
+    assert_eq!(since, [again]);
+}
+
+#[sqlx::test]
 async fn frees_the_repositories_of_a_deleted_workspace(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;

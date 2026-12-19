@@ -727,6 +727,7 @@ takes the UI's page or an allowed origin.
 | model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
 | model credentials key | a copy of the database without the key file | the credentials stay sealed |
 | model credentials key | the key file leaked | it opens every credential of a database copy: replacing it, and every credential, is the remedy |
+| model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as fournil's account does, so every stored credential of the instance (Limitations); the Kubernetes runner gives a run neither |
 
 What it does not stop: a person who holds an admin's session invites anyone while it lasts; a
 stolen cookie works until it expires, the account's epoch changes, or the person logs out on that
@@ -1310,7 +1311,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   The agent runs as the same user as fournil and can read what that user can read: the
   environment of the other runs, their broker tokens included, whatever workspace they belong
   to; the transcripts of every workspace; the operator's configuration and the credentials it
-  names, the database's included. Under the local runner, the isolation between workspaces
+  names, the database's included; and the model providers' key file, which with the database
+  opens every workspace's stored credentials. Under the local runner, the isolation between workspaces
   holds for people reading through the UI and the API, not for the agents. The Kubernetes runner
   is the one that isolates a run; which runner an instance uses is the operator's choice.
 - **A run pod is as isolated as its cluster makes it.** Its container shares the node's kernel

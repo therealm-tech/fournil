@@ -8,14 +8,12 @@ import {
   useTicketIndex,
 } from "../api/queries";
 import type {
-  AmountResponse,
   CostResponse,
   ProjectResponse,
   RepositoryResponse,
   RoleResponse,
   RunSummaryResponse,
   TicketResponse,
-  UnitResponse,
 } from "../api/types";
 import { useNow } from "../clock";
 import { RoleChip } from "../components/chips";
@@ -25,10 +23,10 @@ import { RunLink, ticketPath } from "../components/refs";
 import { Empty, Failure, Loading } from "../components/states";
 import { Meter, Tile } from "../components/tile";
 import { joinList, splitList, useFilters } from "../filters";
-import { between, budget, duration, inUnit, repositoryName, startOfToday } from "../format";
+import { between, duration, repositoryName, startOfToday } from "../format";
 import { useProject } from "../project";
 import { isRole, ROLES, roleSummary, runMatches, runOutcome } from "../runs";
-import { isNothing, NO_COST, share, spentIn, sumCosts } from "../spend";
+import { isNothing, NO_COST, sumCosts } from "../spend";
 import { WorkspaceLink } from "../workspace";
 
 const FINISHED_PAGE = 10;
@@ -243,21 +241,15 @@ function RoleFilter({
 function CostByRepository({
   repositories,
   spent,
-  total,
-  unit,
-  daily,
 }: {
   repositories: RepositoryResponse[];
   spent: Map<string, RunSummaryResponse["cost"]>;
-  total: CostResponse;
-  unit: UnitResponse;
-  daily: AmountResponse | undefined;
 }) {
-  const counted = (cost: CostResponse | undefined) => (cost ? (spentIn(cost, unit) ?? 0) : 0);
-  const all = counted(total);
+  const tokensOf = (cost: CostResponse | undefined) => cost?.tokens ?? 0;
+  const most = Math.max(0, ...repositories.map((repository) => tokensOf(spent.get(repository.id))));
   const rows = repositories
     .map((repository) => ({ repository, cost: spent.get(repository.id) }))
-    .sort((a, b) => counted(b.cost) - counted(a.cost));
+    .sort((a, b) => tokensOf(b.cost) - tokensOf(a.cost));
   return (
     <section className="panel" aria-labelledby="runs-cost">
       <h2 id="runs-cost">Cost today by repository</h2>
@@ -268,20 +260,22 @@ function CostByRepository({
             <span className={cost && !isNothing(cost) ? undefined : "meta"}>
               <Cost cost={cost ?? NO_COST} />
             </span>
-            <Meter ratio={all ? counted(cost) / all : 0} />
+            <Meter ratio={most ? tokensOf(cost) / most : 0} />
           </li>
         ))}
       </ul>
-      {daily !== undefined && (
-        <p className="cost-budget meta">
-          Daily budget
-          <span className="num">
-            {inUnit(all, unit)} / {budget(daily)}
-          </span>
-        </p>
-      )}
     </section>
   );
+}
+
+/** What one run of `runs` spent on average: its dollars and its tokens, each apart. */
+function perRun(total: CostResponse, runs: number): CostResponse {
+  return {
+    usd: total.usd === null || total.usd === undefined ? null : total.usd / runs,
+    tokens: Math.round(total.tokens / runs),
+    unpricedRuns: total.unpricedRuns,
+    complete: total.complete,
+  };
 }
 
 function RunsBody({
@@ -324,8 +318,6 @@ function RunsBody({
   const capacity = inScope.reduce((sum, repo) => sum + repo.concurrency, 0);
   const spent = new Map(costs.data.items.map((group) => [group.key, group.cost]));
   const total = sumCosts(costs.data.items.map((group) => group.cost));
-  const unit = project.budgets?.unit ?? "usd";
-  const daily = project.budgets?.daily ?? undefined;
   const kept = (run: RunSummaryResponse) =>
     (role === undefined || run.role === role) && runMatches(run, ticket(run.ticketId), find);
   const liveRuns = live.data.items.filter(kept);
@@ -352,17 +344,10 @@ function RunsBody({
           meter={null}
           note={roleSummary(today.data) || "None yet"}
         />
-        <Tile
-          label="Cost today"
-          value={<Cost cost={total} />}
-          meter={daily ? <Meter ratio={share(total, daily) ?? 1} /> : null}
-          note={daily !== undefined ? `of ${budget(daily)} daily` : undefined}
-        />
+        <Tile label="Cost today" value={<Cost cost={total} />} meter={null} />
         <Tile
           label="Per run"
-          value={
-            today.data.length ? inUnit((spentIn(total, unit) ?? 0) / today.data.length, unit) : "–"
-          }
+          value={today.data.length ? <Cost cost={perRun(total, today.data.length)} /> : "–"}
           meter={null}
           note="average today"
         />
@@ -405,13 +390,7 @@ function RunsBody({
           </section>
         </div>
         <aside className="side-panels">
-          <CostByRepository
-            repositories={inScope}
-            spent={spent}
-            total={total}
-            unit={unit}
-            daily={daily}
-          />
+          <CostByRepository repositories={inScope} spent={spent} />
         </aside>
       </div>
     </>

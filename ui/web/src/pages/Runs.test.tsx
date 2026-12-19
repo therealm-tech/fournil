@@ -49,6 +49,15 @@ describe("Runs", () => {
     expect(runs).toHaveTextContent("Runs today43 author · 1 reviewer");
   });
 
+  it("shows today's cost in dollars beside tokens, against no daily cap", async () => {
+    await renderRuns();
+
+    const cost = tile("Cost today");
+
+    expect(cost).toHaveTextContent("Cost today$6.17 · 1.1M tokenspartial");
+    expect(screen.queryByText(/Daily budget/)).not.toBeInTheDocument();
+  });
+
   it("shares today's cost out between the repositories", async () => {
     await renderRuns();
 

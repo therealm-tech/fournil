@@ -527,7 +527,6 @@ export function sampleData(): FakeData {
     })),
     tickets: { open: 0, merged: 0, total: 0 },
     cost: { usd: 0, tokens: 0, unpricedRuns: 0, complete: true },
-    limit: { usd: 200 },
     runs: 0,
     ticketsNeedingAPerson: 0,
     startedAt: minutesAgo(3 * 24 * 60),

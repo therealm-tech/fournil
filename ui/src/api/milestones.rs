@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
-use super::shared::{AmountResponse, CostResponse, Page, PageQuery, Time};
+use super::shared::{CostResponse, Page, PageQuery, Time};
 use super::{TAG_MILESTONES, read};
 use crate::access::Seat;
 use crate::error::ApiError;
@@ -32,10 +32,9 @@ pub struct MilestoneResponse {
     pub state: MilestoneStateResponse,
     pub repositories: Vec<MilestoneRepositoryResponse>,
     pub tickets: MilestoneTicketsResponse,
-    /// What its tickets' runs spent.
+    /// What its tickets' runs spent, under whichever profile each ran: each profile's
+    /// per-milestone cap counts its own tickets apart.
     pub cost: CostResponse,
-    /// The per-milestone cap, in the budgets' unit.
-    pub limit: Option<AmountResponse>,
     /// Every run of its tickets, retries included.
     pub runs: u32,
     /// Its tickets that waited on a person at some point.
@@ -304,12 +303,6 @@ fn milestone(view: &View<'_>, project: &ProjectConfig, title: &str) -> Option<Mi
             total: count(standings.len()),
         },
         cost: Spent::of(runs.iter().copied()).into(),
-        limit: view
-            .budgets
-            .defaults
-            .as_ref()
-            .and_then(|b| b.per_milestone)
-            .map(Into::into),
         runs: count(runs.len()),
         tickets_needing_a_person: count(
             standings

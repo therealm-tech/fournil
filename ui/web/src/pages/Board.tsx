@@ -34,9 +34,9 @@ import { Failure, Loaded, Loading } from "../components/states";
 import { TicketTable } from "../components/TicketTable";
 import { Meter, Tile } from "../components/tile";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { between, budget, duration, repositoryName, startOfToday } from "../format";
+import { between, duration, repositoryName, startOfToday } from "../format";
 import { useProject } from "../project";
-import { NO_COST, share } from "../spend";
+import { NO_COST } from "../spend";
 import { WorkspaceLink } from "../workspace";
 
 const DAY_MS = 86_400_000;
@@ -57,7 +57,6 @@ function Tiles({
   const today = useCosts({ ...scope, groupBy: "day", since: startOfToday(now) });
   const runs = useRuns({ ...scope, since: startOfToday(now) });
   const spentToday = today.data?.items[0]?.cost;
-  const limit = milestone.limit ?? undefined;
   const runsToday = runs.data?.total;
   const live = runs.data?.items.filter((run) => run.end === null || run.end === undefined).length;
   const { merged, total } = milestone.tickets;
@@ -67,12 +66,7 @@ function Tiles({
   return (
     <dl className="tiles" aria-label="Key figures">
       <Tile label="Cost today" value={<Cost cost={spentToday ?? NO_COST} />} meter={null} />
-      <Tile
-        label="Milestone spend"
-        value={<Cost cost={milestone.cost} />}
-        meter={limit ? <Meter ratio={share(milestone.cost, limit) ?? 1} /> : null}
-        note={limit !== undefined ? `of ${budget(limit)}` : undefined}
-      />
+      <Tile label="Milestone spend" value={<Cost cost={milestone.cost} />} meter={null} />
       <Tile
         label="Runs today"
         value={runsToday ?? "–"}

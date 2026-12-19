@@ -698,7 +698,6 @@ export const zMessageResponse = z.object({
 export const zMilestoneResponse = z.object({
     closedAt: zTime.nullish(),
     cost: zCostResponse,
-    limit: zAmountResponse.nullish(),
     projectName: z.string(),
     repositories: z.array(zMilestoneRepositoryResponse),
     runs: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),

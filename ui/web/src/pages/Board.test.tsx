@@ -89,6 +89,16 @@ describe("Board", () => {
     expect(tile("Cost today")).not.toHaveTextContent(/daily/);
   });
 
+  it("shows the milestone's spend with no cap", async () => {
+    renderAt("/w/acme");
+
+    await screen.findByText("Milestone spend");
+
+    expect(tile("Milestone spend").textContent).toBe(
+      "Milestone spend$64.10 · 11.5M\u00a0tokenspartial",
+    );
+  });
+
   it("counts today's runs and the live ones", async () => {
     const data = sampleData();
     data.runs = data.runs.map((run) => ({ ...run, startedAt: new Date().toISOString() }));

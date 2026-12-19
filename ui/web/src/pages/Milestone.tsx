@@ -16,9 +16,9 @@ import { RepositoryName } from "../components/repository";
 import { Stat } from "../components/stat";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { between, budget, date, duration, plural } from "../format";
+import { between, date, duration, plural } from "../format";
 import { readsTranscripts } from "../roles";
-import { share, sumCosts } from "../spend";
+import { sumCosts } from "../spend";
 import { useWorkspace, WorkspaceLink } from "../workspace";
 
 function Stats({ projectName, milestone }: { projectName: string; milestone: MilestoneResponse }) {
@@ -27,7 +27,6 @@ function Stats({ projectName, milestone }: { projectName: string; milestone: Mil
     { projectName, milestoneTitle: milestone.title },
     readsTranscripts(role),
   );
-  const limit = milestone.limit ?? undefined;
   const { startedAt, closedAt } = milestone;
   return (
     <dl className="stats">
@@ -37,12 +36,7 @@ function Stats({ projectName, milestone }: { projectName: string; milestone: Mil
         value={startedAt && closedAt ? duration(between(startedAt, closedAt)) : "–"}
         of={startedAt ? `from ${date(startedAt)}` : undefined}
       />
-      <Stat
-        label="Estimated cost"
-        value={<Cost cost={milestone.cost} />}
-        of={limit !== undefined ? `of ${budget(limit)}` : undefined}
-        ratio={limit ? share(milestone.cost, limit) : undefined}
-      />
+      <Stat label="Estimated cost" value={<Cost cost={milestone.cost} />} />
       <Stat
         label="Runs"
         value={milestone.runs}

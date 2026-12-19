@@ -300,6 +300,7 @@ fn pods_config(kubernetes: &KubernetesConfig) -> PodsConfig {
         limits: kubernetes.limits.clone(),
         storage: kubernetes.storage.clone(),
         start_timeout: kubernetes.start_timeout,
+        deadline: kubernetes.deadline,
         ..PodsConfig::new(&kubernetes.namespace, &kubernetes.image)
     }
 }

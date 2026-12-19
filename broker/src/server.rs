@@ -208,6 +208,12 @@ pub async fn bind(address: SocketAddr, base: &str) -> io::Result<(TcpListener, S
     Ok((listener, url))
 }
 
+/// The `host:port` of `url`, which the runs send as `Host`.
+fn authority(url: &str) -> Option<String> {
+    let uri = axum::http::Uri::try_from(url).ok()?;
+    Some(uri.authority()?.as_str().to_owned())
+}
+
 /// Serves `broker` on `listener` until `stop` is cancelled.
 ///
 /// # Errors
@@ -218,9 +224,17 @@ pub async fn serve<L: EventLog + 'static>(
     broker: MessageBroker<L>,
     stop: CancellationToken,
 ) -> io::Result<()> {
+    // rmcp admits only the loopback's names in `Host` by default, against DNS rebinding: the
+    // runs name the broker by the authority of its URL, a Service's name on the pod network.
     let config = StreamableHttpServerConfig::default()
         .with_cancellation_token(stop.child_token())
-        .with_max_request_body_bytes(MAX_REQUEST_BYTES);
+        .with_max_request_body_bytes(MAX_REQUEST_BYTES)
+        .with_allowed_hosts(
+            ["localhost", "127.0.0.1", "::1"]
+                .map(String::from)
+                .into_iter()
+                .chain(authority(broker.url())),
+        );
     let tools = Tools {
         broker: broker.clone(),
     };

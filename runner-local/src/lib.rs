@@ -220,21 +220,29 @@ impl<E, A, B, H> Clone for HostRunner<E, A, B, H> {
     }
 }
 
-/// The engine's output, each line copied into its state as it is read.
+/// The engine's output, each line copied into its state as it is read, up to `MAX_LOG_BYTES`.
 struct Output<P> {
     process: P,
     log: tokio::fs::File,
+    logged: u64,
 }
 
 impl<P: Process> Output<P> {
     async fn new(process: P, engine_state: &Path) -> std::io::Result<Self> {
         let log = tokio::fs::File::create(engine_state.join(STDOUT_LOG)).await?;
-        Ok(Self { process, log })
+        Ok(Self {
+            process,
+            log,
+            logged: 0,
+        })
     }
 
     async fn next_line(&mut self) -> std::io::Result<Option<String>> {
         let line = self.process.next_line().await?;
-        if let Some(line) = &line {
+        if let Some(line) = &line
+            && self.logged < host::MAX_LOG_BYTES
+        {
+            self.logged += line.len() as u64 + 1;
             let written = async {
                 self.log.write_all(line.as_bytes()).await?;
                 self.log.write_all(b"\n").await

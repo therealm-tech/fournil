@@ -149,19 +149,25 @@ first process sleeps; the runner copies the run's directory in, the ticket's rep
 workspace, the mirrors, the home and the engine's state, as one archive through `exec`, installs
 the repository's tools with mise there, then starts the engine through another `exec`, whose
 output it reads as the local runner reads a child's. The engine's variables come from a Secret of
-the run's own, created with the pod and deleted with it: the pod mounts no other Secret, no
-service account token, no host path and no volume but two empty directories, runs as an
-unprivileged user on a read-only root filesystem with every capability dropped, under the
-`RuntimeClass` the operator names, a sandboxing runtime such as gVisor. When the engine ends, the
-pod makes a bundle of the agent's commits; the runner fetches it into the run's copy of the
-ticket's repository, objects checked, and bundles from there as the local runner does; it copies
-the engine's state back, extracting regular files and directories only, then deletes the pod.
+the run's own, which the pod owns, so that the cluster deletes it with the pod: the pod mounts no
+other Secret, no service account token, no host path and no volume but two empty directories of
+the configured size, runs as an unprivileged user of a user namespace of its own on a read-only
+root filesystem with every capability dropped, under the `RuntimeClass` the operator names, a
+sandboxing runtime such as gVisor, and is killed by the cluster past its deadline whatever
+becomes of fournil. When the engine ends, the runner kills whatever it left, the pod makes a
+bundle of the agent's commits, and the runner fetches it into the run's copy of the ticket's
+repository once it reads as a git bundle, objects checked, and bundles from there as the local
+runner does; it copies the engine's state back, extracting regular files and directories only,
+then deletes the pod. Every command the runner runs in a pod has a deadline and a cap on what it
+prints, past which its connection is dropped rather than drained, and the engine's lines and
+logs are capped too: nothing an agent writes holds fournil up or fills its memory or its disk.
 A NetworkPolicy of the run namespace, in
 [runner-kubernetes/manifests](runner-kubernetes/manifests/), lets a run pod reach DNS, the broker
 on its port, and the internet outside the private, carrier-grade NAT and link-local ranges, and
 nothing reach it. `fournil run` refuses to start when no policy of the namespace selects the run
-pods both ways, and deletes the run pods and Secrets a previous instance left there: their runs
-died with it. The runner reaches the API with the cluster's service account, or the kubeconfig
+pods both ways, or when a run pod it starts there reaches the API server, its node's kubelet or
+API port, or a cloud's metadata endpoint; it deletes the run pods and Secrets a previous
+instance left there, since their runs died with it, so a run namespace serves one instance. The runner reaches the API with the cluster's service account, or the kubeconfig
 the operator names, and needs no more than the role of the same directory grants in the run
 namespace.
 
@@ -992,13 +998,14 @@ run or fournil can see, and a node needs no storage of fournil's. The pod's vari
 Secret of the run's own because a pod spec is readable by whoever can list pods; the mise
 environment, which holds no credential, goes on the engine's command line.
 
-**The cluster enforces the network, fournil checks it is asked to.** A NetworkPolicy is the one
-egress control every conformant cluster offers, and the CNI applies it outside the pod, where an
-agent cannot undo it. The internet is allowed as the address ranges outside the private ones,
-since a policy cannot name domains; the private ranges hold the cluster's pods, services and
-nodes, and the cloud's metadata endpoint. fournil cannot tell whether the CNI enforces a policy,
-only whether one exists; refusing to start without one keeps a namespace applied in the wrong
-order from running agents in the open.
+**The cluster enforces the network, fournil checks it does.** A NetworkPolicy is the one egress
+control every conformant cluster offers, and the CNI applies it outside the pod, where an agent
+cannot undo it. The internet is allowed as the address ranges outside the private and reserved
+ones, since a policy cannot name domains; those ranges hold the cluster's pods, services and
+nodes, and the clouds' metadata endpoints. Policies add up, other kinds of policy can allow more,
+and a CNI may enforce none, so reading the namespace's policies proves little: a run pod started
+at start-up tries the addresses a run must not reach, and fournil refuses to run agents when it
+reaches one.
 
 **The reviewer comments, it does not approve.** On both forges the author of a pull request
 cannot approve it, and the publisher opens it. An AI approval must not satisfy a human review
@@ -1103,8 +1110,10 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **No broker message crosses two projects**, and the sender of a message is the run its token was
   given to.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing
-  of the cluster but DNS and the broker's port; `fournil run` starts no run pod in a namespace
-  no NetworkPolicy isolates.
+  of the cluster but DNS and the broker's port; `fournil run` starts no run in a namespace whose
+  run pods reach the API server, their node or a metadata endpoint.
+- **The broker serves the pod network only from inside the cluster**: `runner.kubernetes.broker`
+  is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
   lost, even in the middle of a tick.
 - **fournil never handles a model provider login.** The engine takes its credentials from the
@@ -1135,9 +1144,11 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   fournil and can read what that user can read, the other runs' broker tokens included; the
   Kubernetes runner is the one that isolates a run.
 - **A run pod is as isolated as its cluster makes it.** Its container shares the node's kernel
-  unless `runtime_class` names a sandboxing runtime, and its network is closed only where the CNI
-  enforces NetworkPolicies. A cluster whose pod, service or node addresses lie outside the
-  private ranges adds them to the policy's exceptions.
+  unless `runtime_class` names a sandboxing runtime. The start-up check tries the API server,
+  the node and the metadata endpoints, not every address of the cluster: a cluster whose pods,
+  services or nodes have addresses outside the private ranges, public IPv6 ones for instance,
+  adds them to the policy's exceptions itself. The number of processes a pod may start is the
+  kubelet's `podPidsLimit`.
 - **A run pod installs its repository's tools on every run**: nothing of a run outlives its pod,
   so a repository with a heavy `mise.toml` pays its download each time.
 - **A message reaches an agent when it reads.** The unread messages come with each start and

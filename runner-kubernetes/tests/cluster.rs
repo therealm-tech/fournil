@@ -23,7 +23,7 @@ use domain::ticket::{IssueNumber, TicketId};
 use k8s_openapi::api::core::v1::{Node, Pod, Secret as KubeSecret};
 use kube::api::{AttachParams, ListParams};
 use kube::{Api, Client};
-use runner_kubernetes::{KubernetesRunner, Pods, PodsConfig, pod};
+use runner_kubernetes::{KubernetesRunner, Pods, PodsConfig, PodsError, pod};
 use runner_local::LocalRunnerConfig;
 use tokio::io::AsyncReadExt;
 
@@ -237,6 +237,16 @@ async fn pod_ip(namespace: &str, name: &str) -> String {
         .status
         .and_then(|s| s.pod_ip)
         .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn refuses_a_namespace_whose_policy_lets_run_pods_reach_the_node() {
+    let config = PodsConfig::new("fournil-leaky", "fournil-run:dev");
+
+    let result = Pods::connect(cluster(false).await, config).await;
+
+    assert!(matches!(result, Err(PodsError::Leaking { .. })));
 }
 
 #[tokio::test]

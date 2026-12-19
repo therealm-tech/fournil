@@ -2,6 +2,7 @@
 //! fournil's in return: files go in and out on their standard streams.
 
 use std::path::Path;
+use std::time::Duration;
 
 use k8s_openapi::api::core::v1::Pod;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Status;
@@ -14,6 +15,15 @@ use crate::archive::MAX_BYTES;
 
 /// How much of a stream the pipes between the API server and fournil hold.
 const BUFFER: usize = 256 * 1024;
+/// The most of a command's output fournil keeps in memory, when it goes to no file.
+const KEPT_BYTES: u64 = 16 * 1024 * 1024;
+/// The most of a command's standard error fournil reads.
+const STDERR_BYTES: u64 = 1024 * 1024;
+
+/// How long a command that only looks or signals may take.
+pub const QUICK: Duration = Duration::from_mins(1);
+/// How long a command that copies a run's files in or out, or installs its tools, may take.
+pub const LONG: Duration = Duration::from_mins(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExecError {
@@ -27,8 +37,10 @@ pub enum ExecError {
         exit: String,
         stderr: String,
     },
-    #[error("the pod sent more than {MAX_BYTES} bytes")]
-    TooLarge,
+    #[error("`{command}` printed more than {limit} bytes")]
+    TooLarge { command: String, limit: u64 },
+    #[error("`{command}` took more than {after:?}")]
+    TimedOut { command: String, after: Duration },
 }
 
 /// How a command ended: its exit code, or why it is unknown.
@@ -72,15 +84,32 @@ impl Shell {
         Ok(self.api.exec(&self.pod, command, &params).await?)
     }
 
-    /// Runs `command` to its end, its standard input read from `input`; returns its standard
-    /// output, of `MAX_BYTES` at most, written to `into` when given and kept otherwise.
+    /// Runs `command` to its end, within `deadline`, its standard input read from `input`;
+    /// returns its standard output, written to `into` when given and kept otherwise. A command
+    /// that prints too much or takes too long is cut off, its connection dropped.
     pub async fn run(
         &self,
         command: Vec<String>,
         input: Option<(impl AsyncRead + Unpin, u64)>,
         into: Option<&Path>,
+        deadline: Duration,
     ) -> Result<Vec<u8>, ExecError> {
         let shown = command.join(" ");
+        tokio::time::timeout(deadline, self.run_to_end(command, &shown, input, into))
+            .await
+            .unwrap_or(Err(ExecError::TimedOut {
+                command: shown,
+                after: deadline,
+            }))
+    }
+
+    async fn run_to_end(
+        &self,
+        command: Vec<String>,
+        shown: &str,
+        input: Option<(impl AsyncRead + Unpin, u64)>,
+        into: Option<&Path>,
+    ) -> Result<Vec<u8>, ExecError> {
         let params = AttachParams::default()
             .stdin(input.is_some())
             .stdout(true)
@@ -100,38 +129,55 @@ impl Shell {
                 tokio::io::copy(&mut (&mut input).take(size), &mut stdin).await?;
                 stdin.flush().await?;
             }
-            std::io::Result::Ok(())
+            Ok::<(), ExecError>(())
         };
-        let (written, out, err) =
-            tokio::join!(writing, collect(stdout, into), collect(stderr, None));
+        let too_large = |limit| ExecError::TooLarge {
+            command: shown.to_owned(),
+            limit,
+        };
+        let out_limit = if into.is_some() {
+            MAX_BYTES
+        } else {
+            KEPT_BYTES
+        };
+        let out = async {
+            collect(stdout, into, out_limit)
+                .await?
+                .ok_or_else(|| too_large(out_limit))
+        };
+        let err = async {
+            collect(stderr, None, STDERR_BYTES)
+                .await?
+                .ok_or_else(|| too_large(STDERR_BYTES))
+        };
+        // The first error returns, and dropping the connection cuts the command off.
+        let ((), out, err) = tokio::try_join!(writing, out, err)?;
         let status = match status {
             Some(status) => status.await,
             None => None,
         };
-        let stderr = err.map(|e| String::from_utf8_lossy(&e).into_owned());
         match exit(status.as_ref()) {
-            Ok(0) => {
-                written?;
-                out
-            }
+            Ok(0) => Ok(out),
             code => Err(ExecError::Failed {
-                command: shown,
+                command: shown.to_owned(),
                 exit: code.map_or_else(|e| e, |c| format!("exit status: {c}")),
-                stderr: runner_local::tail(&stderr.unwrap_or_default()),
+                stderr: runner_local::tail(&String::from_utf8_lossy(&err)),
             }),
         }
     }
 }
 
-/// Reads `stream` to its end, into `into` or kept, refusing more than `MAX_BYTES`.
+/// Reads `stream` to its end, into `into` or kept; `None` once it holds more than `limit`
+/// bytes, of which it reads no more.
 async fn collect(
     stream: Option<impl AsyncRead + Unpin>,
     into: Option<&Path>,
-) -> Result<Vec<u8>, ExecError> {
+    limit: u64,
+) -> std::io::Result<Option<Vec<u8>>> {
     let Some(stream) = stream else {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     };
-    let mut limited = stream.take(MAX_BYTES + 1);
+    let mut limited = stream.take(limit + 1);
     let mut kept = Vec::new();
     let read = if let Some(path) = into {
         let mut file = tokio::fs::File::create(path).await?;
@@ -141,12 +187,7 @@ async fn collect(
     } else {
         limited.read_to_end(&mut kept).await? as u64
     };
-    if read > MAX_BYTES {
-        // Reads the rest, so that the command can end.
-        tokio::io::copy(&mut limited.into_inner(), &mut tokio::io::sink()).await?;
-        return Err(ExecError::TooLarge);
-    }
-    Ok(kept)
+    Ok((read <= limit).then_some(kept))
 }
 
 #[cfg(test)]

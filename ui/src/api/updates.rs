@@ -124,12 +124,12 @@ impl Follower {
         self.sender.send(Ok(event)).await.is_ok()
     }
 
-    /// Sends the events the index gained, up to a batch; `None` once the client left, else
-    /// whether a whole batch went out, so that more may wait.
-    async fn send_events(&mut self) -> Option<bool> {
+    /// Sends the events the index gained, up to a batch and to the first `upto`; `None` once the
+    /// client left, else whether a whole batch went out, so that more may wait.
+    async fn send_events(&mut self, upto: usize) -> Option<bool> {
         let (updates, next, last) = self.state.with_view(&self.seat, |view| {
             let events = view.index.events();
-            let end = events.len().min(self.next + BATCH);
+            let end = events.len().min(upto).min(self.next + BATCH);
             let updates: Vec<_> = events
                 .get(self.next..end)
                 .unwrap_or_default()
@@ -216,6 +216,10 @@ impl Follower {
             .unwrap_or_default();
         let expiry = Instant::now() + left;
         loop {
+            log.borrow_and_update();
+            // Counted before the seat is read again, so that no event ingested after a member
+            // was removed or demoted goes out under the seat they had.
+            let ingested = self.state.index().events().len();
             match self.seat.again(&self.state).await {
                 Ok(Some(seat)) => self.seat = seat,
                 Ok(None) => {
@@ -227,8 +231,7 @@ impl Follower {
                     return;
                 }
             }
-            log.borrow_and_update();
-            let Some(more) = self.send_events().await else {
+            let Some(more) = self.send_events(ingested).await else {
                 return;
             };
             if !self.send_transcript().await {

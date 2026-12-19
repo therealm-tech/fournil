@@ -1,6 +1,7 @@
 import type { AmountResponse, CostResponse } from "../api/types";
-import { bareUsd, tokens, usd } from "../format";
-import { share } from "../spend";
+import { bareUsd, budget, plural, tokens, usd } from "../format";
+import { share, unitOf } from "../spend";
+import { Meter } from "./tile";
 
 function Partial() {
   return (
@@ -61,6 +62,42 @@ export function BudgetBar({
   return (
     <div className="bar run" aria-hidden="true">
       <div style={{ width: `${Math.min(100, Math.round(ratio * 100))}%` }} />
+    </div>
+  );
+}
+
+/**
+ * What a ticket spent against its budget, in the budget's unit: tokens first for a budget in
+ * tokens, with the dollars beside once every run has a price; dollars for a budget in dollars,
+ * the runs with no price counted apart and never as nothing.
+ */
+export function SpentOfBudget({
+  cost,
+  limit,
+}: {
+  cost: CostResponse;
+  limit: AmountResponse | null | undefined;
+}) {
+  if (!limit) return <Cost cost={cost} />;
+  const inTokens = unitOf(limit) === "tokens";
+  const dollarsKnown = cost.usd !== null && cost.usd !== undefined && cost.unpricedRuns === 0;
+  const ratio = share(cost, limit);
+  return (
+    <div className="stack">
+      <span className="num">
+        {inTokens ? tokens(cost.tokens) : usd(cost.usd ?? 0)}
+        <span className="meta"> / {budget(limit)}</span>
+        {inTokens && dollarsKnown && cost.tokens > 0 ? (
+          <span className="meta"> · {usd(cost.usd ?? 0)}</span>
+        ) : null}
+        {!cost.complete && <Partial />}
+      </span>
+      {!inTokens && cost.unpricedRuns > 0 ? (
+        <span className="meta">+ {plural(cost.unpricedRuns, "run")} without a price</span>
+      ) : null}
+      {ratio === undefined ? null : (
+        <Meter ratio={ratio} tone={ratio >= 1 ? "alert" : "ember"} size="s" />
+      )}
     </div>
   );
 }

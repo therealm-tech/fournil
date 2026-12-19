@@ -29,7 +29,8 @@ interface Item {
 }
 
 const ITEMS: readonly Item[] = [
-  { label: "Board", path: "/", icon: "board", matches: ["/tickets/", "/projects/"] },
+  { label: "Board", path: "/", icon: "board", matches: ["/projects/"] },
+  { label: "Tickets", path: "/tickets", icon: "tickets", matches: ["/tickets/"] },
   { label: "Live flow", path: "/flow", icon: "flow", matches: [] },
   {
     label: "Needs a person",

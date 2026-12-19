@@ -665,11 +665,15 @@ export function createHandlers(data: FakeData) {
       const attention = flag(url, "attention");
       const states = oneOf(url, "state");
       const repositories = oneOf(url, "repositoryId");
+      const profiles = oneOf(url, "profileName");
+      const q = url.searchParams.get("q")?.toLowerCase().replace(/^#/, "");
       const tickets = data.tickets.filter(
         (t) =>
           inProject.includes(t.repositoryId) &&
           repositories(t.repositoryId) &&
           states(t.state) &&
+          profiles(t.profileName ?? "defaults") &&
+          (!q || (t.title ?? "").toLowerCase().includes(q) || String(t.issue) === q) &&
           (milestone === null || t.milestoneTitle === milestone) &&
           (attention === undefined ||
             (t.attention !== null && t.attention !== undefined) === attention),

@@ -64,6 +64,31 @@ describe("Board", () => {
     expect(within(table).queryByText("Currency per customer")).not.toBeInTheDocument();
   });
 
+  it("shows each ticket's profile and spend against its budget, as the Tickets page does", async () => {
+    renderAt("/w/acme");
+
+    const row = await rowOf("Paginate /orders");
+
+    expect(row).toHaveTextContent("local");
+    expect(row).toHaveTextContent("410K tokens / 2M tokens");
+  });
+
+  it("links to every ticket of the project", async () => {
+    renderAt("/w/acme");
+
+    const link = await screen.findByRole("link", { name: "All tickets" });
+
+    expect(link).toHaveAttribute("href", "/w/acme/tickets?project=shop");
+  });
+
+  it("compares today's cost with no daily cap", async () => {
+    renderAt("/w/acme");
+
+    await screen.findByText("Milestone spend");
+
+    expect(tile("Cost today")).not.toHaveTextContent(/daily/);
+  });
+
   it("counts today's runs and the live ones", async () => {
     const data = sampleData();
     data.runs = data.runs.map((run) => ({ ...run, startedAt: new Date().toISOString() }));

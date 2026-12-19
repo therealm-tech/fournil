@@ -29,6 +29,7 @@ import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
 import { Settings } from "./pages/Settings";
 import { Ticket } from "./pages/Ticket";
+import { Tickets } from "./pages/Tickets";
 import { Tokens } from "./pages/Tokens";
 
 const MAX_RETRIES = 2;
@@ -80,6 +81,7 @@ export function AppRoutes() {
           <Route path="attention" element={<Attention />} />
           <Route path="runs" element={<Runs />} />
           <Route path="runs/:runId" element={<Run />} />
+          <Route path="tickets" element={<Tickets />} />
           <Route path="tickets/:ticketId" element={<Ticket />} />
           <Route path="messages" element={<Messages />} />
           <Route path="history" element={<History />} />

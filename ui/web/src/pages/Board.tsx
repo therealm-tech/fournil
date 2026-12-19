@@ -30,21 +30,16 @@ import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
 import { NoDefaults } from "../components/NoDefaults";
 import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
-import { IssueNumber, ticketPath } from "../components/refs";
-import { RepositoryName } from "../components/repository";
-import { Empty, Failure, Loaded, Loading } from "../components/states";
+import { Failure, Loaded, Loading } from "../components/states";
+import { TicketTable } from "../components/TicketTable";
 import { Meter, Tile } from "../components/tile";
 import { href, joinList, splitList, useFilters } from "../filters";
 import { between, budget, duration, repositoryName, startOfToday } from "../format";
 import { useProject } from "../project";
-import { isNothing, NO_COST, share } from "../spend";
+import { NO_COST, share } from "../spend";
 import { WorkspaceLink } from "../workspace";
 
-const CI_LABELS = { none: "", pending: "CI pending", green: "CI green", red: "CI red" } as const;
-
 const DAY_MS = 86_400_000;
-
-type RepositoryIndex = ReturnType<typeof useRepositoryIndex>;
 
 function Tiles({
   project,
@@ -62,7 +57,6 @@ function Tiles({
   const today = useCosts({ ...scope, groupBy: "day", since: startOfToday(now) });
   const runs = useRuns({ ...scope, since: startOfToday(now) });
   const spentToday = today.data?.items[0]?.cost;
-  const daily = project.budgets?.daily ?? undefined;
   const limit = milestone.limit ?? undefined;
   const runsToday = runs.data?.total;
   const live = runs.data?.items.filter((run) => run.end === null || run.end === undefined).length;
@@ -72,12 +66,7 @@ function Tiles({
 
   return (
     <dl className="tiles" aria-label="Key figures">
-      <Tile
-        label="Cost today"
-        value={<Cost cost={spentToday ?? NO_COST} />}
-        meter={daily ? <Meter ratio={share(spentToday ?? NO_COST, daily) ?? 1} /> : null}
-        note={daily !== undefined ? `of ${budget(daily)} daily` : undefined}
-      />
+      <Tile label="Cost today" value={<Cost cost={spentToday ?? NO_COST} />} meter={null} />
       <Tile
         label="Milestone spend"
         value={<Cost cost={milestone.cost} />}
@@ -156,132 +145,6 @@ function StateFilter({
         ))}
       </div>
     </section>
-  );
-}
-
-/** The tickets a blocked one waits on, by issue number. */
-function BlockedBy({ ticketIds }: { ticketIds: string[] }) {
-  if (ticketIds.length === 0) return null;
-  return (
-    <span className="meta">
-      by{" "}
-      {ticketIds.map((id, index) => (
-        <span key={id}>
-          {index > 0 && ", "}
-          <IssueNumber ticketId={id} />
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function StateCell({ ticket }: { ticket: TicketSummaryResponse }) {
-  const group = groupOf(ticket.state);
-  const detail = stateDetail(ticket);
-  const blocked = ticket.state === "blocked";
-  return (
-    <div className="stack state-cell">
-      <span className="pill" data-group={blocked ? "blocked" : group?.id}>
-        {blocked ? "Blocked" : (group?.chip ?? ticket.state)}
-      </span>
-      {blocked ? (
-        <BlockedBy ticketIds={ticket.dependsOn} />
-      ) : detail ? (
-        <span className="meta">{detail}</span>
-      ) : null}
-    </div>
-  );
-}
-
-function CostCell({ ticket }: { ticket: TicketSummaryResponse }) {
-  if (isNothing(ticket.cost)) return <span className="faint">—</span>;
-  if (ticket.state === "merged" || !ticket.budget) return <Cost cost={ticket.cost} />;
-  const ratio = share(ticket.cost, ticket.budget) ?? 1;
-  return (
-    <div className="stack">
-      <span className="num">
-        <Cost cost={ticket.cost} /> <span className="meta">/ {budget(ticket.budget)}</span>
-      </span>
-      <Meter ratio={ratio} tone={ratio >= 1 ? "alert" : "ember"} size="s" />
-    </div>
-  );
-}
-
-function PullRequestCell({ ticket }: { ticket: TicketSummaryResponse }) {
-  const pr = ticket.pullRequest;
-  if (!pr) return <span className="faint">—</span>;
-  const ci = ticket.state === "merged" ? "none" : pr.ci;
-  return (
-    <a href={pr.url} className="pr">
-      <span className="mono">#{pr.number}</span>
-      {ci !== "none" && <span className={`ci-status ${ci}`}>{CI_LABELS[ci]}</span>}
-    </a>
-  );
-}
-
-function TicketTable({
-  tickets,
-  repository,
-}: {
-  tickets: TicketSummaryResponse[];
-  repository: RepositoryIndex;
-}) {
-  const now = useNow(30_000);
-  if (tickets.length === 0) return <Empty>No ticket in this state.</Empty>;
-  return (
-    <div className="scroll">
-      <table className="table dense">
-        <thead>
-          <tr>
-            <th scope="col">Ticket</th>
-            <th scope="col">State</th>
-            <th scope="col" className="right">
-              Tries
-            </th>
-            <th scope="col">Estimated cost</th>
-            <th scope="col">Pull request</th>
-            <th scope="col" className="right">
-              Since
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {tickets.map((ticket) => (
-            <tr key={ticket.id}>
-              <th scope="row">
-                <div className="stack">
-                  <WorkspaceLink to={ticketPath(ticket.id)} className="row-title">
-                    {ticket.title ?? `Issue #${ticket.issue}`}
-                  </WorkspaceLink>
-                  <span className="meta row">
-                    <RepositoryName
-                      id={ticket.repositoryId}
-                      repository={repository(ticket.repositoryId)}
-                    />
-                    <span className="mono">#{ticket.issue}</span>
-                  </span>
-                </div>
-              </th>
-              <td>
-                <StateCell ticket={ticket} />
-              </td>
-              <td className="right num">
-                {ticket.attempts.used}/{ticket.attempts.limit}
-              </td>
-              <td>
-                <CostCell ticket={ticket} />
-              </td>
-              <td>
-                <PullRequestCell ticket={ticket} />
-              </td>
-              <td className="right num meta">
-                {ticket.since ? duration(between(ticket.since, now)) : ""}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 
@@ -464,8 +327,19 @@ export function Board() {
                     onSelect={(group) => set({ state: group })}
                   />
                   <div className="with-side">
-                    <section aria-label="Tickets">
-                      <TicketTable tickets={rows} repository={repository} />
+                    <section className="stack" aria-label="Tickets">
+                      <TicketTable
+                        tickets={rows}
+                        repository={repository}
+                        milestone={false}
+                        empty="No ticket in this state."
+                      />
+                      <WorkspaceLink
+                        to={href("/tickets", { project: project.name })}
+                        className="more"
+                      >
+                        All tickets
+                      </WorkspaceLink>
                     </section>
                     <aside className="side-panels">
                       <WaitingList tickets={all} projectName={project.name} />

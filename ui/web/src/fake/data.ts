@@ -152,6 +152,7 @@ export function makeTicket(
     pullRequest: null,
     attempts: { used: 0, limit: 4 },
     cost: { usd: 0, tokens: 0, unpricedRuns: 0, complete: true },
+    profileName: null,
     budget: { usd: 10 },
     activeRunId: null,
     dependsOn: [],
@@ -273,7 +274,9 @@ export function sampleData(): FakeData {
       state: "running",
       since: minutesAgo(18),
       attempts: { used: 1, limit: 4 },
-      cost: { usd: 0.92, tokens: 165600, unpricedRuns: 0, complete: false },
+      cost: { usd: null, tokens: 410000, unpricedRuns: 1, complete: false },
+      profileName: "local",
+      budget: { tokens: 2_000_000 },
       activeRunId: runId("2c9e41"),
     }),
     makeTicket("api", 141, "Rate-limit login attempts", {
@@ -328,6 +331,12 @@ export function sampleData(): FakeData {
       attempts: { used: 1, limit: 4 },
       cost: { usd: 3.2, tokens: 576000, unpricedRuns: 0, complete: true },
       pullRequest: { ...pullRequest("worker", 206), state: "merged" },
+    }),
+    makeTicket("web", 131, "Gift cards", {
+      state: "closed",
+      since: minutesAgo(5 * 24 * 60),
+      attempts: { used: 1, limit: 4 },
+      cost: { usd: 2.4, tokens: 432000, unpricedRuns: 2, complete: true },
     }),
     makeTicket("api", 132, "Rate limit headers", {
       state: "merged",

@@ -21,11 +21,20 @@ const WINDOW: Window = Window {
     offset: 0,
 };
 
+async fn root(accounts: &Accounts) -> User {
+    accounts
+        .user_by_email("root@fournil.example")
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 async fn invited(accounts: &Accounts, email: &str) -> User {
     let admin = accounts
         .make_super_admin("root@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
     let byte = u8::try_from(email.len()).unwrap();
     accounts
         .create_invitation(
@@ -48,7 +57,8 @@ async fn creates_the_super_admin_with_its_password(pool: PgPool) {
     let admin = accounts
         .make_super_admin("root@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
 
     assert_eq!(admin.instance_role, Some(InstanceRole::SuperAdmin));
     assert_eq!(admin.password_hash.as_deref(), Some(HASH));
@@ -61,12 +71,14 @@ async fn replacing_the_super_admins_password_drops_its_sessions(pool: PgPool) {
     let before = accounts
         .make_super_admin("root@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
 
     let after = accounts
         .make_super_admin("root@fournil.example", OTHER_HASH, true)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
 
     assert_eq!(after.id, before.id);
     assert_eq!(after.password_hash.as_deref(), Some(OTHER_HASH));
@@ -79,12 +91,14 @@ async fn keeps_the_super_admins_password_and_sessions_when_told_to(pool: PgPool)
     let before = accounts
         .make_super_admin("root@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
 
     let after = accounts
         .make_super_admin("ROOT@fournil.example", OTHER_HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
 
     assert_eq!(after.password_hash.as_deref(), Some(HASH));
     assert_eq!(after.session_epoch, before.session_epoch);
@@ -96,12 +110,14 @@ async fn moves_the_super_admin_role_to_the_configured_email(pool: PgPool) {
     let old = accounts
         .make_super_admin("root@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
 
     let new = accounts
         .make_super_admin("ops@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
 
     assert_eq!(new.instance_role, Some(InstanceRole::SuperAdmin));
     let old = accounts.user(old.id).await.unwrap().unwrap();
@@ -128,7 +144,8 @@ async fn refuses_an_expired_invitation(pool: PgPool) {
     let admin = accounts
         .make_super_admin("root@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
     accounts
         .create_invitation(&digest(1), admin.id, now())
         .await
@@ -147,7 +164,8 @@ async fn an_email_taken_whatever_its_case_leaves_the_invitation_usable(pool: PgP
     let admin = accounts
         .make_super_admin("root@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
     accounts
         .create_invitation(&digest(1), admin.id, now() + SignedDuration::from_hours(1))
         .await
@@ -170,7 +188,8 @@ async fn lists_only_the_pending_invitations(pool: PgPool) {
     let admin = accounts
         .make_super_admin("root@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
     let later = now() + SignedDuration::from_hours(1);
     let pending = accounts
         .create_invitation(&digest(1), admin.id, later)
@@ -203,7 +222,7 @@ async fn a_reset_link_sets_the_password_once_and_drops_the_sessions(pool: PgPool
         .create_password_reset(
             ada.id,
             &digest(9),
-            ada.id,
+            root(&accounts).await.id,
             now() + SignedDuration::from_hours(1),
         )
         .await
@@ -228,11 +247,11 @@ async fn a_new_reset_link_voids_the_earlier_one(pool: PgPool) {
     let ada = invited(&accounts, "ada@acme.example").await;
     let later = now() + SignedDuration::from_hours(1);
     accounts
-        .create_password_reset(ada.id, &digest(8), ada.id, later)
+        .create_password_reset(ada.id, &digest(8), root(&accounts).await.id, later)
         .await
         .unwrap();
     accounts
-        .create_password_reset(ada.id, &digest(9), ada.id, later)
+        .create_password_reset(ada.id, &digest(9), root(&accounts).await.id, later)
         .await
         .unwrap();
 
@@ -251,7 +270,7 @@ async fn a_reset_link_of_a_deactivated_account_does_nothing(pool: PgPool) {
         .create_password_reset(
             ada.id,
             &digest(9),
-            ada.id,
+            root(&accounts).await.id,
             now() + SignedDuration::from_hours(1),
         )
         .await
@@ -285,7 +304,8 @@ async fn never_deactivates_nor_demotes_the_super_admin(pool: PgPool) {
     let root = accounts
         .make_super_admin("root@fournil.example", HASH, false)
         .await
-        .unwrap();
+        .unwrap()
+        .user;
 
     let deactivated = accounts.set_active(root.id, false).await.unwrap();
     let demoted = accounts.set_admin(root.id, false).await.unwrap();
@@ -501,4 +521,248 @@ async fn lists_and_revokes_only_its_owners_tokens(pool: PgPool) {
     assert_eq!(kept.total, 1);
     assert_eq!(kept.items[0].name, "ci");
     assert_eq!(revoked, None);
+}
+
+async fn reset_link(accounts: &Accounts, user: &User, creator: &User, byte: u8) {
+    accounts
+        .create_password_reset(
+            user.id,
+            &digest(byte),
+            creator.id,
+            now() + SignedDuration::from_hours(1),
+        )
+        .await
+        .unwrap();
+}
+
+#[sqlx::test]
+async fn refuses_a_reset_link_whose_creator_is_no_longer_an_admin(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let ada = invited(&accounts, "ada@acme.example").await;
+    let grace = invited(&accounts, "grace@acme.example").await;
+    accounts.set_admin(grace.id, true).await.unwrap();
+    reset_link(&accounts, &ada, &grace, 9).await;
+    accounts.set_admin(grace.id, false).await.unwrap();
+
+    let pending = accounts.reset_pending(&digest(9), now()).await.unwrap();
+    let redeemed = accounts
+        .redeem_password_reset(&digest(9), OTHER_HASH, now())
+        .await;
+
+    assert!(!pending);
+    assert!(matches!(redeemed, Err(CreateError::InvalidLink)));
+}
+
+#[sqlx::test]
+async fn refuses_an_invitation_whose_creator_is_deactivated(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let grace = invited(&accounts, "grace@acme.example").await;
+    accounts.set_admin(grace.id, true).await.unwrap();
+    accounts
+        .create_invitation(&digest(7), grace.id, now() + SignedDuration::from_hours(1))
+        .await
+        .unwrap();
+    accounts.set_active(grace.id, false).await.unwrap();
+
+    let pending = accounts
+        .invitation_pending(&digest(7), now())
+        .await
+        .unwrap();
+    let accepted = accounts
+        .accept_invitation(&digest(7), "eve@acme.example", HASH, now())
+        .await;
+
+    assert!(!pending);
+    assert!(matches!(accepted, Err(CreateError::InvalidLink)));
+}
+
+#[sqlx::test]
+async fn says_a_link_is_pending_until_it_is_used(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let ada = invited(&accounts, "ada@acme.example").await;
+    reset_link(&accounts, &ada, &root(&accounts).await, 9).await;
+
+    let before = accounts.reset_pending(&digest(9), now()).await.unwrap();
+    accounts
+        .redeem_password_reset(&digest(9), OTHER_HASH, now())
+        .await
+        .unwrap();
+    let after = accounts.reset_pending(&digest(9), now()).await.unwrap();
+
+    assert!(before);
+    assert!(!after);
+}
+
+#[sqlx::test]
+async fn a_password_change_voids_the_pending_reset_links(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let ada = invited(&accounts, "ada@acme.example").await;
+    reset_link(&accounts, &ada, &root(&accounts).await, 9).await;
+
+    accounts.set_password(ada.id, OTHER_HASH).await.unwrap();
+    let redeemed = accounts
+        .redeem_password_reset(&digest(9), HASH, now())
+        .await;
+
+    assert!(matches!(redeemed, Err(CreateError::InvalidLink)));
+}
+
+#[sqlx::test]
+async fn never_resets_the_super_admins_password(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let grace = invited(&accounts, "grace@acme.example").await;
+    let root = root(&accounts).await;
+    accounts.set_admin(grace.id, true).await.unwrap();
+    reset_link(&accounts, &root, &grace, 9).await;
+
+    let redeemed = accounts
+        .redeem_password_reset(&digest(9), OTHER_HASH, now())
+        .await;
+    let changed = accounts.set_password(root.id, OTHER_HASH).await.unwrap();
+
+    assert!(matches!(redeemed, Err(CreateError::InvalidLink)));
+    assert!(changed.is_none());
+}
+
+#[sqlx::test]
+async fn a_reset_takes_the_tokens_and_identities_away(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let ada = invited(&accounts, "ada@acme.example").await;
+    accounts
+        .link_identity(ada.id, "github", "42", "ada")
+        .await
+        .unwrap();
+    accounts
+        .create_token(
+            ada.id,
+            "ci",
+            &digest(3),
+            now() + SignedDuration::from_hours(1),
+            now(),
+        )
+        .await
+        .unwrap();
+    reset_link(&accounts, &ada, &root(&accounts).await, 9).await;
+
+    accounts
+        .redeem_password_reset(&digest(9), OTHER_HASH, now())
+        .await
+        .unwrap();
+
+    assert_eq!(accounts.identities_of(ada.id).await.unwrap(), Vec::new());
+    assert!(
+        accounts
+            .authenticate_token(&digest(3), now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[sqlx::test]
+async fn strips_an_account_that_becomes_the_super_admin(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let squatter = invited(&accounts, "ops@fournil.example").await;
+    accounts
+        .link_identity(squatter.id, "github", "42", "squatter")
+        .await
+        .unwrap();
+    accounts
+        .create_token(
+            squatter.id,
+            "ci",
+            &digest(3),
+            now() + SignedDuration::from_hours(1),
+            now(),
+        )
+        .await
+        .unwrap();
+    reset_link(&accounts, &squatter, &root(&accounts).await, 9).await;
+
+    let written = accounts
+        .make_super_admin("ops@fournil.example", OTHER_HASH, false)
+        .await
+        .unwrap();
+
+    assert!(written.took_over);
+    assert_eq!(written.user.id, squatter.id);
+    assert_eq!(written.user.password_hash.as_deref(), Some(OTHER_HASH));
+    assert!(written.user.session_epoch > squatter.session_epoch);
+    assert_eq!(
+        accounts.identities_of(squatter.id).await.unwrap(),
+        Vec::new()
+    );
+    assert!(
+        accounts
+            .authenticate_token(&digest(3), now())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!accounts.reset_pending(&digest(9), now()).await.unwrap());
+}
+
+#[sqlx::test]
+async fn keeps_the_super_admin_untouched_when_it_is_written_again(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let root = root_written(&accounts).await;
+
+    let again = accounts
+        .make_super_admin("root@fournil.example", HASH, false)
+        .await
+        .unwrap();
+
+    assert!(!again.took_over);
+    assert_eq!(again.user.session_epoch, root.session_epoch);
+}
+
+async fn root_written(accounts: &Accounts) -> User {
+    accounts
+        .make_super_admin("root@fournil.example", HASH, false)
+        .await
+        .unwrap()
+        .user
+}
+
+#[sqlx::test]
+async fn finds_an_email_whatever_its_ascii_case_only(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    invited(&accounts, "kim@acme.example").await;
+
+    let upper = accounts.user_by_email("KIM@acme.example").await.unwrap();
+    let dotted = accounts
+        .user_by_email("k\u{130}m@acme.example")
+        .await
+        .unwrap();
+
+    assert!(upper.is_some());
+    assert!(dotted.is_none());
+}
+
+#[sqlx::test]
+async fn keeps_a_sign_in_method_when_two_unlinks_race(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    for round in 0..10_u8 {
+        let sam = accounts
+            .create_user_with_identity(
+                &format!("sam{round}@acme.example"),
+                "gitlab",
+                &format!("{round}"),
+                "sam",
+            )
+            .await
+            .unwrap();
+        let second = accounts
+            .link_identity(sam.id, "github", &format!("{round}"), "sam")
+            .await
+            .unwrap();
+        let first = accounts.identities_of(sam.id).await.unwrap()[0].id;
+
+        let _ = tokio::join!(
+            accounts.unlink_identity(sam.id, first),
+            accounts.unlink_identity(sam.id, second.id),
+        );
+
+        assert_eq!(accounts.identities_of(sam.id).await.unwrap().len(), 1);
+    }
 }

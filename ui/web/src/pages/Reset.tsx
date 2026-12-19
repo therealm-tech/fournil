@@ -40,8 +40,8 @@ export function Reset() {
             onChange={(event) => setPassword(event.target.value)}
           />
           <span id={passwordHint} className="meta">
-            {MIN_PASSWORD} characters or more. Saving logs you out everywhere else. API tokens keep
-            working.
+            {MIN_PASSWORD} characters or more. Saving logs you out everywhere else, revokes your API
+            tokens and unlinks your login providers.
           </span>
         </div>
         {change.error ? <Failure error={change.error} /> : null}

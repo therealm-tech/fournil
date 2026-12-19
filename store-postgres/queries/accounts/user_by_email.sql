@@ -7,4 +7,4 @@ SELECT
     session_epoch,
     created_at
 FROM users
-WHERE lower(email) = lower($1)
+WHERE lower(email COLLATE "C") = lower($1 COLLATE "C")

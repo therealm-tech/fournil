@@ -298,6 +298,9 @@ pub struct Auth {
     revoked: Revoked,
     config: AuthConfig,
     hasher: Hasher,
+    /// Bounds the Argon2 work under way, each taking its own memory: a flood of logins then
+    /// waits its turn instead of exhausting the host.
+    hashing: tokio::sync::Semaphore,
     client_ip_header: Option<HeaderName>,
 }
 
@@ -345,6 +348,9 @@ impl Auth {
             revoked: Revoked::default(),
             config: config.clone(),
             hasher,
+            hashing: tokio::sync::Semaphore::new(
+                std::thread::available_parallelism().map_or(1, std::num::NonZero::get),
+            ),
             client_ip_header: settings.client_ip_header.clone(),
         })
     }
@@ -397,36 +403,50 @@ impl Auth {
             None => false,
         };
         let hash = self.hash(password).await;
-        let user = self
+        let written = self
             .accounts
             .make_super_admin(&admin.email, &hash, !current)
             .await?;
+        let user = written.user;
+        if written.took_over {
+            warn!(user = %user.id, "made an existing account the super admin: its identities, API tokens and reset links are gone");
+        }
         info!(user = %user.id, password_replaced = !current, "super admin written");
         Ok(user)
     }
 
-    /// `password`'s hash, computed off the async runtime.
-    pub async fn hash(&self, password: &str) -> String {
+    /// Runs Argon2 work off the async runtime, once the semaphore lets it.
+    async fn argon2<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Hasher) -> T + Send + 'static,
+    ) -> Option<T> {
+        let _permit = self.hashing.acquire().await.ok()?;
         let hasher = self.hasher.clone();
+        tokio::task::spawn_blocking(move || work(&hasher))
+            .await
+            .ok()
+    }
+
+    /// `password`'s hash.
+    pub async fn hash(&self, password: &str) -> String {
         let password = password.to_owned();
-        tokio::task::spawn_blocking(move || hasher.hash(&password))
+        self.argon2(move |hasher| hasher.hash(&password))
             .await
             .expect("hashing a password does not panic")
     }
 
     async fn verify(&self, password: &str, stored: &str) -> Verdict {
-        let hasher = self.hasher.clone();
         let password = password.to_owned();
         let stored = stored.to_owned();
-        tokio::task::spawn_blocking(move || hasher.verify(&password, &stored))
+        self.argon2(move |hasher| hasher.verify(&password, &stored))
             .await
             .unwrap_or(Verdict::Invalid)
     }
 
     async fn verify_decoy(&self, password: &str) {
-        let hasher = self.hasher.clone();
         let password = password.to_owned();
-        let _ = tokio::task::spawn_blocking(move || hasher.verify_decoy(&password)).await;
+        self.argon2(move |hasher| hasher.verify_decoy(&password))
+            .await;
     }
 
     /// Checks an email and a password, at most as often as the limiter lets the account and
@@ -445,10 +465,10 @@ impl Auth {
         ip: Option<IpAddr>,
         now: Timestamp,
     ) -> Result<User, LoginError> {
-        if let Some(wait) = self.limiter.wait(email, ip, now) {
+        let attempt = self.limiter.attempt(email, ip, now).map_err(|wait| {
             info!(?ip, "refused a login: too many failures");
-            return Err(LoginError::Wait(wait));
-        }
+            LoginError::Wait(wait)
+        })?;
         let user = self.accounts.user_by_email(email).await?;
         let verdict = if let Some(stored) = user.as_ref().and_then(|u| u.password_hash.as_deref()) {
             self.verify(password, stored).await
@@ -458,7 +478,7 @@ impl Auth {
         };
         match (user, verdict) {
             (Some(user), Verdict::Valid { rehash }) if user.active => {
-                self.limiter.succeed(email);
+                self.limiter.succeed(attempt);
                 if rehash && let Some(old) = &user.password_hash {
                     let new = self.hash(password).await;
                     self.accounts.rehash_password(user.id, old, &new).await?;
@@ -468,7 +488,6 @@ impl Auth {
                 Ok(user)
             }
             _ => {
-                self.limiter.fail(email, ip, now);
                 info!(?ip, "refused a login: wrong email or password");
                 Err(LoginError::Wrong)
             }
@@ -476,24 +495,26 @@ impl Auth {
     }
 
     /// The client's address: the last entry of the configured header, which the reverse
-    /// proxy in front appends, or the connection's.
+    /// proxy in front appends, or the connection's when the request lacks it.
     #[must_use]
     pub fn client_ip(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr> {
-        match &self.client_ip_header {
-            Some(name) => headers
-                .get_all(name)
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .flat_map(|v| v.split(','))
-                .next_back()
-                .and_then(|v| {
-                    let v = v.trim();
-                    v.parse::<IpAddr>()
-                        .ok()
-                        .or_else(|| v.parse::<SocketAddr>().ok().map(|a| a.ip()))
-                }),
-            None => peer.map(|a| a.ip()),
-        }
+        self.client_ip_header
+            .as_ref()
+            .and_then(|name| {
+                headers
+                    .get_all(name)
+                    .iter()
+                    .filter_map(|v| v.to_str().ok())
+                    .flat_map(|v| v.split(','))
+                    .next_back()
+            })
+            .and_then(|v| {
+                let v = v.trim();
+                v.parse::<IpAddr>()
+                    .ok()
+                    .or_else(|| v.parse::<SocketAddr>().ok().map(|a| a.ip()))
+            })
+            .or_else(|| peer.map(|a| a.ip()))
     }
 
     /// Who the request proves to be: from its API token when it carries one as

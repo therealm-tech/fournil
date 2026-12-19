@@ -322,7 +322,29 @@ async fn refuses_a_login_from_another_site(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn refuses_even_the_right_password_after_five_failures_for_one_account(pool: PgPool) {
+async fn refuses_even_the_right_password_after_five_failures_for_one_account_from_there(
+    pool: PgPool,
+) {
+    let ui = Instance::new(pool).await;
+    for _ in 0..5 {
+        Browser::default()
+            .log_in(&ui, ROOT, "not the password")
+            .await;
+    }
+
+    let answer = Browser::default().log_in(&ui, ROOT, ROOT_PASSWORD).await;
+
+    assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = answer.headers["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=900).contains(&retry), "{retry}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn lets_the_account_in_from_another_address_after_failures_from_one(pool: PgPool) {
     let ui = Instance::new(pool).await;
     for _ in 0..5 {
         Browser::default()
@@ -337,13 +359,42 @@ async fn refuses_even_the_right_password_after_five_failures_for_one_account(poo
     .log_in(&ui, ROOT, ROOT_PASSWORD)
     .await;
 
-    assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
-    let retry: u64 = answer.headers["retry-after"]
-        .to_str()
-        .unwrap()
-        .parse()
-        .unwrap();
-    assert!((1..=900).contains(&retry), "{retry}");
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn checks_no_more_passwords_than_the_limit_when_logins_arrive_at_once(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut browsers: [Browser; 8] = Default::default();
+    let [a, b, c, d, e, f, g, h] = &mut browsers;
+    let wrong = "not the password";
+
+    let answers = tokio::join!(
+        a.log_in(&ui, ROOT, wrong),
+        b.log_in(&ui, ROOT, wrong),
+        c.log_in(&ui, ROOT, wrong),
+        d.log_in(&ui, ROOT, wrong),
+        e.log_in(&ui, ROOT, wrong),
+        f.log_in(&ui, ROOT, wrong),
+        g.log_in(&ui, ROOT, wrong),
+        h.log_in(&ui, ROOT, wrong),
+    );
+
+    let statuses = [
+        answers.0.status,
+        answers.1.status,
+        answers.2.status,
+        answers.3.status,
+        answers.4.status,
+        answers.5.status,
+        answers.6.status,
+        answers.7.status,
+    ];
+    let checked = statuses
+        .iter()
+        .filter(|s| **s == StatusCode::UNAUTHORIZED)
+        .count();
+    assert_eq!(checked, 5, "{statuses:?}");
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -800,10 +851,12 @@ async fn keeps_the_super_admins_sessions_when_its_password_file_is_unchanged(poo
     assert_eq!(browser.reads(&ui).await, StatusCode::OK);
 }
 
-/// An `OpenID` provider whose people sign in with the code `code`.
+/// An `OpenID` provider whose people sign in with the code `code`. Like a real one, it trades
+/// a code only for the verifier of the challenge its authorization page was given.
 struct Provider {
     server: MockServer,
     secret: tempfile::NamedTempFile,
+    challenge: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Provider {
@@ -822,7 +875,19 @@ impl Provider {
             .await;
         let mut secret = tempfile::NamedTempFile::new().unwrap();
         writeln!(secret, "s3cr3t").unwrap();
-        Self { server, secret }
+        Self {
+            server,
+            secret,
+            challenge: Arc::default(),
+        }
+    }
+
+    /// What the browser's trip to the authorization page tells the provider.
+    fn authorize(&self, authorize: &Url) {
+        let challenge = authorize
+            .query_pairs()
+            .find_map(|(k, v)| (k == "code_challenge").then(|| v.into_owned()));
+        *self.challenge.lock().unwrap() = challenge;
     }
 
     fn config(&self) -> LoginProvider {
@@ -840,9 +905,16 @@ impl Provider {
 
     /// Whoever signs in with `code` is the provider's `subject`, with `email` verified.
     async fn person(&self, code: &str, subject: &str, email: &str) {
+        let challenge = Arc::clone(&self.challenge);
         Mock::given(method("POST"))
             .and(path("/token"))
             .and(body_string_contains(format!("code={code}")))
+            .and(move |request: &wiremock::Request| {
+                let verifier = url::form_urlencoded::parse(&request.body)
+                    .find_map(|(k, v)| (k == "code_verifier").then(|| v.into_owned()));
+                let expected = challenge.lock().unwrap().clone();
+                verifier.is_some_and(|v| Some(super::challenge(&v)) == expected)
+            })
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(json!({"access_token": format!("at-{code}")})),
@@ -878,7 +950,13 @@ async fn provider_instance(pool: PgPool, provider: &Provider) -> Instance {
 
 /// Goes through the provider's login with `code`, linking when `link`: the page fournil sends
 /// the browser to in the end.
-async fn through_provider(ui: &Instance, browser: &mut Browser, code: &str, link: bool) -> String {
+async fn through_provider(
+    provider: &Provider,
+    ui: &Instance,
+    browser: &mut Browser,
+    code: &str,
+    link: bool,
+) -> String {
     let start = if link {
         "/auth/sso/login?link=true&returnTo=/account"
     } else {
@@ -887,6 +965,7 @@ async fn through_provider(ui: &Instance, browser: &mut Browser, code: &str, link
     let started = browser.send(ui, Method::GET, start, None).await;
     assert_eq!(started.status, StatusCode::SEE_OTHER, "{:?}", started.body);
     let authorize = Url::parse(started.headers["location"].to_str().unwrap()).unwrap();
+    provider.authorize(&authorize);
     let state = authorize
         .query_pairs()
         .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
@@ -913,7 +992,7 @@ async fn signs_up_through_a_provider_with_an_allowed_verified_email(pool: PgPool
         ..Browser::default()
     };
 
-    let landed = through_provider(&ui, &mut browser, "c1", false).await;
+    let landed = through_provider(&provider, &ui, &mut browser, "c1", false).await;
 
     assert_eq!(landed, format!("{PUBLIC_URL}/"));
     assert_eq!(browser.reads(&ui).await, StatusCode::OK);
@@ -926,7 +1005,7 @@ async fn refuses_a_sign_up_through_a_provider_whose_email_is_not_allowed(pool: P
     let ui = provider_instance(pool, &provider).await;
     let mut browser = Browser::default();
 
-    let landed = through_provider(&ui, &mut browser, "c1", false).await;
+    let landed = through_provider(&provider, &ui, &mut browser, "c1", false).await;
 
     assert_eq!(landed, format!("{PUBLIC_URL}/login?error=not-allowed"));
     assert_eq!(browser.reads(&ui).await, StatusCode::UNAUTHORIZED);
@@ -938,7 +1017,7 @@ async fn refuses_a_sign_up_through_a_provider_whose_email_has_an_account(pool: P
     provider.person("c1", "u-1", ROOT).await;
     let ui = provider_instance(pool, &provider).await;
 
-    let landed = through_provider(&ui, &mut Browser::default(), "c1", false).await;
+    let landed = through_provider(&provider, &ui, &mut Browser::default(), "c1", false).await;
 
     assert_eq!(landed, format!("{PUBLIC_URL}/login?error=email-taken"));
 }
@@ -952,9 +1031,9 @@ async fn signs_in_with_a_provider_account_once_linked(pool: PgPool) {
     let ui = provider_instance(pool, &provider).await;
     let mut root = ui.root().await;
 
-    let linked = through_provider(&ui, &mut root, "c1", true).await;
+    let linked = through_provider(&provider, &ui, &mut root, "c1", true).await;
     let mut later = Browser::default();
-    let landed = through_provider(&ui, &mut later, "c1", false).await;
+    let landed = through_provider(&provider, &ui, &mut later, "c1", false).await;
 
     assert_eq!(linked, format!("{PUBLIC_URL}/account"));
     assert_eq!(landed, format!("{PUBLIC_URL}/"));
@@ -967,10 +1046,10 @@ async fn refuses_to_link_a_provider_account_linked_to_another_account(pool: PgPo
     let provider = Provider::start().await;
     provider.person("c1", "u-1", "ada@acme.example").await;
     let ui = provider_instance(pool, &provider).await;
-    through_provider(&ui, &mut Browser::default(), "c1", false).await;
+    through_provider(&provider, &ui, &mut Browser::default(), "c1", false).await;
     let mut root = ui.root().await;
 
-    let landed = through_provider(&ui, &mut root, "c1", true).await;
+    let landed = through_provider(&provider, &ui, &mut root, "c1", true).await;
 
     assert_eq!(landed, format!("{PUBLIC_URL}/account?error=identity-taken"));
     let session = root.send(&ui, Method::GET, "/api/v1/session", None).await;
@@ -1024,7 +1103,7 @@ async fn refuses_to_unlink_the_last_way_an_account_signs_in(pool: PgPool) {
     provider.person("c1", "u-1", "ada@acme.example").await;
     let ui = provider_instance(pool, &provider).await;
     let mut browser = Browser::default();
-    through_provider(&ui, &mut browser, "c1", false).await;
+    through_provider(&provider, &ui, &mut browser, "c1", false).await;
     let session = browser
         .send(&ui, Method::GET, "/api/v1/session", None)
         .await;
@@ -1079,4 +1158,159 @@ fn leaves_a_bearer_that_is_no_fournil_token_to_the_cookie() {
     let token = bearer_token(&headers);
 
     assert_eq!(token, None);
+}
+
+#[test]
+fn derives_the_pkce_challenge_as_rfc_7636_does() {
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+
+    assert_eq!(
+        super::challenge(verifier),
+        "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_start_a_link_from_another_site(pool: PgPool) {
+    let provider = Provider::start().await;
+    let ui = provider_instance(pool, &provider).await;
+    let root = ui.root().await;
+    let mut lured = Browser {
+        origin: Some("https://evil.example"),
+        ..root
+    };
+
+    let started = lured
+        .send(&ui, Method::GET, "/auth/sso/login?link=true", None)
+        .await;
+
+    assert_eq!(
+        started.headers["location"],
+        format!("{PUBLIC_URL}/account?error=session-required").as_str()
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_link_whose_browser_signed_in_as_someone_else_meanwhile(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider.person("c1", "u-1", "eve@elsewhere.example").await;
+    let ui = provider_instance(pool, &provider).await;
+    ui.account("ada@acme.example").await;
+    let mut browser = ui.root().await;
+    let started = browser
+        .send(&ui, Method::GET, "/auth/sso/login?link=true", None)
+        .await;
+    let authorize = Url::parse(started.headers["location"].to_str().unwrap()).unwrap();
+    provider.authorize(&authorize);
+    let state = authorize
+        .query_pairs()
+        .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+        .unwrap();
+    browser.log_in(&ui, "ada@acme.example", PASSWORD).await;
+
+    let back = browser
+        .send(
+            &ui,
+            Method::GET,
+            &format!("/auth/sso/callback?code=c1&state={state}"),
+            None,
+        )
+        .await;
+
+    assert_eq!(
+        back.headers["location"],
+        format!("{PUBLIC_URL}/account?error=session-required").as_str()
+    );
+    let session = browser
+        .send(&ui, Method::GET, "/api/v1/session", None)
+        .await;
+    assert_eq!(session.body["user"]["identities"], json!([]));
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_every_change_to_accounts_from_another_site(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (ada, _) = ui.account("ada@acme.example").await;
+    let mut lured = Browser {
+        origin: Some("https://evil.example"),
+        ..ui.root().await
+    };
+    let changes = [
+        (
+            Method::PATCH,
+            format!("/api/v1/users/{ada}"),
+            Some(json!({"active": false})),
+        ),
+        (
+            Method::POST,
+            format!("/api/v1/users/{ada}/password-resets"),
+            None,
+        ),
+        (Method::POST, "/api/v1/invitations".to_owned(), None),
+        (
+            Method::POST,
+            "/api/v1/password-changes".to_owned(),
+            Some(json!({"currentPassword": ROOT_PASSWORD, "password": "another long one"})),
+        ),
+        (
+            Method::DELETE,
+            format!("/api/v1/identities/{}", Uuid::nil()),
+            None,
+        ),
+    ];
+
+    for (method, uri, body) in changes {
+        let answer = lured.send(&ui, method.clone(), &uri, body).await;
+
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{method} {uri}");
+        assert_eq!(answer.body["type"], "cross-site", "{method} {uri}");
+    }
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_reset_link_once_its_creator_is_no_admin(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (ada, _) = ui.account("ada@acme.example").await;
+    let (grace, _) = ui.account("grace@acme.example").await;
+    let mut root = ui.root().await;
+    root.send(
+        &ui,
+        Method::PATCH,
+        &format!("/api/v1/users/{grace}"),
+        Some(json!({"admin": true})),
+    )
+    .await;
+    let mut admin = ui.signed_in("grace@acme.example", PASSWORD).await;
+    let reset = ui
+        .link(&mut admin, &format!("/api/v1/users/{ada}/password-resets"))
+        .await;
+    root.send(
+        &ui,
+        Method::PATCH,
+        &format!("/api/v1/users/{grace}"),
+        Some(json!({"admin": false})),
+    )
+    .await;
+
+    let answer = Browser::default()
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/password-changes",
+            Some(json!({"resetToken": reset, "password": "another long one"})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(answer.body["type"], "invalid-link");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn takes_the_connections_address_when_the_proxys_header_is_missing(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let peer: std::net::SocketAddr = "192.0.2.7:51234".parse().unwrap();
+
+    let ip = ui.auth.client_ip(&HeaderMap::new(), Some(peer));
+
+    assert_eq!(ip, Some(peer.ip()));
 }

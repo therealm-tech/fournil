@@ -4,7 +4,7 @@ SET
     active = TRUE,
     password_hash = coalesce($2, password_hash),
     session_epoch = session_epoch + CASE WHEN $2 IS NULL THEN 0 ELSE 1 END
-WHERE lower(email) = lower($1)
+WHERE lower(email COLLATE "C") = lower($1 COLLATE "C")
 RETURNING
     id,
     email,

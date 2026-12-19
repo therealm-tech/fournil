@@ -119,8 +119,11 @@ async fn create_user(
     let auth = from_ui(&state, &headers)?;
     let request = body(request)?;
     let digest = token::digest("", &request.invitation).ok_or(ApiError::InvalidLink)?;
-    let hash = auth.hash(&request.password).await;
     let now = Timestamp::now();
+    if !auth.accounts().invitation_pending(&digest, now).await? {
+        return Err(ApiError::InvalidLink);
+    }
+    let hash = auth.hash(&request.password).await;
     let user = auth
         .accounts()
         .accept_invitation(&digest, request.email.trim(), &hash, now)
@@ -243,7 +246,8 @@ async fn create_password_reset(
 }
 
 /// Sets a new password, which drops every session of the account and signs this browser in
-/// again. Its API tokens keep working.
+/// again. A change keeps the account's API tokens and linked identities; a reset, which
+/// recovers an account someone else may hold, takes them away.
 async fn create_password_change(
     State(state): State<AppState>,
     caller: crate::access::MaybeCaller,
@@ -257,6 +261,9 @@ async fn create_password_change(
     let user = match (&request.reset_token, &request.current_password) {
         (Some(reset), None) => {
             let digest = token::digest("", reset).ok_or(ApiError::InvalidLink)?;
+            if !auth.accounts().reset_pending(&digest, now).await? {
+                return Err(ApiError::InvalidLink);
+            }
             let hash = auth.hash(&request.password).await;
             auth.accounts()
                 .redeem_password_reset(&digest, &hash, now)
@@ -370,9 +377,10 @@ pub fn routes() -> ApiRouter<AppState> {
                     .tag(TAG_USERS)
                     .summary("Create a reset link")
                     .description(
-                        "A link that sets the account's password, once, within a week. It \
-                         voids the account's earlier ones. The answer shows it once: fournil \
-                         keeps only its SHA-256.",
+                        "A link that sets the account's password, once, within a week, while \
+                         its creator stays an active admin. It voids the account's earlier \
+                         ones, and so does a password change. The answer shows it once: \
+                         fournil keeps only its SHA-256.",
                     )
                     .security_requirement(super::SCHEME_SESSION)
                     .response::<201, Json<LinkResponse>>();
@@ -395,8 +403,9 @@ fn credential_routes() -> ApiRouter<AppState> {
                         "With `resetToken`, for anyone holding a reset link; with \
                          `currentPassword`, for the signed-in account, which the failed-login \
                          limits cover. Drops every session of the account and signs this \
-                         browser in again. API tokens keep working. The super admin's password \
-                         comes from the configuration only.",
+                         browser in again. A change keeps the account's API tokens and linked \
+                         identities; a reset takes them away. The super admin's password comes \
+                         from the configuration only.",
                     )
                     .response::<204, ()>();
                 let op =

@@ -1,4 +1,13 @@
 UPDATE password_resets
 SET used_at = $2
-WHERE digest = $1 AND used_at IS NULL AND expires_at > $2
-RETURNING user_id
+FROM users AS holder, users AS creator
+WHERE
+    password_resets.digest = $1
+    AND password_resets.used_at IS NULL
+    AND password_resets.expires_at > $2
+    AND holder.id = password_resets.user_id
+    AND holder.instance_role IS DISTINCT FROM 'super_admin'
+    AND creator.id = password_resets.created_by
+    AND creator.active
+    AND creator.instance_role IS NOT NULL
+RETURNING password_resets.user_id

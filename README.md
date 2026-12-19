@@ -254,9 +254,12 @@ super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil
 
 The super admin and the admins it names, under *Admin*, create invitation links: whoever opens
 one creates a local account, with any email and a password of 12 characters or more. The link
-works once, for 7 days. Fournil sends no mail and verifies no email: hand the link over yourself.
-An admin also disables an account, which logs it out everywhere and voids its API tokens, and
-creates a link to reset its password, which logs it out everywhere too.
+works once, for 7 days, while its creator stays an active admin. Fournil sends no mail and
+verifies no email: hand the link over yourself. An admin also disables an account, which logs it
+out everywhere and voids its API tokens, and creates a link to reset its password, which
+recovers the account: it logs it out everywhere, revokes its API tokens and unlinks its login
+providers. Make sure no account has the super admin's email before you set it: that account
+becomes the super admin, stripped of its tokens and linked providers.
 
 People can also sign in through a login provider: none by default. Its callback URL is
 `<public URL>/auth/<id>/callback`.
@@ -310,11 +313,11 @@ fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 | `--public-url` | `FOURNIL_UI_PUBLIC_URL` | `http://` and the listen address, on a loopback address only | The URL people reach it at, which login providers and the links it creates point to |
 | `--session-key-file` | `FOURNIL_UI_SESSION_KEY_FILE` | a key drawn at start-up | The key signing session cookies, at least 32 random bytes |
 | `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins, such as `https://dash.example.com`, whose pages may read the API with the person's session |
-| `--client-ip-header` | `FOURNIL_UI_CLIENT_IP_HEADER` | the connection's address | The header the reverse proxy in front writes the client's address in, such as `X-Forwarded-For`, its last entry read |
+| `--client-ip-header` | `FOURNIL_UI_CLIENT_IP_HEADER` | the connection's address | The header the reverse proxy in front writes the client's address in, such as `X-Forwarded-For`, its last entry read; a request without it counts as the connection's address |
 
-Replacing the session key logs everyone out. Five wrong passwords for one account, or twenty from
-one address, refuse more tries for 15 minutes: behind a reverse proxy, set
-`--client-ip-header`, or every person counts as the proxy's address.
+Replacing the session key logs everyone out. Five wrong passwords for one account from one
+address, fifty for one account, or twenty from one address refuse more tries for 15 minutes:
+behind a reverse proxy, set `--client-ip-header`, or every person counts as the proxy's address.
 
 ### Calling the API from a script
 

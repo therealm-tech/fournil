@@ -12,7 +12,7 @@ CREATE TABLE users (
     created_at timestamptz NOT NULL DEFAULT now()
 );
 
-CREATE UNIQUE INDEX users_email ON users (lower(email));
+CREATE UNIQUE INDEX users_email ON users (lower(email COLLATE "C"));
 
 CREATE UNIQUE INDEX users_one_super_admin ON users (instance_role)
 WHERE instance_role = 'super_admin';

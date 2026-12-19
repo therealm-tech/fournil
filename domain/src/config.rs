@@ -751,12 +751,12 @@ impl AuthConfig {
     /// Whether `email`, verified by a login provider, may create an account.
     #[must_use]
     pub fn allows(&self, email: &str) -> bool {
-        let email = email.to_lowercase();
+        let email = email.to_ascii_lowercase();
         let Some((_, domain)) = email.rsplit_once('@') else {
             return false;
         };
         self.email_allowlist.iter().any(|pattern| {
-            let pattern = pattern.to_lowercase();
+            let pattern = pattern.to_ascii_lowercase();
             match pattern.strip_prefix('@') {
                 Some(allowed) => allowed == domain,
                 None => pattern == email,
@@ -1040,6 +1040,13 @@ mod tests {
         assert!(auth.allows("Ada@ACME.example"));
         assert!(!auth.allows("ada@acme.example.evil"));
         assert!(!auth.allows("ada@sub.acme.example"));
+    }
+
+    #[test]
+    fn folds_only_ascii_letters_when_it_compares() {
+        let auth = allowlist(&["@kin.example"]);
+
+        assert!(!auth.allows("ada@\u{212a}in.example"));
     }
 
     #[test]

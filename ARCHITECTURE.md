@@ -365,33 +365,48 @@ is revalidated on every load.
 Everyone who uses the UI has an account in the database: an email, an optional password, an
 instance role (`super_admin`, `admin` or none), whether it is active, and a `session_epoch`. The
 email is a login name, never verified: fournil sends no mail, and a local account's email
-neither passes the allowlist nor links a provider. The super admin is the configuration's
-`auth.super_admin`, written at every start of `fournil ui`: the account of that email becomes the
-one super admin, the role leaving any other account, and its password is the file's. A file
-whose password still verifies against the stored hash leaves it alone; any other content
-replaces it and drops the super admin's sessions. Only the super admin promotes or demotes an
+neither passes the allowlist nor links a provider. Emails compare with their ASCII letters
+lowercased and nothing else, in the database's unique index, its lookups and the login limits
+alike, so that no Unicode case folding makes two spellings one account in one place and two in
+another. The super admin is the configuration's `auth.super_admin`, written at every start of
+`fournil ui`: the account of that email becomes the one super admin, the role leaving any other
+account, and its password is the file's. A file whose password still verifies against the stored
+hash leaves it alone; any other content replaces it and drops the super admin's sessions. An
+account that had the email without being the super admin, which anyone holding an invitation
+could have registered, loses its linked identities, API tokens and reset links as it becomes it,
+with a warning in the log. Only the super admin promotes or demotes an
 admin; an admin manages the other accounts, never the super admin nor itself.
 
 A local account starts from an invitation link an admin creates, `<public URL>/invite#<secret>`,
 valid seven days and once: whoever opens it chooses the email and the password. A forgotten
 password goes through a reset link an admin creates for the account, `/reset#<secret>`, also
-valid seven days and once; creating one voids the account's earlier pending links. The secret
+valid seven days and once. Creating one voids the account's earlier pending links, and so does
+changing its password. Both links work only while their creator is an active admin, so that
+removing an admin voids what they handed out, and a reset link never sets the super admin's
+password. A reset recovers an account someone else may hold: besides its sessions, it takes its
+API tokens and linked identities away. The secret
 sits after the `#`, which a browser never sends to a server nor in a `Referer`, and the page
 drops it from the address once read. Both secrets are `token::draw`'s 32 bytes from the operating
 system, and the database keeps their SHA-256 only: redeeming one is a single `UPDATE` on that
-digest, still unused and unexpired, so two concurrent redemptions cannot both succeed.
+digest, still unused and unexpired, so two concurrent redemptions cannot both succeed. The link
+is checked before the new password is hashed, so that no Argon2 work happens for a made-up one.
 
 Passwords are 12 characters or more and 1 KiB at most, hashed with Argon2id at the `argon2`
 crate's defaults (19 MiB, two passes, one lane) into a PHC string with a salt of its own, on a
-blocking thread. A login whose password verifies against a hash made with other parameters
+blocking thread. A semaphore lets as many hashes and verifications run at once as the host has
+cores, so that a flood of logins queues instead of taking 19 MiB and a thread each. A login whose password verifies against a hash made with other parameters
 rehashes it in place, unless the hash changed meanwhile. `POST /api/v1/session` answers the same
 401 for an unknown email, a wrong password, an account without a password and a disabled
 account, and an unknown email still runs a decoy verification, so that neither the answer nor its
-time tells which accounts exist. Five failures for one email, or twenty from one address, an IPv6
-/64 counting as one, make the next try wait until the oldest failure leaves a 15-minute window:
-429 with `Retry-After`, the password not even checked. A success clears its email's failures,
-not the address's. The address is the connection's, or the last entry of `--client-ip-header`,
-which the reverse proxy in front appends.
+time tells which accounts exist. Five failures for one email from one address, fifty for one
+email, or twenty from one address, an IPv6 /64 counting as one, make the next try wait until the
+oldest failure leaves a 15-minute window: 429 with `Retry-After`, the password not even checked.
+One address alone thus cannot lock a person out, and a guesser spread over many addresses still
+meets the account's limit. A login counts as a failure from the moment it is let through, under
+the same lock that checked the counts, so that logins arriving at once cannot all go past it; a
+success then takes its own count back and clears its email's failures from that address. The
+address is the last entry of `--client-ip-header`, which the reverse proxy in front appends, or
+the connection's when the request has no such header.
 
 A login provider is a setting, none by default: `oidc`, which any OpenID Connect provider
 answers, found through its issuer's discovery document; `github`, an OAuth App or a GitHub App;
@@ -462,8 +477,8 @@ carries: an unknown, expired or revoked token, or one whose account is disabled,
 401. Any other credential there, such as the `Basic` a reverse proxy passes along, is not
 fournil's: the request is read from its cookie, so the UI keeps working behind such a proxy. A
 token reads what its account reads, and manages nothing: accounts, invitations, resets, links
-and tokens all take a session. A password change keeps the tokens; disabling the account
-refuses them, until it is enabled again. A token is never logged; its id is, at the debug level.
+and tokens all take a session. A password change keeps the tokens and a reset deletes them;
+disabling the account refuses them, until it is enabled again. A token is never logged; its id is, at the debug level.
 
 #### Browsers on other sites
 
@@ -480,11 +495,14 @@ takes the UI's page or an allowed origin.
 | Asset | Attack | What stops it |
 | --- | --- | --- |
 | passwords | a copy of the database | Argon2id with a salt per hash; no password, link or token is stored in a form that signs in |
-| passwords | guessing online | 5 failures per account and 20 per address in 15 minutes, a decoy verification, the same 401 for every refusal |
-| passwords | a person who knows the old one | a change or a reset drops every session of the account |
+| passwords | guessing online | in 15 minutes, 5 failures per account and address, 50 per account and 20 per address, counted before the check; a decoy verification, the same 401 for every refusal |
+| passwords | locking a person out | one address takes at most 5 tries at an account; the account's own limit takes 50 |
+| passwords | exhausting the host with Argon2 | as many hashes at once as cores; links checked before hashing |
+| passwords | a person who knows the old one | a change drops every session of the account; a reset also deletes its API tokens and linked identities |
 | invitation and reset links | a copy of the database, or of the logs | only their SHA-256 is stored; neither the secret nor the URL is logged |
-| invitation and reset links | interception or replay | 256 bits, after the `#`, used once, valid seven days, a reset voiding the earlier ones |
-| invitation and reset links | an admin's session stolen | an admin cannot reset the super admin, whose password the configuration owns |
+| invitation and reset links | interception or replay | 256 bits, after the `#`, used once, valid seven days, a new reset link or a password change voiding the pending ones |
+| invitation and reset links | an admin's session stolen, or an admin removed | no link sets the super admin's password; every link dies with its creator's admin role or active account |
+| the super admin | an account registered with its email ahead of the configuration | that account loses its identities, tokens and reset links as it becomes the super admin |
 | API tokens | a copy of the database | only their SHA-256 is stored |
 | API tokens | a token leaked | 1 to 90 days, revoked by its owner, refused once the account is disabled, spotted by its prefix |
 | API tokens | a stolen token escalating | no token creates a token, nor manages any account |
@@ -495,8 +513,10 @@ takes the UI's page or an allowed origin.
 | session cookies | theft | `HttpOnly`, `Secure` and `__Host-` over https, eight hours, logout revocation, the epoch |
 | session cookies | another site acting as the person | `SameSite=Lax`, the origin check on every change, a CSP with no inline script |
 
-What it does not stop: a person who holds an admin's session invites anyone; a stolen cookie works
-until it expires, the account's epoch changes, or the person logs out on that instance. The
+What it does not stop: a person who holds an admin's session invites anyone while it lasts; a
+stolen cookie works until it expires, the account's epoch changes, or the person logs out on that
+instance, and what it created in the meantime, an API token or a linked identity, stays until
+its owner removes it or an admin resets the account. The
 failure counts and the logout revocations live in each process's memory, so a restart forgets
 them, and several instances of the UI each count their own.
 

@@ -269,9 +269,16 @@ struct ResetRow {
 }
 
 #[derive(sqlx::FromRow)]
-struct SignInMethods {
+struct Locked {
     has_password: bool,
-    identities: i64,
+}
+
+/// The super admin the configuration names, and whether an account that was not the super
+/// admin had its email: that account's identities, tokens and reset links are then gone.
+#[derive(Debug)]
+pub struct SuperAdminWritten {
+    pub user: User,
+    pub took_over: bool,
 }
 
 fn timestamp(at: OffsetDateTime) -> Timestamp {
@@ -372,8 +379,19 @@ impl Accounts {
         email: &str,
         password_hash: &str,
         replace_password: bool,
-    ) -> StoreResult<User> {
+    ) -> StoreResult<SuperAdminWritten> {
         let mut tx = self.begin().await?;
+        let existing =
+            sqlx::query_as::<_, UserRow>(include_str!("../queries/accounts/user_by_email.sql"))
+                .bind(email)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let took_over = existing
+            .as_ref()
+            .is_some_and(|row| row.instance_role.as_deref() != Some("super_admin"));
+        if let Some(row) = existing.as_ref().filter(|_| took_over) {
+            Self::strip(&mut tx, row.id).await?;
+        }
         sqlx::query(include_str!("../queries/accounts/demote_super_admin.sql"))
             .bind(email)
             .execute(&mut *tx)
@@ -382,7 +400,7 @@ impl Accounts {
             "../queries/accounts/promote_super_admin.sql"
         ))
         .bind(email)
-        .bind(replace_password.then_some(password_hash))
+        .bind((replace_password || took_over).then_some(password_hash))
         .fetch_optional(&mut *tx)
         .await?;
         let user = match promoted {
@@ -398,22 +416,47 @@ impl Accounts {
             }
         };
         tx.commit().await?;
-        Ok(user.into())
+        Ok(SuperAdminWritten {
+            user: user.into(),
+            took_over,
+        })
     }
 
-    /// Replaces the account's password and drops its sessions; `None` for an account that is
-    /// gone or deactivated.
+    /// Takes every credential but the password away from the account: its linked identities,
+    /// its API tokens and its pending reset links.
+    async fn strip(tx: &mut Transaction<'static, Postgres>, id: Uuid) -> StoreResult<()> {
+        for query in [
+            include_str!("../queries/accounts/delete_identities_of.sql"),
+            include_str!("../queries/accounts/delete_tokens_of.sql"),
+            include_str!("../queries/accounts/delete_pending_resets.sql"),
+        ] {
+            sqlx::query(query).bind(id).execute(&mut **tx).await?;
+        }
+        Ok(())
+    }
+
+    /// Replaces the account's password, drops its sessions and voids its pending reset
+    /// links; `None` for an account that is gone or deactivated, or the super admin, whose
+    /// password the configuration owns.
     ///
     /// # Errors
     ///
     /// The database's.
     pub async fn set_password(&self, id: Uuid, password_hash: &str) -> StoreResult<Option<User>> {
+        let mut tx = self.begin().await?;
         let row =
             sqlx::query_as::<_, UserRow>(include_str!("../queries/accounts/set_password.sql"))
                 .bind(id)
                 .bind(password_hash)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *tx)
                 .await?;
+        sqlx::query(include_str!(
+            "../queries/accounts/delete_pending_resets.sql"
+        ))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(row.map(User::from))
     }
 
@@ -527,8 +570,9 @@ impl Accounts {
     ///
     /// # Errors
     ///
-    /// [`CreateError::InvalidLink`] for an invitation unknown, used or expired at `now`,
-    /// [`CreateError::EmailTaken`], or the database's.
+    /// [`CreateError::InvalidLink`] for an invitation unknown, used or expired at `now`, or
+    /// whose creator is no longer an active admin, [`CreateError::EmailTaken`], or the
+    /// database's.
     pub async fn accept_invitation(
         &self,
         digest: &Digest,
@@ -584,6 +628,10 @@ impl Accounts {
         expires_at: Timestamp,
     ) -> StoreResult<PasswordReset> {
         let mut tx = self.begin().await?;
+        sqlx::query(include_str!("../queries/accounts/lock_user.sql"))
+            .bind(user_id)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(include_str!(
             "../queries/accounts/delete_pending_resets.sql"
         ))
@@ -608,13 +656,15 @@ impl Accounts {
         })
     }
 
-    /// Sets the password a reset link allows and uses the link up; the account's sessions
-    /// drop.
+    /// Sets the password a reset link allows and uses the link up. A reset recovers an
+    /// account someone else may hold: its sessions drop, and its API tokens and linked
+    /// identities go.
     ///
     /// # Errors
     ///
-    /// [`CreateError::InvalidLink`] for a link unknown, used or expired at `now`, or whose
-    /// account is deactivated, or the database's.
+    /// [`CreateError::InvalidLink`] for a link unknown, used or expired at `now`, whose
+    /// account is deactivated or the super admin, or whose creator is no longer an active
+    /// admin, or the database's.
     pub async fn redeem_password_reset(
         &self,
         digest: &Digest,
@@ -638,8 +688,41 @@ impl Accounts {
                 .await
                 .map_err(StoreError)?
                 .ok_or(CreateError::InvalidLink)?;
+        Self::strip(&mut tx, user_id).await?;
         tx.commit().await.map_err(StoreError)?;
         Ok(user.into())
+    }
+
+    /// Whether `digest` is a reset link [`Self::redeem_password_reset`] would take at `now`:
+    /// checked before the costly hash of the new password.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn reset_pending(&self, digest: &Digest, now: Timestamp) -> StoreResult<bool> {
+        Ok(
+            sqlx::query_scalar(include_str!("../queries/accounts/reset_pending.sql"))
+                .bind(&digest[..])
+                .bind(offset(now))
+                .fetch_one(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Whether `digest` is an invitation [`Self::accept_invitation`] would take at `now`:
+    /// checked before the costly hash of the password.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn invitation_pending(&self, digest: &Digest, now: Timestamp) -> StoreResult<bool> {
+        Ok(
+            sqlx::query_scalar(include_str!("../queries/accounts/invitation_pending.sql"))
+                .bind(&digest[..])
+                .bind(offset(now))
+                .fetch_one(&self.pool)
+                .await?,
+        )
     }
 
     /// The identity `subject` on `provider`, whoever it is linked to.
@@ -775,13 +858,12 @@ impl Accounts {
     /// [`UnlinkError::LastMethod`], or the database's.
     pub async fn unlink_identity(&self, user_id: Uuid, id: Uuid) -> Result<(), UnlinkError> {
         let mut tx = self.begin().await?;
-        let methods =
-            sqlx::query_as::<_, SignInMethods>(include_str!("../queries/accounts/lock_user.sql"))
-                .bind(user_id)
-                .fetch_optional(&mut *tx)
-                .await
-                .map_err(StoreError)?;
-        let Some(methods) = methods else {
+        let locked = sqlx::query_as::<_, Locked>(include_str!("../queries/accounts/lock_user.sql"))
+            .bind(user_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(StoreError)?;
+        let Some(locked) = locked else {
             return Ok(());
         };
         let deleted = sqlx::query(include_str!("../queries/accounts/delete_identity.sql"))
@@ -791,8 +873,18 @@ impl Accounts {
             .await
             .map_err(StoreError)?
             .rows_affected();
-        if deleted > 0 && !methods.has_password && methods.identities <= 1 {
-            return Err(UnlinkError::LastMethod);
+        // Counted by a statement of its own: it then sees an unlink that committed while
+        // this one waited for the lock, which the locking statement's snapshot predates.
+        if deleted > 0 && !locked.has_password {
+            let left: i64 =
+                sqlx::query_scalar(include_str!("../queries/accounts/count_identities.sql"))
+                    .bind(user_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(StoreError)?;
+            if left == 0 {
+                return Err(UnlinkError::LastMethod);
+            }
         }
         tx.commit().await.map_err(StoreError)?;
         Ok(())

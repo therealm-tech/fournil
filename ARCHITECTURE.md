@@ -531,8 +531,9 @@ cascades to both tables in no set order, while deleting a provider still in use 
 API answering 409 `provider-in-use` with what uses it. The API refuses a model its provider does
 not offer, and a dollar budget on a model with no price, its own or one it follows: a change to
 the defaults that would leave a dollar profile on such a model answers 409 `unpriced-profiles`,
-naming the profiles. Every member and viewer reads the defaults, since they say what a ticket
-may spend; profiles are for owners and admins.
+naming the profiles. The defaults and profiles, with their models, are for owners and admins;
+every member and viewer reads `/budgets`, the caps of the defaults and of each profile and the
+models without a price each runs with, by provider name, since they say what a ticket may spend.
 
 #### Accounts and sign-in
 

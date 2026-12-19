@@ -12,7 +12,7 @@ use domain::event::Event;
 use domain::outcome::Role;
 use domain::ports::engine::Engine;
 use domain::ports::event_log::EventLog;
-use engine_claude_code::ClaudeCode;
+use engine_pi::{CatalogueError, Pi};
 use event_log_jsonl::{JsonlEventLog, read_events};
 use notifier_webhook::WebhookNotifier;
 use publisher::release::ReleaserSettings;
@@ -53,6 +53,8 @@ pub enum RunError {
     Broker(#[source] std::io::Error),
     #[error(transparent)]
     Budgets(#[from] ConfigError),
+    #[error("cannot read the models pi reaches")]
+    Prices(#[from] CatalogueError),
 }
 
 fn state_dir_error(path: &Path) -> impl FnOnce(std::io::Error) -> RunError {
@@ -68,17 +70,17 @@ fn state_dir_error(path: &Path) -> impl FnOnce(std::io::Error) -> RunError {
 ///
 /// What keeps fournil from starting: a database it cannot reach or migrate, an instance lock
 /// another `fournil run` holds, a state directory it cannot prepare, a credential it cannot
-/// read, a dollar budget over a model with no price.
+/// read, a pi that cannot list its models, a dollar budget over a model with no price.
 pub async fn run(
     config_file: &Path,
     config: OperatorConfig,
     shutdown: CancellationToken,
 ) -> Result<(), RunError> {
-    let pricing = ClaudeCode::new(&config.engines.claude_code);
+    let engine = Pi::new(&config.engines.pi).with_prices(&pricing_env(&config))?;
     config
         .budgets
-        .check_prices(&config.roles, |model| pricing.priced(model))?;
-    let mut budgets = BudgetsFile::new(config_file, &config.roles, pricing);
+        .check_prices(&config.roles, |model| engine.priced(model))?;
+    let mut budgets = BudgetsFile::new(config_file, &config.roles, engine.clone());
     let database = Database::connect(&config.database).await?;
     let lock = database.lock_instance(Heartbeat::default()).await?;
     let state_dir = &config.state_dir;
@@ -99,7 +101,7 @@ pub async fn run(
     let (events, broker_server) = start_broker(&config, log, history).await?;
     let local_runner = LocalRunner::new(
         runner_config(&config)?,
-        ClaudeCode::new(&config.engines.claude_code),
+        engine,
         artifacts.clone(),
         events.clone(),
     );
@@ -220,6 +222,16 @@ fn describe(error: &LoadError) -> String {
     reason
 }
 
+/// What pi gets to list its models: the credentials the runs get, and where to find node.
+fn pricing_env(config: &OperatorConfig) -> Vec<(String, String)> {
+    let mut env: Vec<_> = std::iter::once("PATH")
+        .chain(config.engines.pi.pass_env.iter().map(String::as_str))
+        .filter_map(|name| Some((name.to_owned(), std::env::var(name).ok()?)))
+        .collect();
+    env.extend(config.runner.env.clone());
+    env
+}
+
 /// The runner's settings: the operator's `[runner]` section, and where it keeps its runs.
 fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError> {
     let runner = &config.runner;
@@ -231,7 +243,7 @@ fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError>
     Ok(LocalRunnerConfig {
         git: runner.git.clone(),
         mise: runner.mise.clone(),
-        pass_env: config.engines.claude_code.pass_env.clone(),
+        pass_env: config.engines.pi.pass_env.clone(),
         home: runner.home.clone(),
         env: runner.env.clone().into_iter().collect(),
         identity: runner.identity.clone(),

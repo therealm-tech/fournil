@@ -34,6 +34,9 @@ impl EngineProcess {
         workspace: &Path,
         engine_state: &Path,
     ) -> std::io::Result<Self> {
+        for (path, content) in &invocation.files {
+            tokio::fs::write(engine_state.join(path), content).await?;
+        }
         let mut child = Command::new(&invocation.program)
             .args(&invocation.args)
             .env_clear()

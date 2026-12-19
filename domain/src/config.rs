@@ -162,6 +162,8 @@ pub const DEFAULT_SENSITIVE_PATHS: &[&str] = &[
     "**/go.sum",
     "**/.claude/**",
     "**/CLAUDE.md",
+    "**/.agents/**",
+    "**/.pi/**",
     "**/AGENTS.md",
     "mise.toml",
     "mise.lock",
@@ -369,20 +371,20 @@ pub struct RoleConfig {
 #[serde(rename_all = "kebab-case")]
 pub enum EngineKind {
     #[default]
-    ClaudeCode,
+    Pi,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Engines {
     #[serde(default)]
-    pub claude_code: ClaudeCodeConfig,
+    pub pi: PiConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ClaudeCodeConfig {
-    #[serde(default = "claude_program")]
+pub struct PiConfig {
+    #[serde(default = "pi_program")]
     pub program: PathBuf,
     /// The variables of fournil's environment the engine receives, its model provider's
     /// credentials among them. It gets no other.
@@ -390,17 +392,17 @@ pub struct ClaudeCodeConfig {
     pub pass_env: Vec<String>,
 }
 
-impl Default for ClaudeCodeConfig {
+impl Default for PiConfig {
     fn default() -> Self {
         Self {
-            program: claude_program(),
+            program: pi_program(),
             pass_env: Vec::new(),
         }
     }
 }
 
-fn claude_program() -> PathBuf {
-    PathBuf::from("claude")
+fn pi_program() -> PathBuf {
+    PathBuf::from("pi")
 }
 
 /// What a run's agent works with, beyond its workspace: the operator's image of a run.
@@ -1091,8 +1093,8 @@ mod tests {
         assert_eq!(config.budgets.unit, Unit::Usd);
         assert_eq!(config.budgets.per_release, Amount::Usd(Usd(5.0)));
         assert_eq!(config.timing, Timing::default());
-        assert_eq!(config.engines.claude_code.pass_env, Vec::<String>::new());
-        assert_eq!(config.roles.author.engine, EngineKind::ClaudeCode);
+        assert_eq!(config.engines.pi.pass_env, Vec::<String>::new());
+        assert_eq!(config.roles.author.engine, EngineKind::Pi);
         assert_eq!(
             config.forges[&ForgeId("github".into())],
             ForgeConfig::Github {
@@ -1168,6 +1170,24 @@ mod tests {
         let sensitive = config.projects[0].repositories[0].sensitive_files(&files);
 
         assert_eq!(sensitive, &files[..7]);
+    }
+
+    #[test]
+    fn guards_every_file_the_engine_reads_instructions_from() {
+        let config: OperatorConfig = serde_json::from_value(minimal()).unwrap();
+        let files: Vec<String> = [
+            ".agents/skills/release/SKILL.md",
+            ".pi/settings.json",
+            ".pi/extensions/gate.ts",
+            "AGENTS.md",
+            "web/AGENTS.md",
+        ]
+        .map(String::from)
+        .to_vec();
+
+        let sensitive = config.projects[0].repositories[0].sensitive_files(&files);
+
+        assert_eq!(sensitive, files);
     }
 
     #[test]

@@ -51,7 +51,7 @@ fn remote() -> GitRemote {
 
 fn role() -> RoleConfig {
     RoleConfig {
-        engine: EngineKind::ClaudeCode,
+        engine: EngineKind::Pi,
         model: Model("claude-opus-5-5".into()),
     }
 }

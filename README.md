@@ -33,9 +33,15 @@ fournil runs that loop. The human work is deciding what to build.
 
 - Git, and [mise](https://mise.jdx.dev/getting-started.html), which installs each managed
   repository's own tools from its `mise.toml` before an agent runs.
-- The [Claude Code](https://code.claude.com/docs/en/setup) CLI, `claude`, and a model provider
-  credential for it in `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`
-  prints one).
+- The [pi](https://github.com/earendil-works/pi) coding agent, `pi`, which needs Node.js ≥ 22.19,
+  at the version fournil is tested with:
+
+  ```sh
+  mise use -g npm:@earendil-works/pi-coding-agent@1.10.0
+  ```
+
+- A model provider credential for it: an Anthropic API key in `ANTHROPIC_API_KEY`, or a Claude
+  subscription token in `ANTHROPIC_OAUTH_TOKEN` (`claude setup-token` prints one).
 - On GitHub, a GitHub App installed on every owner whose repositories fournil reads or manages,
   with read and write access to contents, issues, pull requests, actions and workflows, and read
   access to checks, commit statuses and metadata. Its private key is a PEM file.
@@ -97,15 +103,16 @@ forge = "corp"
 path = "platform/auth"
 
 [roles]
-spec_check = { model = "claude-haiku-5-5" }
-author = { model = "claude-opus-5-5" }
-reviewer = { model = "claude-opus-5-5" }
+# Models as pi names them, `<provider>/<model>`.
+spec_check = { model = "anthropic/claude-haiku-5-5" }
+author = { model = "anthropic/claude-opus-5-5" }
+reviewer = { model = "anthropic/claude-opus-5-5" }
 # Makes the release commit and its note; the author's settings when unset.
-releaser = { model = "claude-sonnet-5-5" }
+releaser = { model = "anthropic/claude-sonnet-5-5" }
 
-[engines.claude_code]
+[engines.pi]
 # The variables of fournil's environment the agents receive: their only credential.
-pass_env = ["CLAUDE_CODE_OAUTH_TOKEN"]
+pass_env = ["ANTHROPIC_OAUTH_TOKEN"]
 
 # Optional: what an agent works with. Each run gets a home of its own, empty unless `home`
 # names a directory to copy it from, never the home of the account fournil runs as.
@@ -159,7 +166,9 @@ per_release = 500_000
 daily = 20_000_000
 ```
 
-A budget in dollars refuses a model with no price for any role. `fournil run` reads `[budgets]`
+A budget in dollars refuses a model with no price for any role: a model has one when pi lists it
+with a price for the credentials of `pass_env`, which `fournil run` asks pi at start-up. A local
+model, or a model of a subscription plan, has none. `fournil run` reads `[budgets]`
 again before each pass over the tickets, so a change applies from each ticket's next attempt; it
 reads every other setting at start-up.
 
@@ -192,17 +201,18 @@ of the same configuration file. The ticket format
 it expects is the [fournil-tickets](skills/fournil-tickets/SKILL.md) skill, which the server sends
 to every client as its instructions.
 
-To have it as a skill in Claude Code too, for all your projects:
+To have it as a skill in your agent too, for all your projects, in `~/.agents/skills/`, which pi
+and other agents read (Claude Code reads `~/.claude/skills/` instead):
 
 ```sh
-mkdir -p ~/.claude/skills/fournil-tickets
+mkdir -p ~/.agents/skills/fournil-tickets
 ```
 
 ```sh
-curl -fsSL -o ~/.claude/skills/fournil-tickets/SKILL.md https://raw.githubusercontent.com/therealm-tech/fournil/main/skills/fournil-tickets/SKILL.md
+curl -fsSL -o ~/.agents/skills/fournil-tickets/SKILL.md https://raw.githubusercontent.com/therealm-tech/fournil/main/skills/fournil-tickets/SKILL.md
 ```
 
-For one project only, put it in that project's `.claude/skills/fournil-tickets/` instead.
+For one project only, put it in that project's `.agents/skills/fournil-tickets/` instead.
 
 ### Preparing a repository for its releases
 
@@ -211,8 +221,9 @@ artifacts. For that, the repository needs:
 
 - a CI job started by the tag `v<version>` that builds the artifacts and adds them to the existing
   release, `gh release upload v1.2.0 dist/*` on GitHub for instance, rather than creating one;
-- optionally, its own release skill under `.claude/skills/`, or a word in its `CLAUDE.md`, saying
-  how it releases. Without one, the agent follows the
+- optionally, its own release skill under `.agents/skills/`, or a word in its `AGENTS.md`, saying
+  how it releases: the agents read neither `.claude/skills/` nor, beside an `AGENTS.md`, a
+  `CLAUDE.md`. Without one, the agent follows the
   [fournil-release](skills/fournil-release/SKILL.md) skill: it bumps the version with the
   ecosystem's standard tool, regenerates the lockfiles, updates `CHANGELOG.md` when there is one and
   runs the tests. Copy that skill into the repository to adapt it.

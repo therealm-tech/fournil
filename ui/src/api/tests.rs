@@ -213,19 +213,18 @@ async fn save_manifest_at(
 }
 
 fn write_transcript(ui: &Fixture, run: &str, session: &str, lines: &[Value]) -> std::path::PathBuf {
-    let dir = ui
-        .dir
-        .path()
-        .join(format!("artifacts/runs/{run}/engine/projects/-workspace"));
+    let dir = ui.dir.path().join(format!(
+        "artifacts/runs/{run}/engine/sessions/--workspace--"
+    ));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("{session}.jsonl"));
+    let path = dir.join(format!("2026-12-13T10-00-00-000Z_{session}.jsonl"));
     let text: String = lines.iter().map(|l| l.to_string() + "\n").collect();
     std::fs::write(&path, text).unwrap();
     path
 }
 
 fn agent_says(text: &str) -> Value {
-    json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}})
+    json!({"type": "message", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}})
 }
 
 #[tokio::test]
@@ -627,7 +626,7 @@ async fn reads_a_runs_transcript_from_its_engine_state() {
         "r1",
         "s-1",
         &[
-            json!({"type": "user", "message": {"content": "Add a --json flag"}}),
+            json!({"type": "message", "message": {"role": "user", "content": "Add a --json flag"}}),
             agent_says("Done."),
         ],
     );

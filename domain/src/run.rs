@@ -106,7 +106,7 @@ pub struct MirrorSpec {
     pub description: Option<String>,
 }
 
-/// The workspace a run starts in. Its skills, `CLAUDE.md` and `mise.toml` come from the
+/// The workspace a run starts in. Its skills, `AGENTS.md` and `mise.toml` come from the
 /// target alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceSpec {

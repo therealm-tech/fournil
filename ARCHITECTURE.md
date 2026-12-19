@@ -32,7 +32,7 @@ flowchart LR
   end
 
   subgraph sandbox["sandbox: no forge credential"]
-    engine["engine<br/>Claude Code"]
+    engine["engine<br/>pi"]
   end
 
   forge -->|"poll, conditional requests"| puller
@@ -120,7 +120,10 @@ the scheduler reads a run's result there. The manifest is written before `start`
 names the run's session as soon as the engine reports it; a run stays in `list_active` until its
 final manifest is written. Only the author works on a branch, `fournil/<issue>`; the spec check
 and the reviewer get their commit detached. A run that resumes a session starts from a copy of
-the engine state of the run that held it, its transcript included.
+the engine state of the run that held it, its transcript included. Before it starts the engine,
+the runner writes the files the engine asks for into the run's engine state, over any the copy
+brought. It stops a run whose engine reports the budget spent, since the engine does not stop
+by itself.
 
 The local process runner runs the engine as a child process in a process group of its own, with
 an emptied environment: `PATH`, the locale, what `mise` sets for the repository's tools and
@@ -138,8 +141,7 @@ credential from its own environment, through a credential helper given on its co
 the token is written to no git configuration and no command line. Git runs without the
 configuration of fournil's account, which keeps its credential helpers, signing keys and hooks
 away from the agent, and commits under the runner's own identity: through `GIT_CONFIG_GLOBAL`
-for fournil's own git commands, through the run's home for the agent's, whose shell loses that
-variable to Claude Code's environment scrub.
+for fournil's own git commands, through the run's home for the agent's.
 
 The runner also keeps a local mirror of every repository the run's project reads: its managed
 repositories and its context, the context's patterns resolved against what the operator's
@@ -171,28 +173,49 @@ says which models have a price:
 
 An engine builds the command the runner starts and reads the lines it prints; it runs nothing
 itself. What a run used is a `Usage` ([`domain/src/budget.rs`](domain/src/budget.rs)): its tokens,
-and its cost in dollars when its model has a price, none otherwise. An engine may report the usage
+and its cost in dollars when its model has a price, none otherwise. The engine reports the usage
 so far while the run goes on, and the runner stops the run once that usage spends the budget; the
-end of the run reports the final usage. The Claude Code engine prices every model, and reports
-the usage at the end only. It runs `claude -p` with `--output-format stream-json`, takes the
-outcome through `--json-schema`, a dollar cap through `--max-budget-usd`, continues a session with
-`--resume`, and runs with `--permission-mode auto --permission-prompts none`, so nothing waits on
-a person. Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, which is where its
-transcript lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the
-agent's shell commands. The message goes on standard input; the role's instructions go through
-`--append-system-prompt`, which Claude Code keeps for the whole session. The spec check and the
-reviewer get the read-only tools only: `Read`, `Grep` and `Glob`. The scrub makes Claude Code fall
-back from `auto` to its default permission mode, so the author's tools that change the workspace
-(`Bash`, `Edit`, `Write`, `NotebookEdit`) are allowed by name through `--allowedTools`. A resumed session reports the
-cost of all its runs: the engine records what the run itself spent. With a configuration of its
-own, Claude Code reads no login of the operator's account: its credential comes through the
-variables the operator passes through. The engine and the model are set per role; the releaser
-takes the author's unless set.
+end of the run reports the final usage. It reads a run's lines with a reader of that run's own,
+which keeps what earlier lines said: what the run used so far and the agent's last message.
 
-Claude Code runs with `--strict-mcp-config`, so an `.mcp.json` committed in the repository starts
-no server. An author run of a project with a broker gets that one server through `--mcp-config`,
-its endpoint and the run's token, with its two tools allowed through `--allowedTools`; the system
-prompt says when to use them, and the message ends with the messages the ticket has not read.
+The engine is [pi](https://github.com/earendil-works/pi), run as `pi --mode json`, the version
+`mise.toml` pins. Each run gets its own agent directory inside the artifact store
+(`--agent-dir`): its settings, its MCP servers and its session, which is its transcript. The
+session is named after the run (`--session-id`). pi looks a session id up among the sessions of
+the working directory only, and each run has a workspace of its own, so a run that resumes a
+session forks it into its own (`--fork <session>`), which carries the whole conversation over.
+`PI_OFFLINE` keeps pi from calling pi.dev: it prices messages with the model catalogue of the
+pinned version. The message goes on standard input; the role's instructions go through
+`--append-system-prompt`, and end with the JSON schema of the role's outcome. pi has no
+schema-constrained output: the agent ends with a last message holding its outcome as a JSON object
+in a `json` fence, which the engine reads back into the domain's outcome types and refuses when it
+does not match.
+
+The engine reads each `message_end` and `compaction_end`, sums their `usage` into the run's tokens
+and their `usage.cost.total` into its cost, and reports the usage so far after each: pi has no
+spending cap, in dollars or in tokens, so the runner stops the run once the usage spends its
+budget. A model has a price when pi's catalogue gives it one: at start-up, the engine asks pi in
+RPC mode for the models the credentials passed through reach (`get_available_models`), and a
+model it does not list, or lists with no price, gets a cost of `n/a`. pi exits with 0 even when a
+run was aborted:
+`agent_settled` ends the run, and the stop reason of the agent's last message says whether it
+finished, hit the model's output limit or failed on an error.
+
+The spec check and the reviewer get the read-only tools, `read`, `grep`, `find` and `ls`, and run
+with `--no-context-files --no-skills --no-extensions --no-mcp --no-approve`: nothing the branch
+they read declares reaches them. The author and the releaser get `bash`, `edit` and `write` on
+top, and run with `--approve`: they follow the repository's `AGENTS.md`, its `.agents/skills`
+and what it declares under `.pi/`. pi asks no one before a tool call. With an agent directory of
+its own, pi reads no login of the operator's account: its credential comes through the variables
+the operator passes through. The engine and the model are set per role; the releaser takes the
+author's unless set.
+
+The run's MCP servers are written to `mcp.json` in its agent directory: none, or for an author
+run of a project with a broker that one server, its endpoint and an `Authorization` header that
+pi reads from `FOURNIL_BROKER_TOKEN` in its environment, so the run's token is never written to
+the artifact store. Its tools are exposed `direct`, declared to the model like the built-in ones;
+the system prompt says when to use them, and the message ends with the messages the ticket has
+not read.
 
 **Artifact store.** Holds, per run, the git bundle of the agent's commits, the manifest (base
 commit, session, cost, outcome) and the session transcript. The local store is a directory:
@@ -334,8 +357,8 @@ the rules `fournil run` closes a milestone on, the grace delay counted from the 
 found the milestone complete. A forge that rate-limits the UI is left alone until the next
 poll. A title read stays known while the UI runs, so a
 merged ticket shows its title until a restart. A transcript is read from the run's engine state,
-`runs/<run>/engine/projects/*/<session>.jsonl` with the session its manifest names, and every
-line becomes the input, the agent's text, a tool call or a tool result, as text the UI never
+`runs/<run>/engine/sessions/*/<time>_<session>.jsonl` with the session its manifest names, and
+every message becomes the input, the agent's text, a tool call or a tool result, as text the UI never
 interprets. Each message of the update stream carries the position of the stream as its id, the
 last event it went past and the transcript entries it sent, so a client reconnecting with
 `Last-Event-ID` resumes where it left off; a heartbeat every 15 seconds says how recent the index
@@ -636,11 +659,11 @@ The workspace is prepared before the engine starts: the ticket's repository at t
 the mirrors updated, then `mise install` from the ticket repository's own `mise.toml`, with the
 same privileges as the agent: the runner trusts that file for the install alone, through
 `MISE_TRUSTED_CONFIG_PATHS`, and `mise` gets none of the variables passed through to the engine.
-The skills and the `CLAUDE.md` the engine loads are the ones
+The skills and the `AGENTS.md` the engine loads are the ones
 committed in the ticket's repository: the author reads them from its working branch, the reviewer
 from the base branch. Nothing in a mirror is loaded or installed.
 
-Every loop goes back to the author's session with `--resume`: a red CI with the failing logs, a
+Every loop goes back to the author's session, forked into the new run: a red CI with the failing logs, a
 `request_changes` with the reviewer's comments, a rebase conflict with the conflicting files, a
 person's change request on the pull request. Each one counts as an attempt, and every attempt
 spends from the same ticket budget. A clean rebase is mechanical: it reruns CI and consumes no
@@ -708,7 +731,7 @@ sequenceDiagram
 
 1. The publisher lists the pull requests merged since the previous release's tag, and the runner
    runs the releaser with them, in the background, so that a tick never waits for it. The
-   releaser follows the repository's own release skill, or what its `CLAUDE.md` says about
+   releaser follows the repository's own release skill, or what its `AGENTS.md` says about
    releasing, and otherwise the default instructions compiled into the binary,
    [fournil-release](skills/fournil-release/SKILL.md): bump the version with the ecosystem's
    own tool, regenerate the lockfiles and whatever derives from the version, add the
@@ -901,6 +924,14 @@ the model level instead would mean writing an agent loop of fournil's own; engin
 JSON stream carries the session, the cost and the outcome. Embedding a language-specific agent SDK
 would tie fournil to that language and to one vendor.
 
+**pi is the engine.** A model provider is an Anthropic API key, a Claude subscription token or
+any OpenAI-compatible endpoint, and pi speaks to all of them, with the price of the models it
+knows; an engine bound to one vendor's models reaches only that vendor. pi also lets each role
+choose, flag by flag, what it loads from the repository, which is what keeps the reviewer and the
+spec check from the instructions of the branch they read. What it lacks, fournil does around it:
+it caps a run's spending from the cost pi reports, and reads the outcome from the agent's last
+message.
+
 **The agent writes, fournil publishes.** The sandbox never holds a forge credential: any
 credential an agent can reach, an injected prompt can exfiltrate. The agent's only output is a git
 bundle. A bundle carries commits and nothing else, no hooks and no git configuration, so fetching
@@ -942,7 +973,7 @@ milestone.
 depends on the stack (`pyproject.toml` and `uv.lock`, `Cargo.toml`, a chart's `Chart.yaml`), and
 no convention for it is shared widely enough for fournil to require one of the repositories it
 manages. The releaser is an agent, so it reads how the repository releases from its own skill or
-`CLAUDE.md`, and falls back on the ecosystem's standard tools. It runs in the sandbox like the
+`AGENTS.md`, and falls back on the ecosystem's standard tools. It runs in the sandbox like the
 author, without a forge credential, and its commit reaches the default branch through a pull
 request: the repository's CI checks it, and a person merges it, since the version manifests are
 sensitive paths. Building and publishing the artifacts stays with the repository's CI, started by
@@ -991,8 +1022,9 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   and merges. The mirrors are fetched outside it and reach the agent read-only.
 - **Only the operator's configuration sets what a project reads.** A context declared in a
   repository is refused.
-- **The reviewer never loads instructions from the branch it reviews**: no skill, no `CLAUDE.md`,
-  no `AGENTS.md`, no `.claude/` settings or hooks from the pull request.
+- **The reviewer never loads instructions from the branch it reviews**: no skill, no `AGENTS.md`,
+  no `CLAUDE.md`, nothing under `.pi/`, no extension and no MCP server from the pull request. Nor
+  does the spec check, from the ticket's repository.
 - **Preparing a workspace runs with the agent's privileges, never more.** Trusting the
   repository's `mise.toml` is safe only because it grants nothing the agent does not already have.
   Instructions and `mise.toml` come from the ticket's repository alone, never from a mirror.
@@ -1006,9 +1038,9 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   not exceeded, and no pending change request from a person.
 - **Sensitive paths turn auto-merge off for the pull request**, they do not forbid the change.
   They are the paths through which an agent could widen its own power or get around the gates: CI
-  definitions, `CODEOWNERS`, dependency manifests, `.claude/`, `CLAUDE.md`, `AGENTS.md`,
-  `mise.toml`, and any fournil settings in the repository. A release skill lives under
-  `.claude/`.
+  definitions, `CODEOWNERS`, dependency manifests, `.agents/`, `.pi/`, `AGENTS.md`, `.claude/`,
+  `CLAUDE.md`, `mise.toml`, and any fournil settings in the repository. A release skill lives
+  under `.agents/`.
 - **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
   dependency closed as not planned, or outside the ticket's project, sends the dependent ticket to
   `needs-human`.
@@ -1072,12 +1104,18 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **A release run counts against `budgets.per_release` alone**: it belongs to no ticket, so the
   daily and per-milestone caps leave it out.
 - **A closed milestone whose title is not semver is not released.**
-- **Costs are the engines' own estimates** and can differ from the provider's bill.
+- **Costs are the engines' own estimates** and can differ from the provider's bill: pi prices a
+  model's tokens with the catalogue of the pinned version.
+- **pi does not read `.claude/skills`.** A repository's skills reach the author and the releaser
+  from `.agents/skills` and `.pi/skills`; its `CLAUDE.md` is read only where it has no
+  `AGENTS.md`.
+- **The agent's commands see the model provider's credential.** pi passes its environment on to
+  the commands it runs, the variables the operator passes through included; keeping the
+  credential from the agent takes a runner that sandboxes.
+- **The outcome is text the model writes.** No model is held to the outcome's schema: a last
+  message without a valid outcome ends the run as crashed, and the attempt counts.
 - **A run stopped before its engine reports its usage records less than it spent**: nothing when
   it is cancelled or dies with fournil, and the budgets and caps count what it records.
-- **A budget in tokens stops a Claude Code run only once it ends**: Claude Code reports its tokens
-  at the end of the run and caps only dollars itself, so the budget stops the ticket before its
-  next attempt.
 - **`fournil ui` shows the budgets it read at start-up**: it reads `[budgets]` once, while
   `fournil run` reads it before each pass.
 - **A release run stopped with fournil has no `run.ended`**: only the release circuit's memory

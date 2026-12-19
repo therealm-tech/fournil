@@ -690,7 +690,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "engine-claude-code"
+name = "engine-pi"
 version = "0.0.0"
 dependencies = [
  "domain",
@@ -835,7 +835,7 @@ dependencies = [
  "broker",
  "clap",
  "domain",
- "engine-claude-code",
+ "engine-pi",
  "event-log-jsonl",
  "forge-github",
  "forge-gitlab",

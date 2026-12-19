@@ -16,7 +16,7 @@ use std::time::Duration;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::{Broker, BrokerAccess, Grant};
-use domain::ports::engine::{Engine, EngineEvent, StopReason};
+use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::run::{
@@ -35,8 +35,8 @@ use crate::process::EngineProcess;
 
 const RUNS: &str = "runs";
 const BUNDLE: &str = "bundle";
-/// The run's home: the agent's shell commands lose `GIT_CONFIG_GLOBAL` to Claude Code's
-/// environment scrub, and would read the git configuration of fournil's account from its own.
+/// The run's home, where the agent's commands find their dotfiles: never those of the account
+/// fournil runs as.
 const HOME: &str = "home";
 /// How much of a failing command's output a reason keeps.
 const TAIL_BYTES: usize = 2000;
@@ -387,6 +387,7 @@ where
         } = launched;
         let mut ending = None;
         let mut unreadable = None;
+        let mut reader = self.engine.reader(spec.role, &spec.model);
         let stop = loop {
             tokio::select! {
                 biased;
@@ -394,7 +395,7 @@ where
                 line = process.lines.next_line() => match line {
                     Ok(Some(line)) => {
                         process.log_line(&line).await;
-                        match self.engine.read_line(spec.role, &line) {
+                        match reader.read_line(&line) {
                             Ok(Some(event)) => {
                                 if let Some(end) = self.follow(&mut manifest, event).await {
                                     ending = Some(end);

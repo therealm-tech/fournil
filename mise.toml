@@ -3,6 +3,8 @@ min_version = "2026.12.3"
 [tools]
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
 "github:groupbees/pollen" = "0.8.0"
+# The agent every run starts; its version is the engine's.
+"npm:@earendil-works/pi-coding-agent" = "1.10.0"
 # The web UI's toolchain; npm ships with it.
 node = "26.15.1"
 pre-commit = "4.7.0"

@@ -129,6 +129,15 @@ url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-darwin-x64.tar.gz"
 checksum = "sha256:d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e"
 url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip"
 
+[[tools."npm:@earendil-works/pi-coding-agent"]]
+version = "1.10.0"
+aube = { path = ".mise/locks/npm-earendil-works-pi-coding-agent/1.10.0", digest = "sha256:72032998dc8d4469bec50648e98c9c291fbaad1296c669a3e4be5275dda484d0" }
+backend = "npm:@earendil-works/pi-coding-agent"
+specifiers = ["1.10.0"]
+
+[tools."npm:@earendil-works/pi-coding-agent".provenance]
+repository = "github.com/earendil-works/pi"
+
 [[tools.pre-commit]]
 version = "4.7.0"
 backend = "aqua:pre-commit/pre-commit"

@@ -16,6 +16,9 @@ pub struct Invocation {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub stdin: Option<String>,
+    /// Files the runner writes before it starts the engine, each path relative to the run's
+    /// engine state, replacing any copied from the session it resumes.
+    pub files: Vec<(PathBuf, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,12 +56,29 @@ pub enum EngineEvent {
     },
 }
 
+/// Reads one run's output stream, a line at a time, remembering what earlier lines said: what
+/// the run spent so far, and the last message of the agent.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait StreamReader: Send {
+    /// `None` for a line that says nothing fournil keeps.
+    ///
+    /// # Errors
+    ///
+    /// A line that should hold the outcome but does not match the role's schema.
+    fn read_line(&mut self, line: &str) -> PortResult<Option<EngineEvent>>;
+}
+
 /// Which agent runs: an engine is a CLI, and this trait translates to and from it.
 // mockall's matchers take each argument by reference, so `Option<&BrokerAccess>` becomes
 // `&Option<&BrokerAccess>` in the generated mock.
 #[cfg_attr(any(test, feature = "mock"), allow(clippy::ref_option_ref))]
-#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+#[cfg_attr(
+    any(test, feature = "mock"),
+    mockall::automock(type Reader = MockStreamReader;)
+)]
 pub trait Engine: Send + Sync {
+    type Reader: StreamReader;
+
     /// The process to start for `spec`, reaching the broker through `broker` when the run
     /// has access to it.
     // mockall cannot mock a reference nested in an `Option` without a named lifetime.
@@ -78,11 +98,6 @@ pub trait Engine: Send + Sync {
     /// refuses a model without one.
     fn priced(&self, model: &Model) -> bool;
 
-    /// Reads one line of the engine's standard output; `None` for a line that says nothing
-    /// fournil keeps.
-    ///
-    /// # Errors
-    ///
-    /// A line that should hold the outcome but does not match the role's schema.
-    fn read_line(&self, role: Role, line: &str) -> PortResult<Option<EngineEvent>>;
+    /// The reader of one run of `role` on `model`.
+    fn reader(&self, role: Role, model: &Model) -> Self::Reader;
 }

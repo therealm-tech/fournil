@@ -4,7 +4,7 @@ members = [
   "artifact-store-local",
   "broker",
   "domain",
-  "engine-claude-code",
+  "engine-pi",
   "event-log-jsonl",
   "forge-github",
   "forge-gitlab",

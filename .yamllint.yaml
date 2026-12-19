@@ -1,5 +1,9 @@
 extends: default
 
+# Written by `mise lock`, in the style of the npm resolver it runs.
+ignore:
+  - .mise/locks/
+
 rules:
   # No `---` opening a file; a multi-document file would need a per-rule ignore.
   document-start:

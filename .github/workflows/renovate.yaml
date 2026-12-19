@@ -40,5 +40,5 @@ jobs:
         uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
         with:
           # renovate: datasource=docker depName=ghcr.io/renovatebot/renovate
-          renovate-version: 45.35.2
+          renovate-version: 45.43.5
           token: ${{ secrets.RENOVATE_TOKEN }}

@@ -1,7 +1,6 @@
 //! The host that runs each engine in a Kubernetes pod of its own: no service account token, no
 //! Secret but its own, and the network the run namespace's policies allow.
 
-mod archive;
 mod exec;
 mod place;
 pub mod pod;
@@ -18,13 +17,18 @@ use k8s_openapi::api::networking::v1::NetworkPolicy;
 use kube::api::{DeleteParams, ListParams, PostParams};
 use kube::runtime::wait::await_condition;
 use kube::{Api, Client};
-use runner_local::host::{self, Host, Layout};
+use runner_container::exec::Shell;
+use runner_container::{ContainerPlace, ContainerProcess};
+use runner_local::host::{Host, Layout};
 use runner_local::{Env, Git, HostRunner};
 use tracing::{debug, info};
 
-use crate::archive::Source;
-use crate::exec::{LONG, QUICK, Shell};
-pub use crate::place::{PodPlace, PodProcess};
+use crate::exec::PodExec;
+
+/// A run's pod.
+pub type PodPlace = ContainerPlace<PodExec, place::Cleanup>;
+/// The engine, run in its pod.
+pub type PodProcess = ContainerProcess<PodExec>;
 
 /// A runner starting each engine in a pod of its own.
 pub type KubernetesRunner<E, A, B> = HostRunner<E, A, B, Pods>;
@@ -125,18 +129,9 @@ pub async fn client(kubeconfig: Option<&Path>) -> Result<Client, PodsError> {
     Ok(Client::try_from(config)?)
 }
 
-/// Prints each `<host> <port>` pair of its arguments, and the API server's address, that it
-/// can open a TCP connection to within three seconds, trying them all at once.
-const PROBE: &str = r#"set -- "$KUBERNETES_SERVICE_HOST" "${KUBERNETES_SERVICE_PORT:-443}" "$@"
-while [ "$#" -gt 1 ]; do
-  if [ -n "$1" ]; then
-    timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1" && echo "$0:$1"' "$1" "$2" 2>/dev/null &
-  fi
-  shift 2
-done
-wait"#;
-/// How long a new run pod may take to be isolated.
-const ISOLATION_WAIT: Duration = Duration::from_secs(30);
+/// Adds the API server's address to the targets of the isolation probe.
+const API_SERVER: &str =
+    r#"set -- "$KUBERNETES_SERVICE_HOST" "${KUBERNETES_SERVICE_PORT:-443}" "$@""#;
 
 /// Deleted, or gone already.
 fn gone(deleted: Result<(), kube::Error>) -> Result<(), kube::Error> {
@@ -205,7 +200,7 @@ impl Pods {
     async fn check_isolation(&self) -> Result<(), PodsError> {
         let run = RunId("isolation-check".to_owned());
         let (_, cleanup, _) = Box::pin(self.start(&run, BTreeMap::new())).await?;
-        cleanup.delete().await;
+        runner_container::Cleanup::delete(cleanup).await;
         info!(namespace = %self.config.namespace, "the run pods are isolated");
         Ok(())
     }
@@ -213,53 +208,31 @@ impl Pods {
     /// Waits until the pod `started` reaches none of the API server, its node's kubelet and API
     /// port, and the clouds' metadata endpoints: the CNI applies a `NetworkPolicy` to a new pod
     /// some time after it starts.
-    async fn isolated(&self, shell: &Shell, started: &Pod) -> Result<(), PodsError> {
+    async fn isolated(&self, shell: &Shell<PodExec>, started: &Pod) -> Result<(), PodsError> {
         let node = started
             .status
             .as_ref()
             .and_then(|s| s.host_ip.clone())
             .unwrap_or_default();
-        let mut command = vec![
-            "sh".to_owned(),
-            "-c".to_owned(),
-            PROBE.to_owned(),
-            "sh".to_owned(),
-        ];
-        for (host, port) in [
+        let targets: Vec<_> = [
             (node.as_str(), "10250"),
             (node.as_str(), "6443"),
             ("169.254.169.254", "80"),
             ("168.63.129.16", "80"),
-        ] {
-            command.extend([host.to_owned(), port.to_owned()]);
-        }
-        let since = tokio::time::Instant::now();
-        loop {
-            let reached = shell
-                .run(
-                    command.clone(),
-                    None::<(tokio::io::Empty, u64)>,
-                    None,
-                    QUICK,
-                )
-                .await
-                .map_err(|e| PodsError::Prepare {
-                    pod: shell.pod().to_owned(),
-                    source: e.into(),
-                })?;
-            let reached = String::from_utf8_lossy(&reached).trim().replace('\n', ", ");
-            if reached.is_empty() {
-                debug!(pod = shell.pod(), waited = ?since.elapsed(), "run pod isolated");
-                return Ok(());
-            }
-            if since.elapsed() > ISOLATION_WAIT {
-                return Err(PodsError::Leaking {
-                    namespace: self.config.namespace.clone(),
-                    reached,
-                });
-            }
-            tokio::time::sleep(Duration::from_secs(1)).await;
-        }
+        ]
+        .into_iter()
+        .map(|(host, port)| (host.to_owned(), port.to_owned()))
+        .collect();
+        runner_container::unreached(shell, API_SERVER, &targets)
+            .await
+            .map_err(|e| PodsError::Prepare {
+                pod: shell.container().to_owned(),
+                source: e.into(),
+            })?
+            .map_err(|reached| PodsError::Leaking {
+                namespace: self.config.namespace.clone(),
+                reached,
+            })
     }
 
     /// Creates the run's pod, then its Secret holding `env`, and waits until the pod runs.
@@ -268,7 +241,7 @@ impl Pods {
         &self,
         run: &RunId,
         env: BTreeMap<String, String>,
-    ) -> Result<(Shell, place::Cleanup, Pod), PodsError> {
+    ) -> Result<(Shell<PodExec>, place::Cleanup, Pod), PodsError> {
         let name = pod::name(run);
         let post = PostParams::default();
         // Armed before anything exists, should the run end, or this be dropped, on the way.
@@ -279,7 +252,7 @@ impl Pods {
             .await?;
         debug!(pod = %name, "run pod created");
         let started = self.started(&name).await?;
-        let shell = Shell::new(self.api.clone(), name);
+        let shell = Shell::new(PodExec::new(self.api.clone(), name));
         self.isolated(&shell, &started).await?;
         Ok((shell, cleanup, started))
     }
@@ -332,39 +305,11 @@ impl Pods {
     }
 }
 
-/// Whether mise installs the workspace's tools in the pod of the run laid out as `layout`, and
-/// gives the engine their environment.
-fn installs_tools(layout: &Layout) -> bool {
-    layout.tools && host::has_mise_config(&layout.workspace)
-}
-
-/// The variables of the run's Secret: its home, then `env`, then the invocation's own, then
-/// its credentials, which reach the pod through this Secret alone.
-fn secret_env(env: Env, invocation: &Invocation) -> BTreeMap<String, String> {
-    std::iter::once(("HOME".to_owned(), pod::HOME.to_owned()))
-        .chain(env)
-        .chain(invocation.env.iter().cloned())
-        .chain(
-            invocation
-                .secret_env
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose().to_owned())),
-        )
-        .collect()
-}
-
 impl Host for Pods {
     type Place = PodPlace;
 
     fn dirs(&self, layout: &Layout) -> RunDirs {
-        RunDirs {
-            workspace: pod::WORKSPACE.into(),
-            engine_state: pod::ENGINE_STATE.into(),
-            mirrors: layout
-                .mirrors
-                .as_ref()
-                .map_or_else(Default::default, |_| pod::MIRRORS.into()),
-        }
+        runner_container::dirs(layout)
     }
 
     async fn prepare(
@@ -375,86 +320,14 @@ impl Host for Pods {
         env: Env,
     ) -> PortResult<PodPlace> {
         let name = pod::name(&layout.run);
-        let prepare = |source: Box<dyn std::error::Error + Send + Sync>| PodsError::Prepare {
-            pod: name.clone(),
-            source,
+        let start = async |env| {
+            let (shell, cleanup, _) = Box::pin(self.start(&layout.run, env)).await?;
+            Ok::<_, PodsError>((shell, cleanup))
         };
-        git.run(
-            &layout.workspace,
-            &["remote", "set-url", "origin", pod::ORIGIN],
-        )
-        .await
-        .map_err(|e| prepare(e.into()))?;
-        let archive = layout.run_dir.join("upload.tar");
-        let stdin = invocation.stdin.clone().unwrap_or_default();
-        let size = pack(layout, stdin, &archive)
+        runner_container::prepare(&name, git, layout, invocation, env, start)
             .await
-            .map_err(|e| prepare(e.into()))?;
-        let env = secret_env(env, &invocation);
-        let names: Vec<String> = env.keys().cloned().collect();
-        let (shell, cleanup, _) = Box::pin(self.start(&layout.run, env)).await?;
-        upload(&shell, &archive, size)
-            .await
-            .map_err(|e| prepare(e.into()))?;
-        let _ = tokio::fs::remove_file(&archive).await;
-        let tools = if installs_tools(layout) {
-            place::mise(&shell, &names)
-                .await
-                .map_err(|e| prepare(e.into()))?
-        } else {
-            Vec::new()
-        };
-        info!(pod = %name, "run pod ready");
-        Ok(PodPlace::new(place::Ready {
-            shell,
-            cleanup,
-            invocation,
-            tools,
-            engine_state: layout.engine_state.clone(),
-            origin: layout.origin.clone(),
-            run_dir: layout.run_dir.clone(),
-        }))
+            .map_err(|e| PortError::Other(Box::new(e)))
     }
-}
-
-/// Writes the archive of what the run's pod starts with into `into`: the ticket's repository,
-/// its workspace, the mirrors, the engine's state, the home and the engine's input.
-async fn pack(layout: &Layout, stdin: String, into: &Path) -> std::io::Result<u64> {
-    let (layout, into) = (layout.clone(), into.to_owned());
-    tokio::task::spawn_blocking(move || {
-        let mut entries = vec![
-            ("origin.git", Source::Dir(&layout.origin)),
-            ("workspace", Source::Dir(&layout.workspace)),
-            ("engine", Source::Dir(&layout.engine_state)),
-            (
-                "home",
-                layout.home.as_deref().map_or(Source::EmptyDir, Source::Dir),
-            ),
-            ("stdin", Source::File(stdin.as_bytes())),
-        ];
-        if let Some(mirrors) = &layout.mirrors {
-            entries.push(("mirrors", Source::Dir(mirrors)));
-        }
-        archive::pack(&entries, &into)
-    })
-    .await
-    .map_err(std::io::Error::other)?
-}
-
-/// Extracts the archive at `archive`, `size` bytes long, into the pod's run directory.
-async fn upload(shell: &Shell, archive: &Path, size: u64) -> Result<(), exec::ExecError> {
-    let file = tokio::fs::File::open(archive).await?;
-    let command = format!("head -c {size} | tar -x -f - -C {}", pod::ROOT);
-    shell
-        .run(
-            vec!["sh".to_owned(), "-c".to_owned(), command],
-            Some((file, size)),
-            None,
-            LONG,
-        )
-        .await?;
-    debug!(size, "run files uploaded");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -512,99 +385,5 @@ mod tests {
         let policy = policy(&[("app", "other")], &["Ingress", "Egress"]);
 
         assert!(!isolates_runs(&policy));
-    }
-
-    /// A run laid out in `dir`, whose workspace's `mise.toml` sets a variable.
-    fn layout_with_mise_env(dir: &Path, tools: bool) -> Layout {
-        let workspace = dir.join("workspace");
-        std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::write(
-            workspace.join("mise.toml"),
-            "[env]\nNODE_OPTIONS = \"--require ./x.js\"\n",
-        )
-        .unwrap();
-        Layout {
-            run: RunId("r1".into()),
-            run_dir: dir.to_owned(),
-            origin: dir.join("origin.git"),
-            workspace,
-            mirrors: None,
-            engine_state: dir.join("engine"),
-            home: None,
-            tools,
-        }
-    }
-
-    #[test]
-    fn runs_no_mise_in_the_pod_of_a_run_without_tools() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = layout_with_mise_env(dir.path(), false);
-
-        let installs = installs_tools(&layout);
-
-        assert!(!installs);
-    }
-
-    #[test]
-    fn runs_mise_in_the_pod_of_a_run_with_tools() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = layout_with_mise_env(dir.path(), true);
-
-        let installs = installs_tools(&layout);
-
-        assert!(installs);
-    }
-
-    fn invocation(
-        env: Vec<(String, String)>,
-        secret_env: Vec<(String, domain::secret::Secret)>,
-    ) -> Invocation {
-        Invocation {
-            program: "pi".into(),
-            args: Vec::new(),
-            env,
-            secret_env,
-            stdin: None,
-            files: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn puts_the_invocation_s_variables_over_the_runner_s() {
-        let env = vec![("PI_OFFLINE".to_owned(), "0".to_owned())];
-        let invocation = invocation(vec![("PI_OFFLINE".to_owned(), "1".to_owned())], Vec::new());
-
-        let secret = secret_env(env, &invocation);
-
-        assert_eq!(secret["PI_OFFLINE"], "1");
-        assert_eq!(secret["HOME"], "/fournil/home");
-    }
-
-    #[test]
-    fn puts_the_run_s_credentials_in_its_secret_over_every_other_variable() {
-        let env = vec![("ANTHROPIC_API_KEY".to_owned(), "passed".to_owned())];
-        let invocation = invocation(
-            Vec::new(),
-            vec![
-                (
-                    "ANTHROPIC_API_KEY".to_owned(),
-                    domain::secret::Secret::new("sk-ant-run"),
-                ),
-                (
-                    "FOURNIL_BROKER_TOKEN".to_owned(),
-                    domain::secret::Secret::new("run-token"),
-                ),
-            ],
-        );
-
-        let secret = secret_env(env, &invocation);
-
-        assert_eq!(
-            (
-                secret["ANTHROPIC_API_KEY"].as_str(),
-                secret["FOURNIL_BROKER_TOKEN"].as_str()
-            ),
-            ("sk-ant-run", "run-token")
-        );
     }
 }

@@ -1,4 +1,4 @@
-# The image of the pods the Kubernetes runner starts each run in: pi and the Node it runs on,
+# The image the Kubernetes and Docker runners start each run in: pi and the Node it runs on,
 # git, and mise for the tools of the repository a run works in. Built from the repository's
 # root, whose mise.toml and mise.lock pin node and pi.
 
@@ -35,13 +35,14 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 65532 fournil \
  && useradd --system --uid 65532 --gid fournil \
-      --home /nonexistent --no-create-home --shell /usr/sbin/nologin fournil
+      --home /nonexistent --no-create-home --shell /usr/sbin/nologin fournil \
+ && install --directory --owner 65532 --group 65532 /fournil
 COPY --from=mise /usr/local/bin/mise /usr/local/bin/mise
 COPY --from=tools /opt/fournil /opt/fournil
 # pi runs on the Node it was installed with, whatever node the run's tools put first on PATH.
 RUN ln -s /opt/fournil/pi-launcher /usr/local/bin/pi
 WORKDIR /fournil
 USER 65532:65532
-# The runner keeps the pod up and starts the engine in it; a pod has no health to check.
+# The runner keeps the container up and starts the engine in it; it has no health to check.
 HEALTHCHECK NONE
 CMD ["sleep", "infinity"]

@@ -1,0 +1,25 @@
+[package]
+name = "runner-docker"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+bollard.workspace = true
+domain = { path = "../domain" }
+futures-util = { version = "=0.3.34", default-features = false }
+runner-container = { path = "../runner-container" }
+runner-local = { path = "../runner-local" }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["io-util", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+artifact-store-local = { path = "../artifact-store-local" }
+domain = { path = "../domain", features = ["mock"] }
+tempfile.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

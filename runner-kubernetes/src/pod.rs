@@ -13,24 +13,12 @@ use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::OwnerReference;
 use kube::api::ObjectMeta;
 
+use runner_container::paths::{self, ROOT};
+
 use crate::PodsConfig;
 
-/// Where the run's directories are, in its pod: the only writable volume, beside `/tmp`.
-pub const ROOT: &str = "/fournil";
-pub const WORKSPACE: &str = "/fournil/workspace";
-pub const ORIGIN: &str = "/fournil/origin.git";
-pub const MIRRORS: &str = "/fournil/mirrors";
-pub const ENGINE_STATE: &str = "/fournil/engine";
-pub const HOME: &str = "/fournil/home";
-/// The engine's standard input.
-pub const STDIN: &str = "/fournil/stdin";
-/// The bundle of the agent's commits, as the pod makes it.
-pub const BUNDLE: &str = "/fournil/bundle";
-/// Where the run image keeps pi's launcher.
-pub const PI: &str = "/usr/local/bin/pi";
-
 /// The user the run's processes are, which is no user of the node.
-const USER: i64 = 65532;
+const USER: i64 = paths::USER as i64;
 const CONTAINER: &str = "run";
 
 /// The labels of every run pod, which the network policies select it by.

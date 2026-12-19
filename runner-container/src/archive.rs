@@ -1,18 +1,17 @@
-//! The tar archives a run's files cross the API server in: the run's directories going into
-//! its pod, and the engine's state coming back out of it, which the agent may have written
-//! anything into.
+//! The tar archives a run's files cross into its container in: the run's directories going in,
+//! and the engine's state coming back out, which the agent may have written anything into.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
 
-/// The most a pod may send back: past it, what it sends is dropped.
+/// The most a container may send back: past it, what it sends is dropped.
 pub const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-/// The most entries an archive from a pod may hold.
+/// The most entries an archive from a container may hold.
 const MAX_ENTRIES: usize = 100_000;
 
-/// What goes into a pod under a name of the archive.
+/// What goes into a container under a name of the archive.
 pub enum Source<'a> {
     Dir(&'a Path),
     EmptyDir,

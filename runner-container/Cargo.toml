@@ -1,0 +1,22 @@
+[package]
+name = "runner-container"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+domain = { path = "../domain" }
+nix = { workspace = true, features = ["fs"] }
+runner-local = { path = "../runner-local" }
+serde_json.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -21,6 +21,8 @@ notifier-webhook = { path = "../notifier-webhook" }
 publisher = { path = "../publisher" }
 puller = { path = "../puller" }
 reviewer = { path = "../reviewer" }
+runner-container = { path = "../runner-container" }
+runner-docker = { path = "../runner-docker" }
 runner-kubernetes = { path = "../runner-kubernetes" }
 runner-local = { path = "../runner-local" }
 scheduler = { path = "../scheduler" }

@@ -100,6 +100,12 @@ repos:
           - dockerfile
         # identify reads `Dockerfile.dockerignore` as a Dockerfile, by its name.
         exclude: \.dockerignore$
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        types:
+          - shell
       - id: trivy-dockerfile
         name: trivy config (runner-kubernetes/Dockerfile)
         entry: trivy config --exit-code 1 --quiet runner-kubernetes/Dockerfile

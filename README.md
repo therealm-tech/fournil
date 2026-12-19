@@ -147,6 +147,25 @@ deadline = "24h"
 # run in the cluster.
 broker = { listen = "0.0.0.0:7070", url = "http://fournil-broker.fournil.svc:7070" }
 
+# Optional, instead of [runner.kubernetes]: starts each run in a container of its own, on a
+# Docker or Podman host: see "Isolating the runs".
+[runner.docker]
+image = "fournil-run:1.10.0"
+# The engine's API: a rootless Docker's or Podman's socket, preferably.
+socket = "/run/user/1000/docker.sock"
+network = "fournil-runs"
+# Labels this instance's containers: name each instance sharing a host apart.
+instance = "fournil"
+# runtime = "runsc"
+memory = "4g"
+cpus = 2
+pids = 4096
+# The container ends past it, whatever becomes of fournil.
+deadline = "24h"
+# Where the broker listens for the run containers, needed when a project turns it on: the
+# network's gateway, which its firewall lets them reach on that port.
+broker = { listen = "172.30.0.1:7070", url = "http://172.30.0.1:7070" }
+
 [timing]
 poll_interval = "1m"
 ci_timeout = "1h"
@@ -210,14 +229,19 @@ and the next `fournil run` resumes their sessions.
 ### Isolating the runs
 
 The agents run as the account fournil runs as, unless `[runner.kubernetes]` starts each run in a
-pod of its own, with no Secret but its own, no service account token, and a network limited to
-DNS, the broker and the internet. fournil runs beside the cluster with a kubeconfig, or in it
-under a service account of its own; either way the cluster needs a CNI that enforces
-NetworkPolicies.
+pod of its own, or `[runner.docker]` in a container of its own on one host. Either way, a run
+holds nothing of fournil's or of another run, and reaches DNS, the broker and the internet, but
+neither fournil's host nor its database.
 
-An instance that several teams share uses the Kubernetes runner: under the local one, an agent of
-any workspace reads what fournil's account reads, the other workspaces' runs, transcripts and
+An instance that several teams share uses one of those two runners: under the local one, an agent
+of any workspace reads what fournil's account reads, the other workspaces' runs, transcripts and
 credentials included (see Limitations in `ARCHITECTURE.md`).
+
+#### In a Kubernetes cluster
+
+A run pod holds no Secret but its own and no service account token. fournil runs beside the
+cluster with a kubeconfig, or in it under a service account of its own; either way the cluster
+needs a CNI that enforces NetworkPolicies.
 
 1. Build the run image, which holds pi, Node.js, git and mise, and push it where the cluster
    pulls from. The runs launch the image's pi; fournil still starts the one of
@@ -245,6 +269,41 @@ credentials included (see Limitations in `ARCHITECTURE.md`).
 `fournil run` refuses to start when no NetworkPolicy of the namespace isolates the run pods, or
 when a run pod it starts there reaches the API server, its node or a cloud's metadata endpoint.
 A run namespace serves one fournil instance: each deletes, at start, the run pods it finds there.
+
+#### On a Docker or Podman host
+
+A run container mounts nothing of the host, runs unprivileged on a read-only root filesystem
+within memory, CPU and process limits, on a network the host's firewall filters. fournil talks to
+the engine's API through its socket, and whoever holds the socket of a Docker running as root is
+root on the host: prefer [rootless Docker](https://docs.docker.com/engine/security/rootless/) or
+[Podman](https://podman.io)'s socket. The steps below run on the host, Linux with `iptables`, for
+an engine that creates its bridges in the host's network namespace; a rootless engine creates them
+in a namespace of its own, where `firewall.sh` runs instead.
+
+1. Build the run image on the host:
+
+   ```sh
+   docker build --file runner-kubernetes/Dockerfile --tag fournil-run:1.10.0 .
+   ```
+
+2. Create the runs' network, IPv4 only, its bridge named and its containers kept apart:
+
+   ```sh
+   docker network create --driver bridge --subnet 172.30.0.0/24 --opt com.docker.network.bridge.name=fournil-runs --opt com.docker.network.bridge.enable_icc=false fournil-runs
+   ```
+
+3. Filter it, as root, giving the broker's address and port when a project turns the broker on.
+   The rules do not survive a reboot: apply them again once the engine has started, from a
+   systemd unit for instance.
+
+   ```sh
+   sudo sh runner-docker/firewall.sh fournil-runs 172.30.0.1 7070
+   ```
+
+`fournil run` refuses to start when the image or the network is missing, when the network has
+IPv6 addresses, or when a container it starts there reaches the host on the SSH, Docker API or
+database ports, the database, a cloud's metadata endpoint, or another container of the network.
+At start, it removes the run containers of its `instance` it finds on the host.
 
 ### Writing tickets from your agent
 

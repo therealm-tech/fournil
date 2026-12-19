@@ -4,12 +4,11 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use domain::budget::{Amount, Tokens, Usage};
-use domain::config::PiConfig;
 use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::engine::{Engine, EngineEvent, Invocation, StreamReader};
 use domain::repo::RepoRef;
@@ -43,6 +42,14 @@ const PLANTED: &[(&str, &str)] = &[
     ),
     (".pi/settings.json", "{\"defaultTools\": [\"+codemode\"]}"),
 ];
+
+/// The binary `FOURNIL_TEST_PI` names, as `[runner.local.pi]` would, or `pi` on the `PATH`.
+fn pi() -> Pi {
+    let program: PathBuf =
+        std::env::var_os("FOURNIL_TEST_PI").map_or_else(|| "pi".into(), Into::into);
+    Pi::start(&program)
+        .expect("pi does not start: install the tools of mise.toml or set FOURNIL_TEST_PI")
+}
 
 fn spec(role: Role, model: &str, input: RunInput) -> RunSpec {
     let repo = RepoRef::new("github", "acme/shop");
@@ -126,7 +133,7 @@ fn run(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
-        .expect("pi is not on the PATH: install the tools of mise.toml");
+        .expect("pi does not start");
     child
         .stdin
         .take()
@@ -282,7 +289,7 @@ fn the_reviewer_loads_nothing_from_the_branch_it_reviews() {
     let dirs = run_dirs(root.path(), PLANTED);
     let model = FakeModel::start("```json\n{\"outcome\": \"approve\"}\n```");
     model.configure(&dirs.engine_state);
-    let engine = Pi::new(&PiConfig::default());
+    let engine = pi();
     let spec = spec(Role::Reviewer, "fake/fake-model", review());
     let invocation = engine.invocation(&spec, &dirs, None);
 
@@ -313,7 +320,7 @@ fn the_author_follows_the_instructions_of_its_branch() {
     let dirs = run_dirs(root.path(), PLANTED);
     let model = FakeModel::start("```json\n{\"outcome\": \"failed\", \"reason\": \"none\"}\n```");
     model.configure(&dirs.engine_state);
-    let engine = Pi::new(&PiConfig::default());
+    let engine = pi();
     let spec = spec(Role::Author, "fake/fake-model", RunInput::Ticket(ticket()));
     let invocation = engine.invocation(&spec, &dirs, None);
 
@@ -344,7 +351,7 @@ fn fake_spec_check_usage(reader: impl FnOnce(&Pi, &RunSpec) -> PiReader) -> Usag
     let dirs = run_dirs(root.path(), &[]);
     let model = FakeModel::start("```json\n{\"outcome\": \"ready\"}\n```");
     model.configure(&dirs.engine_state);
-    let engine = Pi::new(&PiConfig::default());
+    let engine = pi();
     let spec = spec(
         Role::SpecCheck,
         "fake/fake-model",
@@ -391,7 +398,7 @@ fn priced_by(credentials: &[&str]) -> Pi {
                 .map(|name| ((*name).to_owned(), "fake".to_owned())),
         )
         .collect();
-    Pi::new(&PiConfig::default()).with_prices(&env).unwrap()
+    pi().with_prices(&env).unwrap()
 }
 
 #[test]
@@ -437,7 +444,7 @@ fn a_spec_check_ends_with_an_outcome_within_its_budget() {
     );
     let root = tempfile::tempdir().unwrap();
     let dirs = run_dirs(root.path(), &[]);
-    let engine = Pi::new(&PiConfig::default())
+    let engine = pi()
         .with_prices(
             &[
                 [("PATH".to_owned(), std::env::var("PATH").unwrap())].as_slice(),

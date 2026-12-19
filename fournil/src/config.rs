@@ -128,10 +128,15 @@ reviewer = { model = "anthropic/claude-opus-5-5" }
 pass_env = ["ANTHROPIC_OAUTH_TOKEN"]
 
 [runner]
-home = "/etc/fournil/agent-home"
 env = { UV_CACHE_DIR = "/var/cache/uv" }
 identity = { name = "fournil-bot", email = "bot@example.com" }
 stop_grace = "30s"
+
+[runner.local]
+home = "/etc/fournil/agent-home"
+
+[runner.local.pi]
+program = "/opt/pi/bin/pi"
 
 [budgets]
 per_ticket = 10.0
@@ -159,6 +164,14 @@ url_file = "/run/secrets/slack-webhook"
         assert_eq!(config.runner.env["UV_CACHE_DIR"], "/var/cache/uv");
         assert_eq!(config.runner.identity.name, "fournil-bot");
         assert_eq!(config.runner.stop_grace, Duration::from_secs(30));
+        assert_eq!(
+            config.runner.local.home,
+            Some("/etc/fournil/agent-home".into())
+        );
+        assert_eq!(
+            config.runner.local.pi.program,
+            PathBuf::from("/opt/pi/bin/pi")
+        );
         assert_eq!(config.validate(), Ok(()));
     }
 

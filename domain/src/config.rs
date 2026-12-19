@@ -381,64 +381,93 @@ pub struct Engines {
     pub pi: PiConfig,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PiConfig {
-    #[serde(default = "pi_program")]
-    pub program: PathBuf,
     /// The variables of fournil's environment the engine receives, its model provider's
     /// credentials among them. It gets no other.
     #[serde(default)]
     pub pass_env: Vec<String>,
 }
 
-impl Default for PiConfig {
-    fn default() -> Self {
-        Self {
-            program: pi_program(),
-            pass_env: Vec::new(),
-        }
-    }
-}
-
-fn pi_program() -> PathBuf {
-    PathBuf::from("pi")
-}
-
-/// What a run's agent works with, beyond its workspace: the operator's image of a run.
+/// What every runner shares: the agents' commits and variables, and how long they have to stop.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunnerConfig {
-    /// The directory each run's home starts as a copy of, the agents' own dotfiles; an empty
-    /// home when unset. The home of the account fournil runs as is never the agent's.
-    #[serde(default)]
-    pub home: Option<PathBuf>,
     /// Variables every run gets, over all those fournil sets.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    #[serde(default = "git_program")]
-    pub git: PathBuf,
-    #[serde(default = "mise_program")]
-    pub mise: PathBuf,
     /// Who the agents' commits are from.
     #[serde(default)]
     pub identity: GitIdentity,
     /// How long an engine asked to stop has before it is killed.
     #[serde(default = "stop_grace", with = "humantime_serde")]
     pub stop_grace: Duration,
+    /// The local runner, which runs the agents as processes of fournil's own host.
+    #[serde(default)]
+    pub local: LocalRunnerSettings,
 }
 
 impl Default for RunnerConfig {
     fn default() -> Self {
         Self {
-            home: None,
             env: BTreeMap::new(),
-            git: git_program(),
-            mise: mise_program(),
             identity: GitIdentity::default(),
             stop_grace: stop_grace(),
+            local: LocalRunnerSettings::default(),
         }
     }
+}
+
+/// What only the local runner needs: the programs and the home it starts runs from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalRunnerSettings {
+    /// The directory each run's home starts as a copy of, the agents' own dotfiles; an empty
+    /// home when unset. The home of the account fournil runs as is never the agent's.
+    #[serde(default)]
+    pub home: Option<PathBuf>,
+    #[serde(default = "git_program")]
+    pub git: PathBuf,
+    #[serde(default = "mise_program")]
+    pub mise: PathBuf,
+    #[serde(default)]
+    pub pi: LocalPi,
+}
+
+impl Default for LocalRunnerSettings {
+    fn default() -> Self {
+        Self {
+            home: None,
+            git: git_program(),
+            mise: mise_program(),
+            pi: LocalPi::default(),
+        }
+    }
+}
+
+/// pi as the local runner finds it on the host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalPi {
+    /// pi's binary. A bare name is looked up on the `PATH` when fournil starts, and every run
+    /// launches the absolute path found. A launcher that reads its own configuration from
+    /// `HOME`, a version manager's shim for one, fails under a run's empty home: name the
+    /// binary it launches instead.
+    #[serde(default = "pi_program")]
+    pub program: PathBuf,
+}
+
+impl Default for LocalPi {
+    fn default() -> Self {
+        Self {
+            program: pi_program(),
+        }
+    }
+}
+
+fn pi_program() -> PathBuf {
+    PathBuf::from("pi")
 }
 
 fn git_program() -> PathBuf {

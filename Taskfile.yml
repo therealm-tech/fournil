@@ -51,6 +51,9 @@ tasks:
     desc: Run the Rust and the web UI test suites
     deps:
       - db
+    env:
+      FOURNIL_TEST_PI:
+        sh: mise which pi
     cmds:
       - cargo test --workspace --all-features --locked {{.CLI_ARGS}}
       - task: web:test
@@ -71,6 +74,9 @@ tasks:
 
   test:engine:
     desc: Run the engine tests that call a real model through pi, which cost money
+    env:
+      FOURNIL_TEST_PI:
+        sh: mise which pi
     cmds:
       - cargo test --package engine-pi --locked -- --ignored {{.CLI_ARGS}}
 
@@ -86,6 +92,8 @@ tasks:
       FOURNIL_SANDBOX_GITHUB_APP_ID: '{{.FOURNIL_SANDBOX_GITHUB_APP_ID | default "6196204"}}'
       FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE: '{{.FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE | default (print .HOME "/.config/fournil/github-app.pem")}}'
       FOURNIL_E2E_GITHUB_TOKEN: '{{.PERSON_TOKEN}}'
+      FOURNIL_TEST_PI:
+        sh: mise which pi
     cmds:
       - cargo test -p fournil --test e2e --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
 
@@ -93,6 +101,9 @@ tasks:
     desc: Run the tests and measure their line and region coverage
     deps:
       - db
+    env:
+      FOURNIL_TEST_PI:
+        sh: mise which pi
     cmds:
       - cargo llvm-cov --workspace --all-targets --all-features --locked {{.CLI_ARGS}}
       - cargo llvm-cov report --html

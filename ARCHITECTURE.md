@@ -932,6 +932,13 @@ spec check from the instructions of the branch they read. What it lacks, fournil
 it caps a run's spending from the cost pi reports, and reads the outcome from the agent's last
 message.
 
+**fournil couples to pi's binary and nothing about how it was installed.** `[runner.local.pi]`
+names the binary, a bare name resolved on the `PATH` once, at start-up, so that every run launches the
+same absolute path. fournil starts it once with the `PATH` and an empty home, as a run does, and
+refuses to start when that fails: a launcher that reads its configuration from `HOME`, such as a
+version manager's shim, would otherwise fail in every run. The operator names the real binary in
+that case; settings of another engine would sit in a section of their own beside pi's.
+
 **The agent writes, fournil publishes.** The sandbox never holds a forge credential: any
 credential an agent can reach, an injected prompt can exfiltrate. The agent's only output is a git
 bundle. A bundle carries commits and nothing else, no hooks and no git configuration, so fetching

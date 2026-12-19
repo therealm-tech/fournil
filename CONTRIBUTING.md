@@ -92,6 +92,10 @@ The code is a Cargo workspace: one crate per directory at the root, listed in
 real forge or a real model, below, they need nothing but the tools of [mise.toml](mise.toml),
 `pi` among them, Git and the database above, which `task test` starts.
 
+The tasks that run pi hand its binary to the tests in `FOURNIL_TEST_PI`, resolved with
+`mise which pi` because mise's shim fails under the empty home a run gets; without the variable,
+the tests take `pi` from the `PATH`.
+
 The whole suite, which must be green before a pull request:
 
 ```sh

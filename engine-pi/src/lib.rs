@@ -1,5 +1,6 @@
 //! Engine running pi in JSON mode.
 
+mod binary;
 mod catalogue;
 mod prompt;
 mod stream;
@@ -8,12 +9,12 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use domain::config::PiConfig;
 use domain::outcome::Role;
 use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{Engine, Invocation};
 use domain::run::{Model, ReleaseSpec, RunDirs, RunId, RunSpec, SessionId};
 
+pub use binary::BinaryError;
 pub use catalogue::CatalogueError;
 pub use stream::PiReader;
 
@@ -70,11 +71,25 @@ pub struct Pi {
 impl Pi {
     /// pi, knowing no model's price.
     #[must_use]
-    pub fn new(config: &PiConfig) -> Self {
+    pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
-            program: config.program.clone(),
+            program: program.into(),
             priced: Arc::default(),
         }
+    }
+
+    /// pi, at the absolute path of `runner.local.pi.program`, which must start with an empty home.
+    ///
+    /// # Errors
+    ///
+    /// The binary is not on the `PATH`, cannot be run, or fails to start.
+    pub fn start(program: &Path) -> Result<Self, BinaryError> {
+        let program = binary::resolve(program)?;
+        binary::check(&program)?;
+        Ok(Self {
+            program,
+            priced: Arc::default(),
+        })
     }
 
     /// pi, knowing the prices of the models it reaches with the variables of `env` alone, its

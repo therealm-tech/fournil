@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use domain::budget::{Amount, Unit};
 use domain::config::{
-    AuthConfig, AutoRelease, Budgets, DatabaseConfig, Engines, OperatorConfig, PiConfig,
-    ProjectConfig, RepositoryConfig, RoleConfig, Roles, RunnerConfig, Timing,
+    AuthConfig, AutoRelease, Budgets, DatabaseConfig, Engines, LocalPi, LocalRunnerSettings,
+    OperatorConfig, PiConfig, ProjectConfig, RepositoryConfig, RoleConfig, Roles, RunnerConfig,
+    Timing,
 };
 use domain::run::{Model, Usd};
 
@@ -77,10 +78,18 @@ pub fn operator(
                     "ANTHROPIC_API_KEY".to_owned(),
                     "ANTHROPIC_OAUTH_TOKEN".to_owned(),
                 ],
-                ..PiConfig::default()
             },
         },
-        runner: RunnerConfig::default(),
+        runner: RunnerConfig {
+            local: LocalRunnerSettings {
+                pi: LocalPi {
+                    program: std::env::var_os("FOURNIL_TEST_PI")
+                        .map_or_else(|| LocalPi::default().program, Into::into),
+                },
+                ..LocalRunnerSettings::default()
+            },
+            ..RunnerConfig::default()
+        },
         budgets: Budgets {
             unit: Unit::Usd,
             per_ticket: Amount::Usd(budget),

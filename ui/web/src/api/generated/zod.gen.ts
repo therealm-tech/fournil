@@ -270,6 +270,24 @@ export const zDefaultModelsResponse = z.object({
     specCheck: zModelChoiceResponse.nullish()
 });
 
+export const zModelProviderKindResponse = z.union([
+    z.literal('anthropicApiKey'),
+    z.literal('claudeSubscription'),
+    z.literal('openaiCompatible')
+]);
+
+export const zCreateModelProviderRequest = z.object({
+    baseUrl: z.string().max(2000).nullish(),
+    credential: z.string().min(1).max(4096).nullish(),
+    kind: zModelProviderKindResponse,
+    models: z.array(zDeclaredModelRequest).max(100).optional().default([]),
+    name: z.string().max(80)
+});
+
+export const zModelProviderPath = z.object({
+    providerId: z.uuid()
+});
+
 /**
  * A model and its prices in US dollars per million tokens; `null` for a price nobody gave.
  * A dollar budget takes only a model with both.
@@ -361,24 +379,6 @@ export const zProviderKindResponse = z.enum([
     'github',
     'gitlab'
 ]);
-
-export const zProviderKindResponse2 = z.union([
-    z.literal('anthropicApiKey'),
-    z.literal('claudeSubscription'),
-    z.literal('openaiCompatible')
-]);
-
-export const zCreateProviderRequest = z.object({
-    baseUrl: z.string().max(2000).nullish(),
-    credential: z.string().min(1).max(4096).nullish(),
-    kind: zProviderKindResponse2,
-    models: z.array(zDeclaredModelRequest).max(100).optional().default([]),
-    name: z.string().max(80)
-});
-
-export const zProviderPath = z.object({
-    providerId: z.uuid()
-});
 
 /**
  * A login provider of the instance.
@@ -702,6 +702,21 @@ export const zMilestoneResponse = z.object({
 });
 
 /**
+ * A provider, never with its credential.
+ */
+export const zModelProviderResponse = z.object({
+    baseUrl: z.string().nullish(),
+    createdAt: zTime,
+    creatorId: z.string().nullish(),
+    credentialStored: z.boolean(),
+    id: z.string(),
+    kind: zModelProviderKindResponse,
+    models: z.array(zModelResponse),
+    name: z.string(),
+    updatedAt: zTime
+});
+
+/**
  * One page of a collection.
  */
 export const zPage12 = z.object({
@@ -741,6 +756,16 @@ export const zPage2 = z.object({
     total: z.int().gte(0)
 });
 
+/**
+ * One page of a collection.
+ */
+export const zPage6 = z.object({
+    items: z.array(zModelProviderResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
+});
+
 export const zProfileResponse = z.object({
     budget: zBudgetResponse,
     createdAt: zTime,
@@ -755,31 +780,6 @@ export const zProfileResponse = z.object({
  */
 export const zPage8 = z.object({
     items: z.array(zProfileResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
-});
-
-/**
- * A provider, never with its credential.
- */
-export const zProviderResponse2 = z.object({
-    baseUrl: z.string().nullish(),
-    createdAt: zTime,
-    creatorId: z.string().nullish(),
-    credentialStored: z.boolean(),
-    id: z.string(),
-    kind: zProviderKindResponse2,
-    models: z.array(zModelResponse),
-    name: z.string(),
-    updatedAt: zTime
-});
-
-/**
- * One page of a collection.
- */
-export const zPage6 = z.object({
-    items: z.array(zProviderResponse2),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     total: z.int().gte(0)
@@ -1035,21 +1035,21 @@ export const zUpdateDefaultsRequest = z.object({
 });
 
 /**
+ * What changes; a field left out keeps its value. Its kind never changes.
+ */
+export const zUpdateModelProviderRequest = z.object({
+    baseUrl: z.string().max(2000).nullish(),
+    credential: z.string().min(1).max(4096).nullish(),
+    models: z.array(zDeclaredModelRequest).max(100).nullish(),
+    name: z.string().max(80).nullish()
+});
+
+/**
  * A profile's models and budget, both replaced. Its name stays.
  */
 export const zUpdateProfileRequest = z.object({
     budget: zBudgetRequest,
     models: zProfileModelsRequest.optional()
-});
-
-/**
- * What changes; a field left out keeps its value. Its kind never changes.
- */
-export const zUpdateProviderRequest = z.object({
-    baseUrl: z.string().max(2000).nullish(),
-    credential: z.string().min(1).max(4096).nullish(),
-    models: z.array(zDeclaredModelRequest).max(100).nullish(),
-    name: z.string().max(80).nullish()
 });
 
 /**
@@ -1462,7 +1462,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugModelProvidersQuery = z.object({
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugModelProvidersResponse = zPage6;
 
-export const zPostApiV1WorkspacesByWorkspaceSlugModelProvidersBody = zCreateProviderRequest;
+export const zPostApiV1WorkspacesByWorkspaceSlugModelProvidersBody = zCreateModelProviderRequest;
 
 export const zPostApiV1WorkspacesByWorkspaceSlugModelProvidersPath = z.object({
     workspaceSlug: z.string()
@@ -1471,7 +1471,7 @@ export const zPostApiV1WorkspacesByWorkspaceSlugModelProvidersPath = z.object({
 /**
  * A provider, never with its credential.
  */
-export const zPostApiV1WorkspacesByWorkspaceSlugModelProvidersResponse = zProviderResponse2;
+export const zPostApiV1WorkspacesByWorkspaceSlugModelProvidersResponse = zModelProviderResponse;
 
 export const zDeleteApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdPath = z.object({
     workspaceSlug: z.string(),
@@ -1491,12 +1491,12 @@ export const zGetApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdPath = 
 /**
  * A provider, never with its credential.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdResponse = zProviderResponse2;
+export const zGetApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdResponse = zModelProviderResponse;
 
 /**
  * What changes; a field left out keeps its value. Its kind never changes.
  */
-export const zPatchApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdBody = zUpdateProviderRequest;
+export const zPatchApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdBody = zUpdateModelProviderRequest;
 
 export const zPatchApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdPath = z.object({
     workspaceSlug: z.string(),
@@ -1506,7 +1506,7 @@ export const zPatchApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdPath 
 /**
  * A provider, never with its credential.
  */
-export const zPatchApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdResponse = zProviderResponse2;
+export const zPatchApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdResponse = zModelProviderResponse;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdModelsPath = z.object({
     workspaceSlug: z.string(),

@@ -2,14 +2,15 @@ import type { z } from "zod";
 import { logger } from "../log";
 
 /**
- * A failed API call: its HTTP status, the problem's `type` when the body had one, and the
- * seconds `Retry-After` asks to wait.
+ * A failed API call: its HTTP status, the problem's `type` and `detail` when the body had
+ * them, and the seconds `Retry-After` asks to wait.
  */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly kind: string | undefined,
     readonly retryAfter?: number,
+    readonly detail?: string,
   ) {
     super(`the API answered ${status}${kind ? ` (${kind})` : ""}`);
     this.name = "ApiError";
@@ -39,16 +40,24 @@ export function withQuery(path: string, query: Query = {}): string {
   return search ? `${path}?${search}` : path;
 }
 
-async function problemType(response: Response): Promise<string | undefined> {
+interface Problem {
+  kind?: string;
+  detail?: string;
+}
+
+async function problem(response: Response): Promise<Problem> {
   try {
     const body: unknown = await response.json();
-    if (body !== null && typeof body === "object" && "type" in body) {
-      return String(body.type);
+    if (body !== null && typeof body === "object") {
+      return {
+        ...("type" in body ? { kind: String(body.type) } : {}),
+        ...("detail" in body && typeof body.detail === "string" ? { detail: body.detail } : {}),
+      };
     }
   } catch {
-    return undefined;
+    return {};
   }
-  return undefined;
+  return {};
 }
 
 /** Reads a resource, and checks that it has the shape the contract gives it. */
@@ -63,7 +72,7 @@ export async function getJson<Schema extends z.ZodType>(
     ...(signal ? { signal } : {}),
   });
   if (!response.ok) {
-    const error = new ApiError(response.status, await problemType(response));
+    const error = new ApiError(response.status, (await problem(response)).kind);
     logger.debug("api.failed", { url, status: response.status, kind: error.kind });
     throw error;
   }
@@ -90,10 +99,12 @@ async function sendRaw(method: Method, url: string, body?: unknown): Promise<Res
   });
   if (!response.ok) {
     const retryAfter = Number(response.headers.get("Retry-After") ?? Number.NaN);
+    const { kind, detail } = await problem(response);
     const error = new ApiError(
       response.status,
-      await problemType(response),
+      kind,
       Number.isFinite(retryAfter) ? retryAfter : undefined,
+      detail,
     );
     logger.debug("api.failed", { url, status: response.status, kind: error.kind });
     throw error;

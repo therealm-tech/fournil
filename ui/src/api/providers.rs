@@ -36,7 +36,7 @@ use crate::state::AppState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub enum ProviderKindResponse {
+pub enum ModelProviderKindResponse {
     /// An Anthropic API key, offering pi's Anthropic models.
     AnthropicApiKey,
     /// A Claude subscription's OAuth token, as `claude setup-token` makes, offering pi's
@@ -46,7 +46,7 @@ pub enum ProviderKindResponse {
     OpenaiCompatible,
 }
 
-impl From<ProviderKind> for ProviderKindResponse {
+impl From<ProviderKind> for ModelProviderKindResponse {
     fn from(kind: ProviderKind) -> Self {
         match kind {
             ProviderKind::AnthropicApiKey => Self::AnthropicApiKey,
@@ -56,12 +56,12 @@ impl From<ProviderKind> for ProviderKindResponse {
     }
 }
 
-impl From<ProviderKindResponse> for ProviderKind {
-    fn from(kind: ProviderKindResponse) -> Self {
+impl From<ModelProviderKindResponse> for ProviderKind {
+    fn from(kind: ModelProviderKindResponse) -> Self {
         match kind {
-            ProviderKindResponse::AnthropicApiKey => Self::AnthropicApiKey,
-            ProviderKindResponse::ClaudeSubscription => Self::ClaudeSubscription,
-            ProviderKindResponse::OpenaiCompatible => Self::OpenaiCompatible,
+            ModelProviderKindResponse::AnthropicApiKey => Self::AnthropicApiKey,
+            ModelProviderKindResponse::ClaudeSubscription => Self::ClaudeSubscription,
+            ModelProviderKindResponse::OpenaiCompatible => Self::OpenaiCompatible,
         }
     }
 }
@@ -89,10 +89,10 @@ impl From<CatalogueModel> for ModelResponse {
 /// A provider, never with its credential.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderResponse {
+pub struct ModelProviderResponse {
     pub id: String,
     pub name: String,
-    pub kind: ProviderKindResponse,
+    pub kind: ModelProviderKindResponse,
     /// An OpenAI-compatible provider's only.
     pub base_url: Option<String>,
     /// Whether a credential is stored. It is never shown again.
@@ -106,7 +106,7 @@ pub struct ProviderResponse {
     pub updated_at: Time,
 }
 
-impl From<Provider> for ProviderResponse {
+impl From<Provider> for ModelProviderResponse {
     fn from(provider: Provider) -> Self {
         Self {
             id: provider.id.to_string(),
@@ -157,11 +157,11 @@ impl From<DeclaredModelRequest> for DeclaredModel {
 
 #[derive(Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateProviderRequest {
+pub struct CreateModelProviderRequest {
     /// Unique in the workspace.
     #[validate(length(max = 80), custom(function = named))]
     pub name: String,
-    pub kind: ProviderKindResponse,
+    pub kind: ModelProviderKindResponse,
     /// An OpenAI-compatible provider's, which it needs: `https://` to a host the operator
     /// allows, its `/models` listing the models.
     #[validate(length(max = 2000))]
@@ -176,9 +176,9 @@ pub struct CreateProviderRequest {
     pub models: Vec<DeclaredModelRequest>,
 }
 
-impl std::fmt::Debug for CreateProviderRequest {
+impl std::fmt::Debug for CreateModelProviderRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CreateProviderRequest")
+        f.debug_struct("CreateModelProviderRequest")
             .field("name", &self.name)
             .field("kind", &self.kind)
             .finish_non_exhaustive()
@@ -188,7 +188,7 @@ impl std::fmt::Debug for CreateProviderRequest {
 /// What changes; a field left out keeps its value. Its kind never changes.
 #[derive(Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct UpdateProviderRequest {
+pub struct UpdateModelProviderRequest {
     #[validate(length(max = 80), custom(function = named))]
     pub name: Option<String>,
     #[validate(length(max = 2000))]
@@ -201,9 +201,9 @@ pub struct UpdateProviderRequest {
     pub models: Option<Vec<DeclaredModelRequest>>,
 }
 
-impl std::fmt::Debug for UpdateProviderRequest {
+impl std::fmt::Debug for UpdateModelProviderRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UpdateProviderRequest")
+        f.debug_struct("UpdateModelProviderRequest")
             .field("name", &self.name)
             .finish_non_exhaustive()
     }
@@ -211,7 +211,7 @@ impl std::fmt::Debug for UpdateProviderRequest {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderPath {
+pub struct ModelProviderPath {
     pub provider_id: Uuid,
 }
 
@@ -295,7 +295,7 @@ async fn list_providers(
     State(state): State<AppState>,
     seat: Seat,
     Query(page): Query<PageQuery>,
-) -> Result<Json<Page<ProviderResponse>>, ApiError> {
+) -> Result<Json<Page<ModelProviderResponse>>, ApiError> {
     seat.require(WorkspaceRole::Admin)?;
     page.validate()?;
     let providers = state
@@ -304,15 +304,15 @@ async fn list_providers(
         .providers()
         .providers(seat.workspace.id, page.window())
         .await?;
-    Ok(Json(page.answer(providers, ProviderResponse::from)))
+    Ok(Json(page.answer(providers, ModelProviderResponse::from)))
 }
 
 async fn create_provider(
     State(state): State<AppState>,
     seat: Seat,
     headers: HeaderMap,
-    request: Result<Json<CreateProviderRequest>, JsonRejection>,
-) -> Result<(StatusCode, Json<ProviderResponse>), ApiError> {
+    request: Result<Json<CreateModelProviderRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<ModelProviderResponse>), ApiError> {
     seat.may_change(WorkspaceRole::Admin)?;
     let auth = from_ui(&state, &headers)?;
     let key = key(&state)?;
@@ -384,8 +384,8 @@ async fn provider(state: &AppState, seat: &Seat, id: Uuid) -> Result<Provider, A
 async fn get_provider(
     State(state): State<AppState>,
     seat: Seat,
-    Path(path): Path<ProviderPath>,
-) -> Result<Json<ProviderResponse>, ApiError> {
+    Path(path): Path<ModelProviderPath>,
+) -> Result<Json<ModelProviderResponse>, ApiError> {
     seat.require(WorkspaceRole::Admin)?;
     Ok(Json(
         provider(&state, &seat, path.provider_id).await?.into(),
@@ -411,10 +411,10 @@ async fn broken_by(
 async fn update_provider(
     State(state): State<AppState>,
     seat: Seat,
-    Path(path): Path<ProviderPath>,
+    Path(path): Path<ModelProviderPath>,
     headers: HeaderMap,
-    request: Result<Json<UpdateProviderRequest>, JsonRejection>,
-) -> Result<Json<ProviderResponse>, ApiError> {
+    request: Result<Json<UpdateModelProviderRequest>, JsonRejection>,
+) -> Result<Json<ModelProviderResponse>, ApiError> {
     seat.may_change(WorkspaceRole::Admin)?;
     let auth = from_ui(&state, &headers)?;
     let key = key(&state)?;
@@ -501,7 +501,7 @@ async fn update_provider(
 async fn delete_provider(
     State(state): State<AppState>,
     seat: Seat,
-    Path(path): Path<ProviderPath>,
+    Path(path): Path<ModelProviderPath>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     seat.may_change(WorkspaceRole::Admin)?;
@@ -547,7 +547,7 @@ async fn delete_provider(
 async fn list_models(
     State(state): State<AppState>,
     seat: Seat,
-    Path(path): Path<ProviderPath>,
+    Path(path): Path<ModelProviderPath>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<ModelResponse>>, ApiError> {
     seat.require(WorkspaceRole::Admin)?;
@@ -577,7 +577,7 @@ fn create_docs(op: TransformOperation<'_>) -> TransformOperation<'_> {
                              never returned.",
                         )
                         .security_requirement(SCHEME_SESSION)
-                        .response::<201, Json<ProviderResponse>>(),
+                        .response::<201, Json<ModelProviderResponse>>(),
                     CHANGE,
                 ),
                 SAVE,

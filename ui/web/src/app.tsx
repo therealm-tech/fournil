@@ -10,6 +10,7 @@ import { Account } from "./pages/Account";
 import { Admin } from "./pages/Admin";
 import { Attention } from "./pages/Attention";
 import { Board } from "./pages/Board";
+import { Budget } from "./pages/Budget";
 import { Flow } from "./pages/Flow";
 import { History } from "./pages/History";
 import { Home } from "./pages/Home";
@@ -19,6 +20,8 @@ import { Members } from "./pages/Members";
 import { Messages } from "./pages/Messages";
 import { Milestone } from "./pages/Milestone";
 import { NewWorkspace } from "./pages/NewWorkspace";
+import { Profiles } from "./pages/Profiles";
+import { Providers as ModelProviders } from "./pages/Providers";
 import { Releases } from "./pages/Releases";
 import { Repositories } from "./pages/Repositories";
 import { Reset } from "./pages/Reset";
@@ -82,9 +85,12 @@ export function AppRoutes() {
           <Route path="history" element={<History />} />
           <Route path="releases" element={<Releases />} />
           <Route path="projects/:projectName/milestones/:milestoneTitle" element={<Milestone />} />
+          <Route path="budget" element={<Budget />} />
           <Route element={<ManagersOnly />}>
             <Route path="members" element={<Members />} />
             <Route path="repositories" element={<Repositories />} />
+            <Route path="providers" element={<ModelProviders />} />
+            <Route path="profiles" element={<Profiles />} />
             <Route path="settings" element={<Settings />} />
           </Route>
           <Route path="*" element={<NotFound />} />

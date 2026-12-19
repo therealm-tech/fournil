@@ -1,10 +1,14 @@
 import type {
+  DefaultsResponse,
   EventResponse,
   InvitationResponse,
   MemberInvitationResponse,
   MemberResponse,
   MessageResponse,
   MilestoneResponse,
+  ModelProviderResponse,
+  ModelResponse,
+  ProfileResponse,
   ProjectResponse,
   ReachableRepositoryResponse,
   ReleaseResponse,
@@ -49,7 +53,18 @@ export interface FakeData {
   messages: MessageResponse[];
   events: EventResponse[];
   releases: ReleaseResponse[];
+  /** By workspace id. */
+  modelProviders: Record<string, ModelProviderResponse[]>;
+  /** pi's Anthropic models, which every Anthropic provider offers. */
+  anthropicModels: ModelResponse[];
+  /** By workspace id; absent until they are set. */
+  defaults: Record<string, DefaultsResponse>;
+  /** By workspace id. */
+  profiles: Record<string, ProfileResponse[]>;
 }
+
+export const ANTHROPIC_PROVIDER = "0193c4e2-0000-7000-8000-0000000000e1";
+export const LOCAL_PROVIDER = "0193c4e2-0000-7000-8000-0000000000e2";
 
 const PROJECT = "shop";
 
@@ -66,6 +81,10 @@ const MARA: UserResponse = {
 const NOW = Date.now();
 
 export const ACME = "0193c4e2-0000-7000-8000-0000000000f1";
+
+function anthropic(model: string) {
+  return { providerId: ANTHROPIC_PROVIDER, providerName: "anthropic", model };
+}
 export const LABS = "0193c4e2-0000-7000-8000-0000000000f2";
 
 function member(
@@ -528,6 +547,72 @@ export function sampleData(): FakeData {
       },
     ],
     renamed: { "acme-old": "acme" },
+    modelProviders: {
+      [ACME]: [
+        {
+          id: ANTHROPIC_PROVIDER,
+          name: "anthropic",
+          kind: "anthropicApiKey",
+          baseUrl: null,
+          credentialStored: true,
+          models: [],
+          creatorId: MARA.id,
+          createdAt: minutesAgo(20 * 24 * 60),
+          updatedAt: minutesAgo(20 * 24 * 60),
+        },
+        {
+          id: LOCAL_PROVIDER,
+          name: "acme-llm",
+          kind: "openaiCompatible",
+          baseUrl: "https://llm.acme.example/v1",
+          credentialStored: false,
+          models: [{ id: "qwen3-coder-30b", inputUsdPerMtok: null, outputUsdPerMtok: null }],
+          creatorId: MARA.id,
+          createdAt: minutesAgo(10 * 24 * 60),
+          updatedAt: minutesAgo(10 * 24 * 60),
+        },
+      ],
+    },
+    anthropicModels: [
+      { id: "claude-haiku-5-5", inputUsdPerMtok: 0.1, outputUsdPerMtok: 0.5 },
+      { id: "claude-opus-5-5", inputUsdPerMtok: 4, outputUsdPerMtok: 20 },
+      { id: "claude-sonnet-5-5", inputUsdPerMtok: 2, outputUsdPerMtok: 10 },
+    ],
+    defaults: {
+      [ACME]: {
+        models: {
+          specCheck: anthropic("claude-haiku-5-5"),
+          author: anthropic("claude-opus-5-5"),
+          reviewer: anthropic("claude-opus-5-5"),
+          releaser: anthropic("claude-sonnet-5-5"),
+        },
+        budget: { unit: "usd", perTicket: 10, attempts: 4, perDay: 80, perRelease: 5 },
+        updatedAt: minutesAgo(5 * 24 * 60),
+      },
+    },
+    profiles: {
+      [ACME]: [
+        {
+          name: "local",
+          label: "fournil::profile::local",
+          models: {
+            specCheck: {
+              providerId: LOCAL_PROVIDER,
+              providerName: "acme-llm",
+              model: "qwen3-coder-30b",
+            },
+            author: {
+              providerId: LOCAL_PROVIDER,
+              providerName: "acme-llm",
+              model: "qwen3-coder-30b",
+            },
+          },
+          budget: { unit: "tokens", perTicket: 2_000_000, attempts: 4, perDay: 5_000_000 },
+          createdAt: minutesAgo(9 * 24 * 60),
+          updatedAt: minutesAgo(9 * 24 * 60),
+        },
+      ],
+    },
     members: {
       [ACME]: [
         member(MARA.id, MARA.email, "owner", { providers: ["GitHub"] }),

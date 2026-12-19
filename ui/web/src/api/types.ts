@@ -59,3 +59,20 @@ export type ReleasesQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspac
 
 /** One page of any collection. */
 export type Page<Item> = Omit<z.infer<typeof schemas.zPage>, "items"> & { items: Item[] };
+
+export type ModelProviderResponse = z.infer<typeof schemas.zModelProviderResponse>;
+export type ModelProviderKind = z.infer<typeof schemas.zModelProviderKindResponse>;
+export type ModelResponse = z.infer<typeof schemas.zModelResponse>;
+export type CreateModelProviderRequest = z.input<typeof schemas.zCreateModelProviderRequest>;
+export type UpdateModelProviderRequest = z.input<typeof schemas.zUpdateModelProviderRequest>;
+export type DeclaredModelRequest = z.input<typeof schemas.zDeclaredModelRequest>;
+export type ModelChoiceRequest = z.input<typeof schemas.zModelChoiceRequest>;
+export type ModelChoiceResponse = z.infer<typeof schemas.zModelChoiceResponse>;
+export type BudgetUnit = z.infer<typeof schemas.zBudgetUnitResponse>;
+export type BudgetResponse = z.infer<typeof schemas.zBudgetResponse>;
+export type BudgetRequest = z.input<typeof schemas.zBudgetRequest>;
+export type DefaultsResponse = z.infer<typeof schemas.zDefaultsResponse>;
+export type UpdateDefaultsRequest = z.input<typeof schemas.zUpdateDefaultsRequest>;
+export type ProfileResponse = z.infer<typeof schemas.zProfileResponse>;
+export type CreateProfileRequest = z.input<typeof schemas.zCreateProfileRequest>;
+export type UpdateProfileRequest = z.input<typeof schemas.zUpdateProfileRequest>;

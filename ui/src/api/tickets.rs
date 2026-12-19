@@ -1,5 +1,6 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use validator::Validate;
 
 use super::shared::{AmountResponse, AttemptsResponse, CostResponse, Page, PageQuery, Time};
 use super::{TAG_TICKETS, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::view::{
@@ -21,7 +22,9 @@ use crate::view::{
 };
 
 /// A ticket: one issue of one repository, and its pull request. Its state comes from the
-/// forge; its history, runs and costs from fournil's event log.
+/// forge while the workspace holds the repository; its history, runs and costs from fournil's
+/// event log, inside the workspace's stays. Of a repository the workspace no longer holds, it
+/// is the log alone, as it stood when the workspace detached it.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketSummaryResponse {
@@ -228,6 +231,7 @@ fn attention(
     since: Option<jiff::Timestamp>,
 ) -> Option<AttentionResponse> {
     let history = view.history(ticket);
+    let history = history.as_deref();
     let since = since
         .or_else(|| history.and_then(|h| h.last_event_at))
         .unwrap_or(view.now);
@@ -236,7 +240,9 @@ fn attention(
             let questions = history.and_then(|h| h.questions.as_ref());
             Some(AttentionResponse {
                 reason: AttentionReason::Questions,
-                questions: questions.map_or_default(|q| q.0.clone()),
+                questions: questions
+                    .filter(|_| view.reads_agents)
+                    .map_or_default(|q| q.0.clone()),
                 detail: None,
                 since: Time(since),
                 reminder_at: questions.and_then(|q| {
@@ -247,7 +253,9 @@ fn attention(
         Standing::Tracked(TicketState::NeedsHuman) => Some(AttentionResponse {
             reason: AttentionReason::Stopped,
             questions: Vec::new(),
-            detail: history.and_then(|h| h.escalation.clone()),
+            detail: history
+                .filter(|_| view.reads_agents)
+                .and_then(|h| h.escalation.clone()),
             since: Time(since),
             reminder_at: None,
         }),
@@ -266,17 +274,18 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
     let standing = view.standing(ticket);
     let since = view.since(ticket, standing);
     let runs = view.current_runs_of(ticket);
-    let issue = view.forge.issue(ticket);
+    let forge = view.live(&ticket.repo);
+    let issue = forge.and_then(|f| f.issue(ticket));
     TicketSummaryResponse {
         id: ticket_id(ticket),
         repository_id: repository_id(&ticket.repo),
         issue: ticket.issue.0,
-        title: view.forge.title(ticket).map(str::to_owned),
+        title: forge.and_then(|f| f.title(ticket)).map(str::to_owned),
         url: view.ticket_url(ticket),
         state: standing.into(),
         since: since.map(Time),
-        milestone_title: view.milestone_of(ticket).map(str::to_owned),
-        pull_request: view.forge.pull_request(ticket).map(pull_request),
+        milestone_title: view.milestone_of(ticket).map(Cow::into_owned),
+        pull_request: forge.and_then(|f| f.pull_request(ticket)).map(pull_request),
         attempts: AttemptsResponse {
             used: attempts(&runs),
             limit: view.config.budgets.attempts.get(),
@@ -309,7 +318,7 @@ fn parse_states(filter: Option<&str>) -> Result<Option<BTreeSet<&str>>, ApiError
 
 async fn list_tickets(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(query): Query<TicketsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<TicketSummaryResponse>>, ApiError> {
@@ -317,7 +326,7 @@ async fn list_tickets(
     let states = parse_states(query.state.as_deref())?;
     let repositories = list(query.repository_id.as_deref());
     let needle = query.q.as_deref().map(str::to_lowercase);
-    let answer = state.with_view(|view| {
+    let answer = state.with_view(&seat, |view| {
         let mut tickets: Vec<_> = view
             .tickets()
             .into_iter()
@@ -333,7 +342,7 @@ async fn list_tickets(
                     || query
                         .milestone_title
                         .as_ref()
-                        .is_some_and(|m| view.milestone_of(ticket) != Some(m.as_str()))
+                        .is_some_and(|m| view.milestone_of(ticket).as_deref() != Some(m.as_str()))
                 {
                     return None;
                 }
@@ -348,7 +357,11 @@ async fn list_tickets(
                     return None;
                 }
                 if let Some(needle) = &needle {
-                    let title = view.forge.title(ticket).unwrap_or_default().to_lowercase();
+                    let title = view
+                        .live(&ticket.repo)
+                        .and_then(|f| f.title(ticket))
+                        .unwrap_or_default()
+                        .to_lowercase();
                     let number = needle.trim_start_matches('#');
                     if !title.contains(needle.as_str()) && ticket.issue.0.to_string() != number {
                         return None;
@@ -367,24 +380,24 @@ async fn list_tickets(
 
 async fn get_ticket(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Path(path): Path<TicketPath>,
 ) -> Result<Json<TicketResponse>, ApiError> {
     let not_found = || ApiError::NotFound(format!("ticket {}", path.ticket_id));
     let ticket = parse_ticket_id(&path.ticket_id).ok_or_else(not_found)?;
     state
-        .with_view(|view| {
-            if !view.tickets().contains(&ticket) {
+        .with_view(&seat, |view| {
+            if !view.shows_ticket(&ticket) {
                 return None;
             }
-            let issue = view.forge.issue(&ticket);
+            let issue = view.live(&ticket.repo).and_then(|f| f.issue(&ticket));
             let blocks = view
-                .forge
                 .tracked()
                 .filter(|i| i.depends_on.contains(&ticket))
                 .map(|i| ticket_id(&i.ticket))
                 .collect();
             let history = view.history(&ticket);
+            let history = history.as_deref();
             Some(TicketResponse {
                 summary: summary(view, &ticket),
                 blocks,

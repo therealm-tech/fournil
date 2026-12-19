@@ -49,11 +49,11 @@ flowchart LR
   core -->|"append"| events[("event log")]
   core -->|"migrations, instance lock"| database[("PostgreSQL")]
 
-  browser["browser or API client"] -->|"HTTPS"| ui["fournil ui<br/>read-only"]
+  browser["browser or API client"] -->|"HTTPS"| ui["fournil ui"]
   events -->|"index, follow"| ui
   artifacts -->|"transcripts"| ui
   ui -->|"ticket state"| forge
-  ui -->|"accounts, credentials"| database
+  ui -->|"accounts, workspaces, credentials"| database
   ui -->|"OAuth, OpenID Connect"| providers["login providers"]
 ```
 
@@ -355,8 +355,9 @@ The skill is [skills/fournil-tickets/SKILL.md](skills/fournil-tickets/SKILL.md),
 the binary and sent as the server's instructions to every client, so an agent gets the format
 without installing anything; the README says how to install it as a skill as well.
 
-**Web UI (`fournil ui`).** A separate process that shows what fournil observed and did, and
-changes nothing: every action it offers is a link to the issue or the pull request on the forge.
+**Web UI (`fournil ui`).** A separate process that shows what fournil observed and did, per
+workspace, and changes no ticket: every action it offers on the work is a link to the issue or
+the pull request on the forge. What it changes is its own: accounts and workspaces.
 It serves a public JSON API under `/api/v1`, its OpenAPI document at `/openapi.json` and its
 reference at `/docs`, and a React single-page app, embedded in the binary, that reads only that
 API. Its sources are the event log, which it indexes in memory at start-up and then follows as it
@@ -405,18 +406,80 @@ last event it went past and the transcript entries it sent, so a client reconnec
 `Last-Event-ID` resumes where it left off; a heartbeat every 15 seconds says how recent the index
 is.
 
-Every handler answers for a signed-in account, and every account reads everything the UI
-shows: the API has no per-repository filter.
+#### Workspaces
+
+A workspace is where a team reads what fournil does: a name, a slug unique on the instance,
+its members each with a role, and the repositories it holds. An `owner` does everything,
+deleting the workspace and managing admins and owners included; an `admin` changes its
+settings and manages its members and viewers; a `member` reads everything it shows; a `viewer`
+reads its board, tickets, costs and history, without what agents wrote. The last owner can
+neither leave nor be demoted, checked under a lock on the workspace's row, so that two owners
+demoting each other at once cannot both succeed. A role change, a removal and a new member
+invitation read the role of the account asking, and of the member it touches, under that same
+lock: an admin's change racing an owner's promotion finds the promoted owner and is refused. An instance admin manages accounts and
+which workspace holds each repository, not what a workspace shows: it reads none it is not a
+member of.
+
+Every read of what fournil observed sits under `/api/v1/workspaces/{slug}`, and the `Seat`
+extractor reads the caller's role there on every request. A workspace the caller is not a
+member of answers 404, like one that does not exist, so that a slug tells a stranger nothing. A
+renamed workspace keeps its earlier slugs, which no other workspace can take: one answers 308 to
+the same address under the current slug, after the membership check, and an old link never
+leads to another workspace. A deleted workspace's slugs stay taken, by no workspace, and answer
+404. Slugs are not secret: creating or renaming a workspace answers 409 `slug-taken` for a slug
+any workspace has or had, so a signed-in account can tell which slugs exist, and a slug alone
+reads nothing. Removing a member takes effect at their next request: their sessions
+no longer reach the workspace, and their API tokens for it are deleted.
+
+A member invitation is a link an owner or admin creates for a role they manage,
+`<public URL>/join#<secret>`, valid seven days and once: the first signed-in account that
+redeems it joins with that role. It works only while its creator is active and still manages
+that role. It creates no account, so that no workspace admin goes around the allowlist, and its
+email is a label for whoever created it. Its secret is drawn and stored like an account
+invitation's, SHA-256 only, and redeemed by a single `UPDATE`; an account that is a member
+already gets its membership back and leaves the link unused. Opening the link joins nothing:
+the page first shows the workspace's name and the role, which `POST /api/v1/membership-previews`
+answers for the secret in its body, then joins on a click on *Join*, or, for someone signed
+out, on the click on a login provider below that same name and role. A look-alike workspace's
+link therefore cannot make a person a member, and collect what they enter there, without them
+seeing whose workspace it is.
+
+A workspace holds repositories of the configuration, one workspace at a time. Only an instance
+admin attaches one, at `PUT /api/v1/repositories/{id}/workspace`, and only an instance admin
+lists them all, with the workspace holding each, at `GET /api/v1/repositories`: an account that
+creates a workspace, and owns it, cannot attach to it a repository whose tickets, runs and
+transcripts it should not read. A workspace lists only the repositories it holds, and its owners
+and admins detach them. The attachment lives at the repository's address rather than the
+workspace's because the instance admin who sets it need not be a member, and a `PUT` of the
+holder states the outcome, so that a retry attaches nothing twice. A workspace reads of each
+what the log recorded from the moment it attached it until it detached it: tickets, runs,
+messages and who read them, releases, milestones and events from before, or while another
+workspace held it, stay out. What the forges say now, a ticket's label, title, pull request and
+who set it `ready`, a repository's milestones and published releases, it reads only of the
+repositories it holds: of one it detached, it reads the log alone, inside its stays. A ticket
+shows while the forge tracks it in a repository the workspace holds, or once the log names it
+inside a stay, and its state, questions, escalation reason, branch and milestone come from the
+log inside the stays: a former holder sees it as it stood when it left, a new holder nothing of
+what came before. A project shows with the repositories of it the workspace holds or held, and
+no other; `View` in [ui/src/view.rs](ui/src/view.rs) is the one place handlers read the index
+and the forges' snapshot through, and it applies these bounds. An event about no repository,
+such as the operator's daily spend, belongs to no workspace. For a viewer, the API itself
+withholds a ticket's questions and escalation reason, a release's note, why its note lists
+titles and why it is stuck, the free-text fields of events, broker messages and transcripts
+(403), and keeps the codes.
 
 The single-page app lives in [ui/web/](ui/web/): React and TypeScript, built by Vite into
 `ui/web/dist`, which [ui/build.rs](ui/build.rs) embeds in the crate and
 [ui/src/web.rs](ui/src/web.rs) serves for every path the API and the login flow do not answer,
 `index.html` standing in for the client-side routes. Its types and zod schemas are generated from
 the OpenAPI document, so every response is checked against the contract where it enters the app.
-TanStack Query caches the reads; one `EventSource` on `/api/v1/updates` invalidates them as events
-arrive and carries the transcript of the run a page follows. Filters live in the URL query, so a
-view is a link. The app's pages carry a strict Content Security Policy, `default-src 'self'` with no
-inline script, and its fonts are embedded, so it loads nothing from another origin. What agents and
+The pages of a workspace sit under `/w/<slug>`, and that slug, read once by the route, names the
+workspace of every read; an earlier slug of a renamed workspace answers under the current one,
+which replaces it in the address. `/` opens the workspace the browser used last, kept in its
+local storage. TanStack Query caches the reads; one `EventSource` on the workspace's
+`/api/v1/workspaces/<slug>/updates` invalidates them as events arrive and carries the transcript
+of the run a page follows. Filters live in the URL query, so a view is a link. The app's pages
+carry a strict Content Security Policy, `default-src 'self'` with no inline script, and its fonts are embedded, so it loads nothing from another origin. What agents and
 people wrote (transcripts, messages, questions, titles) is rendered as text only, never as markup.
 A release note is the one exception, read as Markdown by a renderer of the app's own that builds
 headings, lists, paragraphs, code, bold and links as React elements, never HTML, and makes a link
@@ -482,7 +545,7 @@ sequenceDiagram
     participant B as Browser
     participant U as fournil ui
     participant P as Provider
-    B->>U: GET /auth/{provider}/login?returnTo=/path
+    B->>U: POST /auth/{provider}/login, returnTo=/path, from a form of the UI
     U->>B: 303 to the provider, state and S256 challenge, login cookie
     B->>P: authorize
     P->>B: 303 to /auth/{provider}/callback with code and state
@@ -493,8 +556,10 @@ sequenceDiagram
     U->>B: 303 to /path, session cookie
 ```
 
-The login cookie holds the provider, a random `state`, the PKCE verifier, `returnTo` and, for a
-link, the account asking, signed and valid ten minutes; the callback refuses a `state` that does
+A login starts only from a form the UI's own pages post, its `Origin` the public URL's: another
+site cannot start one and sign a browser in to an account of its choosing. The login cookie
+holds the provider, a random `state`, the PKCE verifier, `returnTo`, for a link the account
+asking, and for a member invitation the SHA-256 of its secret, sealed and valid ten minutes; the callback refuses a `state` that does
 not match it, compared in constant time, and drops it whatever the outcome. `returnTo` is a path
 of the UI, one leading `/` and visible ASCII, which the callback puts after the public URL: the
 login never sends a browser to another site. The person's token is used once, for the account's
@@ -503,10 +568,13 @@ identity is the provider's id and the account's subject, linked to one account a
 in with a linked identity opens its account. An unlinked one creates an account only when the
 provider verified its email, the allowlist names that email or its domain, and no account has
 it yet: an account is never taken over by its email, even a matching one. A signed-in person
-links an identity from *Account*, with `?link=true`: the request must come from the UI's own
+links an identity from *Account*, with `link=true`: the request must come from the UI's own
 page, and the callback links it only to the account the session still proves, while that
-account is active and on the same epoch; an identity linked elsewhere is refused. Unlinking keeps at least one way to sign in. A failure comes back
-as `?error=<code>` on `/login` or `/account`, never as the provider's own message.
+account is active and on the same epoch; an identity linked elsewhere is refused. Unlinking keeps at least one way to sign in. A login started from a member
+invitation link carries its secret in the form's body, never in a URL; the callback signs the
+person in, joins the workspace with that invitation and opens it, or comes back to `/join` with
+`?error=invalid-link`. A failure comes back as `?error=<code>` on `/login` or `/account`, never
+as the provider's own message.
 
 #### Sessions
 
@@ -517,7 +585,9 @@ the account's, proves nothing. Changing or resetting a password, and disabling a
 one to the epoch, which drops every session of the account at once, on every instance and
 across restarts; a password change signs its own browser in again with the new epoch. An update
 stream is authorized for five minutes at most, then ends, and the browser reconnects with its
-`Last-Event-ID` to be checked again.
+`Last-Event-ID` to be checked again. Before each batch it sends, a stream also reads the
+caller's membership, role and the workspace's repositories again: it ends once the caller is no
+member, and what it sends next follows a new role or a repository detached meanwhile.
 
 Both cookies are `HttpOnly`, `SameSite=Lax` and `Path=/`, whatever path the public URL has. When
 the public URL is `https`, they are `Secure` and named `__Host-fournil_session` and
@@ -541,8 +611,10 @@ carrying a token gets 403 `session-required`, so that no token renews itself. A 
 carries: an unknown, expired or revoked token, or one whose account is disabled, answers the same
 401. Any other credential there, such as the `Basic` a reverse proxy passes along, is not
 fournil's: the request is read from its cookie, so the UI keeps working behind such a proxy. A
-token reads what its account reads, and manages nothing: accounts, invitations, resets, links
-and tokens all take a session. A password change keeps the tokens and a reset deletes them;
+token belongs to an account and one workspace it is a member of: it reads that workspace under
+the account's role there at the time of each request, no other workspace, and manages nothing:
+accounts, workspaces, invitations, resets, links and tokens all take a session. Leaving the
+workspace, or being removed from it, deletes the account's tokens for it. A password change keeps the tokens and a reset deletes them;
 disabling the account refuses them, until it is enabled again. A token is never logged; its id is, at the debug level.
 
 #### Browsers on other sites
@@ -569,7 +641,7 @@ takes the UI's page or an allowed origin.
 | invitation and reset links | an admin's session stolen, or an admin removed | no link sets the super admin's password; every link dies with its creator's admin role, active account or session epoch |
 | the super admin | an account registered with its email ahead of the configuration | that account loses its identities, tokens and reset links as it becomes the super admin |
 | API tokens | a copy of the database | only their SHA-256 is stored |
-| API tokens | a token leaked | 1 to 90 days, revoked by its owner, refused once the account is disabled, spotted by its prefix |
+| API tokens | a token leaked | one workspace, its owner's role there, 1 to 90 days, revoked by its owner or with their membership, refused once the account is disabled, spotted by its prefix |
 | API tokens | a stolen token escalating | no token creates a token, nor manages any account |
 | linked identities | a provider account claiming someone's email | sign-up only on a verified email the allowlist names, never onto an existing account |
 | linked identities | linking the attacker's identity to a victim's account | linking takes the victim's session and the UI's own page, and the `state` of the login cookie |
@@ -577,6 +649,22 @@ takes the UI's page or an allowed origin.
 | session cookies | forgery or tampering | HMAC-SHA256 under a key derived for cookies only |
 | session cookies | theft | `HttpOnly`, `Secure` and `__Host-` over https, eight hours, logout revocation, the epoch |
 | session cookies | another site acting as the person | `SameSite=Lax`, the origin check on every change, a CSP with no inline script |
+| workspace content | a stranger guessing slugs | 404 alike for a missing workspace and one the caller is not a member of, before any redirect |
+| workspace content | a removed member's session or API token | the membership read on every request and before every batch of an open update stream; their tokens for the workspace deleted |
+| workspace content | an admin raising themselves or a friend | admins manage members and viewers only; owners alone grant admin or owner |
+| workspace content | an old link leading to another workspace | a slug stays its workspace's for good, and taken by none once it is deleted |
+| workspace slugs | an account listing them through `slug-taken` | slugs are not secret: one grants nothing without a membership |
+| workspace content | an account attaching repositories it should not read | only an instance admin attaches, and lists the instance's repositories |
+| workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
+| workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the local runner gives none, its agents reading what fournil's account reads (Limitations) |
+| workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
+| what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
+| member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
+| member invitations | a workspace admin letting in someone the allowlist refuses | a member invitation creates no account |
+| member invitations | an admin demoted or removed | a link works only while its creator still grants its role |
+| member invitations | a look-alike workspace joining a person who opens its link | the page shows the workspace's name and the role, and joins only on a click |
+| member invitations | the secret left in the browser or a URL during a provider login | it goes in the login form's body and, as its SHA-256, in the sealed login cookie of that login alone, never in storage, a URL or a log |
+| provider logins | another site starting a login, to sign a browser in to an account it controls | a login starts only from a form the UI's own pages post, checked by its `Origin` |
 
 What it does not stop: a person who holds an admin's session invites anyone while it lasts; a
 stolen cookie works until it expires, the account's epoch changes, or the person logs out on that
@@ -1135,9 +1223,11 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 
 ## Limitations
 
-- **Every account reads everything the UI shows.** An account has an instance role and nothing
-  finer: no access control per project or repository, so an invitation is for someone who may
-  see the whole instance.
+- **`fournil run` works every repository of the configuration.** A workspace chooses which of
+  them it reads, not which fournil works on.
+- **A transcript can quote any repository of its run's context.** Projects and their contexts
+  come from the configuration, so a run of one workspace's repository can read, and its
+  transcript quote, a context repository another workspace holds.
 - **fournil sends no mail.** Invitation and reset links reach a person through an admin, and an
   email proves nothing about who holds it.
 - **Login failures and logouts are counted in memory**, per process: a restart forgets them,
@@ -1154,9 +1244,13 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   another instance took the lock in that window, both may start a run. An instance that takes
   the lock over from another machine does not see the runs the other left going, and resumes
   their sessions beside them.
-- **The local process runner is not a security boundary.** The agent runs as the same user as
-  fournil and can read what that user can read, the other runs' broker tokens included; the
-  Kubernetes runner is the one that isolates a run.
+- **The local process runner is not a security boundary, between runs or between workspaces.**
+  The agent runs as the same user as fournil and can read what that user can read: the
+  environment of the other runs, their broker tokens included, whatever workspace they belong
+  to; the transcripts of every workspace; the operator's configuration and the credentials it
+  names, the database's included. Under the local runner, the isolation between workspaces
+  holds for people reading through the UI and the API, not for the agents. The Kubernetes runner
+  is the one that isolates a run; which runner an instance uses is the operator's choice.
 - **A run pod is as isolated as its cluster makes it.** Its container shares the node's kernel
   unless `runtime_class` names a sandboxing runtime. The start-up check tries the API server,
   the node and the metadata endpoints, not every address of the cluster: a cluster whose pods,

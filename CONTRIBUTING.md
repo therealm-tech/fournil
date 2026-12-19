@@ -42,7 +42,8 @@ task lint
 
 The single-page app is in [ui/web/](ui/web/), with its dependencies pinned in
 [package-lock.json](ui/web/package-lock.json); `task setup` installs them. To work on it with hot
-reload, against a fake API serving the sample data of [ui/web/src/fake/](ui/web/src/fake/):
+reload, against a fake API serving the sample data of [ui/web/src/fake/](ui/web/src/fake/), where
+the signed-in account owns the workspace `acme` and views `labs`:
 
 ```sh
 task web:dev

@@ -1,4 +1,4 @@
-import { Link, useParams } from "react-router";
+import { useParams } from "react-router";
 import {
   MAX_PAGE,
   useMessageCount,
@@ -17,10 +17,16 @@ import { Stat } from "../components/stat";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
 import { between, budget, date, duration, plural } from "../format";
+import { readsTranscripts } from "../roles";
 import { share, sumCosts } from "../spend";
+import { useWorkspace, WorkspaceLink } from "../workspace";
 
 function Stats({ projectName, milestone }: { projectName: string; milestone: MilestoneResponse }) {
-  const messages = useMessageCount({ projectName, milestoneTitle: milestone.title });
+  const { role } = useWorkspace();
+  const messages = useMessageCount(
+    { projectName, milestoneTitle: milestone.title },
+    readsTranscripts(role),
+  );
   const limit = milestone.limit ?? undefined;
   const { startedAt, closedAt } = milestone;
   return (
@@ -43,15 +49,19 @@ function Stats({ projectName, milestone }: { projectName: string; milestone: Mil
         of={`for ${plural(milestone.tickets.total, "ticket")}`}
       />
       <Stat label="Needed a person" value={milestone.ticketsNeedingAPerson} of="tickets" />
-      <Stat
-        label="Messages"
-        value={messages.data ?? "–"}
-        of={
-          <Link to={href("/messages", { project: projectName, milestone: milestone.title })}>
-            broadcast
-          </Link>
-        }
-      />
+      {readsTranscripts(role) ? (
+        <Stat
+          label="Messages"
+          value={messages.data ?? "–"}
+          of={
+            <WorkspaceLink
+              to={href("/messages", { project: projectName, milestone: milestone.title })}
+            >
+              broadcast
+            </WorkspaceLink>
+          }
+        />
+      ) : null}
     </dl>
   );
 }
@@ -94,9 +104,9 @@ function Tickets({
           {tickets.map((ticket) => (
             <tr key={ticket.id}>
               <th scope="row">
-                <Link to={ticketPath(ticket.id)}>
+                <WorkspaceLink to={ticketPath(ticket.id)}>
                   <span className="mono">#{ticket.issue}</span> {ticket.title ?? ""}
-                </Link>
+                </WorkspaceLink>
               </th>
               <td>
                 <RepositoryName
@@ -180,7 +190,9 @@ export function Milestone() {
                 <h2>
                   Tickets <span className="meta-l">{pages.data ? total : ""}</span>
                 </h2>
-                <Link to={href("/releases", { project: current.projectName })}>Releases</Link>
+                <WorkspaceLink to={href("/releases", { project: current.projectName })}>
+                  Releases
+                </WorkspaceLink>
               </div>
               {pages.error ? (
                 <Failure error={pages.error} />

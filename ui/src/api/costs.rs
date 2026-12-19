@@ -1,5 +1,6 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use axum::Json;
@@ -11,7 +12,7 @@ use validator::Validate;
 
 use super::shared::{CostResponse, Page, PageQuery, Time};
 use super::{TAG_COSTS, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::Run;
 use crate::state::AppState;
@@ -58,7 +59,7 @@ fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
     match grouping {
         CostGrouping::Day => Some(TimeZone::UTC.to_datetime(run.started_at).date().to_string()),
         CostGrouping::Ticket => run.ticket.as_ref().map(ticket_id),
-        CostGrouping::Milestone => view.milestone_of_run(run).map(str::to_owned),
+        CostGrouping::Milestone => view.milestone_of_run(run).map(Cow::into_owned),
         CostGrouping::Repository => run.repository.as_ref().map(repository_id),
         CostGrouping::Project => run
             .repository
@@ -70,13 +71,13 @@ fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
 
 async fn list_costs(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(query): Query<CostsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<CostGroupResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
-    let answer = state.with_view(|view| {
+    let answer = state.with_view(&seat, |view| {
         let mut groups: HashMap<String, Spent> = HashMap::new();
         for run in view.runs() {
             let Some(repo) = &run.repository else {
@@ -92,7 +93,7 @@ async fn list_costs(
                 && query
                     .milestone_title
                     .as_ref()
-                    .is_none_or(|m| view.milestone_of_run(run) == Some(m.as_str()))
+                    .is_none_or(|m| view.milestone_of_run(run).as_deref() == Some(m.as_str()))
                 && query
                     .ticket_id
                     .as_ref()

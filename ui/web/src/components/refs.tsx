@@ -1,6 +1,6 @@
-import { Link } from "react-router";
 import { useTicket } from "../api/queries";
 import { shortId } from "../format";
+import { WorkspaceLink } from "../workspace";
 
 export function ticketPath(ticketId: string): string {
   return `/tickets/${encodeURIComponent(ticketId)}`;
@@ -12,9 +12,9 @@ export function runPath(runId: string): string {
 
 export function RunLink({ runId }: { runId: string }) {
   return (
-    <Link className="mono" to={runPath(runId)} title={runId}>
+    <WorkspaceLink className="mono" to={runPath(runId)} title={runId}>
       {shortId(runId)}
-    </Link>
+    </WorkspaceLink>
   );
 }
 
@@ -22,13 +22,13 @@ export function RunLink({ runId }: { runId: string }) {
 export function TicketLink({ ticketId, title = false }: { ticketId: string; title?: boolean }) {
   const { data: ticket } = useTicket(ticketId);
   if (ticket === undefined) {
-    return <Link to={ticketPath(ticketId)}>{ticketId}</Link>;
+    return <WorkspaceLink to={ticketPath(ticketId)}>{ticketId}</WorkspaceLink>;
   }
   return (
-    <Link to={ticketPath(ticketId)}>
+    <WorkspaceLink to={ticketPath(ticketId)}>
       #{ticket.issue}
       {title && ticket.title ? ` ${ticket.title}` : ""}
-    </Link>
+    </WorkspaceLink>
   );
 }
 

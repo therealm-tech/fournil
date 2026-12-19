@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the accounts database failed")]
-pub struct StoreError(#[from] sqlx::Error);
+pub struct StoreError(#[from] pub(crate) sqlx::Error);
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
@@ -81,10 +81,21 @@ pub struct Identity {
 pub struct ApiToken {
     pub id: Uuid,
     pub user_id: Uuid,
+    /// The one workspace it reads.
+    pub workspace_id: Uuid,
     pub name: String,
     pub created_at: Timestamp,
     pub expires_at: Timestamp,
     pub last_used_at: Option<Timestamp>,
+}
+
+/// Who an API token proves, and what it reaches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TokenBearer {
+    pub token_id: Uuid,
+    pub expires_at: Timestamp,
+    pub workspace_id: Uuid,
+    pub user: User,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,6 +213,7 @@ impl From<IdentityRow> for Identity {
 struct TokenRow {
     id: Uuid,
     user_id: Uuid,
+    workspace_id: Uuid,
     title: String,
     created_at: OffsetDateTime,
     expires_at: OffsetDateTime,
@@ -213,6 +225,7 @@ impl From<TokenRow> for ApiToken {
         Self {
             id: row.id,
             user_id: row.user_id,
+            workspace_id: row.workspace_id,
             name: row.title,
             created_at: timestamp(row.created_at),
             expires_at: timestamp(row.expires_at),
@@ -232,6 +245,7 @@ struct CountedTokenRow {
 struct TokenUserRow {
     token_id: Uuid,
     token_expires_at: OffsetDateTime,
+    token_workspace_id: Uuid,
     #[sqlx(flatten)]
     user: UserRow,
 }
@@ -283,18 +297,18 @@ pub struct SuperAdminWritten {
     pub took_over: bool,
 }
 
-fn timestamp(at: OffsetDateTime) -> Timestamp {
+pub(crate) fn timestamp(at: OffsetDateTime) -> Timestamp {
     Timestamp::from_nanosecond(at.unix_timestamp_nanos())
         .expect("PostgreSQL's timestamps are within jiff's range")
 }
 
-fn offset(at: Timestamp) -> OffsetDateTime {
+pub(crate) fn offset(at: Timestamp) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp_nanos(at.as_nanosecond())
         .expect("jiff's timestamps are within time's range")
 }
 
 /// Whether `error` breaks the unique index or constraint named `constraint`.
-fn violates(error: &sqlx::Error, constraint: &str) -> bool {
+pub(crate) fn violates(error: &sqlx::Error, constraint: &str) -> bool {
     error
         .as_database_error()
         .is_some_and(|e| e.is_unique_violation() && e.constraint() == Some(constraint))
@@ -327,6 +341,12 @@ impl Accounts {
 
     async fn begin(&self) -> StoreResult<Transaction<'static, Postgres>> {
         Ok(self.pool.begin().await?)
+    }
+
+    /// The workspaces these accounts belong to, on the same database.
+    #[must_use]
+    pub fn workspaces(&self) -> crate::workspaces::Workspaces {
+        crate::workspaces::Workspaces::new(self.pool.clone())
     }
 
     /// # Errors
@@ -903,8 +923,8 @@ impl Accounts {
         Ok(())
     }
 
-    /// Stores a token of the account under `digest`, and forgets its tokens expired at
-    /// `now`.
+    /// Stores a token of the account for `workspace_id` under `digest`, and forgets its
+    /// tokens expired at `now`; `None` when the account is no member of that workspace.
     ///
     /// # Errors
     ///
@@ -912,11 +932,12 @@ impl Accounts {
     pub async fn create_token(
         &self,
         user_id: Uuid,
+        workspace_id: Uuid,
         name: &str,
         digest: &Digest,
         expires_at: Timestamp,
         now: Timestamp,
-    ) -> StoreResult<ApiToken> {
+    ) -> StoreResult<Option<ApiToken>> {
         let mut tx = self.begin().await?;
         sqlx::query(include_str!(
             "../queries/accounts/delete_expired_tokens.sql"
@@ -932,10 +953,11 @@ impl Accounts {
                 .bind(name)
                 .bind(&digest[..])
                 .bind(offset(expires_at))
-                .fetch_one(&mut *tx)
+                .bind(workspace_id)
+                .fetch_optional(&mut *tx)
                 .await?;
         tx.commit().await?;
-        Ok(row.into())
+        Ok(row.map(ApiToken::from))
     }
 
     /// The account's tokens unexpired at `now`, newest first.
@@ -976,7 +998,7 @@ impl Accounts {
     }
 
     /// The token stored under `digest`, unexpired at `now` and of an active account, with its
-    /// account and expiry; records its use, at most once a minute.
+    /// account, workspace and expiry; records its use, at most once a minute.
     ///
     /// # Errors
     ///
@@ -985,7 +1007,7 @@ impl Accounts {
         &self,
         digest: &Digest,
         now: Timestamp,
-    ) -> StoreResult<Option<(Uuid, Timestamp, User)>> {
+    ) -> StoreResult<Option<TokenBearer>> {
         let row = sqlx::query_as::<_, TokenUserRow>(include_str!(
             "../queries/accounts/token_by_digest.sql"
         ))
@@ -1001,10 +1023,11 @@ impl Accounts {
             .bind(offset(now))
             .execute(&self.pool)
             .await?;
-        Ok(Some((
-            row.token_id,
-            timestamp(row.token_expires_at),
-            row.user.into(),
-        )))
+        Ok(Some(TokenBearer {
+            token_id: row.token_id,
+            expires_at: timestamp(row.token_expires_at),
+            workspace_id: row.token_workspace_id,
+            user: row.user.into(),
+        }))
     }
 }

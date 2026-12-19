@@ -11,7 +11,7 @@ publish = false
 aide = { version = "=0.16.0-alpha.4", features = ["axum", "axum-json", "axum-query", "macros"] }
 argon2 = "=0.6.0"
 artifact-store-local = { path = "../artifact-store-local" }
-axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
+axum = { version = "=0.8.9", default-features = false, features = ["form", "http1", "json", "original-uri", "query", "tokio"] }
 base64 = "=0.23.1"
 clap.workspace = true
 domain = { path = "../domain" }

@@ -10,7 +10,8 @@ import {
   useState,
 } from "react";
 import { logger } from "../log";
-import { withQuery } from "./client";
+import { useWorkspace } from "../workspace";
+import { withQuery, workspaceApiPath } from "./client";
 import { zUpdateResponse } from "./generated/zod.gen";
 import { LIVE_KEYS } from "./queries";
 import type { TranscriptEntryResponse, UpdateResponse } from "./types";
@@ -45,16 +46,20 @@ function parse(kind: string, data: string): UpdateResponse | undefined {
   return undefined;
 }
 
-/** Follows `GET /updates`: pages refetch when the log grows, and a run's transcript streams. */
+/**
+ * Follows the workspace's `GET updates`: pages refetch when its log grows, and a run's
+ * transcript streams.
+ */
 export function UpdatesProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
+  const { slug } = useWorkspace();
   const [connected, setConnected] = useState(false);
   const [indexedAt, setIndexedAt] = useState<Date>();
   const [runId, setRunId] = useState<string>();
   const listeners = useRef(new Set<TranscriptListener>());
 
   useEffect(() => {
-    const source = new EventSource(withQuery("/api/v1/updates", { runId }));
+    const source = new EventSource(withQuery(workspaceApiPath(slug, "updates"), { runId }));
     let settle: ReturnType<typeof setTimeout> | undefined;
     const refetch = () => {
       clearTimeout(settle);
@@ -83,14 +88,14 @@ export function UpdatesProvider({ children }: { children: ReactNode }) {
     source.onopen = () => setConnected(true);
     source.onerror = () => {
       setConnected(false);
-      logger.info("updates.disconnected", { runId });
+      logger.info("updates.disconnected", { slug, runId });
     };
     for (const kind of KINDS) source.addEventListener(kind, receive);
     return () => {
       clearTimeout(settle);
       source.close();
     };
-  }, [queryClient, runId]);
+  }, [queryClient, slug, runId]);
 
   const followRun = useCallback((id: string) => {
     setRunId(id);

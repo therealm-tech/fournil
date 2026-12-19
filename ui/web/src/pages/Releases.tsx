@@ -1,4 +1,3 @@
-import { Link } from "react-router";
 import { useMilestones, useReleases, useRepositoryIndex } from "../api/queries";
 import type {
   MilestoneRepositoryResponse,
@@ -17,6 +16,7 @@ import { joinList, splitList, useFilters } from "../filters";
 import { date, when } from "../format";
 import { useProject } from "../project";
 import { sumCosts } from "../spend";
+import { WorkspaceLink } from "../workspace";
 
 type RepositoryIndex = ReturnType<typeof useRepositoryIndex>;
 
@@ -194,9 +194,11 @@ function Published({
                 return (
                   <tr key={version}>
                     <th scope="row" className="mono">
-                      <Link to={milestonePath(projectName, { title: version, state: "closed" })}>
+                      <WorkspaceLink
+                        to={milestonePath(projectName, { title: version, state: "closed" })}
+                      >
                         {version}
-                      </Link>
+                      </WorkspaceLink>
                     </th>
                     <td className="num">{published ? when(published, now) : ""}</td>
                     <td>

@@ -1,6 +1,7 @@
 mod costs;
 pub(crate) mod events;
 mod invitations;
+mod members;
 mod messages;
 mod milestones;
 mod projects;
@@ -13,6 +14,10 @@ mod tickets;
 mod tokens;
 mod updates;
 mod users;
+mod workspaces;
+
+#[cfg(test)]
+pub(crate) use workspaces::tests as workspace_tests;
 
 use aide::axum::ApiRouter;
 use aide::openapi::{OpenApi, SecurityScheme, Tag};
@@ -41,6 +46,8 @@ const TAG_EVENTS: &str = "Events";
 const TAG_COSTS: &str = "Costs";
 const TAG_RELEASES: &str = "Releases";
 const TAG_UPDATES: &str = "Updates";
+const TAG_WORKSPACES: &str = "Workspaces";
+const TAG_MEMBERS: &str = "Members";
 
 const SCHEME_SESSION: &str = "session";
 const SCHEME_BEARER: &str = "bearer";
@@ -68,6 +75,7 @@ fn from_ui<'s>(state: &'s AppState, headers: &HeaderMap) -> Result<&'s Arc<Auth>
 }
 
 const FROM_UI: &str = "`cross-site` for any page but the UI's own, allowed origins included.";
+const VIEWER: &str = "`forbidden` for a viewer: what agents wrote is for members.";
 const ADMIN: &str = "`forbidden` for an account that is no instance admin, `session-required` \
                      for an API token, `cross-site` for any page but the UI's own.";
 
@@ -108,29 +116,42 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
         .merge(users::routes())
         .merge(invitations::routes())
         .merge(tokens::routes())
-        .merge(projects::routes())
-        .merge(repositories::routes())
-        .merge(milestones::routes())
-        .merge(tickets::routes())
-        .merge(runs::routes())
-        .merge(messages::routes())
-        .merge(events::routes())
-        .merge(costs::routes())
-        .merge(releases::routes())
-        .merge(updates::routes());
+        .merge(workspaces::routes())
+        .merge(members::routes())
+        .merge(repositories::instance_routes())
+        .nest(
+            "/workspaces/{workspaceSlug}",
+            ApiRouter::new()
+                .merge(projects::routes())
+                .merge(repositories::routes())
+                .merge(milestones::routes())
+                .merge(tickets::routes())
+                .merge(runs::routes())
+                .merge(messages::routes())
+                .merge(events::routes())
+                .merge(costs::routes())
+                .merge(releases::routes())
+                .merge(updates::routes()),
+        );
     let _documented = ApiRouter::<AppState>::new()
         .nest("/api/v1", routes.clone())
         .finish_api_with(&mut api, describe);
     (routes, api)
 }
 
-/// A read of what fournil observed and did, for any signed-in account, with a session or an
-/// API token.
+/// A read, for a signed-in account with a session or an API token; in a workspace, for its
+/// members.
 fn read(op: TransformOperation<'_>) -> TransformOperation<'_> {
     op.security_requirement(SCHEME_SESSION)
         .security_requirement(SCHEME_BEARER)
         .response_with::<401, axum::Json<ProblemResponse>, _>(|r| {
             r.description("No session, or an API token that proves nothing.")
+        })
+        .response_with::<404, axum::Json<ProblemResponse>, _>(|r| {
+            r.description(
+                "`not-found`: nothing at this address the caller may read, such as a workspace \
+                 they are not a member of.",
+            )
         })
         .response_with::<503, axum::Json<ProblemResponse>, _>(|r| {
             r.description("`unavailable`: the accounts database did not answer.")
@@ -151,9 +172,9 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
         .title("fournil")
         .version("1")
         .description(
-            "What fournil observed and did, read-only, for every signed-in account, and the \
-             accounts themselves. Clients ignore fields they do not know: the API changes by \
-             addition within `v1`. Costs are the engines' estimates at API prices.",
+            "What fournil observed and did, per workspace for its members, the workspaces \
+             themselves, and the accounts. Clients ignore fields they do not know: the API \
+             changes by addition within `v1`. Costs are the engines' estimates at API prices.",
         )
         .security_scheme(
             SCHEME_SESSION,
@@ -175,8 +196,8 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
                 bearer_format: Some("fournil token".into()),
                 description: Some(
                     "An API token from `POST /api/v1/tokens`: `fournil_` then 43 characters. It \
-                     reads what its owner reads, wins over a session cookie sent with it, and \
-                     manages no account nor credential."
+                     reads one workspace under its owner's role there, wins over a session \
+                     cookie sent with it, and manages nothing."
                         .into(),
                 ),
                 extensions: Default::default(),
@@ -192,8 +213,19 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
             TAG_TOKENS,
             "API tokens, for scripts, managed from a browser session.",
         ),
+        tag(
+            TAG_WORKSPACES,
+            "Where a team works: its repositories, members and settings.",
+        ),
+        tag(
+            TAG_MEMBERS,
+            "Who belongs to a workspace, with which role, and their invitations.",
+        ),
         tag(TAG_PROJECTS, "The repositories fournil manages together."),
-        tag(TAG_REPOSITORIES, "The repositories of every project."),
+        tag(
+            TAG_REPOSITORIES,
+            "The repositories of the instance, and those a workspace holds.",
+        ),
         tag(TAG_MILESTONES, "Milestones, each releasing a version."),
         tag(
             TAG_TICKETS,

@@ -8,6 +8,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::access::Gate;
+use crate::access::Seat;
 use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::forge::ForgeSnapshot;
@@ -76,7 +77,7 @@ impl AppState {
         match &self.0.gate {
             Gate::Accounts(auth) => Ok(auth),
             #[cfg(test)]
-            Gate::As(_) => Err(ApiError::Unavailable),
+            Gate::As(_) | Gate::Seated(..) => Err(ApiError::Unavailable),
         }
     }
 
@@ -105,11 +106,13 @@ impl AppState {
     }
 
     /// Reads the index and the forges' snapshot together, in that order, as every reader of
-    /// both does.
-    pub fn with_view<T>(&self, read: impl FnOnce(&View<'_>) -> T) -> T {
+    /// both does, as `seat` reads them.
+    pub fn with_view<T>(&self, seat: &Seat, read: impl FnOnce(&View<'_>) -> T) -> T {
         let index = self.index();
         let forge = self.forge();
-        read(&View::new(&self.0.config, &index, &forge))
+        let mut view = View::new(&self.0.config, &index, &forge, &seat.scope);
+        view.reads_agents = seat.reads_agents();
+        read(&view)
     }
 
     #[must_use]

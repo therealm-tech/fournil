@@ -1,6 +1,9 @@
 import type {
   EventResponse,
+  InstanceRepositoryResponse,
   InvitationResponse,
+  MemberInvitationResponse,
+  MemberResponse,
   MessageResponse,
   MilestoneResponse,
   ProjectResponse,
@@ -12,10 +15,28 @@ import type {
   TokenResponse,
   TranscriptEntryResponse,
   UserResponse,
+  WorkspaceResponse,
+  WorkspaceRole,
 } from "../api/types";
+
+/** A repository of the instance; who holds it comes from `FakeData.holders`. */
+export type FakeInstanceRepository = Omit<InstanceRepositoryResponse, "workspace">;
 
 export interface FakeData {
   session: SessionResponse;
+  /** The signed-in account's workspaces. Every one of them serves the same content below. */
+  workspaces: WorkspaceResponse[];
+  /** Workspaces the next member invitation joins, the first one first. */
+  joinable: WorkspaceResponse[];
+  /** The current slug of each earlier one. */
+  renamed: Record<string, string>;
+  /** By workspace id. */
+  members: Record<string, MemberResponse[]>;
+  /** By workspace id. */
+  memberInvitations: Record<string, MemberInvitationResponse[]>;
+  instanceRepositories: FakeInstanceRepository[];
+  /** The id of the workspace holding each repository, by repository id. */
+  holders: Record<string, string>;
   users: UserResponse[];
   tokens: TokenResponse[];
   invitations: InvitationResponse[];
@@ -43,6 +64,26 @@ const MARA: UserResponse = {
   ],
 };
 const NOW = Date.now();
+
+export const ACME = "0193c4e2-0000-7000-8000-0000000000f1";
+export const LABS = "0193c4e2-0000-7000-8000-0000000000f2";
+
+function member(
+  userId: string,
+  email: string,
+  role: MemberResponse["role"],
+  fields: Partial<MemberResponse> = {},
+): MemberResponse {
+  return {
+    userId,
+    email,
+    role,
+    joinedAt: minutesAgo(30 * 24 * 60),
+    password: true,
+    providers: [],
+    ...fields,
+  };
+}
 
 export function minutesAgo(minutes: number): string {
   return new Date(NOW - minutes * 60_000).toISOString();
@@ -467,6 +508,80 @@ export function sampleData(): FakeData {
   });
 
   return {
+    workspaces: [
+      { id: ACME, slug: "acme", name: "Acme", role: "owner", createdAt: minutesAgo(60 * 24 * 60) },
+      {
+        id: LABS,
+        slug: "labs",
+        name: "Acme Labs",
+        role: "viewer",
+        createdAt: minutesAgo(9 * 24 * 60),
+      },
+    ],
+    joinable: [
+      {
+        id: "0193c4e2-0000-7000-8000-0000000000f3",
+        slug: "partners",
+        name: "Partners",
+        role: "member",
+        createdAt: minutesAgo(90 * 24 * 60),
+      },
+    ],
+    renamed: { "acme-old": "acme" },
+    members: {
+      [ACME]: [
+        member(MARA.id, MARA.email, "owner", { providers: ["GitHub"] }),
+        member("0193c4e2-0000-7000-8000-000000000004", "lin@acme.example", "admin"),
+        member("0193c4e2-0000-7000-8000-000000000005", "sam@acme.example", "member", {
+          password: false,
+          providers: ["SSO"],
+        }),
+        member("0193c4e2-0000-7000-8000-000000000006", "jo@acme.example", "viewer"),
+      ],
+      [LABS]: [
+        member("0193c4e2-0000-7000-8000-000000000004", "lin@acme.example", "owner"),
+        member(MARA.id, MARA.email, "viewer", { providers: ["GitHub"] }),
+      ],
+    },
+    memberInvitations: {
+      [ACME]: [
+        {
+          id: "0193c4e2-0000-7000-8000-0000000000d1",
+          email: "dev@acme.example",
+          role: "member",
+          creatorId: "0193c4e2-0000-7000-8000-000000000004",
+          createdAt: minutesAgo(24 * 60),
+          expiresAt: minutesAgo(-6 * 24 * 60),
+          usedAt: null,
+          userId: null,
+        },
+        {
+          id: "0193c4e2-0000-7000-8000-0000000000d2",
+          email: "ops@acme.example",
+          role: "viewer",
+          creatorId: MARA.id,
+          createdAt: minutesAgo(3 * 24 * 60),
+          expiresAt: minutesAgo(-4 * 24 * 60),
+          usedAt: minutesAgo(2 * 24 * 60),
+          userId: "0193c4e2-0000-7000-8000-000000000006",
+        },
+      ],
+      [LABS]: [],
+    },
+    instanceRepositories: [
+      ...["api", "web", "worker", "infra", "billing"].map((name) => ({
+        id: repositoryId(name),
+        forgeId: "github",
+        path: `acme/${name}`,
+        url: `https://github.com/acme/${name}`,
+      })),
+    ],
+    holders: {
+      [repositoryId("api")]: ACME,
+      [repositoryId("web")]: ACME,
+      [repositoryId("worker")]: ACME,
+      [repositoryId("billing")]: LABS,
+    },
     session: {
       user: MARA,
       providers: [
@@ -501,6 +616,7 @@ export function sampleData(): FakeData {
       {
         id: "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f",
         name: "ci",
+        workspaceId: ACME,
         createdAt: minutesAgo(9 * 24 * 60),
         expiresAt: minutesAgo(-21 * 24 * 60),
         lastUsedAt: minutesAgo(12),
@@ -551,4 +667,16 @@ export function sampleData(): FakeData {
     events,
     releases,
   };
+}
+
+/** The sample data, its first workspace, `acme`, seen with `role`. */
+export function sampleDataAs(role: WorkspaceRole): FakeData {
+  const data = sampleData();
+  data.workspaces = data.workspaces.map((workspace) =>
+    workspace.id === ACME ? { ...workspace, role } : workspace,
+  );
+  data.members[ACME] = (data.members[ACME] ?? []).map((member) =>
+    member.userId === MARA.id ? { ...member, role } : member,
+  );
+  return data;
 }

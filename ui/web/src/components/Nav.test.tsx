@@ -1,17 +1,18 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
-import { sampleData } from "../fake/data";
+import { sampleData, sampleDataAs } from "../fake/data";
 
 describe("Nav", () => {
   it("counts the tickets and the releases that need a person", async () => {
-    renderAt("/runs");
+    renderAt("/w/acme/runs");
 
     expect(await screen.findByRole("link", { name: "Needs a person 4" })).toBeInTheDocument();
   });
 
   it("counts the live runs", async () => {
-    renderAt("/history");
+    renderAt("/w/acme/history");
 
     expect(await screen.findByRole("link", { name: /^Runs 2\slive$/ })).toBeInTheDocument();
   });
@@ -20,7 +21,7 @@ describe("Nav", () => {
     const data = sampleData();
     data.tickets = data.tickets.map((ticket) => ({ ...ticket, attention: null }));
     data.releases = data.releases.filter((release) => release.state !== "awaiting_merge");
-    renderAt("/history", data);
+    renderAt("/w/acme/history", data);
 
     await screen.findByRole("link", { name: /^Runs 2\slive$/ });
 
@@ -30,7 +31,7 @@ describe("Nav", () => {
   it("shows no counter when no run is going", async () => {
     const data = sampleData();
     data.runs = data.runs.map((run) => ({ ...run, end: run.end ?? "finished" }));
-    renderAt("/history", data);
+    renderAt("/w/acme/history", data);
 
     await screen.findByRole("link", { name: "Needs a person 4" });
 
@@ -38,8 +39,64 @@ describe("Nav", () => {
   });
 
   it("tags the project it shows", async () => {
-    renderAt("/history");
+    renderAt("/w/acme/history");
 
     expect(await screen.findByRole("link", { name: "Fournil shop" })).toBeInTheDocument();
+  });
+
+  it("lists the other workspaces and the way to create one", async () => {
+    const user = userEvent.setup();
+    renderAt("/w/acme/history");
+    await screen.findByRole("navigation", { name: "Main" });
+
+    await user.click(screen.getByText("Switch workspace"));
+
+    const others = screen.getByRole("list");
+    expect(within(others).queryByRole("link", { name: /^Acme owner/ })).not.toBeInTheDocument();
+    expect(within(others).getByRole("link", { name: "Acme Labs viewer" })).toHaveAttribute(
+      "href",
+      "/w/labs",
+    );
+    expect(within(others).getByRole("link", { name: "Create a workspace" })).toHaveAttribute(
+      "href",
+      "/workspaces/new",
+    );
+  });
+
+  it("names the current workspace and the caller's role in it", async () => {
+    renderAt("/w/labs/history");
+    await screen.findByRole("navigation", { name: "Main" });
+
+    const current = screen.getByText("Switch workspace").closest("summary");
+
+    expect(current).toHaveTextContent(/Acme Labs viewer/);
+  });
+
+  it("offers the settings pages to an admin", async () => {
+    renderAt("/w/acme/history", sampleDataAs("admin"));
+
+    const settings = await screen.findByRole("navigation", { name: "Workspace" });
+
+    expect(
+      within(settings)
+        .getAllByRole("link")
+        .map((link) => link.textContent?.trim()),
+    ).toEqual(["Members", "Repositories", "Settings"]);
+  });
+
+  it("keeps the settings pages from a member", async () => {
+    renderAt("/w/acme/history", sampleDataAs("member"));
+
+    await screen.findByRole("navigation", { name: "Main" });
+
+    expect(screen.queryByRole("navigation", { name: "Workspace" })).not.toBeInTheDocument();
+  });
+
+  it("hides the messages from a viewer", async () => {
+    renderAt("/w/acme/history", sampleDataAs("viewer"));
+
+    const main = await screen.findByRole("navigation", { name: "Main" });
+
+    expect(within(main).queryByRole("link", { name: "Messages" })).not.toBeInTheDocument();
   });
 });

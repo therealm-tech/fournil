@@ -46,6 +46,15 @@ pub enum ApiError {
     NotFound(String),
     #[error("the forge did not answer")]
     Forge,
+    /// A workspace reached by a slug it no longer has: the same address under its current one.
+    #[error("the workspace moved")]
+    Moved(String),
+    #[error("another workspace has, or had, this slug")]
+    SlugTaken,
+    #[error("the workspace would have no owner left")]
+    LastOwner,
+    #[error("another workspace holds this repository")]
+    HeldElsewhere,
 }
 
 /// The body of every error.
@@ -72,7 +81,12 @@ impl ApiError {
             Self::Unauthenticated | Self::WrongCredentials => StatusCode::UNAUTHORIZED,
             Self::Forbidden | Self::CrossSite | Self::SessionRequired => StatusCode::FORBIDDEN,
             Self::TooManyAttempts(_) => StatusCode::TOO_MANY_REQUESTS,
-            Self::EmailTaken | Self::LastSignInMethod => StatusCode::CONFLICT,
+            Self::EmailTaken
+            | Self::LastSignInMethod
+            | Self::SlugTaken
+            | Self::LastOwner
+            | Self::HeldElsewhere => StatusCode::CONFLICT,
+            Self::Moved(_) => StatusCode::PERMANENT_REDIRECT,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Forge => StatusCode::BAD_GATEWAY,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
@@ -96,6 +110,10 @@ impl ApiError {
             Self::NotFound(_) => "not-found",
             Self::Forge => "forge-unavailable",
             Self::Unavailable => "unavailable",
+            Self::Moved(_) => "moved",
+            Self::SlugTaken => "slug-taken",
+            Self::LastOwner => "last-owner",
+            Self::HeldElsewhere => "held-elsewhere",
         }
     }
 }
@@ -119,6 +137,13 @@ impl IntoResponse for ApiError {
             axum::http::header::CONTENT_TYPE,
             axum::http::HeaderValue::from_static("application/problem+json"),
         );
+        if let Self::Moved(location) = &self
+            && let Ok(value) = axum::http::HeaderValue::from_str(location)
+        {
+            response
+                .headers_mut()
+                .insert(axum::http::header::LOCATION, value);
+        }
         if let Self::TooManyAttempts(wait) = &self {
             let seconds = wait.as_secs().max(1).to_string();
             if let Ok(value) = axum::http::HeaderValue::from_str(&seconds) {
@@ -135,6 +160,35 @@ impl From<store_postgres::accounts::StoreError> for ApiError {
     fn from(error: store_postgres::accounts::StoreError) -> Self {
         tracing::warn!(%error, "the accounts database failed");
         Self::Unavailable
+    }
+}
+
+impl From<store_postgres::workspaces::SlugError> for ApiError {
+    fn from(error: store_postgres::workspaces::SlugError) -> Self {
+        match error {
+            store_postgres::workspaces::SlugError::Taken => Self::SlugTaken,
+            store_postgres::workspaces::SlugError::Store(error) => error.into(),
+        }
+    }
+}
+
+impl From<store_postgres::workspaces::MemberError> for ApiError {
+    fn from(error: store_postgres::workspaces::MemberError) -> Self {
+        match error {
+            store_postgres::workspaces::MemberError::LastOwner => Self::LastOwner,
+            store_postgres::workspaces::MemberError::Forbidden => Self::Forbidden,
+            store_postgres::workspaces::MemberError::NotMember => Self::NotFound("member".into()),
+            store_postgres::workspaces::MemberError::Store(error) => error.into(),
+        }
+    }
+}
+
+impl From<store_postgres::workspaces::AttachError> for ApiError {
+    fn from(error: store_postgres::workspaces::AttachError) -> Self {
+        match error {
+            store_postgres::workspaces::AttachError::HeldElsewhere => Self::HeldElsewhere,
+            store_postgres::workspaces::AttachError::Store(error) => error.into(),
+        }
     }
 }
 

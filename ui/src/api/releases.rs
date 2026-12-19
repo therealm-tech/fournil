@@ -1,5 +1,7 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
+use std::borrow::Cow;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use domain::release::Version;
@@ -10,7 +12,7 @@ use validator::Validate;
 
 use super::shared::{CostResponse, Page, PageQuery, Time};
 use super::{TAG_RELEASES, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::{NoteSource, RELEASER, ReleaseHistory, Run};
 use crate::state::AppState;
@@ -28,17 +30,18 @@ pub struct ReleaseResponse {
     pub pull_request: Option<ReleasePullRequestResponse>,
     /// The release note, in Markdown: the one in the release pull request until it merges,
     /// with a person's edits, then the published one. Written from pull request titles an
-    /// agent or a person wrote: render it as untrusted Markdown.
+    /// agent or a person wrote: render it as untrusted Markdown. Absent for a viewer.
     pub notes: Option<String>,
     /// How the note the release pull request opened with was written, when fournil recorded
     /// it.
     pub note_source: Option<ReleaseNoteSourceResponse>,
-    /// Why the releaser's note was set aside, when `noteSource` is `titles`.
+    /// Why the releaser's note was set aside, when `noteSource` is `titles`. Absent for a
+    /// viewer.
     pub note_reason: Option<String>,
     /// The forge's release, once published.
     pub url: Option<String>,
     pub published_at: Option<Time>,
-    /// Why it cannot go on, when `stuck`.
+    /// Why it cannot go on, when `stuck`. Absent for a viewer.
     pub reason: Option<String>,
     /// What the runs of its milestone's tickets spent in this repository.
     pub cost: CostResponse,
@@ -99,24 +102,27 @@ pub struct ReleasesQuery {
     pub state: Option<String>,
 }
 
-/// A release the log or the forge knows of, in a repository the caller can read.
+/// A release the log, inside the workspace's stays, or the forge of a repository it holds
+/// knows of.
 struct Found<'a> {
     repo: RepoRef,
     version: String,
-    history: Option<&'a ReleaseHistory>,
+    history: Option<Cow<'a, ReleaseHistory>>,
 }
 
 fn milestone_closed(view: &View<'_>, repo: &RepoRef, version: &str) -> bool {
-    view.forge
-        .milestones(repo)
-        .iter()
-        .any(|m| m.title == version && !m.open)
+    view.live(repo).is_some_and(|forge| {
+        forge
+            .milestones(repo)
+            .iter()
+            .any(|m| m.title == version && !m.open)
+    })
 }
 
 /// Why it was last reported stuck, unless its release pull request opened since, or the report
 /// is about a milestone that is still open.
-fn stuck<'a>(view: &View<'_>, found: &Found<'a>) -> Option<&'a str> {
-    let history = found.history?;
+fn stuck<'f>(view: &View<'_>, found: &'f Found<'_>) -> Option<&'f str> {
+    let history = found.history.as_deref()?;
     let (reason, at) = history.stuck.as_ref()?;
     let since_opening = history
         .pull_request
@@ -128,59 +134,67 @@ fn stuck<'a>(view: &View<'_>, found: &Found<'a>) -> Option<&'a str> {
 }
 
 fn state(view: &View<'_>, found: &Found<'_>) -> ReleaseStateResponse {
-    let published = found.history.is_some_and(|h| h.published.is_some())
-        || view.forge.published(&found.repo, &found.version).is_some();
+    let history = found.history.as_deref();
+    let published = history.is_some_and(|h| h.published.is_some())
+        || view
+            .live(&found.repo)
+            .and_then(|f| f.published(&found.repo, &found.version))
+            .is_some();
     if published {
         ReleaseStateResponse::Published
     } else if stuck(view, found).is_some() {
         ReleaseStateResponse::Stuck
-    } else if found.history.is_some_and(|h| h.pull_request.is_some()) {
+    } else if history.is_some_and(|h| h.pull_request.is_some()) {
         ReleaseStateResponse::AwaitingMerge
     } else {
         ReleaseStateResponse::Preparing
     }
 }
 
-/// Every release of a readable repository: those the log names a step of, and the closed
-/// milestones above the latest version the forge published.
+/// Every release the workspace reads: those the log names a step of inside its stays, and the
+/// closed milestones of the repositories it holds above the latest version the forge published.
 fn releases<'a>(view: &View<'a>) -> Vec<Found<'a>> {
     let mut found: Vec<_> = view
         .index
         .releases()
-        .filter(|((repo, _), _)| view.repository(repo).is_some())
-        .map(|((repo, version), history)| Found {
-            repo: repo.clone(),
-            version: version.clone(),
-            history: Some(history),
+        .filter_map(|((repo, version), _)| {
+            Some(Found {
+                repo: repo.clone(),
+                version: version.clone(),
+                history: Some(view.release(repo, version)?),
+            })
         })
         .filter(|f| {
             f.history
+                .as_deref()
                 .is_some_and(|h| h.published.is_some() || h.pull_request.is_some())
                 || stuck(view, f).is_some()
         })
         .collect();
-    for project in &view.config.projects {
-        for repo in crate::view::repositories_of(project) {
-            if !view.forge.releases_read(&repo) {
+    for config in view.held() {
+        let repo = config.repo();
+        let Some(forge) = view.live(&repo) else {
+            continue;
+        };
+        if !forge.releases_read(&repo) {
+            continue;
+        }
+        let released = forge.released(view.index, &repo);
+        for milestone in forge.milestones(&repo).iter().filter(|m| !m.open) {
+            let Ok(version) = milestone.title.parse::<Version>() else {
+                continue;
+            };
+            let known = found
+                .iter()
+                .any(|f| f.repo == repo && f.version == milestone.title);
+            if known || released.as_ref().is_some_and(|r| version <= *r) {
                 continue;
             }
-            let released = view.forge.released(view.index, &repo);
-            for milestone in view.forge.milestones(&repo).iter().filter(|m| !m.open) {
-                let Ok(version) = milestone.title.parse::<Version>() else {
-                    continue;
-                };
-                let known = found
-                    .iter()
-                    .any(|f| f.repo == repo && f.version == milestone.title);
-                if known || released.as_ref().is_some_and(|r| version <= *r) {
-                    continue;
-                }
-                found.push(Found {
-                    repo: repo.clone(),
-                    version: milestone.title.clone(),
-                    history: view.index.release(&repo, &milestone.title),
-                });
-            }
+            found.push(Found {
+                repo: repo.clone(),
+                version: milestone.title.clone(),
+                history: view.release(&repo, &milestone.title),
+            });
         }
     }
     found
@@ -188,22 +202,22 @@ fn releases<'a>(view: &View<'a>) -> Vec<Found<'a>> {
 
 fn answer(view: &View<'_>, found: &Found<'_>) -> ReleaseResponse {
     let state = state(view, found);
-    let pull_request = found.history.and_then(|h| h.pull_request.as_ref());
-    let logged = found.history.and_then(|h| h.published.as_ref());
-    let published = view.forge.published(&found.repo, &found.version);
+    let history = found.history.as_deref();
+    let pull_request = history.and_then(|h| h.pull_request.as_ref());
+    let logged = history.and_then(|h| h.published.as_ref());
+    let forge = view.live(&found.repo);
+    let published = forge.and_then(|f| f.published(&found.repo, &found.version));
     let notes = match state {
         ReleaseStateResponse::Published => published.map(|p| p.notes.clone()),
-        ReleaseStateResponse::AwaitingMerge => view
-            .forge
-            .release_note(&found.repo, &found.version)
+        ReleaseStateResponse::AwaitingMerge => forge
+            .and_then(|f| f.release_note(&found.repo, &found.version))
             .map(str::to_owned),
         ReleaseStateResponse::Preparing | ReleaseStateResponse::Stuck => None,
     };
     let in_repo = |run: &&Run| run.repository.as_ref() == Some(&found.repo);
-    let tickets = view
-        .runs()
-        .filter(in_repo)
-        .filter(|r| r.ticket.is_some() && view.milestone_of_run(r) == Some(found.version.as_str()));
+    let tickets = view.runs().filter(in_repo).filter(|r| {
+        r.ticket.is_some() && view.milestone_of_run(r).as_deref() == Some(found.version.as_str())
+    });
     let mut releaser: Vec<_> = view
         .runs()
         .filter(in_repo)
@@ -221,17 +235,19 @@ fn answer(view: &View<'_>, found: &Found<'_>) -> ReleaseResponse {
             url: pr.url.clone(),
             opened_at: Time(pr.opened_at),
         }),
-        notes,
+        notes: notes.filter(|_| view.reads_agents),
         note_source: pull_request
             .and_then(|pr| pr.note.as_ref())
             .map(|note| match note {
                 NoteSource::Releaser => ReleaseNoteSourceResponse::Releaser,
                 NoteSource::Titles(_) => ReleaseNoteSourceResponse::Titles,
             }),
-        note_reason: pull_request.and_then(|pr| match &pr.note {
-            Some(NoteSource::Titles(reason)) => reason.clone(),
-            _ => None,
-        }),
+        note_reason: pull_request
+            .and_then(|pr| match &pr.note {
+                Some(NoteSource::Titles(reason)) => reason.clone(),
+                _ => None,
+            })
+            .filter(|_| view.reads_agents),
         url: logged
             .map(|p| p.url.clone())
             .or_else(|| published.map(|p| p.url.clone())),
@@ -239,7 +255,7 @@ fn answer(view: &View<'_>, found: &Found<'_>) -> ReleaseResponse {
             .map(|p| p.at)
             .or_else(|| published.and_then(|p| p.published_at))
             .map(Time),
-        reason: (state == ReleaseStateResponse::Stuck)
+        reason: (state == ReleaseStateResponse::Stuck && view.reads_agents)
             .then(|| stuck(view, found).map(str::to_owned))
             .flatten(),
         cost: Spent::of(tickets).into(),
@@ -258,14 +274,14 @@ fn order(a: &ReleaseResponse, b: &ReleaseResponse) -> std::cmp::Ordering {
 
 async fn list_releases(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(query): Query<ReleasesQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<ReleaseResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
     let states = list(query.state.as_deref());
-    let answer = state.with_view(|view| {
+    let answer = state.with_view(&seat, |view| {
         let mut releases: Vec<_> = releases(view)
             .iter()
             .filter(|f| {

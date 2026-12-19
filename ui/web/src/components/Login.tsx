@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useLogIn } from "../api/accounts";
-import { loginError, loginHref } from "../api/auth";
+import { loginError } from "../api/auth";
 import { ApiError } from "../api/client";
 import { useSession } from "../api/queries";
 import { Logo } from "./logo";
@@ -36,10 +36,14 @@ export function useLinkSecret(): string {
 }
 
 /** What an invitation or reset link shows once used, expired or unknown. */
-export function InvalidLink() {
+export function InvalidLink({
+  children = <p>Ask an admin of this instance for a new one.</p>,
+}: {
+  children?: ReactNode;
+}) {
   return (
     <Gate title="This link no longer works">
-      <p>Ask an admin of this instance for a new one.</p>
+      {children}
       <Link className="button" to="/login">
         Go to log in
       </Link>
@@ -67,8 +71,47 @@ function logInFailure(error: unknown): ReactNode {
   return <Failure error={error} />;
 }
 
-/** Where a person signs in: with their email and password, or through a login provider. */
-export function Login() {
+/**
+ * Starts a login with a provider: a form posting to `loginUrl`, never a link, so that no other
+ * site can start one.
+ */
+export function ProviderLogin({
+  loginUrl,
+  fields,
+  className = "button",
+  children,
+}: {
+  loginUrl: string;
+  fields: Readonly<Record<string, string>>;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <form method="post" action={loginUrl}>
+      {Object.entries(fields).map(([name, value]) => (
+        <input key={name} type="hidden" name={name} value={value} />
+      ))}
+      <button type="submit" className={className}>
+        {children}
+      </button>
+    </form>
+  );
+}
+
+/**
+ * Where a person signs in: with their email and password, or through a login provider, which
+ * joins the workspace of `invitation` once signed in. `children` show above both, such as the
+ * workspace an invitation joins, so that choosing a provider confirms it.
+ */
+export function Login({
+  invitation,
+  title = "Log in",
+  children,
+}: {
+  invitation?: string;
+  title?: string;
+  children?: ReactNode;
+} = {}) {
   const session = useSession();
   const location = useLocation();
   const navigate = useNavigate();
@@ -79,7 +122,8 @@ export function Login() {
   const [password, setPassword] = useState("");
   const providerError = loginError(new URLSearchParams(location.search).get("error"));
   const providers = session.data?.providers ?? [];
-  const returnTo = location.pathname === "/login" ? { pathname: "/", search: "" } : location;
+  const returnTo = location.pathname === "/login" ? "/" : `${location.pathname}${location.search}`;
+  const fields = invitation ? { returnTo, invitation } : { returnTo };
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -94,7 +138,8 @@ export function Login() {
   };
 
   return (
-    <Gate title="Log in">
+    <Gate title={title}>
+      {children}
       {providerError ? (
         <p className="error" role="alert">
           {providerError}
@@ -132,9 +177,9 @@ export function Login() {
         <ul className="plain-list stack" aria-label="Login providers">
           {providers.map((provider) => (
             <li key={provider.id}>
-              <a className="button" href={loginHref(provider.loginUrl, returnTo)}>
+              <ProviderLogin loginUrl={provider.loginUrl} fields={fields}>
                 Continue with {provider.name}
-              </a>
+              </ProviderLogin>
             </li>
           ))}
         </ul>

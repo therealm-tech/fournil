@@ -8,4 +8,5 @@ SELECT EXISTS(
         AND invitations.expires_at > $2
         AND creator.active
         AND creator.instance_role IS NOT NULL
+        AND creator.session_epoch = invitations.creator_epoch
 )

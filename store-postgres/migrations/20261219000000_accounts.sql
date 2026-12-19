@@ -45,6 +45,8 @@ CREATE TABLE invitations (
     id uuid PRIMARY KEY,
     digest bytea NOT NULL UNIQUE,
     created_by uuid REFERENCES users ON DELETE SET NULL,
+    -- The creator's `session_epoch` then: the link dies with the session that made it.
+    creator_epoch bigint NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL,
     used_at timestamptz,
@@ -56,6 +58,7 @@ CREATE TABLE password_resets (
     digest bytea NOT NULL UNIQUE,
     user_id uuid NOT NULL REFERENCES users ON DELETE CASCADE,
     created_by uuid REFERENCES users ON DELETE SET NULL,
+    creator_epoch bigint NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now(),
     expires_at timestamptz NOT NULL,
     used_at timestamptz

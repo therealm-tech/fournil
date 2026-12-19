@@ -890,7 +890,13 @@ async fn link(
         .ok_or(LoginFailure::SessionRequired)?;
     match auth
         .accounts
-        .link_identity(user, provider, &account.subject, &account.handle)
+        .link_identity(
+            user,
+            caller.user.session_epoch,
+            provider,
+            &account.subject,
+            &account.handle,
+        )
         .await
     {
         Ok(_) => {
@@ -909,6 +915,10 @@ async fn link(
                 info!(%user, provider, "refused to link an identity linked to another account");
                 Err(LoginFailure::IdentityTaken)
             }
+        }
+        Err(CreateError::AccountChanged) => {
+            info!(%user, provider, "refused a link: the account changed while it went on");
+            Err(LoginFailure::SessionRequired)
         }
         Err(error) => {
             warn!(%error, "cannot link an identity");

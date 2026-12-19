@@ -254,7 +254,7 @@ super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil
 
 The super admin and the admins it names, under *Admin*, create invitation links: whoever opens
 one creates a local account, with any email and a password of 12 characters or more. The link
-works once, for 7 days, while its creator stays an active admin. Fournil sends no mail and
+works once, for 7 days, while its creator stays an active admin and keeps their password. Fournil sends no mail and
 verifies no email: hand the link over yourself. An admin also disables an account, which logs it
 out everywhere and voids its API tokens, and creates a link to reset its password, which
 recovers the account: it logs it out everywhere, revokes its API tokens and unlinks its login

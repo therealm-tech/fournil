@@ -10,4 +10,5 @@ WHERE
     AND creator.id = password_resets.created_by
     AND creator.active
     AND creator.instance_role IS NOT NULL
+    AND creator.session_epoch = password_resets.creator_epoch
 RETURNING password_resets.user_id

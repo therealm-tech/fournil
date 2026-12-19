@@ -123,6 +123,14 @@ async fn create_user(
     if !auth.accounts().invitation_pending(&digest, now).await? {
         return Err(ApiError::InvalidLink);
     }
+    if auth
+        .accounts()
+        .user_by_email(request.email.trim())
+        .await?
+        .is_some()
+    {
+        return Err(ApiError::EmailTaken);
+    }
     let hash = auth.hash(&request.password).await;
     let user = auth
         .accounts()
@@ -130,7 +138,9 @@ async fn create_user(
         .await
         .map_err(|error| match error {
             CreateError::EmailTaken => ApiError::EmailTaken,
-            CreateError::InvalidLink | CreateError::IdentityTaken => ApiError::InvalidLink,
+            CreateError::InvalidLink | CreateError::IdentityTaken | CreateError::AccountChanged => {
+                ApiError::InvalidLink
+            }
             CreateError::Store(error) => error.into(),
         })?;
     tracing::info!(user = %user.id, "created an account from an invitation");
@@ -378,7 +388,7 @@ pub fn routes() -> ApiRouter<AppState> {
                     .summary("Create a reset link")
                     .description(
                         "A link that sets the account's password, once, within a week, while \
-                         its creator stays an active admin. It voids the account's earlier \
+                         its creator stays an active admin and keeps their password. It voids the account's earlier \
                          ones, and so does a password change. The answer shows it once: \
                          fournil keeps only its SHA-256.",
                     )

@@ -112,7 +112,7 @@ pub fn routes() -> ApiRouter<AppState> {
                         .summary("Create an invitation")
                         .description(
                             "A link that creates one local account, once, within a week, while \
-                             its creator stays an active admin. The answer shows it once: \
+                             its creator stays an active admin and keeps their password. The answer shows it once: \
                              fournil keeps only its SHA-256.",
                         )
                         .security_requirement(super::SCHEME_SESSION)

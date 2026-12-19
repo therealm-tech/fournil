@@ -129,6 +129,8 @@ pub enum CreateError {
     IdentityTaken,
     #[error("the link is unknown, used or expired")]
     InvalidLink,
+    #[error("the account was deactivated or signed out everywhere meanwhile")]
+    AccountChanged,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -390,6 +392,12 @@ impl Accounts {
             .as_ref()
             .is_some_and(|row| row.instance_role.as_deref() != Some("super_admin"));
         if let Some(row) = existing.as_ref().filter(|_| took_over) {
+            // Locked first, so that an identity linked to it meanwhile either commits before
+            // the strip, which then deletes it, or waits and finds the epoch changed.
+            sqlx::query(include_str!("../queries/accounts/lock_user.sql"))
+                .bind(row.id)
+                .execute(&mut *tx)
+                .await?;
             Self::strip(&mut tx, row.id).await?;
         }
         sqlx::query(include_str!("../queries/accounts/demote_super_admin.sql"))
@@ -769,15 +777,18 @@ impl Accounts {
         Ok(())
     }
 
-    /// Links an identity to the account.
+    /// Links an identity to the account, while it is active and still on `session_epoch`,
+    /// that of the session asking.
     ///
     /// # Errors
     ///
     /// [`CreateError::IdentityTaken`] when it is linked already, to this account or another,
-    /// or the database's.
+    /// [`CreateError::AccountChanged`] when the account was deactivated or its sessions
+    /// dropped, or the database's.
     pub async fn link_identity(
         &self,
         user_id: Uuid,
+        session_epoch: i64,
         provider: &str,
         subject: &str,
         handle: &str,
@@ -790,7 +801,8 @@ impl Accounts {
         .bind(provider)
         .bind(subject)
         .bind(handle)
-        .fetch_one(&self.pool)
+        .bind(session_epoch)
+        .fetch_optional(&self.pool)
         .await
         .map_err(|e| {
             if violates(&e, "identities_provider_subject_key") {
@@ -799,7 +811,7 @@ impl Accounts {
                 StoreError(e).into()
             }
         })?;
-        Ok(row.into())
+        row.map(Identity::from).ok_or(CreateError::AccountChanged)
     }
 
     /// Creates an account with no password, which signs in through the identity it is
@@ -837,6 +849,7 @@ impl Accounts {
             .bind(provider)
             .bind(subject)
             .bind(handle)
+            .bind(user.session_epoch)
             .execute(&mut *tx)
             .await
             .map_err(|e| {

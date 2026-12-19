@@ -11,4 +11,5 @@ SELECT EXISTS(
         AND holder.instance_role IS DISTINCT FROM 'super_admin'
         AND creator.active
         AND creator.instance_role IS NOT NULL
+        AND creator.session_epoch = password_resets.creator_epoch
 )

@@ -381,9 +381,10 @@ A local account starts from an invitation link an admin creates, `<public URL>/i
 valid seven days and once: whoever opens it chooses the email and the password. A forgotten
 password goes through a reset link an admin creates for the account, `/reset#<secret>`, also
 valid seven days and once. Creating one voids the account's earlier pending links, and so does
-changing its password. Both links work only while their creator is an active admin, so that
-removing an admin voids what they handed out, and a reset link never sets the super admin's
-password. A reset recovers an account someone else may hold: besides its sessions, it takes its
+changing its password. Both links work only while their creator is an active admin still on
+the `session_epoch` they were made in, so that removing an admin voids what they handed out, and
+so does an admin changing a password after a session of theirs was stolen. A reset link never
+sets the super admin's password. A reset recovers an account someone else may hold: besides its sessions, it takes its
 API tokens and linked identities away. The secret
 sits after the `#`, which a browser never sends to a server nor in a `Referer`, and the page
 drops it from the address once read. Both secrets are `token::draw`'s 32 bytes from the operating
@@ -439,8 +440,8 @@ in with a linked identity opens its account. An unlinked one creates an account 
 provider verified its email, the allowlist names that email or its domain, and no account has
 it yet: an account is never taken over by its email, even a matching one. A signed-in person
 links an identity from *Account*, with `?link=true`: the request must come from the UI's own
-page, and the callback links it only to the account the session still proves; an identity
-linked elsewhere is refused. Unlinking keeps at least one way to sign in. A failure comes back
+page, and the callback links it only to the account the session still proves, while that
+account is active and on the same epoch; an identity linked elsewhere is refused. Unlinking keeps at least one way to sign in. A failure comes back
 as `?error=<code>` on `/login` or `/account`, never as the provider's own message.
 
 #### Sessions
@@ -501,7 +502,7 @@ takes the UI's page or an allowed origin.
 | passwords | a person who knows the old one | a change drops every session of the account; a reset also deletes its API tokens and linked identities |
 | invitation and reset links | a copy of the database, or of the logs | only their SHA-256 is stored; neither the secret nor the URL is logged |
 | invitation and reset links | interception or replay | 256 bits, after the `#`, used once, valid seven days, a new reset link or a password change voiding the pending ones |
-| invitation and reset links | an admin's session stolen, or an admin removed | no link sets the super admin's password; every link dies with its creator's admin role or active account |
+| invitation and reset links | an admin's session stolen, or an admin removed | no link sets the super admin's password; every link dies with its creator's admin role, active account or session epoch |
 | the super admin | an account registered with its email ahead of the configuration | that account loses its identities, tokens and reset links as it becomes the super admin |
 | API tokens | a copy of the database | only their SHA-256 is stored |
 | API tokens | a token leaked | 1 to 90 days, revoked by its owner, refused once the account is disabled, spotted by its prefix |

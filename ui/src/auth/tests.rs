@@ -1248,6 +1248,18 @@ async fn refuses_every_change_to_accounts_from_another_site(pool: PgPool) {
         ),
         (Method::POST, "/api/v1/invitations".to_owned(), None),
         (
+            Method::DELETE,
+            format!("/api/v1/invitations/{}", Uuid::nil()),
+            None,
+        ),
+        (
+            Method::POST,
+            "/api/v1/users".to_owned(),
+            Some(
+                json!({"invitation": "x", "email": "eve@acme.example", "password": "another long one"}),
+            ),
+        ),
+        (
             Method::POST,
             "/api/v1/password-changes".to_owned(),
             Some(json!({"currentPassword": ROOT_PASSWORD, "password": "another long one"})),

@@ -8,4 +8,5 @@ WHERE
     AND creator.id = invitations.created_by
     AND creator.active
     AND creator.instance_role IS NOT NULL
+    AND creator.session_epoch = invitations.creator_epoch
 RETURNING invitations.id

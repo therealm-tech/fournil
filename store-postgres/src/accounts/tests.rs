@@ -335,12 +335,12 @@ async fn an_identity_links_to_one_account_only(pool: PgPool) {
     let ada = invited(&accounts, "ada@acme.example").await;
     let grace = invited(&accounts, "grace@acme.example").await;
     accounts
-        .link_identity(ada.id, "github", "42", "ada")
+        .link_identity(ada.id, ada.session_epoch, "github", "42", "ada")
         .await
         .unwrap();
 
     let stolen = accounts
-        .link_identity(grace.id, "github", "42", "ada")
+        .link_identity(grace.id, grace.session_epoch, "github", "42", "ada")
         .await;
 
     assert!(matches!(stolen, Err(CreateError::IdentityTaken)));
@@ -396,7 +396,7 @@ async fn unlinks_an_identity_when_a_password_remains(pool: PgPool) {
     let accounts = Accounts::new(pool);
     let ada = invited(&accounts, "ada@acme.example").await;
     let identity = accounts
-        .link_identity(ada.id, "github", "42", "ada")
+        .link_identity(ada.id, ada.session_epoch, "github", "42", "ada")
         .await
         .unwrap();
 
@@ -411,7 +411,7 @@ async fn never_unlinks_another_accounts_identity(pool: PgPool) {
     let ada = invited(&accounts, "ada@acme.example").await;
     let grace = invited(&accounts, "grace@acme.example").await;
     let identity = accounts
-        .link_identity(ada.id, "github", "42", "ada")
+        .link_identity(ada.id, ada.session_epoch, "github", "42", "ada")
         .await
         .unwrap();
 
@@ -629,7 +629,7 @@ async fn a_reset_takes_the_tokens_and_identities_away(pool: PgPool) {
     let accounts = Accounts::new(pool);
     let ada = invited(&accounts, "ada@acme.example").await;
     accounts
-        .link_identity(ada.id, "github", "42", "ada")
+        .link_identity(ada.id, ada.session_epoch, "github", "42", "ada")
         .await
         .unwrap();
     accounts
@@ -664,7 +664,13 @@ async fn strips_an_account_that_becomes_the_super_admin(pool: PgPool) {
     let accounts = Accounts::new(pool);
     let squatter = invited(&accounts, "ops@fournil.example").await;
     accounts
-        .link_identity(squatter.id, "github", "42", "squatter")
+        .link_identity(
+            squatter.id,
+            squatter.session_epoch,
+            "github",
+            "42",
+            "squatter",
+        )
         .await
         .unwrap();
     accounts
@@ -753,7 +759,13 @@ async fn keeps_a_sign_in_method_when_two_unlinks_race(pool: PgPool) {
             .await
             .unwrap();
         let second = accounts
-            .link_identity(sam.id, "github", &format!("{round}"), "sam")
+            .link_identity(
+                sam.id,
+                sam.session_epoch,
+                "github",
+                &format!("{round}"),
+                "sam",
+            )
             .await
             .unwrap();
         let first = accounts.identities_of(sam.id).await.unwrap()[0].id;
@@ -765,4 +777,40 @@ async fn keeps_a_sign_in_method_when_two_unlinks_race(pool: PgPool) {
 
         assert_eq!(accounts.identities_of(sam.id).await.unwrap().len(), 1);
     }
+}
+
+#[sqlx::test]
+async fn refuses_a_reset_link_once_its_creator_changed_password(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let ada = invited(&accounts, "ada@acme.example").await;
+    let grace = invited(&accounts, "grace@acme.example").await;
+    let grace = accounts.set_admin(grace.id, true).await.unwrap().unwrap();
+    reset_link(&accounts, &ada, &grace, 9).await;
+    accounts
+        .create_invitation(&digest(7), grace.id, now() + SignedDuration::from_hours(1))
+        .await
+        .unwrap();
+
+    accounts.set_password(grace.id, OTHER_HASH).await.unwrap();
+
+    assert!(!accounts.reset_pending(&digest(9), now()).await.unwrap());
+    assert!(
+        !accounts
+            .invitation_pending(&digest(7), now())
+            .await
+            .unwrap()
+    );
+}
+
+#[sqlx::test]
+async fn refuses_to_link_an_identity_to_an_account_whose_sessions_dropped(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let ada = invited(&accounts, "ada@acme.example").await;
+    accounts.set_password(ada.id, OTHER_HASH).await.unwrap();
+
+    let linked = accounts
+        .link_identity(ada.id, ada.session_epoch, "github", "42", "ada")
+        .await;
+
+    assert!(matches!(linked, Err(CreateError::AccountChanged)));
 }

@@ -8,7 +8,6 @@ import type {
 } from "../api/types";
 import { useNow } from "../clock";
 import { Cost } from "../components/cost";
-import { LoginNeeded } from "../components/LoginNeeded";
 import { milestonePath } from "../components/MilestoneSwitcher";
 import { RepoPicker } from "../components/RepoPicker";
 import { ReleaseInProgress, ReleaseNote } from "../components/release";
@@ -247,7 +246,6 @@ export function Releases() {
 
   return (
     <main className="page">
-      <LoginNeeded project={project} />
       <div className="page-head">
         <div className="page-title">
           <h1>Releases</h1>

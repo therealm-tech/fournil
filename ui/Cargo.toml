@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 # The only line of aide on schemars 1, which the workspace already builds for rmcp.
 aide = { version = "=0.16.0-alpha.4", features = ["axum", "axum-json", "axum-query", "macros"] }
+argon2 = "=0.6.0"
 artifact-store-local = { path = "../artifact-store-local" }
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "json", "query", "tokio"] }
 base64 = "=0.23.1"
@@ -19,10 +20,12 @@ hkdf = "=0.13.0"
 hmac = "=0.13.0"
 jiff.workspace = true
 rand.workspace = true
-schemars.workspace = true
+reqwest = { workspace = true, features = ["form"] }
+schemars = { workspace = true, features = ["uuid1"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "=0.11.3"
+store-postgres = { path = "../store-postgres" }
 subtle.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "net", "rt", "sync", "time"] }
@@ -37,11 +40,13 @@ validator = { version = "=0.21.0", features = ["derive"] }
 [dev-dependencies]
 domain = { path = "../domain", features = ["mock"] }
 mockall.workspace = true
+sqlx.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower = { version = "=0.5.3", features = ["util"] }
 tracing-core = "=0.1.37"
 tracing-subscriber.workspace = true
+wiremock.workspace = true
 
 [lints]
 workspace = true

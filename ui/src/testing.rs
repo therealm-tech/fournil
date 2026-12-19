@@ -4,6 +4,7 @@ use domain::repo::RepoRef;
 use domain::run::Manifest;
 use serde_json::{Value, json};
 
+use crate::access::Caller;
 use crate::index::LoggedEvent;
 
 /// One line of the log, as the writer appends it.
@@ -213,4 +214,21 @@ pub fn manifest(run: &str, session: Option<&str>, mirrors: &[RepoRef]) -> Manife
         "bundle": null,
     }))
     .unwrap()
+}
+
+/// A signed-in account with no role, proven by an API token, checked again in an hour.
+pub fn caller() -> Caller {
+    Caller {
+        user: store_postgres::accounts::User {
+            id: uuid::Uuid::nil(),
+            email: "ada@acme.example".into(),
+            password_hash: None,
+            instance_role: None,
+            active: true,
+            session_epoch: 0,
+            created_at: jiff::Timestamp::UNIX_EPOCH,
+        },
+        session: None,
+        until: jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1),
+    }
 }

@@ -3,7 +3,6 @@ import { Link } from "react-router";
 import { useMessagePages, useRepositoryIndex, useTicket } from "../api/queries";
 import type { MessageDirection, MessageReadResponse, MessageResponse } from "../api/types";
 import { useNow } from "../clock";
-import { LoginNeeded } from "../components/LoginNeeded";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, runPath, ticketPath } from "../components/refs";
 import { RepositoryName } from "../components/repository";
@@ -257,7 +256,6 @@ export function Messages() {
 
   return (
     <main className="page">
-      <LoginNeeded project={project} />
       <div className="page-title">
         <h1>Messages</h1>
         <span className="meta-l">

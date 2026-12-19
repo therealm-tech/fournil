@@ -289,13 +289,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
             .rev()
             .find(|r| r.is_active())
             .map(|r| r.id.clone()),
-        depends_on: issue.map_or_default(|i| {
-            i.depends_on
-                .iter()
-                .filter(|t| view.viewer.can_read(&t.repo))
-                .map(ticket_id)
-                .collect()
-        }),
+        depends_on: issue.map_or_default(|i| i.depends_on.iter().map(ticket_id).collect()),
         attention: attention(view, ticket, standing, since),
     }
 }
@@ -315,7 +309,7 @@ fn parse_states(filter: Option<&str>) -> Result<Option<BTreeSet<&str>>, ApiError
 
 async fn list_tickets(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Query(query): Query<TicketsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<TicketSummaryResponse>>, ApiError> {
@@ -323,7 +317,7 @@ async fn list_tickets(
     let states = parse_states(query.state.as_deref())?;
     let repositories = list(query.repository_id.as_deref());
     let needle = query.q.as_deref().map(str::to_lowercase);
-    let answer = state.with_view(&viewer, |view| {
+    let answer = state.with_view(|view| {
         let mut tickets: Vec<_> = view
             .tickets()
             .into_iter()
@@ -373,13 +367,13 @@ async fn list_tickets(
 
 async fn get_ticket(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Path(path): Path<TicketPath>,
 ) -> Result<Json<TicketResponse>, ApiError> {
     let not_found = || ApiError::NotFound(format!("ticket {}", path.ticket_id));
     let ticket = parse_ticket_id(&path.ticket_id).ok_or_else(not_found)?;
     state
-        .with_view(&viewer, |view| {
+        .with_view(|view| {
             if !view.tickets().contains(&ticket) {
                 return None;
             }
@@ -387,7 +381,7 @@ async fn get_ticket(
             let blocks = view
                 .forge
                 .tracked()
-                .filter(|i| i.depends_on.contains(&ticket) && view.viewer.can_read(&i.ticket.repo))
+                .filter(|i| i.depends_on.contains(&ticket))
                 .map(|i| ticket_id(&i.ticket))
                 .collect();
             let history = view.history(&ticket);

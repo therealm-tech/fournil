@@ -1,7 +1,7 @@
-//! The index and the forges' snapshot read together, as one caller may see them: what the
-//! handlers build their answers from.
+//! The index and the forges' snapshot read together: what the handlers build their answers
+//! from.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 
 use domain::budget::Unit;
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
@@ -9,7 +9,6 @@ use domain::ports::forge::PullRequestState;
 use domain::repo::{ForgeDirectory, RepoRef};
 use domain::ticket::{DependencyStatus, IssueNumber, TicketId, TicketState};
 
-use crate::access::Viewer;
 use crate::forge::ForgeSnapshot;
 use crate::index::{EventIndex, Run, TicketHistory};
 
@@ -17,8 +16,6 @@ pub struct View<'a> {
     pub config: &'a OperatorConfig,
     pub index: &'a EventIndex,
     pub forge: &'a ForgeSnapshot,
-    mirrors: &'a HashMap<String, Vec<RepoRef>>,
-    pub viewer: &'a Viewer,
     pub directory: ForgeDirectory,
     pub now: jiff::Timestamp,
 }
@@ -159,54 +156,25 @@ impl<'a> View<'a> {
         config: &'a OperatorConfig,
         index: &'a EventIndex,
         forge: &'a ForgeSnapshot,
-        mirrors: &'a HashMap<String, Vec<RepoRef>>,
-        viewer: &'a Viewer,
     ) -> Self {
         Self {
             config,
             index,
             forge,
-            mirrors,
-            viewer,
             directory: config.forge_directory(),
             now: jiff::Timestamp::now(),
         }
     }
 
-    /// Whether the viewer may see what the agent of `run`, which works on `target`, wrote:
-    /// its transcript and its messages. Its agent read more than its target, so the viewer
-    /// must read every repository it could read; a run whose mirrors are not known shows
-    /// none of it.
-    #[must_use]
-    pub fn shows_work(&self, run: &str, target: &RepoRef) -> bool {
-        self.viewer.reads_everything()
-            || (self.viewer.can_read(target)
-                && self
-                    .mirrors
-                    .get(run)
-                    .is_some_and(|m| m.iter().all(|r| self.viewer.can_read_mirror(r))))
-    }
-
-    /// A managed repository the caller can read.
+    /// A managed repository.
     #[must_use]
     pub fn repository(&self, repo: &RepoRef) -> Option<&'a RepositoryConfig> {
-        self.config
-            .repository(repo)
-            .filter(|_| self.viewer.can_read(repo))
+        self.config.repository(repo)
     }
 
     #[must_use]
     pub fn project_of(&self, repo: &RepoRef) -> Option<&'a ProjectConfig> {
         self.config.project_of(repo)
-    }
-
-    /// The managed repositories of `project` the caller can read.
-    pub fn repositories_of(&self, project: &'a ProjectConfig) -> impl Iterator<Item = RepoRef> {
-        project
-            .repositories
-            .iter()
-            .map(RepositoryConfig::repo)
-            .filter(|r| self.viewer.can_read(r))
     }
 
     #[must_use]
@@ -224,7 +192,7 @@ impl<'a> View<'a> {
         self.directory.issue_url(ticket).unwrap_or_default()
     }
 
-    /// Every ticket of a managed repository the caller can read, from the log or the forge.
+    /// Every ticket of a managed repository, from the log or the forge.
     #[must_use]
     pub fn tickets(&self) -> BTreeSet<&'a TicketId> {
         let logged = self.index.tickets().map(|(t, _)| t);
@@ -300,7 +268,7 @@ impl<'a> View<'a> {
             .or_else(|| self.milestone_of(run.ticket.as_ref()?))
     }
 
-    /// Every run of a managed repository the caller can read.
+    /// Every run of a managed repository.
     pub fn runs(&self) -> impl Iterator<Item = &'a Run> {
         self.index.runs().filter(|r| {
             r.repository
@@ -331,6 +299,11 @@ impl<'a> View<'a> {
             .filter(|r| ready_at.is_none_or(|at| r.started_at >= at))
             .collect()
     }
+}
+
+/// The managed repositories of `project`.
+pub fn repositories_of(project: &ProjectConfig) -> impl Iterator<Item = RepoRef> {
+    project.repositories.iter().map(RepositoryConfig::repo)
 }
 
 /// How many attempts the author runs made, as the scheduler counts them.

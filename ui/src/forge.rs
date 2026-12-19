@@ -7,8 +7,8 @@ use std::sync::RwLock;
 use domain::config::OperatorConfig;
 use domain::ports::PortError;
 use domain::ports::forge::{
-    Accounts, ChangeRequests, CiStatus, PublishedRelease, PullRequest, PullRequestId,
-    PullRequestState, Releases, Repositories, Tickets,
+    ChangeRequests, CiStatus, PublishedRelease, PullRequest, PullRequestId, PullRequestState,
+    Releases, Repositories, Tickets,
 };
 use domain::release::{self, Release, Version};
 use domain::repo::{ForgeId, RepoRef};
@@ -17,12 +17,9 @@ use domain::ticket::{DependencyStatus, Issue, Milestone, TicketId};
 use crate::index::EventIndex;
 
 /// What the UI reads of a forge, and asks of it about the people reading the UI.
-pub trait ForgeReader:
-    Tickets + ChangeRequests + Releases + Repositories + Accounts + 'static
-{
-}
+pub trait ForgeReader: Tickets + ChangeRequests + Releases + Repositories + 'static {}
 
-impl<T: Tickets + ChangeRequests + Releases + Repositories + Accounts + 'static> ForgeReader for T {}
+impl<T: Tickets + ChangeRequests + Releases + Repositories + 'static> ForgeReader for T {}
 
 /// A release by its repository and its version as the log writes it.
 type ReleaseKey = (RepoRef, String);

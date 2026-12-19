@@ -1,7 +1,11 @@
 import { HttpResponse, http } from "msw";
 import type {
   CostGroupResponse,
+  CreatedTokenResponse,
+  CreateTokenRequest,
   EventResponse,
+  InvitationResponse,
+  LinkResponse,
   MessageResponse,
   MilestoneResponse,
   Page,
@@ -16,6 +20,8 @@ import type {
   TicketSummaryResponse,
   TokenResponse,
   TranscriptEntryResponse,
+  UpdateUserRequest,
+  UserResponse,
 } from "../api/types";
 import { sumCosts } from "../spend";
 import type { FakeData } from "./data";
@@ -29,6 +35,15 @@ function paginate<Item>(items: Item[], url: URL) {
     page,
     perPage,
     total: items.length,
+  };
+}
+
+/** A link the fake API hands out, its secret after the `#`. */
+function link(page: "invite" | "reset"): LinkResponse {
+  return {
+    id: "0193c4e2-0000-7000-8000-0000000000c1",
+    url: `${window.location.origin}/${page}#c2FtcGxlLXNlY3JldC1mb3ItdGhlLWZha2UtYXBp`,
+    expiresAt: new Date(Date.now() + 7 * 24 * 3_600_000).toISOString(),
   };
 }
 
@@ -247,22 +262,68 @@ export function createHandlers(data: FakeData) {
 
     http.delete("/api/v1/session", () => new HttpResponse(null, { status: 204 })),
 
+    http.post("/api/v1/session", () => new HttpResponse(null, { status: 204 })),
+
+    http.get("/api/v1/tokens", ({ request }) =>
+      HttpResponse.json<Page<TokenResponse>>(paginate(data.tokens, new URL(request.url))),
+    ),
+
     http.post("/api/v1/tokens", async ({ request }) => {
-      const body = (await request.json()) as { expiresInDays?: number };
-      const days = body.expiresInDays ?? 30;
-      return HttpResponse.json<TokenResponse>(
-        {
-          token: "fournil_eyJ2IjoxfQ.c2lnbmF0dXJl",
-          id: "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f",
-          expiresAt: new Date(Date.now() + days * 24 * 3_600_000).toISOString(),
-          identities: data.session.identities.map((identity) => ({
-            forgeId: identity.forgeId,
-            accountId: identity.accountId,
-            login: identity.login ?? "",
-          })),
-        },
+      const body = (await request.json()) as CreateTokenRequest;
+      const now = new Date();
+      const created: TokenResponse = {
+        id: "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e20",
+        name: body.name,
+        createdAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + body.expiresInDays * 24 * 3_600_000).toISOString(),
+        lastUsedAt: null,
+      };
+      return HttpResponse.json<CreatedTokenResponse>(
+        { ...created, token: "fournil_c2FtcGxlLXRva2VuLWZvci10aGUtZmFrZS1hcGktb25seQ" },
         { status: 201 },
       );
     }),
+
+    http.delete("/api/v1/tokens/:tokenId", () => new HttpResponse(null, { status: 204 })),
+
+    http.get("/api/v1/users", ({ request }) =>
+      HttpResponse.json<Page<UserResponse>>(paginate(data.users, new URL(request.url))),
+    ),
+
+    http.patch("/api/v1/users/:userId", async ({ params, request }) => {
+      const change = (await request.json()) as UpdateUserRequest;
+      const user = data.users.find((candidate) => candidate.id === params.userId);
+      if (user === undefined) return notFound(`user ${String(params.userId)}`);
+      const updated: UserResponse = {
+        ...user,
+        ...(change.active === undefined || change.active === null ? {} : { active: change.active }),
+        ...(change.admin === undefined || change.admin === null
+          ? {}
+          : { instanceRole: change.admin ? "admin" : null }),
+      };
+      return HttpResponse.json<UserResponse>(updated);
+    }),
+
+    http.post("/api/v1/users/:userId/password-resets", () =>
+      HttpResponse.json<LinkResponse>(link("reset"), { status: 201 }),
+    ),
+
+    http.post("/api/v1/users", () =>
+      HttpResponse.json<UserResponse>(data.users[1] as UserResponse, { status: 201 }),
+    ),
+
+    http.post("/api/v1/password-changes", () => new HttpResponse(null, { status: 204 })),
+
+    http.delete("/api/v1/identities/:identityId", () => new HttpResponse(null, { status: 204 })),
+
+    http.get("/api/v1/invitations", ({ request }) =>
+      HttpResponse.json<Page<InvitationResponse>>(paginate(data.invitations, new URL(request.url))),
+    ),
+
+    http.post("/api/v1/invitations", () =>
+      HttpResponse.json<LinkResponse>(link("invite"), { status: 201 }),
+    ),
+
+    http.delete("/api/v1/invitations/:invitationId", () => new HttpResponse(null, { status: 204 })),
   ];
 }

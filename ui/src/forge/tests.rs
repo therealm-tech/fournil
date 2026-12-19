@@ -3,12 +3,10 @@ use std::future::Future;
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
 use domain::ports::forge::{
-    AuthorizationGrant, AuthorizationRequest, CiFailure, ForgeAccount, MergedPullRequest,
-    PullRequestDraft, ReleaseDraft, RepositoryInfo,
+    CiFailure, MergedPullRequest, PullRequestDraft, ReleaseDraft, RepositoryInfo,
 };
 use domain::release::Release;
 use domain::run::{CommitId, GitRemote, RunId};
-use domain::secret::Secret;
 use domain::ticket::{Access, Account, Comment, IssueNumber, TicketDraft, TicketState};
 use serde_json::json;
 
@@ -55,13 +53,6 @@ mockall::mock! {
     impl Repositories for Forge {
         fn repository(&self, repo: &RepoRef) -> impl Future<Output = PortResult<RepositoryInfo>> + Send;
         fn repositories(&self, forge: &ForgeId, namespace: &str) -> impl Future<Output = PortResult<Vec<RepositoryInfo>>> + Send;
-    }
-
-    impl Accounts for Forge {
-        fn authorization_url(&self, forge: &ForgeId, request: &AuthorizationRequest) -> PortResult<String>;
-        fn redeem(&self, forge: &ForgeId, grant: &AuthorizationGrant) -> impl Future<Output = PortResult<Secret>> + Send;
-        fn identify(&self, forge: &ForgeId, token: &Secret) -> impl Future<Output = PortResult<ForgeAccount>> + Send;
-        fn readable(&self, account: &ForgeAccount, repositories: &[RepoRef]) -> impl Future<Output = PortResult<Vec<RepoRef>>> + Send;
     }
 }
 

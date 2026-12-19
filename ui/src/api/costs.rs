@@ -70,13 +70,13 @@ fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
 
 async fn list_costs(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Query(query): Query<CostsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<CostGroupResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
-    let answer = state.with_view(&viewer, |view| {
+    let answer = state.with_view(|view| {
         let mut groups: HashMap<String, Spent> = HashMap::new();
         for run in view.runs() {
             let Some(repo) = &run.repository else {

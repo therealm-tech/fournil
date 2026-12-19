@@ -7,13 +7,17 @@ import { UpdatesProvider } from "./api/updates";
 import { Login } from "./components/Login";
 import { Nav } from "./components/Nav";
 import { Empty } from "./components/states";
+import { Account } from "./pages/Account";
+import { Admin } from "./pages/Admin";
 import { Attention } from "./pages/Attention";
 import { Board } from "./pages/Board";
 import { Flow } from "./pages/Flow";
 import { History } from "./pages/History";
+import { Invite } from "./pages/Invite";
 import { Messages } from "./pages/Messages";
 import { Milestone } from "./pages/Milestone";
 import { Releases } from "./pages/Releases";
+import { Reset } from "./pages/Reset";
 import { Run } from "./pages/Run";
 import { Runs } from "./pages/Runs";
 import { Ticket } from "./pages/Ticket";
@@ -63,6 +67,9 @@ function NotFound() {
 export function AppRoutes() {
   return (
     <Routes>
+      <Route path="login" element={<Login />} />
+      <Route path="invite" element={<Invite />} />
+      <Route path="reset" element={<Reset />} />
       <Route element={<Layout />}>
         <Route index element={<Board />} />
         <Route path="flow" element={<Flow />} />
@@ -73,7 +80,9 @@ export function AppRoutes() {
         <Route path="messages" element={<Messages />} />
         <Route path="history" element={<History />} />
         <Route path="releases" element={<Releases />} />
+        <Route path="account" element={<Account />} />
         <Route path="tokens" element={<Tokens />} />
+        <Route path="admin" element={<Admin />} />
         <Route path="projects/:projectName/milestones/:milestoneTitle" element={<Milestone />} />
         <Route path="*" element={<NotFound />} />
       </Route>

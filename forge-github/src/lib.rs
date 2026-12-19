@@ -1,6 +1,5 @@
 //! Forge adapter for GitHub, authenticated as a GitHub App.
 
-mod accounts;
 mod api;
 mod auth;
 mod change_requests;
@@ -63,10 +62,6 @@ pub enum GithubError {
     GraphQl(String),
     #[error(transparent)]
     Draft(#[from] domain::ticket::DraftError),
-    #[error("GitHub OAuth: {0}")]
-    OAuth(String),
-    #[error("the account {login} is on the forge `{forge}`, not `{0}`", login = .1.login, forge = .1.forge)]
-    ForeignAccount(ForgeId, domain::ports::forge::ForgeAccount),
 }
 
 /// Where a GitHub instance answers, and the GitHub App fournil acts as there.

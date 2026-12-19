@@ -162,22 +162,22 @@ fn summary(run: &Run) -> Option<RunSummaryResponse> {
     })
 }
 
-/// The run, if the caller can read its repository.
-pub fn visible(state: &AppState, viewer: &Viewer, run_id: &str) -> Result<Run, ApiError> {
+/// The run, of a managed repository.
+pub fn visible(state: &AppState, run_id: &str) -> Result<Run, ApiError> {
     state
-        .with_view(viewer, |view| view.runs().find(|r| r.id == run_id).cloned())
+        .with_view(|view| view.runs().find(|r| r.id == run_id).cloned())
         .ok_or_else(|| ApiError::NotFound(format!("run {run_id}")))
 }
 
 async fn list_runs(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Query(query): Query<RunsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<RunSummaryResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
-    let answer = state.with_view(&viewer, |view| {
+    let answer = state.with_view(|view| {
         let mut runs: Vec<_> =
             view.runs()
                 .filter(|run| {
@@ -209,33 +209,12 @@ async fn list_runs(
     Ok(Json(answer))
 }
 
-/// The run, if the caller may see what its agent wrote; else not found, whatever the reason.
-pub async fn with_work(state: &AppState, viewer: &Viewer, run_id: &str) -> Result<Run, ApiError> {
-    let run = visible(state, viewer, run_id)?;
-    if !viewer.reads_everything() {
-        state
-            .learn_mirrors([run.id.clone()], jiff::Timestamp::now())
-            .await;
-    }
-    let shown = state.with_view(viewer, |view| {
-        run.repository
-            .as_ref()
-            .is_some_and(|target| view.shows_work(&run.id, target))
-    });
-    if shown || viewer.reads_everything() {
-        Ok(run)
-    } else {
-        tracing::debug!(run = run.id, "the caller may not see the run's work");
-        Err(ApiError::NotFound(format!("transcript of run {run_id}")))
-    }
-}
-
 async fn get_run(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Path(path): Path<RunPath>,
 ) -> Result<Json<RunResponse>, ApiError> {
-    let run = visible(&state, &viewer, &path.run_id)?;
+    let run = visible(&state, &path.run_id)?;
     let summary =
         summary(&run).ok_or_else(|| ApiError::NotFound(format!("run {}", path.run_id)))?;
     let manifest = state.manifest(&run.id).await;
@@ -280,12 +259,12 @@ pub async fn transcript_path(state: &AppState, run: &str) -> Option<std::path::P
 
 async fn get_transcript(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Path(path): Path<RunPath>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<TranscriptEntryResponse>>, ApiError> {
     page.validate()?;
-    let run = with_work(&state, &viewer, &path.run_id).await?;
+    let run = visible(&state, &path.run_id)?;
     let Some(file) = transcript_path(&state, &run.id).await else {
         tracing::debug!(run = run.id, "the run has no transcript");
         return Ok(Json(page.page(Vec::new(), |e| e)));

@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use domain::budget::{Amount, Unit};
 use domain::config::{
-    AutoRelease, Budgets, ClaudeCodeConfig, DatabaseConfig, Engines, OperatorConfig, ProjectConfig,
-    RepositoryConfig, RoleConfig, Roles, RunnerConfig, Timing, UiConfig,
+    AuthConfig, AutoRelease, Budgets, ClaudeCodeConfig, DatabaseConfig, Engines, OperatorConfig,
+    ProjectConfig, RepositoryConfig, RoleConfig, Roles, RunnerConfig, Timing,
 };
 use domain::run::{Model, Usd};
 
@@ -92,7 +92,7 @@ pub fn operator(
             ..Timing::default()
         },
         webhooks: Vec::new(),
-        ui: UiConfig::default(),
+        auth: AuthConfig::default(),
         state_dir,
         database: DatabaseConfig {
             url: std::env::var("DATABASE_URL").expect("DATABASE_URL names the e2e database"),

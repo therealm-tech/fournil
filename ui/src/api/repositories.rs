@@ -67,20 +67,19 @@ fn repository(view: &View<'_>, config: &RepositoryConfig) -> RepositoryResponse 
 
 async fn list_repositories(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Query(query): Query<RepositoriesQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<RepositoryResponse>>, ApiError> {
     page.validate()?;
     let needle = query.q.as_deref().map(str::to_lowercase);
-    let answer = state.with_view(&viewer, |view| {
+    let answer = state.with_view(|view| {
         let mut repositories: Vec<_> = view
             .config
             .projects
             .iter()
             .filter(|p| query.project_name.as_ref().is_none_or(|n| *n == p.name))
             .flat_map(|p| &p.repositories)
-            .filter(|r| view.viewer.can_read(&r.repo()))
             .filter(|r| {
                 needle
                     .as_ref()
@@ -95,15 +94,13 @@ async fn list_repositories(
 
 async fn get_repository(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Path(path): Path<RepositoryPath>,
 ) -> Result<Json<RepositoryResponse>, ApiError> {
     let not_found = || ApiError::NotFound(format!("repository {}", path.repository_id));
     let repo = parse_repository_id(&path.repository_id).ok_or_else(not_found)?;
     state
-        .with_view(&viewer, |view| {
-            view.repository(&repo).map(|r| repository(view, r))
-        })
+        .with_view(|view| view.repository(&repo).map(|r| repository(view, r)))
         .map(Json)
         .ok_or_else(not_found)
 }

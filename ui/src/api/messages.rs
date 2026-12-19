@@ -102,7 +102,6 @@ fn message(view: &View<'_>, posted: &LoggedEvent, ticket: &TicketId) -> Option<M
         .index
         .reads(&posted.id)
         .iter()
-        .filter(|r| view.viewer.can_read(&r.ticket.repo))
         .filter_map(|r| {
             Some(MessageReadResponse {
                 ticket_id: ticket_id(&r.ticket),
@@ -129,7 +128,7 @@ fn message(view: &View<'_>, posted: &LoggedEvent, ticket: &TicketId) -> Option<M
 
 async fn list_messages(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Query(query): Query<MessagesQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<MessageResponse>>, ApiError> {
@@ -137,56 +136,54 @@ async fn list_messages(
     let repositories = list(query.repository_id.as_deref());
     let direction = query.direction.as_ref().unwrap_or(&MessageDirection::All);
     let needle = query.q.as_deref().map(str::to_lowercase);
-    state.learn_mirrors_of_messages(&viewer).await;
-    let answer = state.with_view(&viewer, |view| {
-        let messages: Vec<_> = view
-            .index
-            .messages()
-            .rev()
-            .filter_map(|posted| {
-                let ticket = posted.ticket()?;
-                if !view.shows_work(posted.run_id.as_deref()?, &ticket.repo)
-                    || query
-                        .project_name
-                        .as_ref()
-                        .is_some_and(|p| posted.text("project") != Some(p.as_str()))
-                    || query
-                        .milestone_title
-                        .as_ref()
-                        .is_some_and(|m| posted.text("milestone") != Some(m.as_str()))
-                    || needle.as_ref().is_some_and(|n| {
-                        !posted
-                            .text("text")
-                            .unwrap_or_default()
-                            .to_lowercase()
-                            .contains(n.as_str())
-                    })
-                {
-                    return None;
-                }
-                let sent = || {
-                    side_matches(
-                        &ticket,
-                        posted.run_id.as_deref().unwrap_or_default(),
-                        &query,
-                        repositories.as_ref(),
-                    )
-                };
-                let received = || {
-                    view.index.reads(&posted.id).iter().any(|r| {
-                        view.viewer.can_read(&r.ticket.repo)
-                            && side_matches(&r.ticket, &r.run_id, &query, repositories.as_ref())
-                    })
-                };
-                let kept = match direction {
-                    MessageDirection::All => sent() || received(),
-                    MessageDirection::Sent => sent(),
-                    MessageDirection::Received => received(),
-                };
-                kept.then_some((posted, ticket))
-            })
-            .filter(|(posted, _)| is_whole(posted))
-            .collect();
+    let answer = state.with_view(|view| {
+        let messages: Vec<_> =
+            view.index
+                .messages()
+                .rev()
+                .filter_map(|posted| {
+                    let ticket = posted.ticket()?;
+                    if view.repository(&ticket.repo).is_none()
+                        || query
+                            .project_name
+                            .as_ref()
+                            .is_some_and(|p| posted.text("project") != Some(p.as_str()))
+                        || query
+                            .milestone_title
+                            .as_ref()
+                            .is_some_and(|m| posted.text("milestone") != Some(m.as_str()))
+                        || needle.as_ref().is_some_and(|n| {
+                            !posted
+                                .text("text")
+                                .unwrap_or_default()
+                                .to_lowercase()
+                                .contains(n.as_str())
+                        })
+                    {
+                        return None;
+                    }
+                    let sent = || {
+                        side_matches(
+                            &ticket,
+                            posted.run_id.as_deref().unwrap_or_default(),
+                            &query,
+                            repositories.as_ref(),
+                        )
+                    };
+                    let received = || {
+                        view.index.reads(&posted.id).iter().any(|r| {
+                            side_matches(&r.ticket, &r.run_id, &query, repositories.as_ref())
+                        })
+                    };
+                    let kept = match direction {
+                        MessageDirection::All => sent() || received(),
+                        MessageDirection::Sent => sent(),
+                        MessageDirection::Received => received(),
+                    };
+                    kept.then_some((posted, ticket))
+                })
+                .filter(|(posted, _)| is_whole(posted))
+                .collect();
         let answer = page.page(messages, |(posted, ticket)| message(view, posted, &ticket));
         Page {
             items: answer.items.into_iter().flatten().collect(),

@@ -27,7 +27,6 @@ import {
 } from "../board";
 import { useNow } from "../clock";
 import { Cost } from "../components/cost";
-import { LoginNeeded } from "../components/LoginNeeded";
 import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
 import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
@@ -402,7 +401,6 @@ export function Board() {
   if (open.data && title === undefined) {
     return (
       <main className="page">
-        <LoginNeeded project={project} />
         <h1>Board</h1>
         <NoOpenMilestone project={project} />
       </main>
@@ -417,7 +415,6 @@ export function Board() {
 
   return (
     <main className="page">
-      <LoginNeeded project={project} />
       <Loaded query={milestone}>
         {(current) => {
           const days = day(current, now);

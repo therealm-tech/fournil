@@ -1,11 +1,15 @@
 import type { z } from "zod";
 import { logger } from "../log";
 
-/** A failed API call: its HTTP status, and the problem's `type` when the body had one. */
+/**
+ * A failed API call: its HTTP status, the problem's `type` when the body had one, and the
+ * seconds `Retry-After` asks to wait.
+ */
 export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly kind: string | undefined,
+    readonly retryAfter?: number,
   ) {
     super(`the API answered ${status}${kind ? ` (${kind})` : ""}`);
     this.name = "ApiError";
@@ -66,31 +70,49 @@ export async function getJson<Schema extends z.ZodType>(
   return parsed.data;
 }
 
-/** Sends `body` as JSON, and checks that the answer has the shape the contract gives it. */
-export async function postJson<Schema extends z.ZodType>(
+type Method = "POST" | "PATCH" | "DELETE";
+
+/** Sends `body`, as JSON when there is one, and fails with the answer's problem. */
+async function sendRaw(method: Method, url: string, body?: unknown): Promise<Response> {
+  const response = await fetch(url, {
+    method,
+    credentials: "same-origin",
+    headers:
+      body === undefined
+        ? { Accept: "application/json" }
+        : { Accept: "application/json", "Content-Type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  if (!response.ok) {
+    const retryAfter = Number(response.headers.get("Retry-After") ?? Number.NaN);
+    const error = new ApiError(
+      response.status,
+      await problemType(response),
+      Number.isFinite(retryAfter) ? retryAfter : undefined,
+    );
+    logger.debug("api.failed", { url, status: response.status, kind: error.kind });
+    throw error;
+  }
+  return response;
+}
+
+/** Sends a change the API answers with no body. */
+export async function send(method: Method, url: string, body?: unknown): Promise<void> {
+  await sendRaw(method, url, body);
+}
+
+/** Sends a change, and checks that the answer has the shape the contract gives it. */
+export async function sendJson<Schema extends z.ZodType>(
+  method: Method,
   url: string,
   body: unknown,
   schema: Schema,
 ): Promise<z.infer<Schema>> {
-  const response = await fetch(url, {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { Accept: "application/json", "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) {
-    const error = new ApiError(response.status, await problemType(response));
-    logger.debug("api.failed", { url, status: response.status, kind: error.kind });
-    throw error;
-  }
+  const response = await sendRaw(method, url, body);
   const parsed = schema.safeParse(await response.json());
   if (!parsed.success) {
     logger.error("api.unexpected_shape", { url, issues: parsed.error.issues });
     throw parsed.error;
   }
   return parsed.data;
-}
-
-export async function deleteSession(): Promise<void> {
-  await fetch("/api/v1/session", { method: "DELETE", credentials: "same-origin" });
 }

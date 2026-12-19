@@ -1,180 +1,199 @@
 use aide::axum::ApiRouter;
-use aide::axum::routing::post_with;
+use aide::axum::routing::{delete_with, get_with};
 use axum::Json;
-use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use store_postgres::accounts::ApiToken;
+use uuid::Uuid;
 use validator::Validate;
 
-use super::TAG_TOKENS;
-use super::shared::Time;
-use crate::access::{Gate, Identities, Session};
-use crate::auth::bearer_token;
-use crate::error::{ApiError, ProblemResponse};
+use super::shared::{Page, PageQuery, Time, body};
+use super::{TAG_TOKENS, from_ui, problem};
+use crate::access::Browser;
+use crate::auth::token;
+use crate::error::ApiError;
 use crate::state::AppState;
-
-const DEFAULT_DAYS: i32 = 30;
 
 #[derive(Debug, Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateTokenRequest {
+    /// What the token is for, for its owner to recognize it.
+    #[validate(length(min = 1, max = 100))]
+    pub name: String,
     /// Days until the token expires.
     #[validate(range(min = 1, max = 90))]
-    #[serde(default = "default_days")]
-    #[schemars(range(min = 1, max = 90), default = "default_days")]
+    #[schemars(range(min = 1, max = 90))]
     pub expires_in_days: i32,
 }
 
-fn default_days() -> i32 {
-    DEFAULT_DAYS
+/// A token just created. Fournil keeps only its SHA-256: this answer is the only one to show
+/// it.
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreatedTokenResponse {
+    /// Sent as `Authorization: Bearer <token>`.
+    pub token: String,
+    pub id: String,
+    pub name: String,
+    pub created_at: Time,
+    pub expires_at: Time,
 }
 
-impl Default for CreateTokenRequest {
-    fn default() -> Self {
+impl std::fmt::Debug for CreatedTokenResponse {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreatedTokenResponse")
+            .field("id", &self.id)
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An API token of the caller's, without its secret.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenResponse {
+    pub id: String,
+    pub name: String,
+    pub created_at: Time,
+    pub expires_at: Time,
+    /// Within a minute.
+    pub last_used_at: Option<Time>,
+}
+
+impl From<ApiToken> for TokenResponse {
+    fn from(token: ApiToken) -> Self {
         Self {
-            expires_in_days: DEFAULT_DAYS,
+            id: token.id.to_string(),
+            name: token.name,
+            created_at: Time(token.created_at),
+            expires_at: Time(token.expires_at),
+            last_used_at: token.last_used_at.map(Time),
         }
     }
 }
 
-/// A token just created. Nothing keeps it: this answer is the only one to show it.
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct TokenResponse {
-    /// Sent as `Authorization: Bearer <token>`.
-    pub token: String,
-    /// What the operator lists in `revoked_tokens` to refuse it.
-    pub id: String,
-    pub expires_at: Time,
-    /// The session's identities, which the token proves until it expires.
-    pub identities: Vec<TokenIdentityResponse>,
+pub struct TokenPath {
+    pub token_id: Uuid,
 }
 
-impl std::fmt::Debug for TokenResponse {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokenResponse")
-            .field("token", &"***")
-            .field("id", &self.id)
-            .field("expires_at", &self.expires_at)
-            .field("identities", &self.identities)
-            .finish()
-    }
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TokenIdentityResponse {
-    pub forge_id: String,
-    pub account_id: String,
-    pub login: String,
-}
-
-/// Signs a token with the session's identities. Refused to a request carrying a token, which
-/// could otherwise renew itself forever, and to any page but the UI's own: an allowed origin
-/// reads the API with the session, but does not get a credential outliving it.
+/// Creates a token of the caller's account. Refused to an API token, which could otherwise
+/// renew itself forever, and to any page but the UI's own: an allowed origin reads the API
+/// with the session, but does not get a credential outliving it.
 async fn create_token(
     State(state): State<AppState>,
-    Identities(identities): Identities,
-    Session(session): Session,
+    Browser(caller): Browser,
     headers: HeaderMap,
-    body: Result<Option<Json<CreateTokenRequest>>, JsonRejection>,
-) -> Result<(StatusCode, Json<TokenResponse>), ApiError> {
-    let site = match state.gate() {
-        Gate::Forge(site) => site,
-        #[cfg(test)]
-        Gate::As(_) => return Err(ApiError::TokensDisabled),
-        Gate::Open => return Err(ApiError::TokensDisabled),
-    };
-    let tokens = site.tokens().ok_or(ApiError::TokensDisabled)?;
-    if !site.same_origin(&headers) {
-        tracing::info!("refused to create an API token for a page other than the UI's");
-        return Err(ApiError::CrossSite);
-    }
-    if bearer_token(&headers).is_some() {
-        tracing::info!("refused to create an API token from a token");
-        return Err(ApiError::SessionRequired);
-    }
-    if session.is_none() || identities.is_empty() {
-        return Err(ApiError::Unauthenticated);
-    }
-    let request = body
-        .map_err(|rejection| match rejection {
-            JsonRejection::JsonDataError(error) => ApiError::InvalidBody(error.body_text()),
-            other => ApiError::BadRequest(other.body_text()),
-        })?
-        .map_or_else(CreateTokenRequest::default, |Json(request)| request);
-    request.validate()?;
-    let minted = tokens.mint(
-        &identities,
-        Timestamp::now(),
-        SignedDuration::from_hours(i64::from(request.expires_in_days) * 24),
-    );
-    tracing::info!(
-        token_id = %minted.id,
-        forges = identities.len(),
-        expires = %minted.expires,
-        "created an API token"
-    );
+    request: Result<Json<CreateTokenRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<CreatedTokenResponse>), ApiError> {
+    let auth = from_ui(&state, &headers)?;
+    let request = body(request)?;
+    let drawn = token::draw(token::PREFIX).map_err(|_| ApiError::Unavailable)?;
+    let now = Timestamp::now();
+    let expires = now + SignedDuration::from_hours(i64::from(request.expires_in_days) * 24);
+    let created = auth
+        .accounts()
+        .create_token(
+            caller.user.id,
+            request.name.trim(),
+            &drawn.digest,
+            expires,
+            now,
+        )
+        .await?;
+    tracing::info!(token_id = %created.id, user = %caller.user.id, %expires, "created an API token");
     Ok((
         StatusCode::CREATED,
-        Json(TokenResponse {
-            token: minted.token.expose().to_owned(),
-            id: minted.id.to_string(),
-            expires_at: Time(minted.expires),
-            identities: identities
-                .into_iter()
-                .map(|i| TokenIdentityResponse {
-                    forge_id: i.forge.0,
-                    account_id: i.id.to_string(),
-                    login: i.login,
-                })
-                .collect(),
+        Json(CreatedTokenResponse {
+            token: drawn.secret.expose().to_owned(),
+            id: created.id.to_string(),
+            name: created.name,
+            created_at: Time(created.created_at),
+            expires_at: Time(created.expires_at),
         }),
     ))
 }
 
-pub fn routes() -> ApiRouter<AppState> {
-    ApiRouter::new().api_route(
-        "/tokens",
-        post_with(create_token, |op| {
-            let op = op
-                .tag(TAG_TOKENS)
-                .summary("Create an API token")
-                .description(
-                    "Signs a token holding the session's identities, one per forge: log in to \
-                     every forge the token must cover first. The token is shown in this answer \
-                     only: fournil stores none, so there is nothing to read back and no \
-                     `Location`. It expires after `expiresInDays`, 30 by default; before that, \
-                     only the operator refuses it, by its `id`, or the forge, by taking the \
-                     account's access away.",
-                )
-                .security_requirement(super::SCHEME_SESSION)
-                .response::<201, Json<TokenResponse>>()
-                .response_with::<401, Json<ProblemResponse>, _>(|r| r.description("No session."))
-                .response_with::<403, Json<ProblemResponse>, _>(|r| {
-                    r.description(
-                        "`tokens-disabled` when the UI runs without `--session-key-file`, \
-                         `cross-site` for any page but the UI's own, allowed origins \
-                         included, `session-required` for a request carrying a bearer token.",
-                    )
-                })
-                .response_with::<422, Json<ProblemResponse>, _>(|r| {
-                    r.description("`expiresInDays` outside 1 to 90, or not an integer.")
-                });
-            optional_body(op)
-        }),
-    )
+async fn tokens(
+    State(state): State<AppState>,
+    Browser(caller): Browser,
+    Query(page): Query<PageQuery>,
+) -> Result<Json<Page<TokenResponse>>, ApiError> {
+    page.validate()?;
+    let auth = state.auth()?;
+    let tokens = auth
+        .accounts()
+        .tokens_of(caller.user.id, Timestamp::now(), page.window())
+        .await?;
+    Ok(Json(page.answer(tokens, TokenResponse::from)))
 }
 
-/// aide documents the body of an `Option<Json<_>>` as required.
-fn optional_body(
-    mut op: aide::transform::TransformOperation<'_>,
-) -> aide::transform::TransformOperation<'_> {
-    if let Some(aide::openapi::ReferenceOr::Item(body)) = &mut op.inner_mut().request_body {
-        body.required = false;
-    }
-    op
+async fn revoke_token(
+    State(state): State<AppState>,
+    Browser(caller): Browser,
+    Path(path): Path<TokenPath>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let auth = from_ui(&state, &headers)?;
+    auth.accounts()
+        .delete_token(caller.user.id, path.token_id)
+        .await?;
+    tracing::info!(token_id = %path.token_id, user = %caller.user.id, "revoked an API token");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub fn routes() -> ApiRouter<AppState> {
+    ApiRouter::new()
+        .api_route(
+            "/tokens",
+            get_with(tokens, |op| {
+                problem::<403>(
+                    op.tag(TAG_TOKENS)
+                        .summary("List the caller's API tokens")
+                        .description("The unexpired ones, oldest first.")
+                        .security_requirement(super::SCHEME_SESSION),
+                    "`session-required`: an API token asked.",
+                )
+            })
+            .post_with(create_token, |op| {
+                let op = op
+                    .tag(TAG_TOKENS)
+                    .summary("Create an API token")
+                    .description(
+                        "A token reads what its owner reads, until it expires, its owner \
+                         revokes it, or an admin deactivates its owner. A new password leaves \
+                         it working. The answer shows it once: fournil keeps only its SHA-256, \
+                         so there is nothing to read back.",
+                    )
+                    .security_requirement(super::SCHEME_SESSION)
+                    .response::<201, Json<CreatedTokenResponse>>();
+                let op = problem::<403>(
+                    op,
+                    "`cross-site` for any page but the UI's own, allowed origins included, \
+                     `session-required` for an API token.",
+                );
+                problem::<422>(op, "`name` empty, or `expiresInDays` outside 1 to 90.")
+            }),
+        )
+        .api_route(
+            "/tokens/{tokenId}",
+            delete_with(revoke_token, |op| {
+                problem::<403>(
+                    op.tag(TAG_TOKENS)
+                        .summary("Revoke an API token")
+                        .description(
+                            "Answers 204 for a token that is not the caller's or is gone \
+                             already, and changes nothing then.",
+                        )
+                        .security_requirement(super::SCHEME_SESSION)
+                        .response::<204, ()>(),
+                    "`cross-site` or `session-required`.",
+                )
+            }),
+        )
 }

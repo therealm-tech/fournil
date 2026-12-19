@@ -193,18 +193,24 @@ url_file = "/run/secrets/slack-webhook"
     }
 
     #[test]
-    fn refuses_a_file_revoking_a_token_by_anything_but_its_uuid() {
+    fn refuses_a_file_whose_login_provider_lacks_its_issuer() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fournil.toml");
         std::fs::write(
             &path,
-            format!("{EXAMPLE}\n[ui]\nrevoked_tokens = [\"0193c4e2\"]\n"),
+            format!(
+                "{EXAMPLE}\n[[auth.login_providers]]\nid = \"sso\"\nkind = \"oidc\"\n\
+                 client_id = \"fournil\"\nclient_secret_file = \"/run/secrets/sso\"\n"
+            ),
         )
         .unwrap();
 
         let loaded = load(&path);
 
-        assert!(matches!(loaded, Err(LoadError::Parse { .. })), "{loaded:?}");
+        assert!(
+            matches!(loaded, Err(LoadError::Inconsistent { .. })),
+            "{loaded:?}"
+        );
     }
 
     fn written(text: &str) -> (tempfile::TempDir, PathBuf) {

@@ -28,11 +28,6 @@ export const zAttentionReason = z.union([
     z.literal('to_merge')
 ]);
 
-export const zAuthModeResponse = z.union([
-    z.literal('forge'),
-    z.literal('none')
-]);
-
 export const zCiResponse = z.union([
     z.literal('pending'),
     z.literal('green'),
@@ -68,8 +63,32 @@ export const zCostGroupResponse = z.object({
     runs: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
 });
 
+/**
+ * A new password, proven with the account's current one or with a reset link.
+ */
+export const zCreatePasswordChangeRequest = z.object({
+    currentPassword: z.string().min(1).max(1024).nullish(),
+    password: z.string(),
+    resetToken: z.string().min(1).max(100).nullish()
+});
+
+export const zCreateSessionRequest = z.object({
+    email: z.string().min(1).max(320),
+    password: z.string().min(1).max(1024)
+});
+
 export const zCreateTokenRequest = z.object({
-    expiresInDays: z.int().gte(1).lte(90).optional().default(30)
+    expiresInDays: z.int().gte(1).lte(90),
+    name: z.string().min(1).max(100)
+});
+
+/**
+ * An account made from an invitation link.
+ */
+export const zCreateUserRequest = z.object({
+    email: z.email().max(320),
+    invitation: z.string().min(1).max(100),
+    password: z.string()
 });
 
 export const zForgeKindResponse = z.enum(['github', 'gitlab']);
@@ -80,14 +99,29 @@ export const zForgeKindResponse = z.enum(['github', 'gitlab']);
 export const zForgeResponse = z.object({
     id: z.string(),
     kind: zForgeKindResponse,
-    loginUrl: z.string().nullish(),
     url: z.string()
 });
 
+export const zIdentityPath = z.object({
+    identityId: z.uuid()
+});
+
+/**
+ * A provider account linked to a fournil account, which signs in to it.
+ */
 export const zIdentityResponse = z.object({
-    accountId: z.string(),
-    forgeId: z.string(),
-    login: z.string().nullish()
+    handle: z.string(),
+    id: z.string(),
+    providerId: z.string()
+});
+
+export const zInstanceRoleResponse = z.union([
+    z.literal('super_admin'),
+    z.literal('admin')
+]);
+
+export const zInvitationPath = z.object({
+    invitationId: z.uuid()
 });
 
 /**
@@ -132,7 +166,7 @@ export const zMilestonesQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zPage9 = z.object({
+export const zPage12 = z.object({
     items: z.array(zCostGroupResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -164,6 +198,22 @@ export const zProjectMilestonesPath = z.object({
 
 export const zProjectPath = z.object({
     projectName: z.string()
+});
+
+export const zProviderKindResponse = z.enum([
+    'oidc',
+    'github',
+    'gitlab'
+]);
+
+/**
+ * A login provider of the instance.
+ */
+export const zProviderResponse = z.object({
+    id: z.string(),
+    kind: zProviderKindResponse,
+    loginUrl: z.string(),
+    name: z.string()
 });
 
 export const zPullRequestStateResponse = z.enum([
@@ -256,7 +306,7 @@ export const zRepositoryResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage2 = z.object({
+export const zPage5 = z.object({
     items: z.array(zRepositoryResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -280,16 +330,6 @@ export const zRunEndResponse = z.union([
 
 export const zRunPath = z.object({
     runId: z.string()
-});
-
-/**
- * Who the caller is on each forge, and where they can log in to see more.
- */
-export const zSessionResponse = z.object({
-    auth: zAuthModeResponse,
-    canCreateTokens: z.boolean(),
-    forges: z.array(zForgeResponse),
-    identities: z.array(zIdentityResponse)
 });
 
 export const zTicketPath = z.object({
@@ -350,6 +390,18 @@ export const zCostsQuery = z.object({
 });
 
 /**
+ * A token just created. Fournil keeps only its SHA-256: this answer is the only one to show
+ * it.
+ */
+export const zCreatedTokenResponse = z.object({
+    createdAt: zTime,
+    expiresAt: zTime,
+    id: z.string(),
+    name: z.string(),
+    token: z.string()
+});
+
+/**
  * One line of fournil's event log: a CloudEvents document, its attributes in camelCase.
  */
 export const zEventResponse = z.object({
@@ -376,6 +428,26 @@ export const zEventsQuery = z.object({
     ticketId: z.string().nullish(),
     type: z.string().nullish(),
     untilId: z.string().nullish()
+});
+
+/**
+ * An invitation not used yet, without its secret.
+ */
+export const zInvitationResponse = z.object({
+    createdAt: zTime,
+    creatorId: z.string().nullish(),
+    expiresAt: zTime,
+    id: z.string()
+});
+
+/**
+ * A link that works once, for a week. Its secret sits after the `#`, which browsers never
+ * send, so that it stays out of every server's logs.
+ */
+export const zLinkResponse = z.object({
+    expiresAt: zTime,
+    id: z.string(),
+    url: z.string()
 });
 
 export const zMessageReadResponse = z.object({
@@ -423,17 +495,7 @@ export const zMilestoneResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage3 = z.object({
-    items: z.array(zMilestoneResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
-});
-
-/**
- * One page of a collection.
- */
-export const zPage7 = z.object({
+export const zPage10 = z.object({
     items: z.array(zMessageResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -443,8 +505,28 @@ export const zPage7 = z.object({
 /**
  * One page of a collection.
  */
-export const zPage8 = z.object({
+export const zPage11 = z.object({
     items: z.array(zEventResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
+});
+
+/**
+ * One page of a collection.
+ */
+export const zPage2 = z.object({
+    items: z.array(zInvitationResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
+});
+
+/**
+ * One page of a collection.
+ */
+export const zPage6 = z.object({
+    items: z.array(zMilestoneResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     total: z.int().gte(0)
@@ -479,7 +561,7 @@ export const zReleaseResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage10 = z.object({
+export const zPage13 = z.object({
     items: z.array(zReleaseResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -527,7 +609,7 @@ export const zRunSummaryResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage5 = z.object({
+export const zPage8 = z.object({
     items: z.array(zRunSummaryResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -593,27 +675,36 @@ export const zTicketSummaryResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage4 = z.object({
+export const zPage7 = z.object({
     items: z.array(zTicketSummaryResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     total: z.int().gte(0)
 });
 
-export const zTokenIdentityResponse = z.object({
-    accountId: z.string(),
-    forgeId: z.string(),
-    login: z.string()
+export const zTokenPath = z.object({
+    tokenId: z.uuid()
 });
 
 /**
- * A token just created. Nothing keeps it: this answer is the only one to show it.
+ * An API token of the caller's, without its secret.
  */
 export const zTokenResponse = z.object({
+    createdAt: zTime,
     expiresAt: zTime,
     id: z.string(),
-    identities: z.array(zTokenIdentityResponse),
-    token: z.string()
+    lastUsedAt: zTime.nullish(),
+    name: z.string()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zPage3 = z.object({
+    items: z.array(zTokenResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
 });
 
 export const zTranscriptEntryKind = z.union([
@@ -639,7 +730,7 @@ export const zTranscriptEntryResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage6 = z.object({
+export const zPage9 = z.object({
     items: z.array(zTranscriptEntryResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -667,7 +758,6 @@ export const zBudgetsResponse = z.object({
  */
 export const zProjectResponse = z.object({
     budgets: zBudgetsResponse,
-    loginNeeded: z.array(z.string()),
     name: z.string(),
     repositories: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
 });
@@ -675,7 +765,7 @@ export const zProjectResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage = z.object({
+export const zPage4 = z.object({
     items: z.array(zProjectResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -701,8 +791,48 @@ export const zUpdateResponse = z.union([
     })
 ]);
 
+export const zUpdateUserRequest = z.object({
+    active: z.boolean().nullish(),
+    admin: z.boolean().nullish()
+});
+
 export const zUpdatesQuery = z.object({
     runId: z.string().nullish()
+});
+
+export const zUserPath = z.object({
+    userId: z.uuid()
+});
+
+/**
+ * An account.
+ */
+export const zUserResponse = z.object({
+    active: z.boolean(),
+    email: z.string(),
+    hasPassword: z.boolean(),
+    id: z.string(),
+    identities: z.array(zIdentityResponse),
+    instanceRole: zInstanceRoleResponse.nullish()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zPage = z.object({
+    items: z.array(zUserResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
+});
+
+/**
+ * Who the caller is, and how people sign in to this instance.
+ */
+export const zSessionResponse = z.object({
+    forges: z.array(zForgeResponse),
+    providers: z.array(zProviderResponse),
+    user: zUserResponse.nullish()
 });
 
 /**
@@ -711,16 +841,128 @@ export const zUpdatesQuery = z.object({
 export const zDeleteApiV1SessionResponse = z.void();
 
 /**
- * Who the caller is on each forge, and where they can log in to see more.
+ * Who the caller is, and how people sign in to this instance.
  */
 export const zGetApiV1SessionResponse = zSessionResponse;
+
+export const zPostApiV1SessionBody = zCreateSessionRequest;
+
+/**
+ * no content
+ */
+export const zPostApiV1SessionResponse = z.void();
+
+/**
+ * A new password, proven with the account's current one or with a reset link.
+ */
+export const zPostApiV1PasswordChangesBody = zCreatePasswordChangeRequest;
+
+/**
+ * no content
+ */
+export const zPostApiV1PasswordChangesResponse = z.void();
+
+export const zDeleteApiV1IdentitiesByIdentityIdPath = z.object({
+    identityId: z.uuid()
+});
+
+/**
+ * no content
+ */
+export const zDeleteApiV1IdentitiesByIdentityIdResponse = z.void();
+
+export const zGetApiV1UsersQuery = z.object({
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1UsersResponse = zPage;
+
+/**
+ * An account made from an invitation link.
+ */
+export const zPostApiV1UsersBody = zCreateUserRequest;
+
+/**
+ * An account.
+ */
+export const zPostApiV1UsersResponse = zUserResponse;
+
+export const zPatchApiV1UsersByUserIdBody = zUpdateUserRequest;
+
+export const zPatchApiV1UsersByUserIdPath = z.object({
+    userId: z.uuid()
+});
+
+/**
+ * An account.
+ */
+export const zPatchApiV1UsersByUserIdResponse = zUserResponse;
+
+export const zPostApiV1UsersByUserIdPasswordResetsPath = z.object({
+    userId: z.uuid()
+});
+
+/**
+ * A link that works once, for a week. Its secret sits after the `#`, which browsers never
+ * send, so that it stays out of every server's logs.
+ */
+export const zPostApiV1UsersByUserIdPasswordResetsResponse = zLinkResponse;
+
+export const zGetApiV1InvitationsQuery = z.object({
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1InvitationsResponse = zPage2;
+
+/**
+ * A link that works once, for a week. Its secret sits after the `#`, which browsers never
+ * send, so that it stays out of every server's logs.
+ */
+export const zPostApiV1InvitationsResponse = zLinkResponse;
+
+export const zDeleteApiV1InvitationsByInvitationIdPath = z.object({
+    invitationId: z.uuid()
+});
+
+/**
+ * no content
+ */
+export const zDeleteApiV1InvitationsByInvitationIdResponse = z.void();
+
+export const zGetApiV1TokensQuery = z.object({
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1TokensResponse = zPage3;
 
 export const zPostApiV1TokensBody = zCreateTokenRequest;
 
 /**
- * A token just created. Nothing keeps it: this answer is the only one to show it.
+ * A token just created. Fournil keeps only its SHA-256: this answer is the only one to show
+ * it.
  */
-export const zPostApiV1TokensResponse = zTokenResponse;
+export const zPostApiV1TokensResponse = zCreatedTokenResponse;
+
+export const zDeleteApiV1TokensByTokenIdPath = z.object({
+    tokenId: z.uuid()
+});
+
+/**
+ * no content
+ */
+export const zDeleteApiV1TokensByTokenIdResponse = z.void();
 
 export const zGetApiV1ProjectsQuery = z.object({
     page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
@@ -730,7 +972,7 @@ export const zGetApiV1ProjectsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1ProjectsResponse = zPage;
+export const zGetApiV1ProjectsResponse = zPage4;
 
 export const zGetApiV1ProjectsByProjectNamePath = z.object({
     projectName: z.string()
@@ -751,7 +993,7 @@ export const zGetApiV1RepositoriesQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1RepositoriesResponse = zPage2;
+export const zGetApiV1RepositoriesResponse = zPage5;
 
 export const zGetApiV1RepositoriesByRepositoryIdPath = z.object({
     repositoryId: z.string()
@@ -775,7 +1017,7 @@ export const zGetApiV1ProjectsByProjectNameMilestonesQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1ProjectsByProjectNameMilestonesResponse = zPage3;
+export const zGetApiV1ProjectsByProjectNameMilestonesResponse = zPage6;
 
 export const zGetApiV1ProjectsByProjectNameMilestonesByMilestoneTitlePath = z.object({
     milestoneTitle: z.string(),
@@ -801,7 +1043,7 @@ export const zGetApiV1TicketsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1TicketsResponse = zPage4;
+export const zGetApiV1TicketsResponse = zPage7;
 
 export const zGetApiV1TicketsByTicketIdPath = z.object({
     ticketId: z.string()
@@ -826,7 +1068,7 @@ export const zGetApiV1RunsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1RunsResponse = zPage5;
+export const zGetApiV1RunsResponse = zPage8;
 
 export const zGetApiV1RunsByRunIdPath = z.object({
     runId: z.string()
@@ -849,7 +1091,7 @@ export const zGetApiV1RunsByRunIdTranscriptQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1RunsByRunIdTranscriptResponse = zPage6;
+export const zGetApiV1RunsByRunIdTranscriptResponse = zPage9;
 
 export const zGetApiV1MessagesQuery = z.object({
     direction: zMessageDirection.optional(),
@@ -866,7 +1108,7 @@ export const zGetApiV1MessagesQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1MessagesResponse = zPage7;
+export const zGetApiV1MessagesResponse = zPage10;
 
 export const zGetApiV1EventsQuery = z.object({
     milestoneTitle: z.string().optional(),
@@ -885,7 +1127,7 @@ export const zGetApiV1EventsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1EventsResponse = zPage8;
+export const zGetApiV1EventsResponse = zPage11;
 
 export const zGetApiV1CostsQuery = z.object({
     groupBy: zCostGrouping,
@@ -902,7 +1144,7 @@ export const zGetApiV1CostsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1CostsResponse = zPage9;
+export const zGetApiV1CostsResponse = zPage12;
 
 export const zGetApiV1ReleasesQuery = z.object({
     projectName: z.string().optional(),
@@ -916,7 +1158,7 @@ export const zGetApiV1ReleasesQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1ReleasesResponse = zPage10;
+export const zGetApiV1ReleasesResponse = zPage13;
 
 export const zGetApiV1UpdatesQuery = z.object({
     runId: z.string().optional()

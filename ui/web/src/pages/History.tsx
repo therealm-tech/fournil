@@ -1,7 +1,6 @@
 import { useEventPages, useMilestones } from "../api/queries";
 import type { EventResponse, EventsQuery } from "../api/types";
 import { useNow } from "../clock";
-import { LoginNeeded } from "../components/LoginNeeded";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, RunLink, TicketLink } from "../components/refs";
 import { Empty, Failure, Loading } from "../components/states";
@@ -111,7 +110,6 @@ export function History() {
 
   return (
     <main className="page">
-      <LoginNeeded project={project} />
       <h1>History</h1>
       <div className="stack">
         <div className="filters">

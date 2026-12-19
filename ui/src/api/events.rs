@@ -10,7 +10,7 @@ use super::shared::{Page, PageQuery, Time};
 use super::{TAG_EVENTS, read};
 use crate::access::Viewer;
 use crate::error::ApiError;
-use crate::index::{LoggedEvent, MESSAGE_POSTED};
+use crate::index::LoggedEvent;
 use crate::state::AppState;
 use crate::view::{View, list, repository_id, ticket_id};
 
@@ -78,34 +78,25 @@ impl EventResponse {
     }
 }
 
-/// Whether the event is about a managed repository the caller can read, or about none and the
-/// caller reads everything: an event of no repository, such as the operator's spend, is
-/// operator-wide. A message an agent posted shows only to whom may see its run's work.
+/// Whether the event shows: it is about a managed repository, or about none, such as the
+/// operator's spend.
 pub fn shows(view: &View<'_>, event: &LoggedEvent) -> bool {
-    event.repository.as_ref().map_or_else(
-        || view.viewer.reads_everything(),
-        |repo| {
-            view.repository(repo).is_some()
-                && (event.kind != MESSAGE_POSTED
-                    || event
-                        .run_id
-                        .as_ref()
-                        .is_some_and(|run| view.shows_work(run, repo)))
-        },
-    )
+    event
+        .repository
+        .as_ref()
+        .is_none_or(|repo| view.repository(repo).is_some())
 }
 
 async fn list_events(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Query(query): Query<EventsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<EventResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
     let types = list(query.kind.as_deref());
-    state.learn_mirrors_of_messages(&viewer).await;
-    state.with_view(&viewer, |view| {
+    state.with_view(|view| {
         let events = view.index.events();
         let end = match &query.until_id {
             Some(id) => view

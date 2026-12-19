@@ -1,5 +1,6 @@
 mod costs;
 pub(crate) mod events;
+mod invitations;
 mod messages;
 mod milestones;
 mod projects;
@@ -11,19 +12,24 @@ pub(crate) mod shared;
 mod tickets;
 mod tokens;
 mod updates;
+mod users;
 
 use aide::axum::ApiRouter;
 use aide::openapi::{OpenApi, SecurityScheme, Tag};
 use aide::transform::{TransformOpenApi, TransformOperation};
+use std::sync::Arc;
+
 use axum::Router;
-use axum::http::HeaderValue;
 use axum::http::header::CACHE_CONTROL;
+use axum::http::{HeaderMap, HeaderValue};
 use tower_http::set_header::SetResponseHeaderLayer;
 
-use crate::auth::{SECURE_SESSION_COOKIE, SESSION_COOKIE};
+use crate::auth::{Auth, SECURE_SESSION_COOKIE, SESSION_COOKIE};
+use crate::error::{ApiError, ProblemResponse};
 use crate::state::AppState;
 
 const TAG_SESSION: &str = "Session";
+const TAG_USERS: &str = "Accounts";
 const TAG_TOKENS: &str = "Tokens";
 const TAG_PROJECTS: &str = "Projects";
 const TAG_REPOSITORIES: &str = "Repositories";
@@ -39,10 +45,38 @@ const TAG_UPDATES: &str = "Updates";
 const SCHEME_SESSION: &str = "session";
 const SCHEME_BEARER: &str = "bearer";
 
-/// The UI as the gate of `state` alone serves it, with no login flow and no CORS.
+/// The UI as the gate of `state` alone serves it, with no CORS.
 #[cfg(test)]
 pub fn router(state: AppState) -> Router {
-    crate::app::<crate::forge::tests::MockForge>(state, None, None)
+    crate::app(state, None)
+}
+
+/// The accounts, for a request from a page of the UI itself: what changes an account or hands
+/// out a credential refuses every other page, allowed origins included.
+///
+/// # Errors
+///
+/// [`ApiError::CrossSite`] for any other page.
+fn from_ui<'s>(state: &'s AppState, headers: &HeaderMap) -> Result<&'s Arc<Auth>, ApiError> {
+    let auth = state.auth()?;
+    if auth.site().same_origin(headers) {
+        Ok(auth)
+    } else {
+        tracing::info!("refused a change to accounts from a page other than the UI's");
+        Err(ApiError::CrossSite)
+    }
+}
+
+const FROM_UI: &str = "`cross-site` for any page but the UI's own, allowed origins included.";
+const ADMIN: &str = "`forbidden` for an account that is no instance admin, `session-required` \
+                     for an API token, `cross-site` for any page but the UI's own.";
+
+/// Documents an error answer of the operation.
+fn problem<'a, const N: u16>(
+    op: TransformOperation<'a>,
+    description: &str,
+) -> TransformOperation<'a> {
+    op.response_with::<N, axum::Json<ProblemResponse>, _>(|r| r.description(description))
 }
 
 /// The API under `/api/v1`, its routes passed through `wrap`, and its reference. No answer of
@@ -71,6 +105,8 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
     let mut api = OpenApi::default();
     let routes = ApiRouter::new()
         .merge(session::routes())
+        .merge(users::routes())
+        .merge(invitations::routes())
         .merge(tokens::routes())
         .merge(projects::routes())
         .merge(repositories::routes())
@@ -88,13 +124,16 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
     (routes, api)
 }
 
-/// A read of data scoped to the repositories the caller can read on their forges, with a
-/// session or an API token.
+/// A read of what fournil observed and did, for any signed-in account, with a session or an
+/// API token.
 fn read(op: TransformOperation<'_>) -> TransformOperation<'_> {
     op.security_requirement(SCHEME_SESSION)
         .security_requirement(SCHEME_BEARER)
-        .response_with::<401, axum::Json<crate::error::ProblemResponse>, _>(|r| {
+        .response_with::<401, axum::Json<ProblemResponse>, _>(|r| {
             r.description("No session, or an API token that proves nothing.")
+        })
+        .response_with::<503, axum::Json<ProblemResponse>, _>(|r| {
+            r.description("`unavailable`: the accounts database did not answer.")
         })
 }
 
@@ -112,9 +151,8 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
         .title("fournil")
         .version("1")
         .description(
-            "What fournil observed and did, read-only. Every collection answers only with the \
-             repositories the caller can read on their forge, and a resource the caller cannot \
-             read answers 404. Clients ignore fields they do not know: the API changes by \
+            "What fournil observed and did, read-only, for every signed-in account, and the \
+             accounts themselves. Clients ignore fields they do not know: the API changes by \
              addition within `v1`. Costs are the engines' estimates at API prices.",
         )
         .security_scheme(
@@ -123,8 +161,9 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
                 location: aide::openapi::ApiKeyLocation::Cookie,
                 name: SECURE_SESSION_COOKIE.into(),
                 description: Some(format!(
-                    "Set by the login flow at `/auth/{{forgeId}}/login`, one identity per forge. \
-                     Named `{SESSION_COOKIE}` when the UI is served over plain `http`."
+                    "Set by `POST /api/v1/session`, or by the login flow of a provider at \
+                     `/auth/{{providerId}}/login`. Named `{SESSION_COOKIE}` when the UI is served \
+                     over plain `http`."
                 )),
                 extensions: Default::default(),
             },
@@ -135,19 +174,23 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
                 scheme: "bearer".into(),
                 bearer_format: Some("fournil token".into()),
                 description: Some(
-                    "An API token from `POST /api/v1/tokens`, `fournil_` then its payload and \
-                     signature. It proves the identities of the session that created it, and \
-                     wins over a session cookie sent with it."
+                    "An API token from `POST /api/v1/tokens`: `fournil_` then 43 characters. It \
+                     reads what its owner reads, wins over a session cookie sent with it, and \
+                     manages no account nor credential."
                         .into(),
                 ),
                 extensions: Default::default(),
             },
         );
     [
-        tag(TAG_SESSION, "Who the caller is, and where to log in."),
+        tag(TAG_SESSION, "Who the caller is, and signing in and out."),
+        tag(
+            TAG_USERS,
+            "Accounts, their invitations, passwords and linked provider accounts.",
+        ),
         tag(
             TAG_TOKENS,
-            "API tokens, for scripts, created from a browser session.",
+            "API tokens, for scripts, managed from a browser session.",
         ),
         tag(TAG_PROJECTS, "The repositories fournil manages together."),
         tag(TAG_REPOSITORIES, "The repositories of every project."),

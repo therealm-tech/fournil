@@ -55,13 +55,6 @@ struct AccessToken {
     expires_at: Timestamp,
 }
 
-/// The answer of the OAuth token endpoint. Not `Debug`: it holds the person's token.
-#[derive(Deserialize)]
-struct TokenAnswer {
-    access_token: Option<String>,
-    error: Option<String>,
-}
-
 #[derive(Deserialize)]
 pub(crate) struct GraphQlError {
     pub(crate) message: String,
@@ -355,60 +348,6 @@ impl Api {
             request = request.json(body);
         }
         self.execute(owner, request, &url).await.map(drop)
-    }
-
-    /// Trades an OAuth authorization code at `url` for the person's token. GitHub answers a
-    /// refused code with a 200 and an `error` field.
-    pub(crate) async fn redeem(&self, url: &str, form: &[(&str, &str)]) -> PortResult<Secret> {
-        let response = self
-            .http
-            .post(url)
-            .header(header::ACCEPT, "application/json")
-            .form(form)
-            .send()
-            .await
-            .map_err(transient)?;
-        debug!(
-            url,
-            status = response.status().as_u16(),
-            "github oauth request"
-        );
-        let response = check(response, url).await?;
-        let body = response.bytes().await.map_err(transient)?;
-        // serde's message may quote the body, and the body holds the token.
-        let answer: TokenAnswer = serde_json::from_slice(&body)
-            .map_err(|_| other(GithubError::OAuth(format!("{url}: not a token answer"))))?;
-        match answer.access_token {
-            Some(token) if answer.error.is_none() => Ok(Secret::new(token)),
-            _ => Err(PortError::Denied(format!(
-                "{url}: the authorization code was refused ({})",
-                answer.error.unwrap_or_default()
-            ))),
-        }
-    }
-
-    /// A resource read with a person's own token, never cached: the same URL answers
-    /// differently for each person.
-    pub(crate) async fn get_as<T: DeserializeOwned>(
-        &self,
-        path: &str,
-        token: &Secret,
-    ) -> PortResult<T> {
-        let url = self.url(path);
-        let response = self
-            .http
-            .get(&url)
-            .bearer_auth(token.expose())
-            .send()
-            .await
-            .map_err(transient)?;
-        debug!(
-            url,
-            status = response.status().as_u16(),
-            "github request as a person"
-        );
-        let response = check(response, &url).await?;
-        decode(&response.bytes().await.map_err(transient)?, &url)
     }
 
     pub(crate) async fn graphql<T: DeserializeOwned>(

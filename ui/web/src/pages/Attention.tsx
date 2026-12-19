@@ -15,7 +15,6 @@ import type {
 import { useNow } from "../clock";
 import { Chip } from "../components/chips";
 import { Cost } from "../components/cost";
-import { LoginNeeded } from "../components/LoginNeeded";
 import { RepoPicker } from "../components/RepoPicker";
 import { ticketPath } from "../components/refs";
 import { NoteSource, ReleaseNote } from "../components/release";
@@ -297,7 +296,6 @@ export function Attention() {
 
   return (
     <main className="page">
-      <LoginNeeded project={project} />
       <div className="page-head">
         <div className="page-title">
           <h1>Needs a person</h1>

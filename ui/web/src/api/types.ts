@@ -29,7 +29,17 @@ export type MilestoneRepositoryResponse = z.infer<typeof schemas.zMilestoneRepos
 export type ProblemResponse = z.infer<typeof schemas.zProblemResponse>;
 export type UpdateResponse = z.infer<typeof schemas.zUpdateResponse>;
 export type TokenResponse = z.infer<typeof schemas.zTokenResponse>;
+export type CreatedTokenResponse = z.infer<typeof schemas.zCreatedTokenResponse>;
 export type CreateTokenRequest = z.input<typeof schemas.zCreateTokenRequest>;
+export type UserResponse = z.infer<typeof schemas.zUserResponse>;
+export type IdentityResponse = z.infer<typeof schemas.zIdentityResponse>;
+export type ProviderResponse = z.infer<typeof schemas.zProviderResponse>;
+export type InvitationResponse = z.infer<typeof schemas.zInvitationResponse>;
+export type LinkResponse = z.infer<typeof schemas.zLinkResponse>;
+export type CreateSessionRequest = z.input<typeof schemas.zCreateSessionRequest>;
+export type CreateUserRequest = z.input<typeof schemas.zCreateUserRequest>;
+export type UpdateUserRequest = z.input<typeof schemas.zUpdateUserRequest>;
+export type CreatePasswordChangeRequest = z.input<typeof schemas.zCreatePasswordChangeRequest>;
 
 export type TicketsQuery = z.input<typeof schemas.zGetApiV1TicketsQuery>;
 export type RunsQuery = z.input<typeof schemas.zGetApiV1RunsQuery>;

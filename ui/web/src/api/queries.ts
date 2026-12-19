@@ -1,12 +1,6 @@
-import {
-  keepPreviousData,
-  useInfiniteQuery,
-  useMutation,
-  useQueries,
-  useQuery,
-} from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import type { z } from "zod";
-import { apiPath, getJson, postJson, type Query, withQuery } from "./client";
+import { apiPath, getJson, type Query, withQuery } from "./client";
 import {
   zGetApiV1CostsResponse,
   zGetApiV1EventsResponse,
@@ -23,11 +17,9 @@ import {
   zGetApiV1SessionResponse,
   zGetApiV1TicketsByTicketIdResponse,
   zGetApiV1TicketsResponse,
-  zPostApiV1TokensResponse,
 } from "./generated/zod.gen";
 import type {
   CostsQuery,
-  CreateTokenRequest,
   EventsQuery,
   MessagesQuery,
   Page,
@@ -61,7 +53,7 @@ function nextPage<Item>(last: Page<Item>): number | undefined {
 }
 
 /** Reads every page of a collection: only for collections a deployment keeps small. */
-async function allPages<Schema extends z.ZodType<Page<unknown>>>(
+export async function allPages<Schema extends z.ZodType<Page<unknown>>>(
   path: string,
   query: Query,
   schema: Schema,
@@ -86,14 +78,6 @@ export function useSession() {
     queryKey: ["session"],
     queryFn: ({ signal }) => getJson("/api/v1/session", zGetApiV1SessionResponse, signal),
     staleTime: 60_000,
-  });
-}
-
-/** Creates an API token with the session's identities: its answer is the only one to show it. */
-export function useCreateToken() {
-  return useMutation({
-    mutationFn: (request: CreateTokenRequest) =>
-      postJson(apiPath("tokens"), request, zPostApiV1TokensResponse),
   });
 }
 

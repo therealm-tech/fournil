@@ -227,7 +227,7 @@ fn readiness(
 /// The titles of the milestones of `project` the forge lists in a repository the caller can
 /// read.
 fn titles<'a>(view: &View<'a>, project: &'a ProjectConfig) -> BTreeSet<&'a str> {
-    view.repositories_of(project)
+    crate::view::repositories_of(project)
         .flat_map(|repo| {
             view.forge
                 .milestones(&repo)
@@ -238,8 +238,7 @@ fn titles<'a>(view: &View<'a>, project: &'a ProjectConfig) -> BTreeSet<&'a str> 
 }
 
 fn milestone(view: &View<'_>, project: &ProjectConfig, title: &str) -> Option<MilestoneResponse> {
-    let repositories: Vec<_> = view
-        .repositories_of(project)
+    let repositories: Vec<_> = crate::view::repositories_of(project)
         .filter_map(|repo| {
             let milestone = view
                 .forge
@@ -340,13 +339,13 @@ fn project<'a>(view: &View<'a>, name: &str) -> Result<&'a ProjectConfig, ApiErro
     view.config
         .projects
         .iter()
-        .find(|p| p.name == name && view.repositories_of(p).next().is_some())
+        .find(|p| p.name == name && crate::view::repositories_of(p).next().is_some())
         .ok_or_else(|| ApiError::NotFound(format!("project {name}")))
 }
 
 async fn list_milestones(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Path(path): Path<ProjectMilestonesPath>,
     Query(query): Query<MilestonesQuery>,
     Query(page): Query<PageQuery>,
@@ -362,7 +361,7 @@ async fn list_milestones(
             )));
         }
     };
-    state.with_view(&viewer, |view| {
+    state.with_view(|view| {
         let project = project(view, &path.project_name)?;
         let mut milestones: Vec<_> = titles(view, project)
             .into_iter()
@@ -376,10 +375,10 @@ async fn list_milestones(
 
 async fn get_milestone(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Path(path): Path<MilestonePath>,
 ) -> Result<Json<MilestoneResponse>, ApiError> {
-    state.with_view(&viewer, |view| {
+    state.with_view(|view| {
         let project = project(view, &path.project_name)?;
         milestone(view, project, &path.milestone_title)
             .map(Json)

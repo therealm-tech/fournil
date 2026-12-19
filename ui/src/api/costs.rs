@@ -1,5 +1,6 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use axum::Json;
@@ -58,7 +59,7 @@ fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
     match grouping {
         CostGrouping::Day => Some(TimeZone::UTC.to_datetime(run.started_at).date().to_string()),
         CostGrouping::Ticket => run.ticket.as_ref().map(ticket_id),
-        CostGrouping::Milestone => view.milestone_of_run(run).map(str::to_owned),
+        CostGrouping::Milestone => view.milestone_of_run(run).map(Cow::into_owned),
         CostGrouping::Repository => run.repository.as_ref().map(repository_id),
         CostGrouping::Project => run
             .repository
@@ -92,7 +93,7 @@ async fn list_costs(
                 && query
                     .milestone_title
                     .as_ref()
-                    .is_none_or(|m| view.milestone_of_run(run) == Some(m.as_str()))
+                    .is_none_or(|m| view.milestone_of_run(run).as_deref() == Some(m.as_str()))
                 && query
                     .ticket_id
                     .as_ref()

@@ -42,11 +42,15 @@ pub struct EventIndex {
     positions: HashMap<String, usize>,
     runs: HashMap<String, Run>,
     tickets: BTreeMap<TicketId, TicketHistory>,
+    /// The positions of the events about each ticket.
+    ticket_events: HashMap<TicketId, Vec<usize>>,
     /// The positions of the `message.posted` events.
     messages: Vec<usize>,
     reads: HashMap<String, Vec<MessageRead>>,
     milestones_closed: HashMap<(RepoRef, String), jiff::Timestamp>,
     releases: BTreeMap<(RepoRef, String), ReleaseHistory>,
+    /// The positions of the events about each release.
+    release_events: HashMap<(RepoRef, String), Vec<usize>>,
     indexed_at: Option<jiff::Timestamp>,
 }
 
@@ -186,6 +190,116 @@ pub struct MessageRead {
     pub at: jiff::Timestamp,
 }
 
+impl TicketHistory {
+    /// Adds an event about the ticket, after those it went through.
+    pub fn apply(&mut self, event: &LoggedEvent) {
+        self.last_event_at = Some(event.time);
+        let change = |to: Option<&str>, trigger: Option<&str>| StateChange {
+            to: to.map(str::to_owned),
+            trigger: trigger.map(str::to_owned),
+            at: event.time,
+        };
+        match event.kind.as_str() {
+            TICKET_OBSERVED => self.state = Some(change(event.text("state"), None)),
+            TICKET_MOVED => {
+                self.state = Some(change(event.text("to"), event.text("trigger")));
+            }
+            TICKET_ESCALATED => {
+                self.escalation = event.text("reason").map(str::to_owned);
+                self.needed_a_person = true;
+            }
+            TICKET_BUDGET_EXCEEDED => self.needed_a_person = true,
+            QUESTIONS_POSTED => {
+                let questions = event
+                    .data
+                    .get("questions")
+                    .and_then(Value::as_array)
+                    .map(|q| q.iter().filter_map(Value::as_str).map(str::to_owned))
+                    .into_iter()
+                    .flatten()
+                    .collect();
+                self.questions = Some((questions, event.time));
+                self.needed_a_person = true;
+            }
+            BRANCH_PUSHED => self.branch = event.text("branch").map(str::to_owned),
+            PULL_REQUEST_OPENED => {
+                self.pull_request = event.data.get("pullRequest").and_then(Value::as_u64);
+            }
+            RUN_STARTED => {
+                if let Some(run) = &event.run_id
+                    && !self.runs.contains(run)
+                {
+                    self.runs.push(run.clone());
+                }
+            }
+            RUN_ENDED | MESSAGE_POSTED => {
+                if let Some(milestone) = event.text("milestone") {
+                    self.milestone = Some(milestone.to_owned());
+                }
+                if let Some(run) = &event.run_id
+                    && event.kind == RUN_ENDED
+                    && !self.runs.contains(run)
+                {
+                    self.runs.push(run.clone());
+                }
+            }
+            _ => {}
+        }
+        if self
+            .state
+            .as_ref()
+            .and_then(|s| s.to.as_deref())
+            .is_some_and(|s| STATES_NEEDING_A_PERSON.contains(&s))
+        {
+            self.needed_a_person = true;
+        }
+    }
+}
+
+impl ReleaseHistory {
+    /// Adds an event about the release, after those it went through.
+    pub fn apply(&mut self, event: &LoggedEvent) {
+        let text = |field: &str| event.text(field).map(str::to_owned);
+        match event.kind.as_str() {
+            MILESTONE_STUCK => {
+                self.stuck = Some((text("reason").unwrap_or_default(), event.time));
+            }
+            RELEASE_PULL_REQUEST_OPENED => {
+                let note = event.data.get("note");
+                let field = |name: &str| note.and_then(|n| n.get(name)).and_then(Value::as_str);
+                self.pull_request = Some(ReleasePullRequest {
+                    number: event
+                        .data
+                        .get("pullRequest")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default(),
+                    url: text("url").unwrap_or_default(),
+                    note: match field("source") {
+                        Some("releaser") => Some(NoteSource::Releaser),
+                        Some("titles") => {
+                            Some(NoteSource::Titles(field("reason").map(str::to_owned)))
+                        }
+                        _ => None,
+                    },
+                    opened_at: event.time,
+                });
+            }
+            _ => {
+                self.published = Some(Published {
+                    url: text("url").unwrap_or_default(),
+                    at: event.time,
+                });
+            }
+        }
+    }
+}
+
+/// The release an event is about: its repository and version, or milestone.
+fn release_key(event: &LoggedEvent) -> Option<(RepoRef, String)> {
+    let version = event.text("version").or_else(|| event.text("milestone"))?;
+    Some((event.repository.clone()?, version.to_owned()))
+}
+
 impl EventIndex {
     /// Adds the events the log gained, in the order it stored them. An id already indexed is
     /// skipped.
@@ -210,7 +324,8 @@ impl EventIndex {
 
     fn apply(&mut self, position: usize, event: &LoggedEvent) {
         if let Some(ticket) = event.ticket() {
-            self.apply_to_ticket(ticket, event);
+            self.tickets.entry(ticket.clone()).or_default().apply(event);
+            self.ticket_events.entry(ticket).or_default().push(position);
         }
         match event.kind.as_str() {
             RUN_STARTED => self.run_started(event),
@@ -225,73 +340,12 @@ impl EventIndex {
                 }
             }
             MILESTONE_STUCK | RELEASE_PULL_REQUEST_OPENED | RELEASE_PUBLISHED => {
-                self.release_event(event);
-            }
-            _ => {}
-        }
-    }
-
-    fn apply_to_ticket(&mut self, ticket: TicketId, event: &LoggedEvent) {
-        let history = self.tickets.entry(ticket).or_default();
-        history.last_event_at = Some(event.time);
-        let change = |to: Option<&str>, trigger: Option<&str>| StateChange {
-            to: to.map(str::to_owned),
-            trigger: trigger.map(str::to_owned),
-            at: event.time,
-        };
-        match event.kind.as_str() {
-            TICKET_OBSERVED => history.state = Some(change(event.text("state"), None)),
-            TICKET_MOVED => {
-                history.state = Some(change(event.text("to"), event.text("trigger")));
-            }
-            TICKET_ESCALATED => {
-                history.escalation = event.text("reason").map(str::to_owned);
-                history.needed_a_person = true;
-            }
-            TICKET_BUDGET_EXCEEDED => history.needed_a_person = true,
-            QUESTIONS_POSTED => {
-                let questions = event
-                    .data
-                    .get("questions")
-                    .and_then(Value::as_array)
-                    .map(|q| q.iter().filter_map(Value::as_str).map(str::to_owned))
-                    .into_iter()
-                    .flatten()
-                    .collect();
-                history.questions = Some((questions, event.time));
-                history.needed_a_person = true;
-            }
-            BRANCH_PUSHED => history.branch = event.text("branch").map(str::to_owned),
-            PULL_REQUEST_OPENED => {
-                history.pull_request = event.data.get("pullRequest").and_then(Value::as_u64);
-            }
-            RUN_STARTED => {
-                if let Some(run) = &event.run_id
-                    && !history.runs.contains(run)
-                {
-                    history.runs.push(run.clone());
-                }
-            }
-            RUN_ENDED | MESSAGE_POSTED => {
-                if let Some(milestone) = event.text("milestone") {
-                    history.milestone = Some(milestone.to_owned());
-                }
-                if let Some(run) = &event.run_id
-                    && event.kind == RUN_ENDED
-                    && !history.runs.contains(run)
-                {
-                    history.runs.push(run.clone());
+                if let Some(key) = release_key(event) {
+                    self.releases.entry(key.clone()).or_default().apply(event);
+                    self.release_events.entry(key).or_default().push(position);
                 }
             }
             _ => {}
-        }
-        if history
-            .state
-            .as_ref()
-            .and_then(|s| s.to.as_deref())
-            .is_some_and(|s| STATES_NEEDING_A_PERSON.contains(&s))
-        {
-            history.needed_a_person = true;
         }
     }
 
@@ -356,49 +410,6 @@ impl EventIndex {
         run.ended = Some(ended);
     }
 
-    fn release_event(&mut self, event: &LoggedEvent) {
-        let version = event.text("version").or_else(|| event.text("milestone"));
-        let (Some(repo), Some(version)) = (&event.repository, version) else {
-            return;
-        };
-        let release = self
-            .releases
-            .entry((repo.clone(), version.to_owned()))
-            .or_default();
-        let text = |field: &str| event.text(field).map(str::to_owned);
-        match event.kind.as_str() {
-            MILESTONE_STUCK => {
-                release.stuck = Some((text("reason").unwrap_or_default(), event.time));
-            }
-            RELEASE_PULL_REQUEST_OPENED => {
-                let note = event.data.get("note");
-                let field = |name: &str| note.and_then(|n| n.get(name)).and_then(Value::as_str);
-                release.pull_request = Some(ReleasePullRequest {
-                    number: event
-                        .data
-                        .get("pullRequest")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    url: text("url").unwrap_or_default(),
-                    note: match field("source") {
-                        Some("releaser") => Some(NoteSource::Releaser),
-                        Some("titles") => {
-                            Some(NoteSource::Titles(field("reason").map(str::to_owned)))
-                        }
-                        _ => None,
-                    },
-                    opened_at: event.time,
-                });
-            }
-            _ => {
-                release.published = Some(Published {
-                    url: text("url").unwrap_or_default(),
-                    at: event.time,
-                });
-            }
-        }
-    }
-
     fn message_read(&mut self, event: &LoggedEvent) {
         let (Some(ticket), Some(run_id)) = (event.ticket(), &event.run_id) else {
             return;
@@ -452,6 +463,11 @@ impl EventIndex {
         self.tickets.get(id)
     }
 
+    /// The events about `ticket`, in the order the log stored them.
+    pub fn ticket_events(&self, ticket: &TicketId) -> impl Iterator<Item = &LoggedEvent> + Clone {
+        self.positions_of(self.ticket_events.get(ticket))
+    }
+
     /// The `message.posted` events, oldest first.
     pub fn messages(&self) -> impl DoubleEndedIterator<Item = &LoggedEvent> {
         self.messages.iter().map(|&p| &self.events[p])
@@ -478,6 +494,22 @@ impl EventIndex {
     #[must_use]
     pub fn release(&self, repo: &RepoRef, version: &str) -> Option<&ReleaseHistory> {
         self.releases.get(&(repo.clone(), version.to_owned()))
+    }
+
+    /// The events about the release `version` of `repo`, in the order the log stored them.
+    pub fn release_events(
+        &self,
+        repo: &RepoRef,
+        version: &str,
+    ) -> impl Iterator<Item = &LoggedEvent> + Clone {
+        self.positions_of(self.release_events.get(&(repo.clone(), version.to_owned())))
+    }
+
+    fn positions_of<'s>(
+        &'s self,
+        positions: Option<&'s Vec<usize>>,
+    ) -> impl Iterator<Item = &'s LoggedEvent> + Clone {
+        positions.into_iter().flatten().map(|&p| &self.events[p])
     }
 
     #[must_use]

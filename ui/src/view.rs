@@ -1,21 +1,23 @@
 //! The index and the forges' snapshot read together, within one workspace: what the
 //! handlers build their answers from.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use domain::budget::Unit;
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::ports::forge::PullRequestState;
 use domain::repo::{ForgeDirectory, RepoRef};
-use domain::ticket::{DependencyStatus, IssueNumber, TicketId, TicketState};
+use domain::ticket::{DependencyStatus, Issue, IssueNumber, TicketId, TicketState};
 
 use crate::forge::ForgeSnapshot;
-use crate::index::{EventIndex, Run, TicketHistory};
+use crate::index::{EventIndex, LoggedEvent, ReleaseHistory, Run, TicketHistory};
 
 pub struct View<'a> {
     pub config: &'a OperatorConfig,
     pub index: &'a EventIndex,
-    pub forge: &'a ForgeSnapshot,
+    /// Read through [`View::live`], which keeps it to the repositories the workspace holds.
+    forge: &'a ForgeSnapshot,
     pub scope: &'a Scope,
     /// Whether the reader sees what agents wrote: transcripts, broker messages, questions and
     /// reasons. A viewer sees codes only.
@@ -51,8 +53,8 @@ impl Scope {
     #[must_use]
     pub fn everything(config: &OperatorConfig) -> Self {
         let mut scope = Self::default();
-        for repo in config.projects.iter().flat_map(repositories_of) {
-            scope.add(repo, jiff::Timestamp::MIN, None);
+        for repo in config.projects.iter().flat_map(|p| &p.repositories) {
+            scope.add(repo.repo(), jiff::Timestamp::MIN, None);
         }
         scope
     }
@@ -254,6 +256,37 @@ impl<'a> View<'a> {
         self.repository(repo).is_some() && self.scope.covers(repo, at)
     }
 
+    /// The forges' snapshot, for what they say of `repo` now: only while the workspace holds
+    /// it. Of a repository it no longer holds, it reads the log alone, inside its stays.
+    #[must_use]
+    pub fn live(&self, repo: &RepoRef) -> Option<&'a ForgeSnapshot> {
+        (self.config.repository(repo).is_some() && self.scope.holds(repo)).then_some(self.forge)
+    }
+
+    /// The open issues the forges track in the repositories the workspace holds.
+    pub fn tracked(&self) -> impl Iterator<Item = &'a Issue> {
+        self.forge
+            .tracked()
+            .filter(|i| self.live(&i.ticket.repo).is_some())
+    }
+
+    /// The projects of the repositories the workspace holds or held.
+    pub fn projects(&self) -> impl Iterator<Item = &'a ProjectConfig> {
+        self.config
+            .projects
+            .iter()
+            .filter(|p| self.repositories_of(p).next().is_some())
+    }
+
+    /// The repositories of `project` the workspace holds or held.
+    pub fn repositories_of(&self, project: &'a ProjectConfig) -> impl Iterator<Item = RepoRef> {
+        project
+            .repositories
+            .iter()
+            .map(RepositoryConfig::repo)
+            .filter(|r| self.scope.knows(r))
+    }
+
     #[must_use]
     pub fn project_of(&self, repo: &RepoRef) -> Option<&'a ProjectConfig> {
         self.config.project_of(repo)
@@ -274,43 +307,88 @@ impl<'a> View<'a> {
         self.directory.issue_url(ticket).unwrap_or_default()
     }
 
-    /// Every ticket of a managed repository, from the log or the forge.
+    /// The tickets the workspace shows: those the log names inside its stays, and those the
+    /// forges track in the repositories it holds.
     #[must_use]
     pub fn tickets(&self) -> BTreeSet<&'a TicketId> {
-        let logged = self.index.tickets().map(|(t, _)| t);
-        let tracked = self.forge.tracked().map(|i| &i.ticket);
-        logged
-            .chain(tracked)
-            .filter(|t| self.repository(&t.repo).is_some())
-            .collect()
+        let logged = self
+            .index
+            .tickets()
+            .map(|(t, _)| t)
+            .filter(|t| self.logged_within(t));
+        let tracked = self.tracked().map(|i| &i.ticket);
+        logged.chain(tracked).collect()
     }
 
     #[must_use]
-    pub fn history(&self, ticket: &TicketId) -> Option<&'a TicketHistory> {
-        self.index.ticket(ticket)
+    pub fn shows_ticket(&self, ticket: &TicketId) -> bool {
+        self.logged_within(ticket)
+            || self
+                .live(&ticket.repo)
+                .and_then(|f| f.issue(ticket))
+                .is_some()
+    }
+
+    fn logged_within(&self, ticket: &TicketId) -> bool {
+        self.index
+            .ticket_events(ticket)
+            .any(|e| self.covers(&ticket.repo, e.time))
+    }
+
+    /// What the log says of the ticket inside the workspace's stays; `None` when nothing
+    /// happened to it there.
+    #[must_use]
+    pub fn history(&self, ticket: &TicketId) -> Option<Cow<'a, TicketHistory>> {
+        within(
+            self.index.ticket(ticket)?,
+            &self.index.ticket_events(ticket),
+            |e| self.covers(&ticket.repo, e.time),
+            TicketHistory::apply,
+        )
+    }
+
+    /// What the log says of the release `version` of `repo` inside the workspace's stays.
+    #[must_use]
+    pub fn release(&self, repo: &RepoRef, version: &str) -> Option<Cow<'a, ReleaseHistory>> {
+        within(
+            self.index.release(repo, version)?,
+            &self.index.release_events(repo, version),
+            |e| self.covers(repo, e.time),
+            ReleaseHistory::apply,
+        )
+    }
+
+    /// When the log says `repo` closed `milestone`, if it was inside the workspace's stays.
+    #[must_use]
+    pub fn milestone_closed_at(&self, repo: &RepoRef, milestone: &str) -> Option<jiff::Timestamp> {
+        self.index
+            .milestone_closed_at(repo, milestone)
+            .filter(|at| self.covers(repo, *at))
     }
 
     #[must_use]
     pub fn standing(&self, ticket: &TicketId) -> Standing {
-        if let Some(issue) = self.forge.issue(ticket) {
-            return Standing::Tracked(issue.state);
-        }
-        match self.forge.status(ticket) {
-            Some(DependencyStatus::Merged) => return Standing::Merged,
-            Some(DependencyStatus::Closed | DependencyStatus::NotPlanned) => {
-                return Standing::Closed;
+        if let Some(forge) = self.live(&ticket.repo) {
+            if let Some(issue) = forge.issue(ticket) {
+                return Standing::Tracked(issue.state);
             }
-            Some(DependencyStatus::Open) => return Standing::Untracked,
-            None => {}
+            match forge.status(ticket) {
+                Some(DependencyStatus::Merged) => return Standing::Merged,
+                Some(DependencyStatus::Closed | DependencyStatus::NotPlanned) => {
+                    return Standing::Closed;
+                }
+                Some(DependencyStatus::Open) => return Standing::Untracked,
+                None => {}
+            }
+            if forge
+                .pull_request(ticket)
+                .is_some_and(|pr| pr.state == PullRequestState::Merged)
+            {
+                return Standing::Merged;
+            }
         }
-        if self
-            .forge
-            .pull_request(ticket)
-            .is_some_and(|pr| pr.state == PullRequestState::Merged)
-        {
-            return Standing::Merged;
-        }
-        match self.history(ticket).and_then(|h| h.state.as_ref()) {
+        let history = self.history(ticket);
+        match history.as_deref().and_then(|h| h.state.as_ref()) {
             Some(change) => match &change.to {
                 Some(state) => state.parse().map_or(Standing::Untracked, Standing::Tracked),
                 None if change.trigger.as_deref() == Some("issue_closed") => Standing::Closed,
@@ -323,7 +401,8 @@ impl<'a> View<'a> {
     /// When the ticket entered where it stands, as the log recorded it.
     #[must_use]
     pub fn since(&self, ticket: &TicketId, standing: Standing) -> Option<jiff::Timestamp> {
-        let change = self.history(ticket)?.state.as_ref()?;
+        let history = self.history(ticket)?;
+        let change = history.state.as_ref()?;
         let matches = match standing {
             Standing::Tracked(state) => change.to.as_deref() == Some(state.as_str()),
             _ => change.to.is_none(),
@@ -332,22 +411,31 @@ impl<'a> View<'a> {
     }
 
     #[must_use]
-    pub fn milestone_of(&self, ticket: &TicketId) -> Option<&'a str> {
-        if let Some(issue) = self.forge.issue(ticket) {
-            return issue.milestone.as_ref().map(|m| m.title.as_str());
+    pub fn milestone_of(&self, ticket: &TicketId) -> Option<Cow<'a, str>> {
+        if let Some(forge) = self.live(&ticket.repo) {
+            if let Some(issue) = forge.issue(ticket) {
+                return issue
+                    .milestone
+                    .as_ref()
+                    .map(|m| Cow::Borrowed(m.title.as_str()));
+            }
+            if let Some(milestone) = forge.milestone_of(ticket) {
+                return Some(Cow::Borrowed(milestone));
+            }
         }
-        self.forge
-            .milestone_of(ticket)
-            .or_else(|| self.history(ticket)?.milestone.as_deref())
+        match self.history(ticket)? {
+            Cow::Borrowed(history) => history.milestone.as_deref().map(Cow::Borrowed),
+            Cow::Owned(history) => history.milestone.map(Cow::Owned),
+        }
     }
 
     /// The milestone a run counts toward: the one its end recorded, or its ticket's.
     #[must_use]
-    pub fn milestone_of_run(&self, run: &'a Run) -> Option<&'a str> {
-        run.ended
-            .as_ref()
-            .and_then(|e| e.milestone.as_deref())
-            .or_else(|| self.milestone_of(run.ticket.as_ref()?))
+    pub fn milestone_of_run(&self, run: &'a Run) -> Option<Cow<'a, str>> {
+        match run.ended.as_ref().and_then(|e| e.milestone.as_deref()) {
+            Some(milestone) => Some(Cow::Borrowed(milestone)),
+            None => self.milestone_of(run.ticket.as_ref()?),
+        }
     }
 
     /// Every run of a repository the workspace held when the run started.
@@ -365,10 +453,12 @@ impl<'a> View<'a> {
     /// The ticket's runs the workspace reads, in the order they started.
     #[must_use]
     pub fn runs_of(&self, ticket: &TicketId) -> Vec<&'a Run> {
-        let mut runs: Vec<_> = self
-            .history(ticket)
-            .into_iter()
-            .flat_map(|h| &h.runs)
+        let Some(history) = self.history(ticket) else {
+            return Vec::new();
+        };
+        let mut runs: Vec<_> = history
+            .runs
+            .iter()
             .filter_map(|id| self.index.run(id))
             .filter(|r| self.shows_run(r))
             .collect();
@@ -379,7 +469,10 @@ impl<'a> View<'a> {
     /// The runs of the ticket's current start: since `fournil::ready` was last applied.
     #[must_use]
     pub fn current_runs_of(&self, ticket: &TicketId) -> Vec<&'a Run> {
-        let ready_at = self.forge.issue(ticket).and_then(|i| i.ready_at);
+        let ready_at = self
+            .live(&ticket.repo)
+            .and_then(|f| f.issue(ticket))
+            .and_then(|i| i.ready_at);
         self.runs_of(ticket)
             .into_iter()
             .filter(|r| ready_at.is_none_or(|at| r.started_at >= at))
@@ -387,9 +480,24 @@ impl<'a> View<'a> {
     }
 }
 
-/// The managed repositories of `project`.
-pub fn repositories_of(project: &ProjectConfig) -> impl Iterator<Item = RepoRef> {
-    project.repositories.iter().map(RepositoryConfig::repo)
+/// `whole`, the history every event of `events` makes, as the ones `covered` make it: `None`
+/// when it covers none of them.
+fn within<'e, H: Clone + Default>(
+    whole: &'e H,
+    events: &(impl Iterator<Item = &'e LoggedEvent> + Clone),
+    covered: impl Fn(&LoggedEvent) -> bool,
+    apply: impl Fn(&mut H, &LoggedEvent),
+) -> Option<Cow<'e, H>> {
+    let mut inside = events.clone().filter(|e| covered(e)).peekable();
+    inside.peek()?;
+    if events.clone().all(&covered) {
+        return Some(Cow::Borrowed(whole));
+    }
+    let mut history = H::default();
+    for event in inside {
+        apply(&mut history, event);
+    }
+    Some(Cow::Owned(history))
 }
 
 /// How many attempts the author runs made, as the scheduler counts them.

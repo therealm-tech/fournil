@@ -4,6 +4,8 @@ use sqlx::PgPool;
 
 use crate::auth::tests::{Browser, Instance};
 
+mod isolation;
+
 const SHOP: &str = "github%3Aacme%2Fshop";
 
 /// `browser`'s workspace `slug`, which it owns.
@@ -17,6 +19,32 @@ pub(crate) async fn workspace(ui: &Instance, browser: &mut Browser, slug: &str) 
         )
         .await;
     assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
+}
+
+/// Makes `slug` hold the repository of the percent-encoded id `repository`, as `admin`.
+pub(crate) async fn attach(ui: &Instance, admin: &mut Browser, slug: &str, repository: &str) {
+    let answer = admin
+        .send(
+            ui,
+            Method::PUT,
+            &format!("/api/v1/workspaces/{slug}/repositories/{repository}"),
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{:?}", answer.body);
+}
+
+/// Ends the hold of `slug` on the repository of the percent-encoded id `repository`.
+async fn detach(ui: &Instance, admin: &mut Browser, slug: &str, repository: &str) {
+    let answer = admin
+        .send(
+            ui,
+            Method::DELETE,
+            &format!("/api/v1/workspaces/{slug}/repositories/{repository}"),
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{:?}", answer.body);
 }
 
 /// The secret of a link that makes someone a `role` of `slug`.

@@ -1437,3 +1437,63 @@ async fn refuses_a_transcript_to_a_viewer() {
 
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn keeps_why_a_release_is_stuck_from_a_viewer() {
+    let ui = viewer(vec![
+        release_pull_request_opened(
+            "e1",
+            "1.2.0",
+            9,
+            &from_the_releaser(),
+            "2026-12-13T10:00:00Z",
+        ),
+        milestone_stuck(
+            "e2",
+            "1.2.0",
+            "the release pull request was closed unmerged",
+            "2026-12-13T10:30:00Z",
+        ),
+    ]);
+
+    let page = ui.body("/api/v1/workspaces/acme/releases").await;
+
+    assert_eq!(page["items"][0]["state"], "stuck");
+    assert_eq!(page["items"][0]["reason"], Value::Null);
+}
+
+#[tokio::test]
+async fn keeps_why_the_note_lists_titles_from_a_viewer() {
+    let note = json!({"source": "titles", "reason": "the note cites #41"});
+    let ui = viewer(vec![release_pull_request_opened(
+        "e1",
+        "1.2.0",
+        9,
+        &note,
+        "2026-12-13T11:00:00Z",
+    )]);
+
+    let page = ui.body("/api/v1/workspaces/acme/releases").await;
+
+    assert_eq!(page["items"][0]["noteSource"], "titles");
+    assert_eq!(page["items"][0]["noteReason"], Value::Null);
+}
+
+#[tokio::test]
+async fn keeps_the_release_note_from_a_viewer() {
+    let ui = viewer(vec![release_pull_request_opened(
+        "e1",
+        "1.2.0",
+        9,
+        &from_the_releaser(),
+        "2026-12-13T11:00:00Z",
+    )])
+    .forge(|forge| {
+        forge.set_release_note(&release_of(shop(), "1.2.0"), Some("## Fixes\n".into()));
+    });
+
+    let page = ui.body("/api/v1/workspaces/acme/releases").await;
+
+    assert_eq!(page["items"][0]["state"], "awaiting_merge");
+    assert_eq!(page["items"][0]["notes"], Value::Null);
+}

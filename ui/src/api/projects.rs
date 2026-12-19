@@ -16,11 +16,12 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use crate::view::View;
 
-/// A project the caller can read at least one repository of.
+/// A project with a repository the workspace holds or held.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectResponse {
     pub name: String,
+    /// The repositories of the project the workspace holds or held.
     pub repositories: u32,
     pub budgets: BudgetsResponse,
 }
@@ -60,7 +61,7 @@ pub struct ProjectPath {
 }
 
 fn project(view: &View<'_>, project: &ProjectConfig) -> ProjectResponse {
-    let readable = crate::view::repositories_of(project).count();
+    let readable = view.repositories_of(project).count();
     let budgets = &view.config.budgets;
     ProjectResponse {
         name: project.name.clone(),
@@ -82,11 +83,7 @@ async fn list_projects(
 ) -> Result<Json<Page<ProjectResponse>>, ApiError> {
     page.validate()?;
     let projects = state.with_view(&seat, |view| {
-        view.config
-            .projects
-            .iter()
-            .map(|p| project(view, p))
-            .collect()
+        view.projects().map(|p| project(view, p)).collect()
     });
     Ok(Json(page.page(projects, |p| p)))
 }
@@ -98,9 +95,7 @@ async fn get_project(
 ) -> Result<Json<ProjectResponse>, ApiError> {
     state
         .with_view(&seat, |view| {
-            view.config
-                .projects
-                .iter()
+            view.projects()
                 .find(|p| p.name == path.project_name)
                 .map(|p| project(view, p))
         })

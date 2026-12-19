@@ -168,7 +168,8 @@ fn readiness(
     repo: &RepoRef,
     milestone: &Milestone,
 ) -> Option<ReleaseReadinessResponse> {
-    let (_, active) = release::active(view.forge.milestones(repo))?;
+    let forge = view.live(repo)?;
+    let (_, active) = release::active(forge.milestones(repo))?;
     if active.id != milestone.id {
         return None;
     }
@@ -178,7 +179,7 @@ fn readiness(
         passed,
         detail,
     };
-    let ci = view.forge.default_ci(repo);
+    let ci = forge.default_ci(repo);
     let mut checks = vec![
         check(
             ReleaseCheck::ClosedTicket,
@@ -203,8 +204,7 @@ fn readiness(
         ),
     ];
     if auto_release.enabled {
-        let waited = view
-            .forge
+        let waited = forge
             .complete_since(repo, milestone.id)
             .map(|since| view.now.duration_since(since).unsigned_abs());
         let left = waited.map(|w| auto_release.grace.saturating_sub(w));
@@ -224,24 +224,22 @@ fn readiness(
     })
 }
 
-/// The titles of the milestones of `project` the forge lists in a repository the caller can
-/// read.
+/// The titles of the milestones the forge lists in the repositories of `project` the workspace
+/// holds.
 fn titles<'a>(view: &View<'a>, project: &'a ProjectConfig) -> BTreeSet<&'a str> {
-    crate::view::repositories_of(project)
-        .flat_map(|repo| {
-            view.forge
-                .milestones(&repo)
-                .iter()
-                .map(|m| m.title.as_str())
-        })
+    view.repositories_of(project)
+        .filter_map(|repo| Some(view.live(&repo)?.milestones(&repo)))
+        .flatten()
+        .map(|m| m.title.as_str())
         .collect()
 }
 
 fn milestone(view: &View<'_>, project: &ProjectConfig, title: &str) -> Option<MilestoneResponse> {
-    let repositories: Vec<_> = crate::view::repositories_of(project)
+    let repositories: Vec<_> = view
+        .repositories_of(project)
         .filter_map(|repo| {
             let milestone = view
-                .forge
+                .live(&repo)?
                 .milestones(&repo)
                 .iter()
                 .find(|m| m.title == title)?;
@@ -256,7 +254,7 @@ fn milestone(view: &View<'_>, project: &ProjectConfig, title: &str) -> Option<Mi
     let tickets: Vec<_> = view
         .tickets()
         .into_iter()
-        .filter(|t| in_project(&t.repo) && view.milestone_of(t) == Some(title))
+        .filter(|t| in_project(&t.repo) && view.milestone_of(t).as_deref() == Some(title))
         .collect();
     let standings: Vec<_> = tickets.iter().map(|t| (*t, view.standing(t))).collect();
     let runs: Vec<_> = view
@@ -264,7 +262,7 @@ fn milestone(view: &View<'_>, project: &ProjectConfig, title: &str) -> Option<Mi
         .filter(|r| {
             r.ticket.is_some()
                 && r.repository.as_ref().is_some_and(in_project)
-                && view.milestone_of_run(r) == Some(title)
+                && view.milestone_of_run(r).as_deref() == Some(title)
         })
         .collect();
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -272,7 +270,7 @@ fn milestone(view: &View<'_>, project: &ProjectConfig, title: &str) -> Option<Mi
         .then(|| {
             repositories
                 .iter()
-                .filter_map(|(repo, _)| view.index.milestone_closed_at(repo, title))
+                .filter_map(|(repo, _)| view.milestone_closed_at(repo, title))
                 .max()
         })
         .flatten();
@@ -336,10 +334,8 @@ fn order(a: &MilestoneResponse, b: &MilestoneResponse) -> Ordering {
 }
 
 fn project<'a>(view: &View<'a>, name: &str) -> Result<&'a ProjectConfig, ApiError> {
-    view.config
-        .projects
-        .iter()
-        .find(|p| p.name == name && crate::view::repositories_of(p).next().is_some())
+    view.projects()
+        .find(|p| p.name == name)
         .ok_or_else(|| ApiError::NotFound(format!("project {name}")))
 }
 

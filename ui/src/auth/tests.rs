@@ -93,6 +93,10 @@ impl Instance {
         }
     }
 
+    pub(crate) fn state(&self) -> &AppState {
+        &self.state
+    }
+
     pub(crate) async fn root(&self) -> Browser {
         self.signed_in(ROOT, ROOT_PASSWORD).await
     }

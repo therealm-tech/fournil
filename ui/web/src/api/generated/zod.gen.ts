@@ -711,7 +711,9 @@ export const zTicketResponse = z.object({
 
 /**
  * A ticket: one issue of one repository, and its pull request. Its state comes from the
- * forge; its history, runs and costs from fournil's event log.
+ * forge while the workspace holds the repository; its history, runs and costs from fournil's
+ * event log, inside the workspace's stays. Of a repository the workspace no longer holds, it
+ * is the log alone, as it stood when the workspace detached it.
  */
 export const zTicketSummaryResponse = z.object({
     activeRunId: z.string().nullish(),
@@ -814,7 +816,7 @@ export const zBudgetsResponse = z.object({
 });
 
 /**
- * A project the caller can read at least one repository of.
+ * A project with a repository the workspace holds or held.
  */
 export const zProjectResponse = z.object({
     budgets: zBudgetsResponse,
@@ -1248,7 +1250,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNamePath = z.obj
 });
 
 /**
- * A project the caller can read at least one repository of.
+ * A project with a repository the workspace holds or held.
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameResponse = zProjectResponse;
 

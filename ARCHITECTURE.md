@@ -433,12 +433,22 @@ email is a label for whoever created it. Its secret is drawn and stored like an 
 invitation's, SHA-256 only, and redeemed by a single `UPDATE`; an account that is a member
 already gets its membership back and leaves the link unused.
 
-A workspace holds repositories of the configuration, one workspace at a time, and reads a
-repository's tickets, runs, messages, releases and events from the moment it attached it until
-it detached it: what happened before, or while another workspace held it, stays out. An event
-about no repository, such as the operator's daily spend, belongs to no workspace. For a viewer,
-the API itself withholds a ticket's questions and escalation reason, the free-text fields of
-events, broker messages and transcripts (403), and keeps the codes.
+A workspace holds repositories of the configuration, one workspace at a time, and reads of each
+what the log recorded from the moment it attached it until it detached it: tickets, runs,
+messages and who read them, releases, milestones and events from before, or while another
+workspace held it, stay out. What the forges say now, a ticket's label, title, pull request and
+who set it `ready`, a repository's milestones and published releases, it reads only of the
+repositories it holds: of one it detached, it reads the log alone, inside its stays. A ticket
+shows while the forge tracks it in a repository the workspace holds, or once the log names it
+inside a stay, and its state, questions, escalation reason, branch and milestone come from the
+log inside the stays: a former holder sees it as it stood when it left, a new holder nothing of
+what came before. A project shows with the repositories of it the workspace holds or held, and
+no other; `View` in [ui/src/view.rs](ui/src/view.rs) is the one place handlers read the index
+and the forges' snapshot through, and it applies these bounds. An event about no repository,
+such as the operator's daily spend, belongs to no workspace. For a viewer, the API itself
+withholds a ticket's questions and escalation reason, a release's note, why its note lists
+titles and why it is stuck, the free-text fields of events, broker messages and transcripts
+(403), and keeps the codes.
 
 The single-page app lives in [ui/web/](ui/web/): React and TypeScript, built by Vite into
 `ui/web/dist`, which [ui/build.rs](ui/build.rs) embeds in the crate and
@@ -623,6 +633,8 @@ takes the UI's page or an allowed origin.
 | workspace content | a removed member's session or API token | the membership read on every request; their tokens for the workspace deleted |
 | workspace content | an admin raising themselves or a friend | admins manage members and viewers only; owners alone grant admin or owner |
 | workspace content | an old link leading to another workspace | a slug stays its workspace's for good |
+| workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
+| workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
 | member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
 | member invitations | a workspace admin letting in someone the allowlist refuses | a member invitation creates no account |

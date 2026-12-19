@@ -14,7 +14,7 @@ use super::shared::{Page, PageQuery, Time};
 use super::{TAG_MESSAGES, VIEWER, problem, read};
 use crate::access::Seat;
 use crate::error::ApiError;
-use crate::index::LoggedEvent;
+use crate::index::{LoggedEvent, MessageRead};
 use crate::state::AppState;
 use crate::view::{View, list, repository_id, ticket_id};
 use store_postgres::workspaces::WorkspaceRole;
@@ -34,8 +34,8 @@ pub struct MessageResponse {
     pub milestone_title: Option<String>,
     pub text: String,
     pub posted_at: Time,
-    /// The runs the broker handed it to, oldest first, among the repositories the caller can
-    /// read.
+    /// The runs the broker handed it to, oldest first, among those of the repositories the
+    /// workspace held when they read it.
     pub reads: Vec<MessageReadResponse>,
 }
 
@@ -98,11 +98,16 @@ fn is_whole(posted: &LoggedEvent) -> bool {
         && posted.text("role").and_then(RoleResponse::parse).is_some()
 }
 
-fn message(view: &View<'_>, posted: &LoggedEvent, ticket: &TicketId) -> Option<MessageResponse> {
-    let reads = view
-        .index
+/// Who the broker handed the message to, in the repositories the workspace held then.
+fn reads<'a>(view: &View<'a>, posted: &LoggedEvent) -> impl Iterator<Item = &'a MessageRead> {
+    view.index
         .reads(&posted.id)
         .iter()
+        .filter(|r| view.covers(&r.ticket.repo, r.at))
+}
+
+fn message(view: &View<'_>, posted: &LoggedEvent, ticket: &TicketId) -> Option<MessageResponse> {
+    let reads = reads(view, posted)
         .filter_map(|r| {
             Some(MessageReadResponse {
                 ticket_id: ticket_id(&r.ticket),
@@ -139,53 +144,52 @@ async fn list_messages(
     let direction = query.direction.as_ref().unwrap_or(&MessageDirection::All);
     let needle = query.q.as_deref().map(str::to_lowercase);
     let answer = state.with_view(&seat, |view| {
-        let messages: Vec<_> =
-            view.index
-                .messages()
-                .rev()
-                .filter_map(|posted| {
-                    let ticket = posted.ticket()?;
-                    if !view.covers(&ticket.repo, posted.time)
-                        || query
-                            .project_name
-                            .as_ref()
-                            .is_some_and(|p| posted.text("project") != Some(p.as_str()))
-                        || query
-                            .milestone_title
-                            .as_ref()
-                            .is_some_and(|m| posted.text("milestone") != Some(m.as_str()))
-                        || needle.as_ref().is_some_and(|n| {
-                            !posted
-                                .text("text")
-                                .unwrap_or_default()
-                                .to_lowercase()
-                                .contains(n.as_str())
-                        })
-                    {
-                        return None;
-                    }
-                    let outgoing = || {
-                        side_matches(
-                            &ticket,
-                            posted.run_id.as_deref().unwrap_or_default(),
-                            &query,
-                            repositories.as_ref(),
-                        )
-                    };
-                    let received = || {
-                        view.index.reads(&posted.id).iter().any(|r| {
-                            side_matches(&r.ticket, &r.run_id, &query, repositories.as_ref())
-                        })
-                    };
-                    let kept = match direction {
-                        MessageDirection::All => outgoing() || received(),
-                        MessageDirection::Sent => outgoing(),
-                        MessageDirection::Received => received(),
-                    };
-                    kept.then_some((posted, ticket))
-                })
-                .filter(|(posted, _)| is_whole(posted))
-                .collect();
+        let messages: Vec<_> = view
+            .index
+            .messages()
+            .rev()
+            .filter_map(|posted| {
+                let ticket = posted.ticket()?;
+                if !view.covers(&ticket.repo, posted.time)
+                    || query
+                        .project_name
+                        .as_ref()
+                        .is_some_and(|p| posted.text("project") != Some(p.as_str()))
+                    || query
+                        .milestone_title
+                        .as_ref()
+                        .is_some_and(|m| posted.text("milestone") != Some(m.as_str()))
+                    || needle.as_ref().is_some_and(|n| {
+                        !posted
+                            .text("text")
+                            .unwrap_or_default()
+                            .to_lowercase()
+                            .contains(n.as_str())
+                    })
+                {
+                    return None;
+                }
+                let outgoing = || {
+                    side_matches(
+                        &ticket,
+                        posted.run_id.as_deref().unwrap_or_default(),
+                        &query,
+                        repositories.as_ref(),
+                    )
+                };
+                let received = || {
+                    reads(view, posted)
+                        .any(|r| side_matches(&r.ticket, &r.run_id, &query, repositories.as_ref()))
+                };
+                let kept = match direction {
+                    MessageDirection::All => outgoing() || received(),
+                    MessageDirection::Sent => outgoing(),
+                    MessageDirection::Received => received(),
+                };
+                kept.then_some((posted, ticket))
+            })
+            .filter(|(posted, _)| is_whole(posted))
+            .collect();
         let answer = page.page(messages, |(posted, ticket)| message(view, posted, &ticket));
         Page {
             items: answer.items.into_iter().flatten().collect(),

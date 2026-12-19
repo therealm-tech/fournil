@@ -195,10 +195,9 @@ async fn list_runs(
                         && query.ticket_id.as_ref().is_none_or(|t| {
                             run.ticket.as_ref().is_some_and(|rt| ticket_id(rt) == *t)
                         })
-                        && query
-                            .milestone_title
-                            .as_ref()
-                            .is_none_or(|m| view.milestone_of_run(run) == Some(m.as_str()))
+                        && query.milestone_title.as_ref().is_none_or(|m| {
+                            view.milestone_of_run(run).as_deref() == Some(m.as_str())
+                        })
                         && query.active.is_none_or(|a| a == run.is_active())
                         && query.since.is_none_or(|since| run.started_at >= since.0)
                         && RoleResponse::parse(&run.role).is_some()

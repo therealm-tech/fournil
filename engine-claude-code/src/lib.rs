@@ -5,12 +5,13 @@ mod stream;
 
 use std::path::{Path, PathBuf};
 
+use domain::budget::Amount;
 use domain::config::ClaudeCodeConfig;
 use domain::outcome::Role;
 use domain::ports::PortResult;
 use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{Engine, EngineEvent, Invocation};
-use domain::run::{Model, ReleaseSpec, RunDirs, RunSpec, Usd};
+use domain::run::{Model, ReleaseSpec, RunDirs, RunSpec};
 
 /// Each run's own Claude Code configuration: its settings, its session transcripts.
 const CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
@@ -47,10 +48,11 @@ impl ClaudeCode {
         }
     }
 
-    /// The options every run gets: print mode, the model and its cap, no prompt, the role's
-    /// outcome and instructions, and no MCP server but those given.
-    fn common_args(role: Role, model: &Model, budget: Usd, system: String) -> Vec<String> {
-        vec![
+    /// The options every run gets: print mode, the model and its cap in dollars, no prompt,
+    /// the role's outcome and instructions, and no MCP server but those given. Claude Code
+    /// caps nothing in tokens: the runner stops a run that spends its budget.
+    fn common_args(role: Role, model: &Model, budget: Amount, system: String) -> Vec<String> {
+        let mut args = vec![
             "--print".to_owned(),
             "--output-format".to_owned(),
             "stream-json".to_owned(),
@@ -58,8 +60,6 @@ impl ClaudeCode {
             "--verbose".to_owned(),
             "--model".to_owned(),
             model.0.clone(),
-            "--max-budget-usd".to_owned(),
-            budget.0.to_string(),
             "--permission-mode".to_owned(),
             "auto".to_owned(),
             "--permission-prompts".to_owned(),
@@ -71,7 +71,11 @@ impl ClaudeCode {
             // Without it, an `.mcp.json` committed in the repository would start servers of
             // the agent's choosing: the broker is the only one a run gets.
             "--strict-mcp-config".to_owned(),
-        ]
+        ];
+        if let Amount::Usd(usd) = budget {
+            args.extend(["--max-budget-usd".to_owned(), usd.0.to_string()]);
+        }
+        args
     }
 
     fn env(engine_state: &Path) -> Vec<(String, String)> {
@@ -136,6 +140,11 @@ impl Engine for ClaudeCode {
         }
     }
 
+    /// Claude Code reaches Anthropic's models only, which all have a price.
+    fn priced(&self, _model: &Model) -> bool {
+        true
+    }
+
     fn read_line(&self, role: Role, line: &str) -> PortResult<Option<EngineEvent>> {
         stream::read_line(role, line)
     }
@@ -143,13 +152,14 @@ impl Engine for ClaudeCode {
 
 #[cfg(test)]
 mod tests {
+    use domain::budget::Tokens;
     use domain::event::EventId;
     use domain::outcome::ReviewComment;
     use domain::ports::broker::BrokerMessage;
     use domain::ports::forge::MergedPullRequest;
     use domain::repo::RepoRef;
     use domain::run::{
-        CommitId, Feedback, GitRemote, RunId, RunInput, SessionId, TargetSpec, TicketText,
+        CommitId, Feedback, GitRemote, RunId, RunInput, SessionId, TargetSpec, TicketText, Usd,
         WorkspaceSpec,
     };
     use domain::secret::Secret;
@@ -168,7 +178,7 @@ mod tests {
             role,
             milestone: Some("1.2.0".into()),
             model: Model("claude-opus-5-5".into()),
-            budget: Usd(2.5),
+            budget: Amount::Usd(Usd(2.5)),
             resume: None,
             workspace: WorkspaceSpec {
                 target: TargetSpec {
@@ -233,6 +243,16 @@ mod tests {
 
         assert_eq!(option(&invocation, "--model"), Some("claude-opus-5-5"));
         assert_eq!(option(&invocation, "--max-budget-usd"), Some("2.5"));
+    }
+
+    #[test]
+    fn leaves_a_token_budget_to_the_runner() {
+        let mut spec = spec(Role::Author, ticket());
+        spec.budget = Amount::Tokens(Tokens(100_000));
+
+        let invocation = engine().invocation(&spec, &dirs(), None);
+
+        assert_eq!(option(&invocation, "--max-budget-usd"), None);
     }
 
     #[test]
@@ -588,7 +608,7 @@ mod tests {
             },
             version: "1.2.0".parse().unwrap(),
             model: Model("claude-sonnet-5-5".into()),
-            budget: Usd(1.5),
+            budget: Amount::Usd(Usd(1.5)),
             pull_requests: titles
                 .iter()
                 .map(|(number, title)| MergedPullRequest {

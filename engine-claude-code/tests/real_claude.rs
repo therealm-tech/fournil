@@ -4,6 +4,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 
+use domain::budget::Amount;
 use domain::config::ClaudeCodeConfig;
 use domain::outcome::{Outcome, Role};
 use domain::ports::engine::{Engine, EngineEvent};
@@ -32,7 +33,7 @@ fn spec() -> RunSpec {
         role: Role::SpecCheck,
         milestone: None,
         model: Model(MODEL.into()),
-        budget: BUDGET,
+        budget: Amount::Usd(BUDGET),
         resume: None,
         workspace: WorkspaceSpec {
             target: TargetSpec {
@@ -115,12 +116,14 @@ fn a_spec_check_ends_with_an_outcome_within_its_budget() {
     let Some(EngineEvent::Finished {
         outcome: Outcome::SpecCheck(_),
         session,
-        cost,
+        usage,
     }) = events.last()
     else {
         panic!("no outcome: {events:?}");
     };
-    assert!(cost.0 > 0.0 && *cost <= BUDGET, "{cost:?}");
+    let cost = usage.cost.unwrap_or_default();
+    assert!(cost.0 > 0.0 && cost <= BUDGET, "{usage:?}");
+    assert!(usage.tokens.0 > 0, "{usage:?}");
     let transcripts = std::fs::read_dir(dirs.engine_state.join("projects")).unwrap();
     let transcript = format!("{}.jsonl", session.0);
     assert!(

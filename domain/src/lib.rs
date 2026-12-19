@@ -1,5 +1,6 @@
 //! Tickets, their lifecycle, run outcomes, events, ports and operator configuration.
 
+pub mod budget;
 pub mod config;
 pub mod event;
 pub mod lifecycle;

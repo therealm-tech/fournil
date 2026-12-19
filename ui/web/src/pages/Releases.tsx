@@ -17,6 +17,7 @@ import { Empty, Failure, Loading } from "../components/states";
 import { joinList, splitList, useFilters } from "../filters";
 import { date, when } from "../format";
 import { useProject } from "../project";
+import { sumCosts } from "../spend";
 
 type RepositoryIndex = ReturnType<typeof useRepositoryIndex>;
 
@@ -150,10 +151,7 @@ function byVersion(releases: ReleaseResponse[]): Version[] {
 }
 
 function sum(releases: ReleaseResponse[], cost: (r: ReleaseResponse) => ReleaseResponse["cost"]) {
-  return {
-    usd: releases.reduce((total, r) => total + cost(r).usd, 0),
-    complete: releases.every((r) => cost(r).complete),
-  };
+  return sumCosts(releases.map(cost));
 }
 
 function Published({

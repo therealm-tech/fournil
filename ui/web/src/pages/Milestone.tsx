@@ -16,11 +16,12 @@ import { RepositoryName } from "../components/repository";
 import { Stat } from "../components/stat";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { between, date, duration, plural, usd } from "../format";
+import { between, budget, date, duration, plural } from "../format";
+import { share, sumCosts } from "../spend";
 
 function Stats({ projectName, milestone }: { projectName: string; milestone: MilestoneResponse }) {
   const messages = useMessageCount({ projectName, milestoneTitle: milestone.title });
-  const limit = milestone.limitUsd ?? undefined;
+  const limit = milestone.limit ?? undefined;
   const { startedAt, closedAt } = milestone;
   return (
     <dl className="stats">
@@ -33,8 +34,8 @@ function Stats({ projectName, milestone }: { projectName: string; milestone: Mil
       <Stat
         label="Estimated cost"
         value={<Cost cost={milestone.cost} />}
-        of={limit !== undefined ? `of ${usd(limit)}` : undefined}
-        ratio={limit ? milestone.cost.usd / limit : undefined}
+        of={limit !== undefined ? `of ${budget(limit)}` : undefined}
+        ratio={limit ? share(milestone.cost, limit) : undefined}
       />
       <Stat
         label="Runs"
@@ -66,8 +67,7 @@ function Tickets({
 }) {
   if (tickets.length === 0) return <Empty>No ticket.</Empty>;
   const attempts = tickets.reduce((sum, ticket) => sum + ticket.attempts.used, 0);
-  const cost = tickets.reduce((sum, ticket) => sum + ticket.cost.usd, 0);
-  const complete = tickets.every((ticket) => ticket.cost.complete);
+  const cost = sumCosts(tickets.map((ticket) => ticket.cost));
   return (
     <div className="scroll">
       <table className="table">
@@ -127,7 +127,7 @@ function Tickets({
               <td />
               <td className="right num">{attempts}</td>
               <td className="right">
-                <Cost cost={{ usd: cost, complete }} bare />
+                <Cost cost={cost} bare />
               </td>
               <td />
               <td />

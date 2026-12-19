@@ -1,3 +1,4 @@
+use domain::budget::{Amount, Tokens, Usage};
 use domain::config::{EngineKind, RoleConfig};
 use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
 use domain::repo::RepoRef;
@@ -65,7 +66,10 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         base: changes().base,
         mirrors: Vec::new(),
         session: Some(SessionId("s2".into())),
-        cost: Usd(0.4),
+        usage: Usage {
+            tokens: Tokens(20_000),
+            cost: Some(Usd(0.4)),
+        },
         started_at: "2026-12-13T10:00:00Z".parse().unwrap(),
         ended_at: None,
         end,
@@ -89,13 +93,13 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
         changes(),
         remote(),
         &mirrors,
-        Usd(3.0),
+        Amount::Usd(Usd(3.0)),
         &role(),
     );
 
     assert_eq!(
         (spec.role, &spec.model, spec.resume, spec.budget),
-        (Role::Reviewer, &role().model, None, Usd(3.0))
+        (Role::Reviewer, &role().model, None, Amount::Usd(Usd(3.0)))
     );
     assert_eq!(spec.workspace.target.base, changes().base);
     assert_eq!(spec.workspace.target.checkout, "b".repeat(40));
@@ -110,7 +114,7 @@ fn never_reaches_the_broker() {
         changes(),
         remote(),
         &[],
-        Usd(3.0),
+        Amount::Usd(Usd(3.0)),
         &role(),
     );
 
@@ -125,7 +129,7 @@ fn hands_the_change_over_as_a_diff_beside_the_ticket() {
         changes(),
         remote(),
         &[],
-        Usd(3.0),
+        Amount::Usd(Usd(3.0)),
         &role(),
     );
 

@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use domain::budget::Amount;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use validator::Validate;
@@ -75,11 +76,18 @@ impl JsonSchema for Time {
     }
 }
 
-/// What runs spent, as the engines estimate it at API prices.
+/// What runs spent: the tokens of every run, and the dollars of those whose model has a price,
+/// as the engines estimate them. The two are never added up.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CostResponse {
-    pub usd: f64,
+    /// What the runs with a price spent; `null`, which reads `n/a`, when none of the runs it
+    /// counts has one.
+    pub usd: Option<f64>,
+    /// Every token the runs' models read or wrote.
+    pub tokens: u64,
+    /// The runs it counts whose model has no price, which `usd` leaves out.
+    pub unpriced_runs: u32,
     /// False when a run it counts is still going, or ended before its engine reported what it
     /// spent: the real cost may be higher.
     pub complete: bool,
@@ -87,9 +95,29 @@ pub struct CostResponse {
 
 impl From<crate::view::Spent> for CostResponse {
     fn from(spent: crate::view::Spent) -> Self {
+        let none_priced = spent.runs > 0 && spent.unpriced == spent.runs;
         Self {
-            usd: spent.usd,
+            usd: (!none_priced).then_some(spent.usd),
+            tokens: spent.tokens,
+            unpriced_runs: spent.unpriced,
             complete: spent.complete,
+        }
+    }
+}
+
+/// An amount of a budget, in its unit: `{"usd": 10.0}` or `{"tokens": 2000000}`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AmountResponse {
+    Usd(f64),
+    Tokens(u64),
+}
+
+impl From<Amount> for AmountResponse {
+    fn from(amount: Amount) -> Self {
+        match amount {
+            Amount::Usd(usd) => Self::Usd(usd.0),
+            Amount::Tokens(tokens) => Self::Tokens(tokens.0),
         }
     }
 }

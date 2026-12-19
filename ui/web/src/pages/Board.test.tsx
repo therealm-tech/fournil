@@ -33,7 +33,7 @@ describe("Board", () => {
 
     await screen.findByText("Milestone spend");
 
-    expect(tile("Milestone spend")).toHaveTextContent("$64.10partial");
+    expect(tile("Milestone spend")).toHaveTextContent("$64.10 · 11.5M tokenspartial");
   });
 
   it("names the ticket a blocked one waits on by its issue number", async () => {

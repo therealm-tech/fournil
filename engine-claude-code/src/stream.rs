@@ -1,6 +1,7 @@
 //! The lines `claude -p --output-format stream-json` prints, one JSON object each, keyed by
 //! `type`: fournil reads `system`/`init`, `assistant` and the final `result`.
 
+use domain::budget::{Tokens, Usage};
 use domain::outcome::{AuthorOutcome, Outcome, ReleaserOutcome, Role, SpecCheckOutcome, Verdict};
 use domain::ports::engine::{EngineEvent, StopReason};
 use domain::ports::{PortError, PortResult};
@@ -48,25 +49,61 @@ struct ResultLine {
     #[serde(default)]
     errors: Vec<String>,
     structured_output: Option<Value>,
-    /// What this process spent, per model. `total_cost_usd` covers the whole session, the
-    /// runs it resumed included.
+    /// What this process used, per model. `total_cost_usd` and `usage` cover the whole
+    /// session, the runs it resumed included.
     model_usage_since_last_result: Option<std::collections::BTreeMap<String, ModelUsage>>,
+    #[serde(default)]
+    usage: SessionUsage,
 }
 
 #[derive(Deserialize)]
 struct ModelUsage {
     #[serde(default, rename = "costUSD")]
     cost_usd: f64,
+    #[serde(default, rename = "inputTokens")]
+    input: u64,
+    #[serde(default, rename = "outputTokens")]
+    output: u64,
+    #[serde(default, rename = "cacheReadInputTokens")]
+    cache_read: u64,
+    #[serde(default, rename = "cacheCreationInputTokens")]
+    cache_write: u64,
+}
+
+#[derive(Deserialize, Default)]
+struct SessionUsage {
+    #[serde(default, rename = "input_tokens")]
+    input: u64,
+    #[serde(default, rename = "output_tokens")]
+    output: u64,
+    #[serde(default, rename = "cache_read_input_tokens")]
+    cache_read: u64,
+    #[serde(default, rename = "cache_creation_input_tokens")]
+    cache_write: u64,
 }
 
 impl ResultLine {
-    fn cost(&self) -> Usd {
-        Usd(self
-            .model_usage_since_last_result
-            .as_ref()
-            .map_or(self.total_cost_usd, |usage| {
-                usage.values().map(|u| u.cost_usd).sum()
-            }))
+    /// Every model Claude Code reaches has a price, so the usage always has a cost.
+    fn usage(&self) -> Usage {
+        let (tokens, cost) = self.model_usage_since_last_result.as_ref().map_or_else(
+            || {
+                let u = &self.usage;
+                (
+                    u.input + u.output + u.cache_read + u.cache_write,
+                    self.total_cost_usd,
+                )
+            },
+            |models| {
+                models.values().fold((0, 0.0), |(tokens, cost), u| {
+                    let used = u.input + u.output + u.cache_read + u.cache_write;
+                    (tokens + used, cost + u.cost_usd)
+                })
+            },
+        );
+        Usage {
+            tokens: Tokens(tokens),
+            cost: Some(Usd(cost)),
+        }
     }
 }
 
@@ -154,13 +191,13 @@ fn truncate(text: &str) -> String {
 
 fn finished(role: Role, value: Value) -> PortResult<EngineEvent> {
     let result: ResultLine = serde_json::from_value(value).map_err(StreamError::Result)?;
-    let cost = result.cost();
+    let usage = result.usage();
     let session = result.session_id.map(SessionId);
     if result.subtype == BUDGET_SPENT {
         return Ok(EngineEvent::Stopped {
             reason: StopReason::BudgetSpent,
             session,
-            cost,
+            usage,
         });
     }
     if result.is_error {
@@ -172,7 +209,7 @@ fn finished(role: Role, value: Value) -> PortResult<EngineEvent> {
         return Ok(EngineEvent::Stopped {
             reason: StopReason::Error(reason),
             session,
-            cost,
+            usage,
         });
     }
     let output = result
@@ -182,7 +219,7 @@ fn finished(role: Role, value: Value) -> PortResult<EngineEvent> {
     Ok(EngineEvent::Finished {
         outcome: outcome(role, output)?,
         session: session.ok_or(StreamError::NoSession)?,
-        cost,
+        usage,
     })
 }
 
@@ -301,7 +338,10 @@ mod tests {
                     summary: "Adds the flag.".into()
                 }),
                 session: SessionId("s1".into()),
-                cost: Usd(0.25),
+                usage: Usage {
+                    tokens: Tokens(0),
+                    cost: Some(Usd(0.25)),
+                },
             })
         );
     }
@@ -310,9 +350,10 @@ mod tests {
     fn counts_only_what_this_run_spent_of_a_resumed_session() {
         let line = result(&json!({
             "total_cost_usd": 1.5,
+            "usage": {"input_tokens": 90_000, "output_tokens": 9000},
             "model_usage_since_last_result": {
-                "claude-opus-5-5": {"costUSD": 0.25},
-                "claude-haiku-5-5": {"costUSD": 0.125},
+                "claude-opus-5-5": {"costUSD": 0.25, "inputTokens": 100, "outputTokens": 20, "cacheReadInputTokens": 3000, "cacheCreationInputTokens": 400},
+                "claude-haiku-5-5": {"costUSD": 0.125, "inputTokens": 50, "outputTokens": 10},
             },
             "structured_output": {"result": {"outcome": "failed", "reason": "no network"}},
         }));
@@ -321,7 +362,23 @@ mod tests {
 
         assert!(matches!(
             event,
-            Some(EngineEvent::Finished { cost, .. }) if cost == Usd(0.375)
+            Some(EngineEvent::Finished { usage, .. })
+                if usage == Usage { tokens: Tokens(3580), cost: Some(Usd(0.375)) }
+        ));
+    }
+
+    #[test]
+    fn counts_the_tokens_of_the_whole_session_when_it_has_no_usage_per_model() {
+        let line = result(&json!({
+            "usage": {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 3000, "cache_creation_input_tokens": 400},
+            "structured_output": {"result": {"outcome": "failed", "reason": "no network"}},
+        }));
+
+        let event = read_line(Role::Author, &line).unwrap();
+
+        assert!(matches!(
+            event,
+            Some(EngineEvent::Finished { usage, .. }) if usage.tokens == Tokens(3520)
         ));
     }
 
@@ -450,7 +507,10 @@ mod tests {
             Some(EngineEvent::Stopped {
                 reason: StopReason::BudgetSpent,
                 session: Some(SessionId("s1".into())),
-                cost: Usd(0.25),
+                usage: Usage {
+                    tokens: Tokens(0),
+                    cost: Some(Usd(0.25)),
+                },
             })
         );
     }

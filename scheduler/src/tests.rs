@@ -1,7 +1,8 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use domain::config::OperatorConfig;
+use domain::budget::{Amount, Tokens, Unit, Usage};
+use domain::config::{Budgets, OperatorConfig};
 use domain::event::{
     Cause, DailyBudgetExceeded, EventId, EventKind, MilestoneBudgetExceeded, MilestoneStuck,
     QuestionsPosted, ReplyReceived, RunEnded, RunStarted, Source, TicketBudgetExceeded,
@@ -83,7 +84,7 @@ struct Calls {
     comments: Vec<(TicketId, String)>,
     closed: Vec<TicketId>,
     started: Vec<RunSpec>,
-    reviews: Vec<(RunId, Usd, usize)>,
+    reviews: Vec<(RunId, Amount, usize)>,
     cancelled: Vec<RunId>,
     events: Vec<EventKind>,
     /// The chain of every event and of every call to the publisher or the release circuit.
@@ -240,7 +241,10 @@ fn run(id: &str, role: Role, minute: i64, end: impl Into<Option<RunEnd>>) -> Man
         base: CommitId(format!("{id}-base")),
         mirrors: vec![],
         session: Some(SessionId(format!("{id}-session"))),
-        cost: Usd(1.0),
+        usage: Usage {
+            tokens: Tokens(1000),
+            cost: Some(Usd(1.0)),
+        },
         started_at: at(minute),
         ended_at: end.as_ref().map(|_| at(minute + 5)),
         end,
@@ -521,7 +525,7 @@ fn components(
     let c = calls.clone();
     releases
         .expect_advance()
-        .returning(move |repository, _, _, cause| {
+        .returning(move |repository, _, _, _, cause| {
             let mut calls = c.lock().unwrap();
             calls.releases.push(repository.repo());
             calls.chains.push(cause.clone());
@@ -612,6 +616,33 @@ impl World {
         drop(scheduler);
         Arc::try_unwrap(calls).unwrap().into_inner().unwrap()
     }
+
+    /// Ticks once a scheduler started with the world's budgets, once it read `budgets` again.
+    async fn tick_under(self, budgets: Budgets) -> Calls {
+        let snapshot = self.snapshot.clone();
+        let (mut scheduler, calls) = self.scheduler();
+        scheduler.use_budgets(budgets);
+        scheduler.tick(&snapshot).await;
+        drop(scheduler);
+        Arc::try_unwrap(calls).unwrap().into_inner().unwrap()
+    }
+}
+
+/// A token budget of `per_ticket`, the rest as the world's.
+fn tokens(per_ticket: u64) -> Budgets {
+    Budgets {
+        unit: Unit::Tokens,
+        per_ticket: Amount::Tokens(Tokens(per_ticket)),
+        per_release: Amount::Tokens(Tokens(1000)),
+        attempts: 3.try_into().unwrap(),
+        daily: None,
+        per_milestone: None,
+    }
+}
+
+fn unpriced(mut run: Manifest) -> Manifest {
+    run.usage.cost = None;
+    run
 }
 
 mod trust {
@@ -1117,7 +1148,7 @@ mod queued {
         let spec = calls.started_one();
         assert_eq!(spec.role, Role::Author);
         assert_eq!(spec.model, Model("opus".into()));
-        assert_eq!(spec.budget, Usd(10.0));
+        assert_eq!(spec.budget, Amount::Usd(Usd(10.0)));
         assert!(matches!(spec.input, RunInput::Ticket(_)));
     }
 
@@ -1152,7 +1183,7 @@ mod queued {
             .with(observed(2, TicketState::Queued))
             .with(observed(3, TicketState::Queued))
             .runs([failed_run("today", 1)]);
-        world.config.budgets.daily = Some(Usd(1.0));
+        world.config.budgets.daily = Some(Amount::Usd(Usd(1.0)));
         world.config.projects[0].repositories[0].concurrency = 2.try_into().unwrap();
 
         let calls = world.tick().await;
@@ -1173,7 +1204,7 @@ mod queued {
         let mut world = World::new()
             .with(observed(2, TicketState::Queued))
             .runs([run("earlier", Role::Author, -600, None)]);
-        world.config.budgets.per_milestone = Some(Usd(1.0));
+        world.config.budgets.per_milestone = Some(Amount::Usd(Usd(1.0)));
 
         let calls = world.tick().await;
 
@@ -1188,11 +1219,24 @@ mod queued {
     #[tokio::test]
     async fn gives_a_run_no_more_than_the_caps_leave() {
         let mut world = World::new().with(observed(2, TicketState::Queued));
-        world.config.budgets.daily = Some(Usd(4.0));
+        world.config.budgets.daily = Some(Amount::Usd(Usd(4.0)));
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.started_one().budget, Usd(4.0));
+        assert_eq!(calls.started_one().budget, Amount::Usd(Usd(4.0)));
+    }
+
+    #[tokio::test]
+    async fn starts_nothing_once_the_daily_cap_in_tokens_is_spent() {
+        let mut world = World::new()
+            .with(observed(2, TicketState::Queued))
+            .runs([failed_run("today", 1)]);
+        world.config.budgets = tokens(5000);
+        world.config.budgets.daily = Some(Amount::Tokens(Tokens(1000)));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
     }
 }
 
@@ -1254,7 +1298,7 @@ mod running {
                 reason: "tests fail".into()
             })
         );
-        assert_eq!(spec.budget, Usd(9.0));
+        assert_eq!(spec.budget, Amount::Usd(Usd(9.0)));
     }
 
     #[tokio::test]
@@ -1278,7 +1322,7 @@ mod running {
     #[tokio::test]
     async fn needs_a_human_once_the_budget_is_spent() {
         let mut expensive = failed_run("a1", 1);
-        expensive.cost = Usd(10.0);
+        expensive.usage.cost = Some(Usd(10.0));
         let world = running().runs([expensive]);
 
         let calls = world.tick().await;
@@ -1289,6 +1333,91 @@ mod running {
             EventKind::TicketBudgetExceeded(TicketBudgetExceeded { ticket: exceeded, .. })
                 if exceeded.id() == ticket(1)
         )));
+    }
+
+    #[tokio::test]
+    async fn retries_with_what_is_left_of_a_token_budget() {
+        let mut world = running().runs([unpriced(failed_run("a1", 1))]);
+        world.config.budgets = tokens(5000);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().budget, Amount::Tokens(Tokens(4000)));
+    }
+
+    #[tokio::test]
+    async fn needs_a_human_once_the_runs_spent_a_token_budget() {
+        let mut world = running().runs([
+            unpriced(run("spec", Role::SpecCheck, 0, None)),
+            unpriced(failed_run("a1", 1)),
+        ]);
+        world.config.budgets = tokens(2000);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(calls.started.len(), 0);
+        assert!(calls.events.iter().any(|e| matches!(
+            e,
+            EventKind::TicketBudgetExceeded(TicketBudgetExceeded { spending, .. })
+                if spending.unit == Unit::Tokens && spending.spent == 2000.into()
+        )));
+    }
+
+    #[tokio::test]
+    async fn stops_the_ticket_before_its_next_attempt_once_its_budget_drops_below_its_spend() {
+        let world = running().runs([failed_run("a1", 1), failed_run("a2", 10)]);
+        let mut lowered = world.config.budgets.clone();
+        lowered.per_ticket = Amount::Usd(Usd(1.5));
+
+        let calls = world.tick_under(lowered).await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn gives_the_next_attempt_what_a_raised_budget_leaves() {
+        let world = running().runs([failed_run("a1", 1)]);
+        let mut raised = world.config.budgets.clone();
+        raised.per_ticket = Amount::Usd(Usd(20.0));
+
+        let calls = world.tick_under(raised).await;
+
+        assert_eq!(calls.started_one().budget, Amount::Usd(Usd(19.0)));
+    }
+
+    #[tokio::test]
+    async fn counts_in_tokens_what_the_ticket_spent_in_dollars_once_the_budget_counts_tokens() {
+        let world = running().runs([failed_run("a1", 1)]);
+
+        let calls = world.tick_under(tokens(5000)).await;
+
+        assert_eq!(calls.started_one().budget, Amount::Tokens(Tokens(4000)));
+    }
+
+    #[tokio::test]
+    async fn needs_a_human_once_the_budget_counts_dollars_over_runs_with_no_price() {
+        let mut world = running().runs([unpriced(failed_run("a1", 1))]);
+        world.config.budgets = tokens(5000);
+        let dollars = World::new().config.budgets;
+
+        let calls = world.tick_under(dollars).await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(
+            calls.needs_human(),
+            Some(
+                "the author failed, and the ticket's budget now counts dollars, and some of \
+                 its runs have no price"
+            )
+        );
+        assert!(
+            !calls
+                .events
+                .iter()
+                .any(|e| matches!(e, EventKind::TicketBudgetExceeded(_)))
+        );
     }
 
     #[tokio::test]
@@ -1540,8 +1669,19 @@ mod review {
 
         assert_eq!(calls.reviews.len(), 1);
         let (_, budget, mirrors) = &calls.reviews[0];
-        assert_eq!(*budget, Usd(9.0));
+        assert_eq!(*budget, Amount::Usd(Usd(9.0)));
         assert_eq!(*mirrors, 1);
+    }
+
+    #[tokio::test]
+    async fn starts_a_review_with_what_is_left_of_a_token_budget() {
+        let mut world = in_review();
+        world.config.budgets = tokens(5000);
+
+        let calls = world.tick().await;
+
+        let (_, budget, _) = &calls.reviews[0];
+        assert_eq!(*budget, Amount::Tokens(Tokens(4000)));
     }
 
     #[tokio::test]
@@ -1741,7 +1881,8 @@ mod run_ended {
                 milestone: Some("1.2.0".into()),
                 end: "finished".into(),
                 outcome: Some("failed".into()),
-                cost_usd: 1.0,
+                cost_usd: Some(1.0),
+                tokens: 1000,
                 cost_complete: true,
                 started_at: at(1),
                 ended_at: Some(at(6)),

@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use domain::budget::{Amount, Unit};
 use domain::config::{
     AutoRelease, Budgets, ClaudeCodeConfig, DatabaseConfig, Engines, OperatorConfig, ProjectConfig,
     RepositoryConfig, RoleConfig, Roles, RunnerConfig, Timing, UiConfig,
@@ -78,10 +79,11 @@ pub fn operator(
         },
         runner: RunnerConfig::default(),
         budgets: Budgets {
-            per_ticket: budget,
-            per_release: budget,
+            unit: Unit::Usd,
+            per_ticket: Amount::Usd(budget),
+            per_release: Amount::Usd(budget),
             attempts: NonZeroU32::new(2).unwrap(),
-            daily: Some(Usd(5.0)),
+            daily: Some(Amount::Usd(Usd(5.0))),
             per_milestone: None,
         },
         timing: Timing {

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use domain::budget::Amount;
 use domain::config::RoleConfig;
 use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::PortResult;
@@ -11,7 +12,7 @@ use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequest, Releases, Repositories};
 use domain::ports::runner::Runner;
 use domain::run::{
-    GitRemote, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec, TargetSpec, TicketText, Usd,
+    GitRemote, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec, TargetSpec, TicketText,
     WorkspaceSpec,
 };
 use domain::ticket::Issue;
@@ -61,7 +62,7 @@ where
         run: RunId,
         issue: &Issue,
         pull_request: &PullRequest,
-        budget: Usd,
+        budget: Amount,
         mirrors: &[MirrorSpec],
     ) -> PortResult<()> {
         let changes = self.publisher.changes(&issue.ticket).await?;
@@ -82,7 +83,7 @@ pub fn spec(
     changes: Changes,
     remote: GitRemote,
     mirrors: &[MirrorSpec],
-    budget: Usd,
+    budget: Amount,
     role: &RoleConfig,
 ) -> RunSpec {
     RunSpec {

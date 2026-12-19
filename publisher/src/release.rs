@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use domain::budget::Amount;
 use domain::config::{AutoRelease, RepositoryConfig};
 use domain::event::{
     Cause, MilestoneClosed, MilestoneStuck, ReleaseNoteSource, ReleasePublished,
@@ -24,9 +25,7 @@ use domain::release::{
     self, Release, ReleasePullRequest, ReleaseStep, ReleaseView, Stuck, Version,
 };
 use domain::repo::RepoRef;
-use domain::run::{
-    Bundle, CommitId, Model, ReleaseRun, ReleaseSpec, RunEnd, RunId, TargetSpec, Usd,
-};
+use domain::run::{Bundle, CommitId, Model, ReleaseRun, ReleaseSpec, RunEnd, RunId, TargetSpec};
 use domain::ticket::Milestone;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
@@ -188,11 +187,10 @@ fn failure(end: &RunEnd) -> String {
     }
 }
 
-/// The releaser's model and budget.
+/// The releaser's model. Its budget comes with each tick, read again before each release run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReleaserSettings {
     pub model: Model,
-    pub budget: Usd,
 }
 
 /// A release run that ended, kept until its pull request is open.
@@ -269,7 +267,8 @@ where
         self.publisher.forge()
     }
 
-    /// One tick for one repository, given its milestones, open and closed.
+    /// One tick for one repository, given its milestones, open and closed; a release run it
+    /// starts may spend `budget`.
     ///
     /// # Errors
     ///
@@ -278,6 +277,7 @@ where
         &self,
         config: &RepositoryConfig,
         milestones: &[Milestone],
+        budget: Amount,
         now: jiff::Timestamp,
         cause: &Cause,
     ) -> PortResult<()> {
@@ -286,7 +286,7 @@ where
             self.auto_close(&repo, &config.auto_release, milestones, now, cause)
                 .await?;
         }
-        self.release(&repo, milestones, cause).await
+        self.release(&repo, milestones, budget, cause).await
     }
 
     async fn auto_close(
@@ -360,6 +360,7 @@ where
         &self,
         repo: &RepoRef,
         milestones: &[Milestone],
+        budget: Amount,
         cause: &Cause,
     ) -> PortResult<()> {
         let released = self.latest_release(repo, milestones).await?;
@@ -384,7 +385,7 @@ where
         match (step, pull_request) {
             (ReleaseStep::Stuck(stuck), _) => self.stuck(&release, milestone, &stuck, cause).await,
             (ReleaseStep::Prepare, _) => {
-                self.prepare(&release, milestone, released.as_ref(), cause)
+                self.prepare(&release, milestone, released.as_ref(), budget, cause)
                     .await
             }
             (ReleaseStep::Publish { merge_commit }, Some(pull_request)) => self
@@ -426,6 +427,7 @@ where
         release: &Release,
         milestone: &Milestone,
         previous: Option<&Version>,
+        budget: Amount,
         cause: &Cause,
     ) -> PortResult<()> {
         if self.memory().failed.contains(release) {
@@ -459,7 +461,7 @@ where
             },
             version: release.version.clone(),
             model: self.releaser.model.clone(),
-            budget: self.releaser.budget,
+            budget,
             pull_requests: pull_requests.clone(),
         };
         let run = spec.run.clone();

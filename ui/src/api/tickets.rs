@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
-use super::shared::{AttemptsResponse, CostResponse, Page, PageQuery, Time};
+use super::shared::{AmountResponse, AttemptsResponse, CostResponse, Page, PageQuery, Time};
 use super::{TAG_TICKETS, read};
 use crate::access::Viewer;
 use crate::error::ApiError;
@@ -39,7 +39,8 @@ pub struct TicketSummaryResponse {
     pub pull_request: Option<PullRequestResponse>,
     pub attempts: AttemptsResponse,
     pub cost: CostResponse,
-    pub budget_usd: f64,
+    /// The ticket's budget, which `cost` counts against in the budget's unit.
+    pub budget: AmountResponse,
     pub active_run_id: Option<String>,
     /// The tickets it waits on, from `Depends-on:` and the forge's own links.
     pub depends_on: Vec<String>,
@@ -281,7 +282,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
             limit: view.config.budgets.attempts.get(),
         },
         cost: Spent::of(runs.iter().copied()).into(),
-        budget_usd: view.config.budgets.per_ticket.0,
+        budget: view.config.budgets.per_ticket.into(),
         active_run_id: view
             .runs_of(ticket)
             .into_iter()

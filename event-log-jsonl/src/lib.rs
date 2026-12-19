@@ -107,10 +107,12 @@ impl EventLog for JsonlEventLog {
 
 #[cfg(test)]
 mod tests {
+    use domain::budget::Amount;
     use domain::event::{
-        Cause, DailyBudgetExceeded, Event, EventKind, Payload, Source, TicketEscalated,
+        Cause, DailyBudgetExceeded, Event, EventKind, Payload, Source, Spending, TicketEscalated,
     };
     use domain::repo::RepoRef;
+    use domain::run::Usd;
     use domain::ticket::{IssueNumber, TicketId};
 
     use super::*;
@@ -230,8 +232,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let daily = new_event(DailyBudgetExceeded {
             day: "2026-12-13".parse().unwrap(),
-            spent_usd: 50.0,
-            limit_usd: 50.0,
+            spending: Spending::new(Amount::Usd(Usd(50.0)), Amount::Usd(Usd(50.0))),
         });
         let log = log_with(
             dir.path(),

@@ -216,6 +216,7 @@ impl ArtifactStore for LocalArtifactStore {
 
 #[cfg(test)]
 mod tests {
+    use domain::budget::{Tokens, Usage};
     use domain::outcome::Role;
     use domain::run::{CommitId, Model, Usd};
     use domain::ticket::IssueNumber;
@@ -239,7 +240,7 @@ mod tests {
             base: CommitId("abc123".into()),
             mirrors: Vec::new(),
             session: None,
-            cost: Usd(0.0),
+            usage: Usage::default(),
             started_at: started_at.parse().unwrap(),
             ended_at: None,
             end: None,
@@ -269,12 +270,36 @@ mod tests {
         let (_dir, store) = store();
         let mut saved = manifest("r1", 1, "2026-12-13T10:00:00Z");
         store.save_manifest(&saved).await.unwrap();
-        saved.cost = Usd(1.5);
+        saved.usage = Usage {
+            tokens: Tokens(30_000),
+            cost: None,
+        };
         store.save_manifest(&saved).await.unwrap();
 
         let read = store.manifest(&RunId("r1".into())).await;
 
-        assert_eq!(read.unwrap().map(|m| m.cost), Some(Usd(1.5)));
+        assert_eq!(read.unwrap().map(|m| m.usage), Some(saved.usage));
+    }
+
+    #[tokio::test]
+    async fn reads_a_manifest_written_before_runs_counted_tokens() {
+        let (dir, store) = store();
+        let mut old = serde_json::to_value(manifest("r1", 1, "2026-12-13T10:00:00Z")).unwrap();
+        old.as_object_mut().unwrap().remove("tokens");
+        old["cost"] = serde_json::json!(1.5);
+        let run_dir = dir.path().join(RUNS).join("r1");
+        std::fs::create_dir_all(&run_dir).unwrap();
+        std::fs::write(run_dir.join(MANIFEST), old.to_string()).unwrap();
+
+        let read = store.manifest(&RunId("r1".into())).await;
+
+        assert_eq!(
+            read.unwrap().map(|m| m.usage),
+            Some(Usage {
+                tokens: Tokens(0),
+                cost: Some(Usd(1.5)),
+            })
+        );
     }
 
     #[tokio::test]

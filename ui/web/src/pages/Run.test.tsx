@@ -59,6 +59,6 @@ describe("Run", () => {
 
     const cost = await screen.findByRole("region", { name: "Estimated cost" });
 
-    expect(cost).toHaveTextContent("$2.31partial");
+    expect(cost).toHaveTextContent("$2.31 · 415.8K tokenspartial");
   });
 });

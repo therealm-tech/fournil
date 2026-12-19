@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::EventId;
+use crate::budget::{Amount, Unit};
 use crate::lifecycle::{Next, Requester, Trigger};
 use crate::outcome::{AuthorOutcome, Outcome, ReleaserOutcome, Role, SpecCheckOutcome, Verdict};
 use crate::release::Release;
@@ -354,8 +355,41 @@ pub struct TicketEscalated {
 pub struct TicketBudgetExceeded {
     #[serde(flatten)]
     pub ticket: Ticket,
-    pub spent_usd: f64,
-    pub limit_usd: f64,
+    #[serde(flatten)]
+    pub spending: Spending,
+}
+
+/// What a budget or a cap counted, against its limit, in its unit: dollars with a fraction,
+/// tokens whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Spending {
+    /// `usd` in an event written before budgets counted tokens.
+    #[serde(default)]
+    pub unit: Unit,
+    #[serde(alias = "spentUsd")]
+    pub spent: serde_json::Number,
+    #[serde(alias = "limitUsd")]
+    pub limit: serde_json::Number,
+}
+
+impl Spending {
+    /// # Panics
+    ///
+    /// When the two amounts are in different units.
+    #[must_use]
+    pub fn new(spent: Amount, limit: Amount) -> Self {
+        assert_eq!(
+            spent.unit(),
+            limit.unit(),
+            "{spent} and {limit} are in different units"
+        );
+        Self {
+            unit: limit.unit(),
+            spent: spent.number(),
+            limit: limit.number(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -387,10 +421,14 @@ pub struct RunEnded {
     pub end: String,
     /// The outcome's name when `end` is `finished`.
     pub outcome: Option<String>,
-    pub cost_usd: f64,
-    /// Whether `costUsd` is all the run spent. An engine reports a run's cost only when it
-    /// ends by itself: a cancelled or interrupted run records none, and a crash may come before
-    /// the engine reported anything.
+    /// `null` when the run's model has no price: its cost is `n/a`.
+    pub cost_usd: Option<f64>,
+    /// Every token the run's model read or wrote. Absent from an event written before tokens
+    /// were counted.
+    #[serde(default)]
+    pub tokens: u64,
+    /// Whether `costUsd` and `tokens` are all the run used: a run that did not end by itself
+    /// records only what its engine reported before it stopped, which may be nothing.
     pub cost_complete: bool,
     pub started_at: jiff::Timestamp,
     pub ended_at: Option<jiff::Timestamp>,
@@ -410,7 +448,8 @@ impl RunEnded {
             milestone: run.milestone.clone(),
             end: end.to_owned(),
             outcome: outcome.map(str::to_owned),
-            cost_usd: run.cost.0,
+            cost_usd: run.usage.cost.map(|c| c.0),
+            tokens: run.usage.tokens.0,
             cost_complete: cost_complete(run.end.as_ref()),
             started_at: run.started_at,
             ended_at: run.ended_at,
@@ -428,7 +467,8 @@ impl RunEnded {
             milestone: Some(release.version.to_string()),
             end: end.to_owned(),
             outcome: outcome.map(str::to_owned),
-            cost_usd: run.cost.0,
+            cost_usd: run.usage.cost.map(|c| c.0),
+            tokens: run.usage.tokens.0,
             cost_complete: cost_complete(Some(&run.end)),
             started_at: run.started_at,
             ended_at: Some(run.ended_at),
@@ -561,8 +601,8 @@ pub struct CiRestarted {
 #[serde(rename_all = "camelCase")]
 pub struct DailyBudgetExceeded {
     pub day: jiff::civil::Date,
-    pub spent_usd: f64,
-    pub limit_usd: f64,
+    #[serde(flatten)]
+    pub spending: Spending,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -571,8 +611,8 @@ pub struct MilestoneBudgetExceeded {
     #[serde(flatten)]
     pub repository: Repository,
     pub milestone: String,
-    pub spent_usd: f64,
-    pub limit_usd: f64,
+    #[serde(flatten)]
+    pub spending: Spending,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

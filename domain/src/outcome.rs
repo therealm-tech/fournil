@@ -13,6 +13,15 @@ pub enum Role {
     Releaser,
 }
 
+impl Role {
+    pub const ALL: [Self; 4] = [
+        Self::SpecCheck,
+        Self::Author,
+        Self::Reviewer,
+        Self::Releaser,
+    ];
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum SpecCheckOutcome {

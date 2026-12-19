@@ -36,8 +36,9 @@ import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { Meter, Tile } from "../components/tile";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { between, duration, repositoryName, startOfToday, usd } from "../format";
+import { between, budget, duration, repositoryName, startOfToday } from "../format";
 import { useProject } from "../project";
+import { isNothing, NO_COST, share } from "../spend";
 
 const CI_LABELS = { none: "", pending: "CI pending", green: "CI green", red: "CI red" } as const;
 
@@ -61,8 +62,8 @@ function Tiles({
   const today = useCosts({ ...scope, groupBy: "day", since: startOfToday(now) });
   const runs = useRuns({ ...scope, since: startOfToday(now) });
   const spentToday = today.data?.items[0]?.cost;
-  const daily = project.budgets.dailyUsd ?? undefined;
-  const limit = milestone.limitUsd ?? undefined;
+  const daily = project.budgets.daily ?? undefined;
+  const limit = milestone.limit ?? undefined;
   const runsToday = runs.data?.total;
   const live = runs.data?.items.filter((run) => run.end === null || run.end === undefined).length;
   const { merged, total } = milestone.tickets;
@@ -73,15 +74,15 @@ function Tiles({
     <dl className="tiles" aria-label="Key figures">
       <Tile
         label="Cost today"
-        value={spentToday ? <Cost cost={spentToday} /> : usd(0)}
-        meter={daily ? <Meter ratio={(spentToday?.usd ?? 0) / daily} /> : null}
-        note={daily !== undefined ? `of ${usd(daily)} daily` : undefined}
+        value={<Cost cost={spentToday ?? NO_COST} />}
+        meter={daily ? <Meter ratio={share(spentToday ?? NO_COST, daily) ?? 1} /> : null}
+        note={daily !== undefined ? `of ${budget(daily)} daily` : undefined}
       />
       <Tile
         label="Milestone spend"
         value={<Cost cost={milestone.cost} />}
-        meter={limit ? <Meter ratio={milestone.cost.usd / limit} /> : null}
-        note={limit !== undefined ? `of ${usd(limit)}` : undefined}
+        meter={limit ? <Meter ratio={share(milestone.cost, limit) ?? 1} /> : null}
+        note={limit !== undefined ? `of ${budget(limit)}` : undefined}
       />
       <Tile
         label="Runs today"
@@ -193,13 +194,13 @@ function StateCell({ ticket }: { ticket: TicketSummaryResponse }) {
 }
 
 function CostCell({ ticket }: { ticket: TicketSummaryResponse }) {
-  if (ticket.cost.usd === 0) return <span className="faint">—</span>;
+  if (isNothing(ticket.cost)) return <span className="faint">—</span>;
   if (ticket.state === "merged") return <Cost cost={ticket.cost} />;
-  const ratio = ticket.budgetUsd ? ticket.cost.usd / ticket.budgetUsd : 0;
+  const ratio = share(ticket.cost, ticket.budget) ?? 1;
   return (
     <div className="stack">
       <span className="num">
-        <Cost cost={ticket.cost} /> <span className="meta">/ {usd(ticket.budgetUsd)}</span>
+        <Cost cost={ticket.cost} /> <span className="meta">/ {budget(ticket.budget)}</span>
       </span>
       <Meter ratio={ratio} tone={ratio >= 1 ? "alert" : "ember"} size="s" />
     </div>

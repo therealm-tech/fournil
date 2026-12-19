@@ -33,7 +33,14 @@ fn keeps_the_last_end_recorded_for_a_run() {
 
     let index = index(events);
 
-    assert_eq!(index.run("r1").unwrap().cost(), (1.5, true));
+    assert_eq!(
+        index.run("r1").unwrap().cost(),
+        RunCost {
+            usd: Some(1.5),
+            tokens: 0,
+            complete: true
+        }
+    );
 }
 
 #[test]

@@ -1,8 +1,9 @@
-//! Reads the operator's configuration file, once, at start-up.
+//! Reads the operator's configuration file at start-up, and its budgets again before each tick.
 
 use std::path::{Path, PathBuf};
 
-use domain::config::{ConfigError, OperatorConfig};
+use domain::config::{Budgets, ConfigError, OperatorConfig, Roles};
+use domain::run::Model;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -61,9 +62,33 @@ fn parse(text: &str) -> Result<OperatorConfig, toml::de::Error> {
     toml::from_str(text)
 }
 
+/// The budgets of the file as it is now, for the `roles` fournil started with: every other
+/// setting is read at start-up only.
+///
+/// # Errors
+///
+/// What [`load`] refuses, and a dollar budget over a role whose model has no price.
+pub fn reload_budgets(
+    path: &Path,
+    roles: &Roles,
+    priced: impl Fn(&Model) -> bool,
+) -> Result<Budgets, LoadError> {
+    let budgets = load(path)?.budgets;
+    budgets
+        .check_prices(roles, priced)
+        .map_err(|source| LoadError::Inconsistent {
+            path: path.to_owned(),
+            source,
+        })?;
+    Ok(budgets)
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
+
+    use domain::budget::{Amount, Tokens};
+    use domain::run::Usd;
 
     use super::*;
 
@@ -180,6 +205,54 @@ url_file = "/run/secrets/slack-webhook"
         let loaded = load(&path);
 
         assert!(matches!(loaded, Err(LoadError::Parse { .. })), "{loaded:?}");
+    }
+
+    fn written(text: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fournil.toml");
+        std::fs::write(&path, text).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn reads_the_budgets_again_as_the_file_now_sets_them() {
+        let started = parse(EXAMPLE).unwrap();
+        let (_dir, path) = written(&EXAMPLE.replace("per_ticket = 10.0", "per_ticket = 4.0"));
+
+        let budgets = reload_budgets(&path, &started.roles, |_| true).unwrap();
+
+        assert_eq!(budgets.per_ticket, Amount::Usd(Usd(4.0)));
+    }
+
+    #[test]
+    fn refuses_budgets_in_dollars_over_a_model_with_no_price() {
+        let started = parse(EXAMPLE).unwrap();
+        let (_dir, path) = written(EXAMPLE);
+
+        let budgets = reload_budgets(&path, &started.roles, |model| model.0 != "claude-opus-5-5");
+
+        assert!(
+            matches!(
+                budgets,
+                Err(LoadError::Inconsistent {
+                    source: ConfigError::UnpricedModel { .. },
+                    ..
+                })
+            ),
+            "{budgets:?}"
+        );
+    }
+
+    #[test]
+    fn lets_budgets_in_tokens_cover_a_model_with_no_price() {
+        let started = parse(EXAMPLE).unwrap();
+        let tokens = "[budgets]\nunit = \"tokens\"\nper_ticket = 2000000\nper_release = 500000\n";
+        let (_dir, path) =
+            written(&EXAMPLE.replace("[budgets]\nper_ticket = 10.0\ndaily = 50.0\n", tokens));
+
+        let budgets = reload_budgets(&path, &started.roles, |_| false).unwrap();
+
+        assert_eq!(budgets.per_ticket, Amount::Tokens(Tokens(2_000_000)));
     }
 
     #[test]

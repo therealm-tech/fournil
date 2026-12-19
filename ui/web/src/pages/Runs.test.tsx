@@ -30,7 +30,7 @@ describe("Runs", () => {
     const row = rowOf("Live", "Webhook delivery table");
 
     await waitFor(() => expect(row).toHaveTextContent("worker #147 · try 2/4 · resumed"));
-    expect(row).toHaveTextContent("$2.31partial");
+    expect(row).toHaveTextContent("$2.31 · 415.8K tokenspartial");
   });
 
   it("gives a finished run its outcome", async () => {
@@ -58,7 +58,11 @@ describe("Runs", () => {
       within(cost)
         .getAllByRole("listitem")
         .map((item) => item.textContent),
-    ).toEqual(["worker$4.87partial", "api$1.30partial", "web$0.00"]);
+    ).toEqual([
+      "worker$4.87 · 876.6K\u00a0tokenspartial",
+      "api$1.30 · 234K\u00a0tokenspartial",
+      "web$0.00",
+    ]);
   });
 
   it("keeps only the runs of the role picked", async () => {

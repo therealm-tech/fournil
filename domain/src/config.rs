@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::budget::{Amount, Tokens, Unit};
 use crate::outcome::Role;
 use crate::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoPattern, RepoRef};
 use crate::run::{Model, Usd};
@@ -241,6 +242,12 @@ pub enum ConfigError {
     EmptyProject(String),
     #[error("{0} belongs to more than one project")]
     SharedRepository(RepoRef),
+    #[error(
+        "the budget counts dollars, and the {} model `{}` has no price",
+        crate::event::role_name(*role),
+        model.0
+    )]
+    UnpricedModel { role: Role, model: Model },
 }
 
 impl OperatorConfig {
@@ -458,24 +465,132 @@ impl Default for GitIdentity {
     }
 }
 
+/// What a ticket and a release may spend, all in one unit: every run counts in it, whichever
+/// role it is.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "BudgetsFile", into = "BudgetsFile")]
 pub struct Budgets {
+    pub unit: Unit,
     /// Covers every attempt at a ticket.
-    pub per_ticket: Usd,
+    pub per_ticket: Amount,
     /// The most one release run may spend.
-    #[serde(default = "per_release")]
-    pub per_release: Usd,
-    #[serde(default = "attempts")]
+    pub per_release: Amount,
     pub attempts: NonZeroU32,
-    #[serde(default)]
-    pub daily: Option<Usd>,
-    #[serde(default)]
-    pub per_milestone: Option<Usd>,
+    pub daily: Option<Amount>,
+    pub per_milestone: Option<Amount>,
 }
 
-fn per_release() -> Usd {
-    Usd(5.0)
+impl Budgets {
+    /// Refuses a dollar budget when the model of one of the roles it covers has no price,
+    /// since nothing would then bound that role's runs.
+    ///
+    /// # Errors
+    ///
+    /// The first role whose model `priced` says has no price.
+    pub fn check_prices(
+        &self,
+        roles: &Roles,
+        priced: impl Fn(&Model) -> bool,
+    ) -> Result<(), ConfigError> {
+        if self.unit != Unit::Usd {
+            return Ok(());
+        }
+        for role in Role::ALL {
+            let model = &roles.get(role).model;
+            if !priced(model) {
+                return Err(ConfigError::UnpricedModel {
+                    role,
+                    model: model.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `[budgets]` as the operator writes it: plain numbers, in `unit`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BudgetsFile {
+    #[serde(default)]
+    unit: Unit,
+    per_ticket: Number,
+    #[serde(default)]
+    per_release: Option<Number>,
+    #[serde(default = "attempts")]
+    attempts: NonZeroU32,
+    #[serde(default)]
+    daily: Option<Number>,
+    #[serde(default)]
+    per_milestone: Option<Number>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(untagged)]
+enum Number {
+    Whole(u64),
+    Fraction(f64),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BudgetError {
+    #[error("`budgets.{0}` is negative")]
+    Negative(&'static str),
+    #[error("`budgets.{0}` counts tokens, a whole number")]
+    Fraction(&'static str),
+    #[error("`budgets.per_release` has no default in tokens")]
+    NoReleaseBudget,
+}
+
+impl TryFrom<BudgetsFile> for Budgets {
+    type Error = BudgetError;
+
+    fn try_from(file: BudgetsFile) -> Result<Self, BudgetError> {
+        let amount = |name, number| -> Result<Amount, BudgetError> {
+            match (file.unit, number) {
+                (_, Number::Fraction(f)) if f < 0.0 => Err(BudgetError::Negative(name)),
+                (Unit::Usd, Number::Fraction(f)) => Ok(Amount::Usd(Usd(f))),
+                // Budgets stay far below 2^53 dollars, where an f64 holds every whole number.
+                #[allow(clippy::cast_precision_loss)]
+                (Unit::Usd, Number::Whole(n)) => Ok(Amount::Usd(Usd(n as f64))),
+                (Unit::Tokens, Number::Whole(n)) => Ok(Amount::Tokens(Tokens(n))),
+                (Unit::Tokens, Number::Fraction(_)) => Err(BudgetError::Fraction(name)),
+            }
+        };
+        let per_release = match (file.per_release, file.unit) {
+            (Some(number), _) => amount("per_release", number)?,
+            (None, Unit::Usd) => Amount::Usd(Usd(5.0)),
+            (None, Unit::Tokens) => return Err(BudgetError::NoReleaseBudget),
+        };
+        Ok(Self {
+            unit: file.unit,
+            per_ticket: amount("per_ticket", file.per_ticket)?,
+            per_release,
+            attempts: file.attempts,
+            daily: file.daily.map(|n| amount("daily", n)).transpose()?,
+            per_milestone: file
+                .per_milestone
+                .map(|n| amount("per_milestone", n))
+                .transpose()?,
+        })
+    }
+}
+
+impl From<Budgets> for BudgetsFile {
+    fn from(budgets: Budgets) -> Self {
+        let number = |amount: Amount| match amount {
+            Amount::Usd(usd) => Number::Fraction(usd.0),
+            Amount::Tokens(tokens) => Number::Whole(tokens.0),
+        };
+        Self {
+            unit: budgets.unit,
+            per_ticket: number(budgets.per_ticket),
+            per_release: Some(number(budgets.per_release)),
+            attempts: budgets.attempts,
+            daily: budgets.daily.map(number),
+            per_milestone: budgets.per_milestone.map(number),
+        }
+    }
 }
 
 fn attempts() -> NonZeroU32 {
@@ -609,6 +724,108 @@ mod tests {
         serde_json::from_value(json).unwrap()
     }
 
+    fn budgets(json: serde_json::Value) -> Result<Budgets, serde_json::Error> {
+        serde_json::from_value(json)
+    }
+
+    #[test]
+    fn counts_every_amount_of_a_token_budget_in_tokens() {
+        let json = serde_json::json!({
+            "unit": "tokens",
+            "per_ticket": 2_000_000,
+            "per_release": 500_000,
+            "daily": 20_000_000,
+        });
+
+        let budgets = budgets(json).unwrap();
+
+        assert_eq!(
+            (budgets.per_ticket, budgets.per_release, budgets.daily),
+            (
+                Amount::Tokens(Tokens(2_000_000)),
+                Amount::Tokens(Tokens(500_000)),
+                Some(Amount::Tokens(Tokens(20_000_000)))
+            )
+        );
+    }
+
+    #[test]
+    fn reads_a_whole_number_of_dollars() {
+        let json = serde_json::json!({"per_ticket": 10});
+
+        let budgets = budgets(json).unwrap();
+
+        assert_eq!(budgets.per_ticket, Amount::Usd(Usd(10.0)));
+    }
+
+    #[test]
+    fn refuses_a_fraction_of_a_token() {
+        let json = serde_json::json!({"unit": "tokens", "per_ticket": 1.5, "per_release": 1});
+
+        let error = budgets(json).unwrap_err();
+
+        assert!(error.to_string().contains("budgets.per_ticket"), "{error}");
+    }
+
+    #[test]
+    fn refuses_a_negative_budget() {
+        let json = serde_json::json!({"per_ticket": -1.0});
+
+        let error = budgets(json).unwrap_err();
+
+        assert!(error.to_string().contains("negative"), "{error}");
+    }
+
+    #[test]
+    fn refuses_a_token_budget_without_a_release_budget() {
+        let json = serde_json::json!({"unit": "tokens", "per_ticket": 1000});
+
+        let error = budgets(json).unwrap_err();
+
+        assert!(error.to_string().contains("per_release"), "{error}");
+    }
+
+    #[test]
+    fn writes_a_budget_back_as_it_reads_it() {
+        let budgets =
+            budgets(serde_json::json!({"unit": "tokens", "per_ticket": 1000, "per_release": 10}))
+                .unwrap();
+
+        let again: Budgets =
+            serde_json::from_value(serde_json::to_value(&budgets).unwrap()).unwrap();
+
+        assert_eq!(again, budgets);
+    }
+
+    #[test]
+    fn refuses_a_dollar_budget_over_a_model_with_no_price() {
+        let config: OperatorConfig = serde_json::from_value(minimal()).unwrap();
+
+        let checked = config
+            .budgets
+            .check_prices(&config.roles, |model| model.0 != "claude-haiku-5-5");
+
+        assert_eq!(
+            checked,
+            Err(ConfigError::UnpricedModel {
+                role: Role::SpecCheck,
+                model: Model("claude-haiku-5-5".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn lets_a_token_budget_cover_a_model_with_no_price() {
+        let mut json = minimal();
+        json["budgets"] =
+            serde_json::json!({"unit": "tokens", "per_ticket": 1000, "per_release": 10});
+        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+
+        let checked = config.budgets.check_prices(&config.roles, |_| false);
+
+        assert_eq!(checked, Ok(()));
+    }
+
     #[test]
     fn refuses_an_oauth_client_for_a_forge_it_does_not_define() {
         let mut json = minimal();
@@ -665,7 +882,8 @@ mod tests {
         assert_eq!(repo.allowed_authors, None);
         assert_eq!(config.projects[0].context, []);
         assert_eq!(config.budgets.attempts.get(), 3);
-        assert_eq!(config.budgets.per_release, Usd(5.0));
+        assert_eq!(config.budgets.unit, Unit::Usd);
+        assert_eq!(config.budgets.per_release, Amount::Usd(Usd(5.0)));
         assert_eq!(config.timing, Timing::default());
         assert_eq!(config.engines.claude_code.pass_env, Vec::<String>::new());
         assert_eq!(config.roles.author.engine, EngineKind::ClaudeCode);

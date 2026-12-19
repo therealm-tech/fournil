@@ -156,8 +156,9 @@ returns how the releaser ended and what it spent, with the bundle once it is don
 that runs out of time, or whose commit cannot be bundled, ends as crashed.
 
 **Engine.** Which agent runs: it receives a role (spec check, author, reviewer, releaser), the
-ticket or the release, the model, a budget and, to continue a conversation, a session to resume.
-It returns a stream of events and one structured outcome:
+ticket or the release, the model, a budget in dollars or in tokens and, to continue a
+conversation, a session to resume. It returns a stream of events and one structured outcome, and
+says which models have a price:
 
 | Role | Outcomes |
 | --- | --- |
@@ -167,8 +168,12 @@ It returns a stream of events and one structured outcome:
 | releaser | `done{note}`, `failed{reason}` |
 
 An engine builds the command the runner starts and reads the lines it prints; it runs nothing
-itself. The Claude Code engine runs `claude -p` with `--output-format stream-json`, takes the
-outcome through `--json-schema`, the cap through `--max-budget-usd`, continues a session with
+itself. What a run used is a `Usage` ([`domain/src/budget.rs`](domain/src/budget.rs)): its tokens,
+and its cost in dollars when its model has a price, none otherwise. An engine may report the usage
+so far while the run goes on, and the runner stops the run once that usage spends the budget; the
+end of the run reports the final usage. The Claude Code engine prices every model, and reports
+the usage at the end only. It runs `claude -p` with `--output-format stream-json`, takes the
+outcome through `--json-schema`, a dollar cap through `--max-budget-usd`, continues a session with
 `--resume`, and runs with `--permission-mode auto --permission-prompts none`, so nothing waits on
 a person. Each run gets its own `CLAUDE_CONFIG_DIR` inside the artifact store, which is where its
 transcript lands, and `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, which strips credentials from the
@@ -303,8 +308,10 @@ was handed to a person, its branch and pull request; who read each broker messag
 milestone closed; and for each release, its pull request with how its note was written, its
 publication, and why it was last reported stuck. A query filters references to that memory and builds the answer of the page
 it returns only; a page of events stays put while the log grows by naming the newest event it
-counts. A run's cost is the one its end recorded, and a cost is partial while a run it counts
-goes on or when a run ended before its engine reported what it spent. A `releaser` run has no
+counts. A run's cost is the one its end recorded: its tokens, and its dollars, or `n/a` when its
+model has no price. A sum of costs adds up the dollars of the runs with a price and the tokens of
+all of them apart, never one into the other, and counts the runs with no price. A cost is partial
+while a run it counts goes on or when a run ended before its engine reported what it spent. A `releaser` run has no
 ticket: it shows with the version it releases, and stays out of what a milestone's tickets
 spent.
 
@@ -728,14 +735,16 @@ a report can go out again, and a consumer counts a run's end once per `runId`; a
 the forge holding its marker.
 The daily and per-milestone caps add up the cost of the runs in the artifact store, since
 midnight UTC for the daily cap and across the milestone's tickets for the other, each manifest
-recording the milestone of its ticket.
+recording the milestone of its ticket. They count in the budgets' unit; in dollars, a run with no
+price counts nothing.
 
 The event log carries the same costs, so it alone answers what each agent run cost, and so each
 ticket, milestone, project or day. `run.started` opens the story of a ticket's run and
 `run.ended` closes the story of every agent run, with the ticket, the role, the milestone, how the
 run ended (`finished` with the outcome's name,
 `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that died with fournil), its
-cost, and when it started and ended. An engine reports a run's cost only when it ends the run by
+`tokens` and its `costUsd`, null when its model has no price, and when it started and ended. A
+spent budget or cap is reported with its `unit`, what was `spent` and the `limit`. An engine reports a run's cost only when it ends the run by
 itself, with an outcome or on the spent budget; a cancelled or interrupted run records no cost,
 and a crash can come before the engine reports one, so `costComplete` is true only for the
 first two.
@@ -908,6 +917,17 @@ itself, and puts the note in the release pull request for a person to read and e
 merging. A note that does not check out falls back on the pull requests' titles and labels,
 which a model does not write.
 
+**A budget counts in one unit.** Dollars measure what a run costs, tokens what a model with no
+price, a local one for instance, consumes: a budget in either says what it caps, while a sum of
+both would mean nothing. Every run records its tokens, and its dollars when its model has a price,
+so the UI and the API show both side by side and a budget in tokens counts every run. A budget in
+dollars refuses a model with no price, which it could not count. The scheduler reads the budgets
+again before each pass over the tickets, so an operator raises or lowers a budget without a
+restart: a ticket's next attempt gets what the new budget leaves of what its runs already spent,
+and a ticket already past it stops. A change of unit counts that spend in the new unit, tokens
+always being known; when a run of the ticket has no price, its spend has no dollar value, and the
+ticket goes to a person.
+
 **Skills live in the repository.** fournil fetches nothing: the instructions an agent follows are
 files at a commit, and the commit is recorded in the run's events.
 
@@ -929,8 +949,11 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **Preparing a workspace runs with the agent's privileges, never more.** Trusting the
   repository's `mise.toml` is safe only because it grants nothing the agent does not already have.
   Instructions and `mise.toml` come from the ticket's repository alone, never from a mirror.
-- **A ticket's budget covers all its attempts**, and the ticket stops at whichever of the budget
-  or the attempt limit is reached first. Daily and per-milestone caps apply across tickets.
+- **A ticket's budget covers all its attempts**, its review included, and the ticket stops at
+  whichever of the budget or the attempt limit is reached first. Daily and per-milestone caps
+  apply across tickets. Every budget and cap counts in the one unit `[budgets]` sets.
+- **A budget in dollars never covers a model with no price**: `fournil run` refuses to start, and
+  keeps the budgets it last read when the file changes to that.
 - **Auto-merge requires a required CI check on the repository** and every gate passing: green CI,
   the reviewer's `approve`, no sensitive path touched, a diff within the size limit, the budget
   not exceeded, and no pending change request from a person.
@@ -995,8 +1018,13 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   daily and per-milestone caps leave it out.
 - **A closed milestone whose title is not semver is not released.**
 - **Costs are the engines' own estimates** and can differ from the provider's bill.
-- **A run stopped before its engine reports its cost records less than it spent**: nothing when
+- **A run stopped before its engine reports its usage records less than it spent**: nothing when
   it is cancelled or dies with fournil, and the budgets and caps count what it records.
+- **A budget in tokens stops a Claude Code run only once it ends**: Claude Code reports its tokens
+  at the end of the run and caps only dollars itself, so the budget stops the ticket before its
+  next attempt.
+- **`fournil ui` shows the budgets it read at start-up**: it reads `[budgets]` once, while
+  `fournil run` reads it before each pass.
 - **A release run stopped with fournil has no `run.ended`**: only the release circuit's memory
   knew of it, and the next fournil runs the release again.
 - **A run that ends just as its ticket stops being tracked can have no `run.ended`**: the

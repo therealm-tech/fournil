@@ -1,5 +1,6 @@
-import type { CostResponse } from "../api/types";
-import { bareUsd, usd } from "../format";
+import type { AmountResponse, CostResponse } from "../api/types";
+import { bareUsd, tokens, usd } from "../format";
+import { share } from "../spend";
 
 function Partial() {
   return (
@@ -12,12 +13,47 @@ function Partial() {
   );
 }
 
-/** An estimated cost, marked partial when a run it counts did not report all it spent. */
+function NoPrice() {
+  return (
+    <abbr className="meta" title="A model with no price: its runs count in tokens only">
+      n/a
+    </abbr>
+  );
+}
+
+/** The dollars of the runs with a price, `n/a` for those without. */
+function Dollars({ cost, bare }: { cost: CostResponse; bare: boolean }) {
+  if (cost.usd === null || cost.usd === undefined) return <NoPrice />;
+  const dollars = bare ? bareUsd(cost.usd) : usd(cost.usd);
+  if (cost.unpricedRuns === 0) return <>{dollars}</>;
+  return (
+    <>
+      {dollars} + <NoPrice />
+    </>
+  );
+}
+
+/**
+ * An estimated cost, its dollars beside its tokens and never added to them, marked partial when
+ * a run it counts did not report all it spent.
+ */
 export function Cost({ cost, bare = false }: { cost: CostResponse; bare?: boolean }) {
   return (
     <span className="num">
-      {bare ? bareUsd(cost.usd) : usd(cost.usd)}
+      <Dollars cost={cost} bare={bare} />
+      {cost.tokens > 0 && <span className="meta"> · {tokens(cost.tokens)}</span>}
       {!cost.complete && <Partial />}
     </span>
+  );
+}
+
+/** How much of its budget a ticket spent, as a bar; none when the budget's unit cannot count it. */
+export function BudgetBar({ cost, limit }: { cost: CostResponse; limit: AmountResponse }) {
+  const ratio = share(cost, limit);
+  if (ratio === undefined) return null;
+  return (
+    <div className="bar run" aria-hidden="true">
+      <div style={{ width: `${Math.min(100, Math.round(ratio * 100))}%` }} />
+    </div>
   );
 }

@@ -2,12 +2,13 @@
 
 use std::future::Future;
 
+use domain::budget::Amount;
 use domain::config::RepositoryConfig;
 use domain::event::Cause;
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
 use domain::ports::forge::{PullRequest, PullRequestId};
-use domain::run::{Manifest, MirrorSpec, RunId, Usd};
+use domain::run::{Manifest, MirrorSpec, RunId};
 use domain::ticket::{Issue, Milestone, TicketId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,7 +98,7 @@ pub trait Reviewer: Send + Sync {
         run: RunId,
         issue: &Issue,
         pull_request: &PullRequest,
-        budget: Usd,
+        budget: Amount,
         mirrors: &[MirrorSpec],
     ) -> impl Future<Output = PortResult<()>> + Send;
 }
@@ -105,11 +106,13 @@ pub trait Reviewer: Send + Sync {
 /// Turns closed milestones into releases, and closes complete ones under `auto_release`.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait ReleaseCircuit: Send + Sync {
-    /// Takes the next step of the repository's releases, from its milestones as just read.
+    /// Takes the next step of the repository's releases, from its milestones as just read; a
+    /// release run it starts may spend `budget`.
     fn advance(
         &self,
         repository: &RepositoryConfig,
         milestones: &[Milestone],
+        budget: Amount,
         now: jiff::Timestamp,
         cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;

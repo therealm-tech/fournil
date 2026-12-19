@@ -3,10 +3,11 @@
 
 use std::collections::BTreeSet;
 
+use domain::budget::{Amount, Usage};
 use domain::config::Budgets;
 use domain::lifecycle::Allowance;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
-use domain::run::{Manifest, RunEnd, RunId, Usd};
+use domain::run::{Manifest, RunEnd, RunId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunStatus<'a> {
@@ -86,9 +87,10 @@ impl<'a> History<'a> {
         u32::try_from(crashes).unwrap_or(u32::MAX)
     }
 
+    /// What every run of the ticket used, whichever role.
     #[must_use]
-    pub fn spent(&self) -> Usd {
-        self.runs.iter().map(|m| m.cost).sum()
+    pub fn usage(&self) -> Usage {
+        self.runs.iter().map(|m| m.usage).sum()
     }
 
     /// An author run is a new attempt when it follows nothing, or follows an author run that
@@ -107,10 +109,11 @@ impl<'a> History<'a> {
         attempts
     }
 
-    /// What is left for one more attempt.
+    /// What is left for one more attempt. A spend the budget's unit cannot count leaves
+    /// nothing.
     #[must_use]
     pub fn allowance(&self, budgets: &Budgets) -> Allowance {
-        if self.spent() >= budgets.per_ticket {
+        if self.usage().spends(budgets.per_ticket) {
             Allowance::BudgetSpent
         } else if self.attempts() >= budgets.attempts.get() {
             Allowance::AttemptsSpent
@@ -119,10 +122,13 @@ impl<'a> History<'a> {
         }
     }
 
-    /// What is left of the ticket's budget.
+    /// What is left of the ticket's budget, `None` when its unit cannot count what the ticket
+    /// spent: tokens before, dollars now, and a run with no price among them.
     #[must_use]
-    pub fn remaining(&self, budgets: &Budgets) -> Usd {
-        budgets.per_ticket - self.spent()
+    pub fn remaining(&self, budgets: &Budgets) -> Option<Amount> {
+        self.usage()
+            .in_unit(budgets.unit)
+            .map(|spent| budgets.per_ticket.minus(spent))
     }
 }
 
@@ -145,9 +151,10 @@ fn ends_an_attempt(end: Option<&RunEnd>) -> bool {
 mod tests {
     use std::num::NonZeroU32;
 
+    use domain::budget::{Tokens, Unit};
     use domain::outcome::Outcome;
     use domain::repo::RepoRef;
-    use domain::run::{CommitId, Model};
+    use domain::run::{CommitId, Model, Usd};
     use domain::ticket::{IssueNumber, TicketId};
 
     use super::*;
@@ -161,6 +168,19 @@ mod tests {
     }
 
     fn run(id: &str, role: Role, hour: i8, end: Option<RunEnd>, cost: f64) -> Manifest {
+        priced(
+            id,
+            role,
+            hour,
+            end,
+            Usage {
+                tokens: Tokens(0),
+                cost: Some(Usd(cost)),
+            },
+        )
+    }
+
+    fn priced(id: &str, role: Role, hour: i8, end: Option<RunEnd>, usage: Usage) -> Manifest {
         Manifest {
             run: RunId(id.into()),
             ticket: TicketId {
@@ -173,7 +193,7 @@ mod tests {
             base: CommitId("base".into()),
             mirrors: vec![],
             session: None,
-            cost: Usd(cost),
+            usage,
             started_at: at(hour),
             ended_at: None,
             end,
@@ -203,12 +223,35 @@ mod tests {
 
     fn budgets(per_ticket: f64, attempts: u32) -> Budgets {
         Budgets {
-            per_ticket: Usd(per_ticket),
-            per_release: Usd(5.0),
+            unit: Unit::Usd,
+            per_ticket: Amount::Usd(Usd(per_ticket)),
+            per_release: Amount::Usd(Usd(5.0)),
             attempts: NonZeroU32::new(attempts).unwrap(),
             daily: None,
             per_milestone: None,
         }
+    }
+
+    fn tokens(per_ticket: u64) -> Budgets {
+        Budgets {
+            unit: Unit::Tokens,
+            per_ticket: Amount::Tokens(Tokens(per_ticket)),
+            per_release: Amount::Tokens(Tokens(1000)),
+            ..budgets(0.0, 3)
+        }
+    }
+
+    fn unpriced(id: &str, hour: i8, tokens: u64) -> Manifest {
+        priced(
+            id,
+            Role::Author,
+            hour,
+            Some(failed()),
+            Usage {
+                tokens: Tokens(tokens),
+                cost: None,
+            },
+        )
     }
 
     #[test]
@@ -222,7 +265,7 @@ mod tests {
         let history = History::new(&manifests, Some(at(9)), &active);
 
         assert_eq!(history.last().map(|m| m.run.0.as_str()), Some("new"));
-        assert_eq!(history.spent(), Usd(1.0));
+        assert_eq!(history.usage().cost, Some(Usd(1.0)));
     }
 
     #[test]
@@ -294,6 +337,48 @@ mod tests {
         let allowance = history.allowance(&budgets(10.0, 3));
 
         assert_eq!(allowance, Allowance::BudgetSpent);
+    }
+
+    #[test]
+    fn has_nothing_left_once_the_runs_spent_a_token_budget() {
+        let manifests = [unpriced("a1", 9, 600), unpriced("a2", 10, 400)];
+        let active = BTreeSet::new();
+        let history = History::new(&manifests, None, &active);
+
+        let allowance = history.allowance(&tokens(1000));
+
+        assert_eq!(allowance, Allowance::BudgetSpent);
+    }
+
+    #[test]
+    fn counts_runs_paid_in_dollars_in_tokens_once_the_budget_counts_tokens() {
+        let manifests = [priced(
+            "a1",
+            Role::Author,
+            9,
+            Some(failed()),
+            Usage {
+                tokens: Tokens(400),
+                cost: Some(Usd(3.0)),
+            },
+        )];
+        let active = BTreeSet::new();
+        let history = History::new(&manifests, None, &active);
+
+        let remaining = history.remaining(&tokens(1000));
+
+        assert_eq!(remaining, Some(Amount::Tokens(Tokens(600))));
+    }
+
+    #[test]
+    fn cannot_count_in_dollars_a_run_with_no_price() {
+        let manifests = [unpriced("a1", 9, 400)];
+        let active = BTreeSet::new();
+        let history = History::new(&manifests, None, &active);
+
+        let remaining = history.remaining(&budgets(10.0, 3));
+
+        assert_eq!(remaining, None);
     }
 
     #[test]

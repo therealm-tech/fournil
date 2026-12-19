@@ -1436,6 +1436,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   so the daily and per-milestone caps leave it out.
 - **A purge leaves the event log.** The event log is history, shared by every workspace, and
   keeps the deleted workspace's events.
+- **A purge leaves a release run that names no workspace and has no `run.ended`.** Nothing ties
+  such a run to a workspace, so its directory stays in the artifact store.
 - **A closed milestone whose title is not semver is not released.**
 - **Costs are the engines' own estimates** and can differ from the provider's bill: pi prices a
   model's tokens with the catalogue of the pinned version.

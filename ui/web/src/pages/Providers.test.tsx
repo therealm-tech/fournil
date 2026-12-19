@@ -36,6 +36,18 @@ describe("Providers", () => {
     expect(key).toHaveValue("");
   });
 
+  it("warns that the agents can read a subscription token", async () => {
+    const user = userEvent.setup();
+    renderAt(PROVIDERS);
+    await user.click(await screen.findByRole("button", { name: "Add a provider" }));
+
+    await user.click(screen.getByRole("radio", { name: "Claude subscription token" }));
+
+    expect(screen.getByLabelText("Token")).toHaveAccessibleDescription(
+      /agents of this workspace's runs can read this token/,
+    );
+  });
+
   it("sends an endpoint's base URL and declared models", async () => {
     let sent: unknown;
     server.use(

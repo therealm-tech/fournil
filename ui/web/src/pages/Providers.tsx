@@ -209,7 +209,7 @@ function AddProvider({ onDone }: { onDone: () => void }) {
         label={CREDENTIAL_LABELS[kind]}
         {...(kind === "claudeSubscription"
           ? {
-              hint: "A subscription token used by a hosted service may go against Anthropic's terms.",
+              hint: "The agents of this workspace's runs can read this token, which draws on its owner's Claude subscription. A hosted service using one may go against Anthropic's terms.",
             }
           : {})}
       >

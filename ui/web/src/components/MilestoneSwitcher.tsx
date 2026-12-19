@@ -1,9 +1,10 @@
-import { Link } from "react-router";
 import { useMilestones } from "../api/queries";
 import type { MilestoneResponse } from "../api/types";
 import { href } from "../filters";
 import { date } from "../format";
+import { WorkspaceLink } from "../workspace";
 import { Chip } from "./chips";
+import { Chevron } from "./icons";
 
 export function milestonePath(
   projectName: string,
@@ -17,24 +18,6 @@ export function milestonePath(
 function stateLabel(milestone: MilestoneResponse): string {
   if (milestone.state === "open") return "open";
   return milestone.closedAt ? `closed ${date(milestone.closedAt)}` : "closed";
-}
-
-function Chevron() {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 12 12"
-      aria-hidden="true"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M2.5 4.5L6 8l3.5-3.5" />
-    </svg>
-  );
 }
 
 function Others({
@@ -51,13 +34,13 @@ function Others({
     <ul className={alignEnd ? "align-end" : undefined}>
       {data?.items.map((other) => (
         <li key={other.title}>
-          <Link
+          <WorkspaceLink
             to={milestonePath(projectName, other)}
             aria-current={other.title === current ? "page" : undefined}
           >
             <span className="mono">{other.title}</span>
             <span className="meta">{stateLabel(other)}</span>
-          </Link>
+          </WorkspaceLink>
         </li>
       ))}
     </ul>

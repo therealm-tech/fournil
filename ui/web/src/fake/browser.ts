@@ -5,7 +5,7 @@ import { createHandlers } from "./handlers";
 /** Serves the sample data in place of the API, for `vite` without a `fournil ui` behind it. */
 export async function startFakeApi(): Promise<void> {
   const { network } = await import("virtual:msw");
-  const updates = sse<{ heartbeat: string }>("/api/v1/updates", ({ client }) => {
+  const updates = sse<{ heartbeat: string }>("/api/v1/workspaces/:slug/updates", ({ client }) => {
     client.send({
       event: "heartbeat",
       data: JSON.stringify({ indexedAt: new Date().toISOString() }),

@@ -5,7 +5,7 @@ import { makeTicket, minutesAgo, sampleData } from "../fake/data";
 
 describe("Attention", () => {
   it("lists an agent's questions under the questions waiting for an answer", async () => {
-    renderAt("/attention");
+    renderAt("/w/acme/attention");
 
     const section = await screen.findByRole("region", { name: "Questions" });
 
@@ -13,7 +13,7 @@ describe("Attention", () => {
   });
 
   it("shows why fournil stopped on a ticket", async () => {
-    renderAt("/attention");
+    renderAt("/w/acme/attention");
 
     const section = await screen.findByRole("region", { name: "Stopped" });
 
@@ -21,7 +21,7 @@ describe("Attention", () => {
   });
 
   it("links a pull request waiting for a merge to the forge", async () => {
-    renderAt("/attention");
+    renderAt("/w/acme/attention");
 
     const section = await screen.findByRole("region", { name: "To merge" });
 
@@ -32,7 +32,7 @@ describe("Attention", () => {
   });
 
   it("lists a release pull request to merge with where its note comes from", async () => {
-    renderAt("/attention");
+    renderAt("/w/acme/attention");
 
     const section = await screen.findByRole("region", { name: "To merge" });
 
@@ -56,7 +56,7 @@ describe("Attention", () => {
       }),
     ];
 
-    const { container } = renderAt("/attention", data);
+    const { container } = renderAt("/w/acme/attention", data);
 
     expect(await screen.findByText('<img src="x" onerror="alert(1)">')).toBeInTheDocument();
     expect(container.querySelector("img")).toBeNull();

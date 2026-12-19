@@ -18,7 +18,7 @@ use super::events::{self, EventResponse};
 use super::runs::{self, TranscriptEntryResponse};
 use super::shared::Time;
 use super::{TAG_UPDATES, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::Run;
 use crate::state::AppState;
@@ -107,7 +107,7 @@ fn message(update: &UpdateResponse, cursor: Option<&Cursor>) -> Option<Event> {
 /// authorized afresh.
 struct Follower {
     state: AppState,
-    viewer: Viewer,
+    seat: Seat,
     run: Option<String>,
     next: usize,
     cursor: Cursor,
@@ -126,7 +126,7 @@ impl Follower {
     /// Sends the events the index gained, up to a batch; `None` once the client left, else
     /// whether a whole batch went out, so that more may wait.
     async fn send_events(&mut self) -> Option<bool> {
-        let (updates, next, last) = self.state.with_view(|view| {
+        let (updates, next, last) = self.state.with_view(&self.seat, |view| {
             let events = view.index.events();
             let end = events.len().min(self.next + BATCH);
             let updates: Vec<_> = events
@@ -135,7 +135,7 @@ impl Follower {
                 .iter()
                 .map(|e| {
                     let update = events::shows(view, e)
-                        .then(|| UpdateResponse::Event(EventResponse::new(e)));
+                        .then(|| UpdateResponse::Event(EventResponse::new(view, e)));
                     (e.id.clone(), update)
                 })
                 .collect();
@@ -211,7 +211,7 @@ impl Follower {
     async fn follow(mut self) {
         let mut log = self.state.subscribe();
         let mut heartbeat = Instant::now() + HEARTBEAT;
-        let left = Duration::try_from(self.viewer.expires().duration_since(jiff::Timestamp::now()))
+        let left = Duration::try_from(self.seat.expires().duration_since(jiff::Timestamp::now()))
             .unwrap_or_default();
         let expiry = Instant::now() + left;
         loop {
@@ -268,13 +268,15 @@ async fn transcript_length(state: &AppState, run: &str) -> u64 {
 
 async fn stream_updates(
     State(state): State<AppState>,
-    viewer: Viewer,
+    seat: Seat,
     headers: HeaderMap,
     Query(query): Query<UpdatesQuery>,
 ) -> Result<axum::response::Response, ApiError> {
     if let Some(run) = &query.run_id {
-        runs::visible(&state, run)?;
+        runs::visible(&state, &seat, run)?;
     }
+    // A viewer follows the run's events, never its transcript.
+    let run_id = query.run_id.filter(|_| seat.reads_agents());
     let resumed = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
@@ -300,17 +302,17 @@ async fn stream_updates(
         }
     };
     let mut cursor = cursor;
-    if let Some(run) = &query.run_id
+    if let Some(run) = &run_id
         && cursor.transcript.is_none()
     {
         cursor.transcript = Some(transcript_length(&state, run).await);
     }
-    tracing::debug!(run = query.run_id, next, "update stream opened");
+    tracing::debug!(run = run_id, next, "update stream opened");
     let (sender, receiver) = mpsc::channel(16);
     let follower = Follower {
         state,
-        viewer,
-        run: query.run_id,
+        seat,
+        run: run_id,
         next,
         cursor,
         transcript: None,

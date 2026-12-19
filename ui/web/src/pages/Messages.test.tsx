@@ -10,7 +10,7 @@ function rows() {
 
 describe("Messages", () => {
   it("says which messages no run has read yet", async () => {
-    renderAt("/messages");
+    renderAt("/w/acme/messages");
 
     const message = await screen.findByText("deliveries.attempts now counts the first failure.");
 
@@ -19,7 +19,7 @@ describe("Messages", () => {
 
   it("keeps the messages a picked run sent or read", async () => {
     const user = userEvent.setup();
-    renderAt("/messages");
+    renderAt("/w/acme/messages");
     await screen.findByText("GET /orders: page size defaults to 20, capped at 100.");
     const posted = screen
       .getByText("GET /orders: page size defaults to 20, capped at 100.")
@@ -35,7 +35,7 @@ describe("Messages", () => {
   });
 
   it("marks what a picked run received apart from what it sent", async () => {
-    renderAt(`/messages?runId=${runId("7f3a2c")}`);
+    renderAt(`/w/acme/messages?runId=${runId("7f3a2c")}`);
 
     const received = await screen.findByText(
       "GET /orders: page size defaults to 20, capped at 100.",
@@ -46,7 +46,7 @@ describe("Messages", () => {
 
   it("drops every filter when they are cleared", async () => {
     const user = userEvent.setup();
-    renderAt(`/messages?runId=${runId("2c9e41")}&direction=sent`);
+    renderAt(`/w/acme/messages?runId=${runId("2c9e41")}&direction=sent`);
     await screen.findByText("1 message");
 
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
@@ -55,7 +55,7 @@ describe("Messages", () => {
   });
 
   it("shows a message as text, never as markup", async () => {
-    renderAt("/messages");
+    renderAt("/w/acme/messages");
 
     const message = await screen.findByText("deliveries.attempts now counts the first failure.");
 

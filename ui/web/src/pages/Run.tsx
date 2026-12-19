@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Link, useParams } from "react-router";
+import { useParams } from "react-router";
 import {
   useMessageCount,
   useRepository,
@@ -19,6 +19,8 @@ import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href } from "../filters";
 import { between, budget, duration, shortId, when } from "../format";
+import { readsTranscripts } from "../roles";
+import { useWorkspace, WorkspaceLink } from "../workspace";
 
 const KIND_TAGS = {
   input: "input",
@@ -92,9 +94,11 @@ function Transcript({ run }: { run: RunResponse }) {
 
 function Aside({ run }: { run: RunResponse }) {
   const now = useNow(30_000);
+  const { role } = useWorkspace();
   const { data: ticket } = useTicket(run.ticketId ?? undefined);
-  const sent = useMessageCount({ runId: run.id, direction: "sent" });
-  const received = useMessageCount({ runId: run.id, direction: "received" });
+  const messages = readsTranscripts(role);
+  const sent = useMessageCount({ runId: run.id, direction: "sent" }, messages);
+  const received = useMessageCount({ runId: run.id, direction: "received" }, messages);
   const { data: repository } = useRepository(run.repositoryId);
   const ended = run.endedAt ?? undefined;
 
@@ -118,16 +122,18 @@ function Aside({ run }: { run: RunResponse }) {
         </dl>
         {ticket && <BudgetBar cost={ticket.cost} limit={ticket.budget} />}
       </section>
-      <section className="box" aria-label="Messages">
-        <h2>Messages</h2>
-        <dl className="kv">
-          <dt>Sent</dt>
-          <dd className="num">{sent.data ?? "–"}</dd>
-          <dt>Read</dt>
-          <dd className="num">{received.data ?? "–"}</dd>
-        </dl>
-        <Link to={href("/messages", { runId: run.id })}>All messages</Link>
-      </section>
+      {messages ? (
+        <section className="box" aria-label="Messages">
+          <h2>Messages</h2>
+          <dl className="kv">
+            <dt>Sent</dt>
+            <dd className="num">{sent.data ?? "–"}</dd>
+            <dt>Read</dt>
+            <dd className="num">{received.data ?? "–"}</dd>
+          </dl>
+          <WorkspaceLink to={href("/messages", { runId: run.id })}>All messages</WorkspaceLink>
+        </section>
+      ) : null}
       <section className="box" aria-label="Details">
         <h2>Details</h2>
         <dl className="kv">
@@ -185,9 +191,9 @@ function Head({ run }: { run: RunResponse }) {
   return (
     <div className="stack">
       {run.ticketId ? (
-        <Link to={ticketPath(run.ticketId)}>
+        <WorkspaceLink to={ticketPath(run.ticketId)}>
           {ticket ? `#${ticket.issue} ${ticket.title ?? ""}` : "Ticket"}
-        </Link>
+        </WorkspaceLink>
       ) : (
         <span className="meta-l">Release {run.releaseVersion ?? ""}</span>
       )}
@@ -208,6 +214,7 @@ function Head({ run }: { run: RunResponse }) {
 
 export function Run() {
   const { runId } = useParams();
+  const { role } = useWorkspace();
   const run = useRun(runId);
   const { data: repository } = useRepository(run.data?.repositoryId);
   return (
@@ -218,7 +225,13 @@ export function Run() {
           <>
             <Head run={current} />
             <div className="split">
-              <Transcript run={current} />
+              {readsTranscripts(role) ? (
+                <Transcript run={current} />
+              ) : (
+                <section className="main section" aria-label="Transcript">
+                  <Empty>The transcript is reserved for members.</Empty>
+                </section>
+              )}
               <Aside run={current} />
             </div>
           </>

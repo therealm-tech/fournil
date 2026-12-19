@@ -5,7 +5,7 @@ import { makeRelease, minutesAgo, sampleData } from "../fake/data";
 
 describe("Releases", () => {
   it("links the release pull request waiting for a merge", async () => {
-    renderAt("/releases");
+    renderAt("/w/acme/releases");
 
     const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
 
@@ -16,7 +16,7 @@ describe("Releases", () => {
   });
 
   it("shows the note the release pull request holds now", async () => {
-    renderAt("/releases");
+    renderAt("/w/acme/releases");
 
     const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
 
@@ -38,7 +38,7 @@ describe("Releases", () => {
       }),
     ];
 
-    renderAt("/releases", data);
+    renderAt("/w/acme/releases", data);
 
     expect(
       await screen.findByText(/set aside \(the note cites #41, which is not in the release\)/),
@@ -46,7 +46,7 @@ describe("Releases", () => {
   });
 
   it("shows what the releaser spent on a release", async () => {
-    renderAt("/releases");
+    renderAt("/w/acme/releases");
 
     const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
 
@@ -54,7 +54,7 @@ describe("Releases", () => {
   });
 
   it("lists what the next release waits on", async () => {
-    renderAt("/releases");
+    renderAt("/w/acme/releases");
 
     const next = await screen.findByRole("region", { name: "Next: 0.4.0" });
 
@@ -64,7 +64,7 @@ describe("Releases", () => {
   });
 
   it("shows the latest published notes", async () => {
-    renderAt("/releases");
+    renderAt("/w/acme/releases");
 
     const notes = await screen.findByRole("region", { name: "0.3.1 notes" });
 
@@ -72,7 +72,7 @@ describe("Releases", () => {
   });
 
   it("lists a published version once with every repository that released it", async () => {
-    renderAt("/releases");
+    renderAt("/w/acme/releases");
 
     const published = await screen.findByRole("region", { name: "Published" });
 
@@ -90,7 +90,7 @@ describe("Releases", () => {
       }),
     ];
 
-    const { container } = renderAt("/releases", data);
+    const { container } = renderAt("/w/acme/releases", data);
 
     const notes = await screen.findByRole("region", { name: "0.3.1 notes" });
     expect(within(notes).getByText(/<script>alert\(1\)<\/script>/)).toBeInTheDocument();

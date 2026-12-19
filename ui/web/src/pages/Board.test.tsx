@@ -21,7 +21,7 @@ function tile(label: string) {
 
 describe("Board", () => {
   it("lists each ticket of the open milestone with its state", async () => {
-    renderAt("/");
+    renderAt("/w/acme");
 
     const row = await rowOf("Webhook delivery table");
 
@@ -29,7 +29,7 @@ describe("Board", () => {
   });
 
   it("marks a milestone cost as partial while a run it counts goes on", async () => {
-    renderAt("/");
+    renderAt("/w/acme");
 
     await screen.findByText("Milestone spend");
 
@@ -37,7 +37,7 @@ describe("Board", () => {
   });
 
   it("names the ticket a blocked one waits on by its issue number", async () => {
-    renderAt("/");
+    renderAt("/w/acme");
 
     const row = await rowOf("Retry failed webhooks with backoff");
 
@@ -45,7 +45,7 @@ describe("Board", () => {
   });
 
   it("counts the tickets of each state", async () => {
-    renderAt("/");
+    renderAt("/w/acme");
 
     const person = await screen.findByRole("button", { name: "Needs a person 3" });
 
@@ -55,7 +55,7 @@ describe("Board", () => {
 
   it("keeps only the tickets of the state picked", async () => {
     const user = userEvent.setup();
-    renderAt("/");
+    renderAt("/w/acme");
 
     await user.click(await screen.findByRole("button", { name: "Build 2" }));
 
@@ -67,13 +67,13 @@ describe("Board", () => {
   it("counts today's runs and the live ones", async () => {
     const data = sampleData();
     data.runs = data.runs.map((run) => ({ ...run, startedAt: new Date().toISOString() }));
-    renderAt("/", data);
+    renderAt("/w/acme", data);
 
     await waitFor(() => expect(tile("Runs today")).toHaveTextContent("Runs today42 live"));
   });
 
   it("says how long the oldest ticket has waited on a person", async () => {
-    renderAt("/");
+    renderAt("/w/acme");
 
     await screen.findByText("Milestone spend");
 
@@ -81,7 +81,7 @@ describe("Board", () => {
   });
 
   it("shows each repository's slots in use", async () => {
-    renderAt("/");
+    renderAt("/w/acme");
 
     const slots = await screen.findByRole("region", { name: /^Slots/ });
 
@@ -90,7 +90,7 @@ describe("Board", () => {
 
   it("keeps only the picked repositories' tickets", async () => {
     const user = userEvent.setup();
-    renderAt("/");
+    renderAt("/w/acme");
     await screen.findByText("Webhook delivery table");
 
     await user.click(screen.getByRole("combobox", { name: "Repositories" }));
@@ -104,7 +104,7 @@ describe("Board", () => {
 
   it("refetches the columns when the update stream reports an event", async () => {
     const data = sampleData();
-    renderAt("/", data);
+    renderAt("/w/acme", data);
     await screen.findByText("Webhook delivery table");
     data.tickets.push(makeTicket("web", 160, "Dark mode for settings", { state: "ready" }));
 
@@ -120,7 +120,7 @@ describe("Board", () => {
     data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");
     data.releases = data.releases.filter((release) => release.state === "published");
 
-    renderAt("/", data);
+    renderAt("/w/acme", data);
 
     expect(await screen.findByText("No open milestone in shop.")).toBeInTheDocument();
   });
@@ -129,7 +129,7 @@ describe("Board", () => {
     const data = sampleData();
     data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");
 
-    renderAt("/", data);
+    renderAt("/w/acme", data);
 
     const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
     expect(within(release).getByText("to merge")).toBeInTheDocument();

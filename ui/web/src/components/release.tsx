@@ -1,7 +1,7 @@
-import { Link } from "react-router";
 import type { ReleaseResponse, ReleaseStateResponse, RepositoryResponse } from "../api/types";
 import { useNow } from "../clock";
 import { repositoryText, when } from "../format";
+import { WorkspaceLink } from "../workspace";
 import { Chip } from "./chips";
 import { Cost } from "./cost";
 import { Markdown } from "./Markdown";
@@ -51,7 +51,8 @@ function ReleaserCost({ release }: { release: ReleaseResponse }) {
   if (latest === undefined) return null;
   return (
     <span className="meta-l">
-      Releaser: <Cost cost={release.releaserCost} /> · <Link to={runPath(latest)}>run</Link>
+      Releaser: <Cost cost={release.releaserCost} /> ·{" "}
+      <WorkspaceLink to={runPath(latest)}>run</WorkspaceLink>
     </span>
   );
 }

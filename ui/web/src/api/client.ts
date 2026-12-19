@@ -23,6 +23,11 @@ export function apiPath(...segments: string[]): string {
   return `/api/v1/${segments.map(encodeURIComponent).join("/")}`;
 }
 
+/** A resource of the workspace `slug`. */
+export function workspaceApiPath(slug: string, ...segments: string[]): string {
+  return apiPath("workspaces", slug, ...segments);
+}
+
 export function withQuery(path: string, query: Query = {}): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
@@ -70,7 +75,7 @@ export async function getJson<Schema extends z.ZodType>(
   return parsed.data;
 }
 
-type Method = "POST" | "PATCH" | "DELETE";
+type Method = "POST" | "PUT" | "PATCH" | "DELETE";
 
 /** Sends `body`, as JSON when there is one, and fails with the answer's problem. */
 async function sendRaw(method: Method, url: string, body?: unknown): Promise<Response> {

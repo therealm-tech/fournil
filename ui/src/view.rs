@@ -1,7 +1,7 @@
-//! The index and the forges' snapshot read together: what the handlers build their answers
-//! from.
+//! The index and the forges' snapshot read together, within one workspace: what the
+//! handlers build their answers from.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use domain::budget::Unit;
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
@@ -16,8 +16,70 @@ pub struct View<'a> {
     pub config: &'a OperatorConfig,
     pub index: &'a EventIndex,
     pub forge: &'a ForgeSnapshot,
+    pub scope: &'a Scope,
+    /// Whether the reader sees what agents wrote: transcripts, broker messages, questions and
+    /// reasons. A viewer sees codes only.
+    pub reads_agents: bool,
     pub directory: ForgeDirectory,
     pub now: jiff::Timestamp,
+}
+
+/// The repositories a workspace holds or held, and when: what it reads of each one's history
+/// is what happened while it held it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Scope {
+    stays: BTreeMap<RepoRef, Vec<Stay>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stay {
+    from: jiff::Timestamp,
+    until: Option<jiff::Timestamp>,
+}
+
+impl Scope {
+    /// Adds a stay of `repo`, from `from` until `until`, or still going on.
+    pub fn add(&mut self, repo: RepoRef, from: jiff::Timestamp, until: Option<jiff::Timestamp>) {
+        self.stays
+            .entry(repo)
+            .or_default()
+            .push(Stay { from, until });
+    }
+
+    /// Every repository of the configuration, held since ever: the whole instance.
+    #[cfg(test)]
+    #[must_use]
+    pub fn everything(config: &OperatorConfig) -> Self {
+        let mut scope = Self::default();
+        for repo in config.projects.iter().flat_map(repositories_of) {
+            scope.add(repo, jiff::Timestamp::MIN, None);
+        }
+        scope
+    }
+
+    /// Whether the workspace held `repo` at some point.
+    #[must_use]
+    pub fn knows(&self, repo: &RepoRef) -> bool {
+        self.stays.contains_key(repo)
+    }
+
+    /// Whether the workspace holds `repo` now.
+    #[must_use]
+    pub fn holds(&self, repo: &RepoRef) -> bool {
+        self.stays
+            .get(repo)
+            .is_some_and(|stays| stays.iter().any(|s| s.until.is_none()))
+    }
+
+    /// Whether the workspace held `repo` at `at`.
+    #[must_use]
+    pub fn covers(&self, repo: &RepoRef, at: jiff::Timestamp) -> bool {
+        self.stays.get(repo).is_some_and(|stays| {
+            stays
+                .iter()
+                .any(|s| s.from <= at && s.until.is_none_or(|until| at < until))
+        })
+    }
 }
 
 /// Where a ticket stands: its label while it is tracked, or how it left fournil.
@@ -156,20 +218,40 @@ impl<'a> View<'a> {
         config: &'a OperatorConfig,
         index: &'a EventIndex,
         forge: &'a ForgeSnapshot,
+        scope: &'a Scope,
     ) -> Self {
         Self {
             config,
             index,
             forge,
+            scope,
+            reads_agents: true,
             directory: config.forge_directory(),
             now: jiff::Timestamp::now(),
         }
     }
 
-    /// A managed repository.
+    /// A managed repository the workspace holds or held.
     #[must_use]
     pub fn repository(&self, repo: &RepoRef) -> Option<&'a RepositoryConfig> {
-        self.config.repository(repo)
+        self.config
+            .repository(repo)
+            .filter(|_| self.scope.knows(repo))
+    }
+
+    /// The managed repositories the workspace holds now.
+    pub fn held(&self) -> impl Iterator<Item = &'a RepositoryConfig> {
+        self.config
+            .projects
+            .iter()
+            .flat_map(|p| &p.repositories)
+            .filter(|r| self.scope.holds(&r.repo()))
+    }
+
+    /// Whether what happened to `repo` at `at` is the workspace's to read.
+    #[must_use]
+    pub fn covers(&self, repo: &RepoRef, at: jiff::Timestamp) -> bool {
+        self.repository(repo).is_some() && self.scope.covers(repo, at)
     }
 
     #[must_use]
@@ -268,16 +350,19 @@ impl<'a> View<'a> {
             .or_else(|| self.milestone_of(run.ticket.as_ref()?))
     }
 
-    /// Every run of a managed repository.
+    /// Every run of a repository the workspace held when the run started.
     pub fn runs(&self) -> impl Iterator<Item = &'a Run> {
-        self.index.runs().filter(|r| {
-            r.repository
-                .as_ref()
-                .is_some_and(|repo| self.repository(repo).is_some())
-        })
+        self.index.runs().filter(|r| self.shows_run(r))
     }
 
-    /// The ticket's runs, in the order they started.
+    #[must_use]
+    pub fn shows_run(&self, run: &Run) -> bool {
+        run.repository
+            .as_ref()
+            .is_some_and(|repo| self.covers(repo, run.started_at))
+    }
+
+    /// The ticket's runs the workspace reads, in the order they started.
     #[must_use]
     pub fn runs_of(&self, ticket: &TicketId) -> Vec<&'a Run> {
         let mut runs: Vec<_> = self
@@ -285,6 +370,7 @@ impl<'a> View<'a> {
             .into_iter()
             .flat_map(|h| &h.runs)
             .filter_map(|id| self.index.run(id))
+            .filter(|r| self.shows_run(r))
             .collect();
         runs.sort_by(|a, b| (a.started_at, &a.id).cmp(&(b.started_at, &b.id)));
         runs

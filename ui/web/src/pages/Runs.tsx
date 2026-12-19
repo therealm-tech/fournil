@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Link } from "react-router";
 import {
   useAllRuns,
   useCosts,
@@ -30,6 +29,7 @@ import { between, budget, duration, inUnit, repositoryName, startOfToday } from 
 import { useProject } from "../project";
 import { isRole, ROLES, roleSummary, runMatches, runOutcome } from "../runs";
 import { isNothing, NO_COST, share, spentIn, sumCosts } from "../spend";
+import { WorkspaceLink } from "../workspace";
 
 const FINISHED_PAGE = 10;
 
@@ -59,9 +59,9 @@ function RunSubject({
   return (
     <div className="stack">
       {run.ticketId ? (
-        <Link className="row-title" to={ticketPath(run.ticketId)}>
+        <WorkspaceLink className="row-title" to={ticketPath(run.ticketId)}>
           {ticket?.title ?? run.ticketId}
-        </Link>
+        </WorkspaceLink>
       ) : (
         <span className="row-title">Release {run.releaseVersion ?? ""}</span>
       )}

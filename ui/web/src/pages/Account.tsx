@@ -4,9 +4,13 @@ import { useChangePassword, useUnlinkIdentity } from "../api/accounts";
 import { linkHref, loginError } from "../api/auth";
 import { ApiError } from "../api/client";
 import { useSession } from "../api/queries";
-import type { SessionResponse, UserResponse } from "../api/types";
+import type { SessionResponse, UserResponse, WorkspaceResponse } from "../api/types";
+import { useLeave, useWorkspaces } from "../api/workspaces";
+import { Confirm } from "../components/Confirm";
 import { Failure, Loaded } from "../components/states";
+import { forgetWorkspace } from "../workspace";
 import { MIN_PASSWORD } from "./Invite";
+import { memberFailure } from "./Members";
 
 function ChangePassword() {
   const change = useChangePassword();
@@ -140,6 +144,52 @@ function SignInMethods({ session, user }: { session: SessionResponse; user: User
   );
 }
 
+function Membership({ workspace, userId }: { workspace: WorkspaceResponse; userId: string }) {
+  const leave = useLeave();
+  return (
+    <li className="stack">
+      <span className="row">
+        <span>
+          <strong>{workspace.name}</strong> <span className="meta">{workspace.role}</span>
+        </span>
+        <Confirm
+          label="Leave"
+          question={`Leave ${workspace.name}?`}
+          pending={leave.isPending}
+          onConfirm={() =>
+            leave.mutate({ slug: workspace.slug, userId }, { onSuccess: forgetWorkspace })
+          }
+        >
+          <p className="meta">Only a new invitation brings you back.</p>
+        </Confirm>
+      </span>
+      {leave.error ? memberFailure(leave.error) : null}
+    </li>
+  );
+}
+
+function Workspaces({ user }: { user: UserResponse }) {
+  const workspaces = useWorkspaces();
+  return (
+    <section className="section stack" aria-label="Workspaces">
+      <h2>Workspaces</h2>
+      <Loaded query={workspaces}>
+        {(data) =>
+          data.length === 0 ? (
+            <p className="meta">You are in no workspace.</p>
+          ) : (
+            <ul className="plain-list stack">
+              {data.map((workspace) => (
+                <Membership key={workspace.slug} workspace={workspace} userId={user.id} />
+              ))}
+            </ul>
+          )
+        }
+      </Loaded>
+    </section>
+  );
+}
+
 export function Account() {
   const session = useSession();
   const location = useLocation();
@@ -157,7 +207,14 @@ export function Account() {
         </p>
       ) : null}
       <Loaded query={session}>
-        {(data) => (data.user ? <SignInMethods session={data} user={data.user} /> : null)}
+        {(data) =>
+          data.user ? (
+            <>
+              <SignInMethods session={data} user={data.user} />
+              <Workspaces user={data.user} />
+            </>
+          ) : null
+        }
       </Loaded>
     </main>
   );

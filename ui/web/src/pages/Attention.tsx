@@ -1,4 +1,3 @@
-import { Link } from "react-router";
 import {
   MAX_PAGE,
   useMilestones,
@@ -23,6 +22,7 @@ import { Empty, Failure, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
 import { ago, budget, inFuture, when } from "../format";
 import { useProject } from "../project";
+import { WorkspaceLink } from "../workspace";
 
 const SECTIONS: Record<
   AttentionReason,
@@ -95,7 +95,9 @@ function ReleaseRow({
     <tr>
       <th scope="row">
         <div className="stack">
-          <Link to={href("/releases", { project: projectName })}>Release {release.version}</Link>
+          <WorkspaceLink to={href("/releases", { project: projectName })}>
+            Release {release.version}
+          </WorkspaceLink>
           <span className="mono meta">release</span>
         </div>
       </th>
@@ -167,9 +169,9 @@ function Section({
                 <tr key={ticket.id}>
                   <th scope="row">
                     <div className="stack">
-                      <Link to={ticketPath(ticket.id)}>
+                      <WorkspaceLink to={ticketPath(ticket.id)}>
                         {ticket.title ?? `Issue #${ticket.issue}`}
-                      </Link>
+                      </WorkspaceLink>
                       <span className="mono meta">
                         #{ticket.issue}
                         {ticket.pullRequest && reason !== "to_merge"

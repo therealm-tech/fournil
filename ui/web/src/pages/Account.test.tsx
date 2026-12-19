@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
@@ -89,6 +89,25 @@ describe("Account", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "This account is already linked to another Fournil account.",
+    );
+  });
+
+  it("leaves a workspace", async () => {
+    const user = userEvent.setup();
+    renderAt("/account");
+    const workspaces = await screen.findByRole("region", { name: "Workspaces" });
+    const labs = (await within(workspaces).findByText("Acme Labs")).closest("li");
+    if (!labs) throw new Error("Acme Labs is listed");
+    await user.click(within(labs).getByRole("button", { name: "Leave" }));
+
+    await user.click(
+      within(within(labs).getByRole("group", { name: "Leave Acme Labs?" })).getByRole("button", {
+        name: "Leave",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(within(workspaces).queryByText("Acme Labs")).not.toBeInTheDocument(),
     );
   });
 });

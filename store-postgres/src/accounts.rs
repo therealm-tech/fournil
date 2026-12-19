@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the accounts database failed")]
-pub struct StoreError(#[from] sqlx::Error);
+pub struct StoreError(#[from] pub(crate) sqlx::Error);
 
 pub type StoreResult<T> = Result<T, StoreError>;
 
@@ -283,18 +283,18 @@ pub struct SuperAdminWritten {
     pub took_over: bool,
 }
 
-fn timestamp(at: OffsetDateTime) -> Timestamp {
+pub(crate) fn timestamp(at: OffsetDateTime) -> Timestamp {
     Timestamp::from_nanosecond(at.unix_timestamp_nanos())
         .expect("PostgreSQL's timestamps are within jiff's range")
 }
 
-fn offset(at: Timestamp) -> OffsetDateTime {
+pub(crate) fn offset(at: Timestamp) -> OffsetDateTime {
     OffsetDateTime::from_unix_timestamp_nanos(at.as_nanosecond())
         .expect("jiff's timestamps are within time's range")
 }
 
 /// Whether `error` breaks the unique index or constraint named `constraint`.
-fn violates(error: &sqlx::Error, constraint: &str) -> bool {
+pub(crate) fn violates(error: &sqlx::Error, constraint: &str) -> bool {
     error
         .as_database_error()
         .is_some_and(|e| e.is_unique_violation() && e.constraint() == Some(constraint))
@@ -327,6 +327,12 @@ impl Accounts {
 
     async fn begin(&self) -> StoreResult<Transaction<'static, Postgres>> {
         Ok(self.pool.begin().await?)
+    }
+
+    /// The workspaces these accounts belong to, on the same database.
+    #[must_use]
+    pub fn workspaces(&self) -> crate::workspaces::Workspaces {
+        crate::workspaces::Workspaces::new(self.pool.clone())
     }
 
     /// # Errors

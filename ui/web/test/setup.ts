@@ -16,7 +16,9 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup();
-  server.resetHandlers();
+  server.resetHandlers(...createHandlers(sampleData()));
+  window.localStorage.clear();
+  window.sessionStorage.clear();
   FakeEventSource.instances = [];
   resetAuth();
   window.history.replaceState(null, "", "/");

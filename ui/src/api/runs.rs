@@ -8,13 +8,14 @@ use serde::{Deserialize, Serialize};
 use validator::Validate;
 
 use super::shared::{CostResponse, Page, PageQuery, Time};
-use super::{TAG_RUNS, read};
-use crate::access::Viewer;
+use super::{TAG_RUNS, VIEWER, problem, read};
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::Run;
 use crate::state::AppState;
 use crate::transcript::{self, TranscriptFile};
 use crate::view::{Spent, list, repository_id, ticket_id};
+use store_postgres::workspaces::WorkspaceRole;
 
 /// One run of an agent: on a ticket, or making a release commit.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -163,21 +164,21 @@ fn summary(run: &Run) -> Option<RunSummaryResponse> {
 }
 
 /// The run, of a managed repository.
-pub fn visible(state: &AppState, run_id: &str) -> Result<Run, ApiError> {
+pub fn visible(state: &AppState, seat: &Seat, run_id: &str) -> Result<Run, ApiError> {
     state
-        .with_view(|view| view.runs().find(|r| r.id == run_id).cloned())
+        .with_view(seat, |view| view.runs().find(|r| r.id == run_id).cloned())
         .ok_or_else(|| ApiError::NotFound(format!("run {run_id}")))
 }
 
 async fn list_runs(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(query): Query<RunsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<RunSummaryResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
-    let answer = state.with_view(|view| {
+    let answer = state.with_view(&seat, |view| {
         let mut runs: Vec<_> =
             view.runs()
                 .filter(|run| {
@@ -211,10 +212,10 @@ async fn list_runs(
 
 async fn get_run(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Path(path): Path<RunPath>,
 ) -> Result<Json<RunResponse>, ApiError> {
-    let run = visible(&state, &path.run_id)?;
+    let run = visible(&state, &seat, &path.run_id)?;
     let summary =
         summary(&run).ok_or_else(|| ApiError::NotFound(format!("run {}", path.run_id)))?;
     let manifest = state.manifest(&run.id).await;
@@ -259,12 +260,13 @@ pub async fn transcript_path(state: &AppState, run: &str) -> Option<std::path::P
 
 async fn get_transcript(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Path(path): Path<RunPath>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<TranscriptEntryResponse>>, ApiError> {
+    seat.require(WorkspaceRole::Member)?;
     page.validate()?;
-    let run = visible(&state, &path.run_id)?;
+    let run = visible(&state, &seat, &path.run_id)?;
     let Some(file) = transcript_path(&state, &run.id).await else {
         tracing::debug!(run = run.id, "the run has no transcript");
         return Ok(Json(page.page(Vec::new(), |e| e)));
@@ -302,14 +304,16 @@ pub fn routes() -> ApiRouter<AppState> {
         .api_route(
             "/runs/{runId}/transcript",
             get_with(get_transcript, |op| {
-                read(
-                    op.tag(TAG_RUNS)
-                        .summary("Read a run's transcript")
-                        .description(
-                            "Oldest first. The entries a running session adds come through \
-                             `GET /updates?runId=`. Not found unless the caller reads every \
-                             repository the run's agent could read.",
-                        ),
+                problem::<403>(
+                    read(
+                        op.tag(TAG_RUNS)
+                            .summary("Read a run's transcript")
+                            .description(
+                                "Oldest first. The entries a running session adds come through \
+                                 `GET /updates?runId=`, for members.",
+                            ),
+                    ),
+                    VIEWER,
                 )
             }),
         )

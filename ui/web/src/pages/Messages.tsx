@@ -1,5 +1,4 @@
 import { type ReactNode, useState } from "react";
-import { Link } from "react-router";
 import { useMessagePages, useRepositoryIndex, useTicket } from "../api/queries";
 import type { MessageDirection, MessageReadResponse, MessageResponse } from "../api/types";
 import { useNow } from "../clock";
@@ -10,6 +9,7 @@ import { Empty, Failure, Loading } from "../components/states";
 import { joinList, splitList, useFilters } from "../filters";
 import { plural, ROLE_LABELS, repositoryText, shortId, when } from "../format";
 import { useProject } from "../project";
+import { WorkspaceLink } from "../workspace";
 
 const DIRECTIONS: { value: MessageDirection; label: string }[] = [
   { value: "all", label: "All" },
@@ -41,7 +41,7 @@ function matches(
 
 function TicketTitle({ ticketId }: { ticketId: string }) {
   const { data } = useTicket(ticketId);
-  return <Link to={ticketPath(ticketId)}>{data?.title ?? "Ticket"}</Link>;
+  return <WorkspaceLink to={ticketPath(ticketId)}>{data?.title ?? "Ticket"}</WorkspaceLink>;
 }
 
 interface FilterChip {
@@ -135,9 +135,9 @@ function Row({
               repository={repository(message.repositoryId)}
             />{" "}
             · {ROLE_LABELS[message.role]} ·{" "}
-            <Link className="mono" to={runPath(message.runId)} title={message.runId}>
+            <WorkspaceLink className="mono" to={runPath(message.runId)} title={message.runId}>
               {shortId(message.runId)}
-            </Link>
+            </WorkspaceLink>
           </span>
         </div>
       </td>

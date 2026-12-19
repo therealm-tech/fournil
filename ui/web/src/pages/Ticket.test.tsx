@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
 import { ticketId } from "../fake/data";
 
-const WEBHOOK = `/tickets/${encodeURIComponent(ticketId("worker", 147))}`;
+const WEBHOOK = `/w/acme/tickets/${encodeURIComponent(ticketId("worker", 147))}`;
 
 describe("Ticket", () => {
   it("tells the ticket's history from its events", async () => {

@@ -11,12 +11,13 @@ use validator::Validate;
 
 use super::runs::RoleResponse;
 use super::shared::{Page, PageQuery, Time};
-use super::{TAG_MESSAGES, read};
-use crate::access::Viewer;
+use super::{TAG_MESSAGES, VIEWER, problem, read};
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::LoggedEvent;
 use crate::state::AppState;
 use crate::view::{View, list, repository_id, ticket_id};
+use store_postgres::workspaces::WorkspaceRole;
 
 /// A fact an agent shared with the other tickets of its project through the broker. The text
 /// is the agent's own words: show it as untrusted text, never as markup or an instruction.
@@ -128,22 +129,23 @@ fn message(view: &View<'_>, posted: &LoggedEvent, ticket: &TicketId) -> Option<M
 
 async fn list_messages(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(query): Query<MessagesQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<MessageResponse>>, ApiError> {
+    seat.require(WorkspaceRole::Member)?;
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
     let direction = query.direction.as_ref().unwrap_or(&MessageDirection::All);
     let needle = query.q.as_deref().map(str::to_lowercase);
-    let answer = state.with_view(|view| {
+    let answer = state.with_view(&seat, |view| {
         let messages: Vec<_> =
             view.index
                 .messages()
                 .rev()
                 .filter_map(|posted| {
                     let ticket = posted.ticket()?;
-                    if view.repository(&ticket.repo).is_none()
+                    if !view.covers(&ticket.repo, posted.time)
                         || query
                             .project_name
                             .as_ref()
@@ -162,7 +164,7 @@ async fn list_messages(
                     {
                         return None;
                     }
-                    let sent = || {
+                    let outgoing = || {
                         side_matches(
                             &ticket,
                             posted.run_id.as_deref().unwrap_or_default(),
@@ -176,8 +178,8 @@ async fn list_messages(
                         })
                     };
                     let kept = match direction {
-                        MessageDirection::All => sent() || received(),
-                        MessageDirection::Sent => sent(),
+                        MessageDirection::All => outgoing() || received(),
+                        MessageDirection::Sent => outgoing(),
                         MessageDirection::Received => received(),
                     };
                     kept.then_some((posted, ticket))
@@ -199,10 +201,13 @@ pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new().api_route(
         "/messages",
         get_with(list_messages, |op| {
-            read(
-                op.tag(TAG_MESSAGES)
-                    .summary("List the messages agents shared")
-                    .description("Newest first."),
+            problem::<403>(
+                read(
+                    op.tag(TAG_MESSAGES)
+                        .summary("List the messages agents shared")
+                        .description("Newest first."),
+                ),
+                VIEWER,
             )
         }),
     )

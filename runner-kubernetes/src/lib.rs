@@ -31,7 +31,7 @@ pub type PodPlace = ContainerPlace<PodExec, place::Cleanup>;
 pub type PodProcess = ContainerProcess<PodExec>;
 
 /// A runner starting each engine in a pod of its own.
-pub type KubernetesRunner<E, A, B> = HostRunner<E, A, B, Pods>;
+pub type KubernetesRunner<E, A, B, G> = HostRunner<E, A, B, G, Pods>;
 
 /// Where and how the run pods start.
 #[derive(Debug, Clone, PartialEq, Eq)]

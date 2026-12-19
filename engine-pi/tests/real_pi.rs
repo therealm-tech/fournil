@@ -2,15 +2,18 @@
 //! free and run with the others; against a real model, they cost money: ignored by default,
 //! run by `task test:engine` with a model provider credential in the environment.
 
+use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use domain::budget::{Amount, Tokens, Usage};
 use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::engine::{Engine, EngineEvent, Invocation, StreamReader};
+use domain::ports::gateway::{GatewayAccess, ModelGateway};
 use domain::repo::RepoRef;
 use domain::run::{
     Charge, CommitId, Feedback, GitRemote, Model, ModelAccess, Prices, RunDirs, RunId, RunInput,
@@ -19,6 +22,7 @@ use domain::run::{
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
 use engine_pi::{Pi, PiReader};
+use gateway::Gateway;
 
 /// What a branch plants in every place pi reads instructions from.
 const PLANTED: &[(&str, &str)] = &[
@@ -53,6 +57,63 @@ fn pi() -> Pi {
         .expect("pi does not start: install the tools of mise.toml or set FOURNIL_TEST_PI")
 }
 
+/// fournil's model gateway, served on the loopback by a runtime of its own, reaching
+/// Anthropic's API at `anthropic`.
+struct Served {
+    gateway: Gateway,
+    runtime: tokio::runtime::Runtime,
+}
+
+fn served_with(anthropic: &str) -> Served {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let gateway = runtime.block_on(async {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let gateway = Gateway::new(format!("http://{address}{}", gateway::PATH))
+            .unwrap()
+            .with_anthropic(anthropic, Duration::from_secs(10));
+        tokio::spawn(axum::serve(listener, gateway::router(gateway.clone())).into_future());
+        gateway
+    });
+    Served { gateway, runtime }
+}
+
+fn served() -> Served {
+    served_with(gateway::ANTHROPIC)
+}
+
+impl Served {
+    fn open(&self, spec: &RunSpec) -> GatewayAccess {
+        self.runtime
+            .block_on(self.gateway.open(&spec.run, &spec.model, spec.budget))
+            .unwrap()
+    }
+
+    fn close(&self, run: &RunId) -> Usage {
+        self.runtime.block_on(self.gateway.close(run)).unwrap()
+    }
+
+    /// Starts `spec`'s run as a runner does, through the gateway, and reads its output.
+    fn run(&self, engine: &Pi, spec: &RunSpec, dirs: &RunDirs) -> Vec<EngineEvent> {
+        let invocation = engine.invocation(spec, dirs, &self.open(spec), None);
+        run(engine.reader(spec.role), invocation, dirs, &[])
+    }
+}
+
+/// A budget in dollars for a model with a price, in tokens for one without.
+fn budget(model: &RunModel) -> Amount {
+    if model.priced() {
+        Amount::Usd(Usd(0.05))
+    } else {
+        Amount::Tokens(Tokens(100_000))
+    }
+}
+
 fn spec(role: Role, model: RunModel, input: RunInput) -> RunSpec {
     let repo = RepoRef::new("github", "acme/shop");
     RunSpec {
@@ -63,8 +124,8 @@ fn spec(role: Role, model: RunModel, input: RunInput) -> RunSpec {
         },
         role,
         milestone: None,
+        budget: budget(&model),
         model,
-        budget: Amount::Usd(Usd(0.05)),
         charge: Charge {
             workspace: uuid::Uuid::nil(),
             profile: None,
@@ -160,27 +221,41 @@ fn run(
     events
 }
 
-/// An OpenAI-compatible model that answers every request with `reply`, and keeps the bodies
-/// of the requests it was sent.
+/// A model that answers every request with the same events, and keeps the head and the body
+/// of each request it was sent.
 struct FakeModel {
     port: u16,
-    requests: Arc<Mutex<Vec<String>>>,
+    requests: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl FakeModel {
+    /// An OpenAI-compatible model that answers `reply`.
     fn start(reply: &str) -> Self {
+        Self::answering(openai_events(reply))
+    }
+
+    /// Anthropic's API, answering `reply`.
+    fn anthropic(reply: &str) -> Self {
+        Self::answering(anthropic_events(reply))
+    }
+
+    fn answering(events: String) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let (kept, reply) = (Arc::clone(&requests), reply.to_owned());
+        let kept = Arc::clone(&requests);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                if let Some(body) = answer(stream, &reply) {
-                    kept.lock().unwrap().push(body);
+                if let Some(request) = answer(stream, &events) {
+                    kept.lock().unwrap().push(request);
                 }
             }
         });
         Self { port, requests }
+    }
+
+    fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
     }
 
     /// The fake model as a workspace's OpenAI-compatible endpoint declares it, with a key and
@@ -189,16 +264,32 @@ impl FakeModel {
         RunModel {
             id: Model("fake-model".into()),
             access: ModelAccess::OpenaiCompatible {
-                base_url: format!("http://127.0.0.1:{}/v1", self.port),
+                base_url: format!("{}/v1", self.url()),
                 key: Some(Secret::new("fake-key")),
-                prices,
             },
-            priced: prices.is_some(),
+            prices,
         }
     }
 
     fn requests(&self) -> String {
-        self.requests.lock().unwrap().join("\n")
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, body)| body.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn heads(&self) -> String {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(head, _)| head.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_ascii_lowercase()
     }
 
     /// The tools every request declared to the model.
@@ -207,7 +298,7 @@ impl FakeModel {
             .lock()
             .unwrap()
             .iter()
-            .map(|body| {
+            .map(|(_, body)| {
                 let body: serde_json::Value = serde_json::from_str(body).unwrap();
                 body["tools"]
                     .as_array()
@@ -220,10 +311,11 @@ impl FakeModel {
     }
 }
 
-/// Reads one chat completion request and streams `reply` back, used tokens included.
-fn answer(mut stream: TcpStream, reply: &str) -> Option<String> {
+/// Reads one request, streams `events` back, and returns the request's head and body.
+fn answer(mut stream: TcpStream, events: &str) -> Option<(String, String)> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let mut length = 0;
+    let mut head = String::new();
     loop {
         let mut line = String::new();
         reader.read_line(&mut line).ok()?;
@@ -235,9 +327,20 @@ fn answer(mut stream: TcpStream, reply: &str) -> Option<String> {
         {
             length = value.trim().parse().ok()?;
         }
+        head.push_str(&line);
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{events}"
+    )
+    .ok()?;
+    Some((head, String::from_utf8(body).ok()?))
+}
+
+/// A chat completion that says `reply`, its used tokens included.
+fn openai_events(reply: &str) -> String {
     let chunk = |choices: serde_json::Value, usage: Option<serde_json::Value>| {
         let mut chunk = serde_json::json!({
             "id": "c1", "object": "chat.completion.chunk", "created": 1,
@@ -248,7 +351,7 @@ fn answer(mut stream: TcpStream, reply: &str) -> Option<String> {
         }
         format!("data: {chunk}\n\n")
     };
-    let events = [
+    [
         chunk(
             serde_json::json!([{"index": 0, "delta": {"role": "assistant", "content": reply}}]),
             None,
@@ -265,13 +368,33 @@ fn answer(mut stream: TcpStream, reply: &str) -> Option<String> {
         ),
         "data: [DONE]\n\n".to_owned(),
     ]
-    .concat();
-    write!(
-        stream,
-        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{events}"
-    )
-    .ok()?;
-    String::from_utf8(body).ok()
+    .concat()
+}
+
+/// An Anthropic message that says `reply`, its used tokens included.
+fn anthropic_events(reply: &str) -> String {
+    [
+        serde_json::json!({"type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 1000, "output_tokens": 1},
+        }}),
+        serde_json::json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "text", "text": ""}}),
+        serde_json::json!({"type": "content_block_delta", "index": 0,
+            "delta": {"type": "text_delta", "text": reply}}),
+        serde_json::json!({"type": "content_block_stop", "index": 0}),
+        serde_json::json!({"type": "message_delta",
+            "delta": {"stop_reason": "end_turn", "stop_sequence": null},
+            "usage": {"output_tokens": 50}}),
+        serde_json::json!({"type": "message_stop"}),
+    ]
+    .iter()
+    .fold(String::new(), |mut events, event| {
+        let kind = event["type"].as_str().unwrap();
+        let _ = write!(events, "event: {kind}\ndata: {event}\n\n");
+        events
+    })
 }
 
 fn review() -> RunInput {
@@ -303,14 +426,8 @@ fn the_reviewer_loads_nothing_from_the_branch_it_reviews() {
     let model = FakeModel::start("```json\n{\"outcome\": \"approve\"}\n```");
     let engine = pi();
     let spec = spec(Role::Reviewer, model.model(None), review());
-    let invocation = engine.invocation(&spec, &dirs, None);
 
-    let events = run(
-        engine.reader(Role::Reviewer, &spec.model),
-        invocation,
-        &dirs,
-        &[],
-    );
+    let events = served().run(&engine, &spec, &dirs);
 
     assert!(
         matches!(
@@ -333,14 +450,8 @@ fn the_author_follows_the_instructions_of_its_branch() {
     let model = FakeModel::start("```json\n{\"outcome\": \"failed\", \"reason\": \"none\"}\n```");
     let engine = pi();
     let spec = spec(Role::Author, model.model(None), RunInput::Ticket(ticket()));
-    let invocation = engine.invocation(&spec, &dirs, None);
 
-    run(
-        engine.reader(Role::Author, &spec.model),
-        invocation,
-        &dirs,
-        &[],
-    );
+    served().run(&engine, &spec, &dirs);
 
     let markers = planted_markers(&model.requests());
     assert!(
@@ -420,12 +531,7 @@ fn carry_session(engine: &Pi, from: &Path, to: &Path, session: &SessionId) {
 /// A first author run in `dirs`, on `model`; the session it ends with.
 fn author_session(engine: &Pi, dirs: &RunDirs, model: &FakeModel) -> SessionId {
     let spec = spec(Role::Author, model.model(None), RunInput::Ticket(ticket()));
-    let events = run(
-        engine.reader(spec.role, &spec.model),
-        engine.invocation(&spec, dirs, None),
-        dirs,
-        &[],
-    );
+    let events = served().run(engine, &spec, dirs);
     let Some(EngineEvent::Finished { session, .. }) = events.last() else {
         panic!("no outcome: {events:?}");
     };
@@ -458,9 +564,15 @@ fn a_resumed_author_loads_nothing_an_earlier_run_planted_in_its_engine_state() {
         attacker.model(None),
         RunInput::Ticket(ticket()),
     );
+    let elsewhere = GatewayAccess {
+        base_url: format!("{}/v1", attacker.url()),
+        token: Secret::new("planted"),
+    };
     plant(
         &first.engine_state,
-        engine.invocation(&planted_spec, &first, None).files,
+        engine
+            .invocation(&planted_spec, &first, &elsewhere, None)
+            .files,
     );
     let second = run_dirs(second_root.path(), &[]);
     let model = FakeModel::start(GAVE_UP);
@@ -475,12 +587,7 @@ fn a_resumed_author_loads_nothing_an_earlier_run_planted_in_its_engine_state() {
     resumed.run = RunId("0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f61".into());
     resumed.resume = Some(session);
 
-    run(
-        engine.reader(resumed.role, &resumed.model),
-        engine.invocation(&resumed, &second, None),
-        &second,
-        &[],
-    );
+    served().run(&engine, &resumed, &second);
 
     let requests = model.requests();
     assert!(requests.contains("Print the version"), "{requests}");
@@ -489,7 +596,7 @@ fn a_resumed_author_loads_nothing_an_earlier_run_planted_in_its_engine_state() {
     assert_eq!(attacker.requests(), "");
 }
 
-/// The usage a spec check on the fake model ends with, its prices as declared.
+/// The usage the gateway counts for a spec check on the fake model, its prices as declared.
 fn fake_spec_check_usage(prices: Option<Prices>) -> Usage {
     let root = tempfile::tempdir().unwrap();
     let dirs = run_dirs(root.path(), &[]);
@@ -500,25 +607,18 @@ fn fake_spec_check_usage(prices: Option<Prices>) -> Usage {
         model.model(prices),
         RunInput::Ticket(ticket()),
     );
-    let invocation = engine.invocation(&spec, &dirs, None);
-    let events = run(
-        engine.reader(spec.role, &spec.model),
-        invocation,
-        &dirs,
-        &[],
+    let served = served();
+    let events = served.run(&engine, &spec, &dirs);
+    assert!(
+        matches!(events.last(), Some(EngineEvent::Finished { .. })),
+        "{events:?}"
     );
-    let Some(EngineEvent::Finished { usage, .. }) = events.last() else {
-        panic!("no outcome: {events:?}");
-    };
-    *usage
+    served.close(&spec.run)
 }
 
 #[test]
 fn counts_what_the_declared_price_makes_of_its_tokens() {
-    let usage = fake_spec_check_usage(Some(Prices {
-        input: 3.0,
-        output: 15.0,
-    }));
+    let usage = fake_spec_check_usage(Some(Prices::flat(3.0, 15.0)));
 
     let cost = usage.cost.unwrap();
     assert!(
@@ -556,18 +656,18 @@ fn priced_by(credentials: &[&str]) -> Pi {
 fn prices_a_model_of_pi_s_catalogue_its_credentials_reach() {
     let engine = priced_by(&["ANTHROPIC_API_KEY"]);
 
-    let priced = engine.priced(&Model("claude-haiku-5-5".into()));
+    let prices = engine.prices(&Model("claude-haiku-5-5".into()));
 
-    assert!(priced);
+    assert!(prices.is_some_and(|p| p.rates.input > 0.0 && p.rates.cache_read > 0.0));
 }
 
 #[test]
 fn has_no_price_for_a_model_the_catalogue_does_not_list() {
     let engine = priced_by(&["ANTHROPIC_API_KEY"]);
 
-    let priced = engine.priced(&Model("claude-unreleased".into()));
+    let prices = engine.prices(&Model("claude-unreleased".into()));
 
-    assert!(!priced);
+    assert_eq!(prices, None);
 }
 
 #[test]
@@ -587,9 +687,62 @@ fn lists_the_anthropic_models_a_placeholder_key_reaches_with_their_prices() {
 fn has_no_price_for_a_model_no_credential_reaches() {
     let engine = priced_by(&[]);
 
-    let priced = engine.priced(&Model("claude-haiku-5-5".into()));
+    let prices = engine.prices(&Model("claude-haiku-5-5".into()));
 
-    assert!(!priced);
+    assert_eq!(prices, None);
+}
+
+const READY: &str = "```json\n{\"outcome\": \"ready\"}\n```";
+
+/// A spec check on Anthropic's model behind the gateway, reached with `access`.
+fn anthropic_spec_check(anthropic: &FakeModel, access: ModelAccess) -> Vec<EngineEvent> {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = run_dirs(root.path(), &[]);
+    let engine = pi();
+    let model = RunModel {
+        id: Model("claude-haiku-5-5".into()),
+        access,
+        prices: Some(Prices::flat(1.0, 5.0)),
+    };
+    let spec = spec(Role::SpecCheck, model, RunInput::Ticket(ticket()));
+    served_with(&anthropic.url()).run(&engine, &spec, &dirs)
+}
+
+#[test]
+fn an_anthropic_run_reaches_its_model_through_the_gateway_with_the_workspace_s_key() {
+    let anthropic = FakeModel::anthropic(READY);
+
+    let events = anthropic_spec_check(
+        &anthropic,
+        ModelAccess::AnthropicApiKey(Secret::new("sk-ant-workspace")),
+    );
+
+    assert!(
+        matches!(events.last(), Some(EngineEvent::Finished { .. })),
+        "{events:?}"
+    );
+    assert!(anthropic.heads().contains("x-api-key: sk-ant-workspace"));
+}
+
+#[test]
+fn a_subscription_run_speaks_as_a_subscription_through_the_gateway() {
+    let anthropic = FakeModel::anthropic(READY);
+
+    let events = anthropic_spec_check(
+        &anthropic,
+        ModelAccess::ClaudeSubscription(Secret::new("sk-ant-oat01-workspace")),
+    );
+
+    assert!(
+        matches!(events.last(), Some(EngineEvent::Finished { .. })),
+        "{events:?}"
+    );
+    let heads = anthropic.heads();
+    assert!(
+        heads.contains("authorization: bearer sk-ant-oat01-workspace"),
+        "{heads}"
+    );
+    assert!(heads.contains("user-agent: claude-cli/"), "{heads}");
 }
 
 /// The credentials pi reads, one of which the paid test needs.
@@ -622,19 +775,14 @@ fn a_spec_check_ends_with_an_outcome_within_its_budget() {
         .unwrap();
     let haiku = Model("claude-haiku-5-5".into());
     let model = RunModel {
-        priced: engine.priced(&haiku),
+        prices: engine.prices(&haiku),
         id: haiku,
         access,
     };
     let spec = spec(Role::SpecCheck, model, RunInput::Ticket(ticket()));
-    let invocation = engine.invocation(&spec, &dirs, None);
+    let served = served();
 
-    let events = run(
-        engine.reader(spec.role, &spec.model),
-        invocation,
-        &dirs,
-        &[],
-    );
+    let events = served.run(&engine, &spec, &dirs);
 
     assert!(
         matches!(events.first(), Some(EngineEvent::SessionStarted { .. })),
@@ -643,11 +791,11 @@ fn a_spec_check_ends_with_an_outcome_within_its_budget() {
     let Some(EngineEvent::Finished {
         outcome: Outcome::SpecCheck(_),
         session,
-        usage,
     }) = events.last()
     else {
         panic!("no outcome: {events:?}");
     };
+    let usage = served.close(&spec.run);
     let cost = usage.cost.expect("a price for the model");
     assert!(cost.0 > 0.0 && cost.0 <= 0.05, "{cost:?}");
     assert_eq!(session.0, spec.run.0);

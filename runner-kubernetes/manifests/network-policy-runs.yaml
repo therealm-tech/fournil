@@ -1,4 +1,5 @@
-# Run pods take no connection, and reach DNS, the broker on its port, and the internet outside
+# Run pods take no connection, and reach DNS, the broker and the model gateway on their ports,
+# and the internet outside
 # the private, carrier-grade NAT, link-local and reserved ranges, the clouds' metadata endpoints
 # and NAT64 prefixes included. A cluster whose pods, services or nodes have addresses outside
 # those ranges, public IPv6 ones for instance, adds them to `except`; one whose DNS answers
@@ -40,6 +41,17 @@ spec:
       ports:
         - protocol: TCP
           port: 7070
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fournil
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fournil
+              app.kubernetes.io/component: gateway
+      ports:
+        - protocol: TCP
+          port: 7080
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0

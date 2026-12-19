@@ -5,14 +5,17 @@ mod catalogue;
 mod prompt;
 mod stream;
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use domain::outcome::Role;
 use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{Engine, Invocation};
-use domain::run::{Model, ModelAccess, ReleaseSpec, RunDirs, RunId, RunModel, RunSpec, SessionId};
+use domain::ports::gateway::GatewayAccess;
+use domain::run::{
+    Model, ModelAccess, Prices, ReleaseSpec, RunDirs, RunId, RunModel, RunSpec, SessionId,
+};
 use domain::secret::Secret;
 
 pub use binary::BinaryError;
@@ -29,19 +32,18 @@ const BROKER_SERVER: &str = "fournil";
 /// The run's broker token, which `mcp.json` reads from the environment so that it never lands
 /// in the artifact store.
 const BROKER_TOKEN: &str = "FOURNIL_BROKER_TOKEN";
-/// The models of the run, in its agent directory: the workspace's OpenAI-compatible endpoint,
-/// or none.
+/// The models of the run, in its agent directory: its provider, reached through fournil's model
+/// gateway.
 const MODELS_CONFIG: &str = "models.json";
 /// The provider pi knows a workspace's OpenAI-compatible endpoint by.
 const ENDPOINT_PROVIDER: &str = "fournil-endpoint";
-/// The endpoint's key, which `models.json` reads from the environment so that it never lands
-/// in the artifact store.
+/// The run's gateway token for an endpoint, which `models.json` reads from the environment so
+/// that it never lands in the artifact store.
 const ENDPOINT_KEY: &str = "FOURNIL_MODEL_API_KEY";
-/// What pi sends a keyless endpoint: pi offers no model of a provider without a key.
-const NO_KEY: &str = "none";
 const ANTHROPIC: &str = "anthropic";
 const ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";
-/// pi reads a Claude subscription's token, as `claude setup-token` prints it, from there.
+/// pi reads a Claude subscription's token from there, and speaks to Anthropic as a
+/// subscription does when it holds `sk-ant-oat`, as the gateway's token for one does.
 const ANTHROPIC_OAUTH_TOKEN: &str = "ANTHROPIC_OAUTH_TOKEN";
 /// What keeps the reviewer and the spec check from loading anything the branch they read
 /// declares: its `AGENTS.md` and `CLAUDE.md`, its skills, its extensions and MCP servers, and
@@ -91,37 +93,41 @@ fn mcp_config(broker: Option<&BrokerAccess>) -> String {
     serde_json::json!({ "mcpServers": servers }).to_string()
 }
 
-/// The run's models: its OpenAI-compatible endpoint, priced as the workspace declares it, its
-/// key read from the environment.
-fn models_config(model: &RunModel) -> String {
-    let ModelAccess::OpenaiCompatible {
-        base_url, prices, ..
-    } = &model.access
-    else {
-        return serde_json::json!({ "providers": {} }).to_string();
+/// The run's provider, reached through the gateway: Anthropic's own, or the workspace's
+/// OpenAI-compatible endpoint, its token read from the environment.
+fn models_config(model: &RunModel, gateway: &GatewayAccess) -> String {
+    let provider = match &model.access {
+        // pi turns Anthropic's message threads on for Anthropic's own URL only; the gateway
+        // forwards the request as it is, threads included.
+        ModelAccess::AnthropicApiKey(_) | ModelAccess::ClaudeSubscription(_) => (
+            ANTHROPIC,
+            serde_json::json!({
+                "baseUrl": gateway.base_url,
+                "compat": {"supportsMessageThreads": true},
+            }),
+        ),
+        ModelAccess::OpenaiCompatible { .. } => {
+            let mut entry = serde_json::json!({ "id": model.id.0 });
+            if let Some(prices) = &model.prices {
+                entry["cost"] = serde_json::json!({
+                    "input": prices.rates.input,
+                    "output": prices.rates.output,
+                    "cacheRead": prices.rates.cache_read,
+                    "cacheWrite": prices.rates.cache_write,
+                });
+            }
+            (
+                ENDPOINT_PROVIDER,
+                serde_json::json!({
+                    "baseUrl": gateway.base_url,
+                    "api": "openai-completions",
+                    "apiKey": format!("${{{ENDPOINT_KEY}}}"),
+                    "models": [entry],
+                }),
+            )
+        }
     };
-    let mut entry = serde_json::json!({ "id": model.id.0 });
-    if let Some(prices) = prices {
-        // pi needs every rate; a cache hit costs what a fresh input does, an upper bound
-        // when the endpoint declares no cache rates.
-        entry["cost"] = serde_json::json!({
-            "input": prices.input,
-            "output": prices.output,
-            "cacheRead": prices.input,
-            "cacheWrite": prices.input,
-        });
-    }
-    serde_json::json!({
-        "providers": {
-            ENDPOINT_PROVIDER: {
-                "baseUrl": base_url,
-                "api": "openai-completions",
-                "apiKey": format!("${{{ENDPOINT_KEY}}}"),
-                "models": [entry],
-            },
-        },
-    })
-    .to_string()
+    serde_json::json!({ "providers": { provider.0: provider.1 } }).to_string()
 }
 
 /// The model as pi names it, `provider/id`.
@@ -133,24 +139,21 @@ fn pi_model(model: &RunModel) -> Model {
     Model(format!("{provider}/{}", model.id.0))
 }
 
-/// The variable that hands pi the run's model credential.
-fn model_credential(model: &RunModel) -> (String, Secret) {
-    let (name, value) = match &model.access {
-        ModelAccess::AnthropicApiKey(key) => (ANTHROPIC_API_KEY, key.clone()),
-        ModelAccess::ClaudeSubscription(token) => (ANTHROPIC_OAUTH_TOKEN, token.clone()),
-        ModelAccess::OpenaiCompatible { key, .. } => (
-            ENDPOINT_KEY,
-            key.clone().unwrap_or_else(|| Secret::new(NO_KEY)),
-        ),
+/// The variable that hands pi the run's gateway token, where it reads its provider's key.
+fn model_credential(model: &RunModel, gateway: &GatewayAccess) -> (String, Secret) {
+    let name = match &model.access {
+        ModelAccess::AnthropicApiKey(_) => ANTHROPIC_API_KEY,
+        ModelAccess::ClaudeSubscription(_) => ANTHROPIC_OAUTH_TOKEN,
+        ModelAccess::OpenaiCompatible { .. } => ENDPOINT_KEY,
     };
-    (name.to_owned(), value)
+    (name.to_owned(), gateway.token.clone())
 }
 
 #[derive(Debug, Clone)]
 pub struct Pi {
     program: PathBuf,
-    /// The `provider/id` of each model with a price.
-    priced: Arc<HashSet<String>>,
+    /// The prices of each model with one, by `provider/id`.
+    prices: Arc<HashMap<String, Prices>>,
 }
 
 impl Pi {
@@ -159,7 +162,7 @@ impl Pi {
     pub fn new(program: impl Into<PathBuf>) -> Self {
         Self {
             program: program.into(),
-            priced: Arc::default(),
+            prices: Arc::default(),
         }
     }
 
@@ -173,7 +176,7 @@ impl Pi {
         binary::check(&program)?;
         Ok(Self {
             program,
-            priced: Arc::default(),
+            prices: Arc::default(),
         })
     }
 
@@ -184,9 +187,9 @@ impl Pi {
     ///
     /// pi does not start, or answers no list of models.
     pub fn with_prices(self, env: &[(String, String)]) -> Result<Self, CatalogueError> {
-        let priced = catalogue::priced_models(&self.program, env)?;
+        let prices = catalogue::priced_models(&self.program, env)?;
         Ok(Self {
-            priced: Arc::new(priced),
+            prices: Arc::new(prices),
             ..self
         })
     }
@@ -201,19 +204,26 @@ impl Pi {
         }
     }
 
-    /// Whether pi's catalogue gives the Anthropic model `id` a price, whatever thinking level
+    /// The prices pi's catalogue gives the Anthropic model `id`, whatever thinking level
     /// follows its name.
     #[must_use]
-    pub fn priced(&self, id: &Model) -> bool {
+    pub fn prices(&self, id: &Model) -> Option<Prices> {
         let name = format!("{ANTHROPIC}/{}", id.0);
-        self.priced.contains(&name) || self.priced.contains(thinking_level(&name).0)
+        self.prices
+            .get(&name)
+            .or_else(|| self.prices.get(thinking_level(&name).0))
+            .cloned()
     }
 
     /// The files of a run on `model`: its MCP servers and its models.
-    fn files(model: &RunModel, broker: Option<&BrokerAccess>) -> Vec<(PathBuf, String)> {
+    fn files(
+        model: &RunModel,
+        gateway: &GatewayAccess,
+        broker: Option<&BrokerAccess>,
+    ) -> Vec<(PathBuf, String)> {
         vec![
             (PathBuf::from(MCP_CONFIG), mcp_config(broker)),
-            (PathBuf::from(MODELS_CONFIG), models_config(model)),
+            (PathBuf::from(MODELS_CONFIG), models_config(model, gateway)),
         ]
     }
 
@@ -255,6 +265,7 @@ impl Engine for Pi {
         &self,
         spec: &RunSpec,
         dirs: &RunDirs,
+        gateway: &GatewayAccess,
         broker: Option<&BrokerAccess>,
     ) -> Invocation {
         let mut args = Self::common_args(
@@ -272,7 +283,7 @@ impl Engine for Pi {
                 args.extend(["--thinking".to_owned(), DEFAULT_THINKING.to_owned()]);
             }
         }
-        let mut secret_env = vec![model_credential(&spec.model)];
+        let mut secret_env = vec![model_credential(&spec.model, gateway)];
         if let Some(broker) = broker {
             secret_env.push((BROKER_TOKEN.to_owned(), broker.token.clone()));
         }
@@ -282,11 +293,16 @@ impl Engine for Pi {
             env: vec![(OFFLINE.to_owned(), "1".to_owned())],
             secret_env,
             stdin: Some(prompt::message(spec, &dirs.mirrors, broker)),
-            files: Self::files(&spec.model, broker),
+            files: Self::files(&spec.model, gateway, broker),
         }
     }
 
-    fn release_invocation(&self, spec: &ReleaseSpec, engine_state: &Path) -> Invocation {
+    fn release_invocation(
+        &self,
+        spec: &ReleaseSpec,
+        engine_state: &Path,
+        gateway: &GatewayAccess,
+    ) -> Invocation {
         let role = Role::Releaser;
         Invocation {
             program: self.program.clone(),
@@ -298,9 +314,9 @@ impl Engine for Pi {
                 prompt::system(role, false),
             ),
             env: vec![(OFFLINE.to_owned(), "1".to_owned())],
-            secret_env: vec![model_credential(&spec.model)],
+            secret_env: vec![model_credential(&spec.model, gateway)],
             stdin: Some(prompt::release_message(spec)),
-            files: Self::files(&spec.model, None),
+            files: Self::files(&spec.model, gateway, None),
         }
     }
 
@@ -324,8 +340,8 @@ impl Engine for Pi {
             )
     }
 
-    fn reader(&self, role: Role, model: &RunModel) -> PiReader {
-        PiReader::new(role, model.priced)
+    fn reader(&self, role: Role) -> PiReader {
+        PiReader::new(role)
     }
 }
 

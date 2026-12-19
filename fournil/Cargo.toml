@@ -15,6 +15,7 @@ engine-pi = { path = "../engine-pi" }
 event-log-jsonl = { path = "../event-log-jsonl" }
 forge-github = { path = "../forge-github" }
 forge-gitlab = { path = "../forge-gitlab" }
+gateway = { path = "../gateway" }
 jiff.workspace = true
 mcp = { path = "../mcp" }
 notifier-webhook = { path = "../notifier-webhook" }

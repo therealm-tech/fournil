@@ -8,14 +8,7 @@ use super::*;
 const AUTHOR_DONE: &str = include_str!("../../tests/fixtures/author-done.jsonl");
 
 fn reader(role: Role) -> PiReader {
-    PiReader::new(role, true)
-}
-
-fn priced(tokens: u64, cost: f64) -> Usage {
-    Usage {
-        tokens: Tokens(tokens),
-        cost: Some(Usd(cost)),
-    }
+    PiReader::new(role)
 }
 
 fn read_all(reader: &mut PiReader, lines: &[String]) -> Vec<EngineEvent> {
@@ -56,7 +49,7 @@ fn fenced(outcome: &serde_json::Value) -> String {
 }
 
 #[test]
-fn reads_a_recorded_run_to_its_outcome_and_usage() {
+fn reads_a_recorded_run_to_its_outcome() {
     let mut reader = reader(Role::Author);
     let lines: Vec<String> = AUTHOR_DONE.lines().map(str::to_owned).collect();
 
@@ -71,93 +64,30 @@ fn reads_a_recorded_run_to_its_outcome_and_usage() {
             EngineEvent::Activity {
                 summary: "Let me look at the tests.".into()
             },
-            EngineEvent::Used {
-                usage: priced(1240, 0.0042)
-            },
             EngineEvent::Activity {
                 summary: "bash: ls".into()
             },
             EngineEvent::Activity {
                 summary: "The flag is in place.".into()
             },
-            EngineEvent::Used {
-                usage: priced(1240 + 1560, 0.0042 + 0.0054)
-            },
             EngineEvent::Finished {
                 outcome: Outcome::Author(AuthorOutcome::Done {
                     summary: "Adds the --json flag.".into()
                 }),
                 session: SessionId("r1".into()),
-                usage: priced(1240 + 1560, 0.0042 + 0.0054),
             },
         ]
     );
 }
 
 #[test]
-fn sums_the_usage_of_every_message_and_compaction() {
-    let mut reader = reader(Role::SpecCheck);
-    let tool_result = json!({"type": "message_end", "message": {
-        "role": "toolResult", "content": [],
-        "usage": {"input": 5, "cacheRead": 7, "cacheWrite": 11, "cost": {"total": 0.125}},
-    }})
-    .to_string();
-    let compaction = json!({"type": "compaction_end", "result": {
-        "summary": "…", "usage": {"input": 200, "output": 30, "cost": {"total": 0.0625}},
-    }})
-    .to_string();
-    read_all(
-        &mut reader,
-        &[
-            session(),
-            assistant("Reading.", "toolUse", 0.25),
-            tool_result,
-            compaction,
-            assistant(&fenced(&json!({"outcome": "ready"})), "stop", 0.5),
-        ],
-    );
-
-    let event = reader.read_line(&settled(false)).unwrap();
-
-    assert!(matches!(
-        event,
-        Some(EngineEvent::Finished { usage, .. }) if usage == priced(100 + 23 + 230 + 100, 0.9375)
-    ));
-}
-
-#[test]
-fn reports_what_the_run_used_so_far_after_each_message() {
+fn reports_nothing_of_the_usage_a_message_claims() {
     let mut reader = reader(Role::Author);
-    read_all(
-        &mut reader,
-        &[session(), assistant("Reading.", "toolUse", 0.25)],
-    );
+    read_all(&mut reader, &[session()]);
 
-    let event = reader.read_line(&assistant("Editing.", "toolUse", 0.25));
+    let event = reader.read_line(&assistant("Reading.", "toolUse", 0.25));
 
-    assert_eq!(
-        event.unwrap(),
-        Some(EngineEvent::Used {
-            usage: priced(200, 0.5)
-        })
-    );
-}
-
-#[test]
-fn counts_no_cost_for_a_model_with_no_price() {
-    let mut reader = PiReader::new(Role::Author, false);
-
-    let event = reader.read_line(&assistant("Reading.", "toolUse", 0.0));
-
-    assert_eq!(
-        event.unwrap(),
-        Some(EngineEvent::Used {
-            usage: Usage {
-                tokens: Tokens(100),
-                cost: None
-            }
-        })
-    );
+    assert_eq!(event.unwrap(), None);
 }
 
 #[test]
@@ -386,7 +316,6 @@ fn reports_a_last_message_that_stopped_on_an_error() {
         Some(EngineEvent::Stopped {
             reason: StopReason::Error("401 invalid x-api-key".into()),
             session: Some(SessionId("r1".into())),
-            usage: Usage::default(),
         })
     );
 }

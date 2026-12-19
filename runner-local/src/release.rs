@@ -9,14 +9,15 @@ use domain::outcome::{Outcome, ReleaserOutcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
 use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
+use domain::ports::gateway::ModelGateway;
 use domain::ports::{PortError, PortResult};
 use domain::release::Release;
-use domain::run::{Bundle, ReleaseManifest, ReleaseRun, ReleaseSpec, RunEnd};
+use domain::run::{Bundle, ReleaseManifest, ReleaseRun, ReleaseSpec, RunEnd, RunId};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::host::{BundleError, Host, Layout, Place, Process};
-use crate::{Inner, Output, RunError, remove_dir, write_files};
+use crate::{Inner, Output, RunError, charged, remove_dir, write_files};
 
 /// Why a releaser crashed, as its run's end gives it.
 #[derive(Debug, thiserror::Error)]
@@ -56,11 +57,15 @@ impl From<ReleaseError> for RunEnd {
     }
 }
 
-pub async fn run<E, A, B, H>(inner: &Inner<E, A, B, H>, spec: ReleaseSpec) -> PortResult<ReleaseRun>
+pub async fn run<E, A, B, G, H>(
+    inner: &Inner<E, A, B, G, H>,
+    spec: ReleaseSpec,
+) -> PortResult<ReleaseRun>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    G: ModelGateway + 'static,
     H: Host,
 {
     // Refused while the runner stops: the next start runs the release again.
@@ -100,8 +105,8 @@ where
     released
 }
 
-async fn release<E, A, B, H>(
-    inner: &Inner<E, A, B, H>,
+async fn release<E, A, B, G, H>(
+    inner: &Inner<E, A, B, G, H>,
     spec: &ReleaseSpec,
     run_dir: &Path,
     started_at: jiff::Timestamp,
@@ -111,6 +116,7 @@ where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    G: ModelGateway + 'static,
     H: Host,
 {
     let shared = &inner.shared;
@@ -128,9 +134,14 @@ where
             None,
             engine_state,
         );
-        let invocation = inner
-            .engine
-            .release_invocation(spec, &inner.host.dirs(&layout).engine_state);
+        let gateway = inner
+            .gateway
+            .open(&spec.run, &spec.model, spec.budget)
+            .await?;
+        let invocation =
+            inner
+                .engine
+                .release_invocation(spec, &inner.host.dirs(&layout).engine_state, &gateway);
         write_files(&layout.engine_state, &invocation.files).await?;
         let place = inner
             .host
@@ -138,18 +149,33 @@ where
             .await?;
         PortResult::Ok((layout, place))
     };
-    let (layout, place) = tokio::select! {
-        prepared = prepared => prepared?,
-        () = stop.cancelled() => return Err(stopped()),
+    let prepared = tokio::select! {
+        prepared = prepared => prepared,
+        () = stop.cancelled() => Err(stopped()),
+    };
+    let (layout, place) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            inner.close_gateway(&spec.run, Usage::default()).await;
+            return Err(error);
+        }
     };
     let released = release_in(inner, spec, &layout, started_at, &place, stop).await;
     place.close().await;
-    released
+    let known = released
+        .as_ref()
+        .map_or_else(|_| Usage::default(), |run| run.usage);
+    let usage = inner.close_gateway(&spec.run, known).await;
+    released.map(|run| ReleaseRun {
+        end: charged(run.end, usage, spec.budget),
+        usage,
+        ..run
+    })
 }
 
 /// Runs the releaser in `place` to its end, and bundles its commit once it is done.
-async fn release_in<E, A, B, H>(
-    inner: &Inner<E, A, B, H>,
+async fn release_in<E, A, B, G, H>(
+    inner: &Inner<E, A, B, G, H>,
     spec: &ReleaseSpec,
     layout: &Layout,
     started_at: jiff::Timestamp,
@@ -160,6 +186,7 @@ where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    G: ModelGateway + 'static,
     H: Host,
 {
     let shared = &inner.shared;
@@ -168,16 +195,16 @@ where
         Err(error) => Err(error),
     };
     let output = started.map_err(RunError::Spawn)?;
-    let (end, usage) = follow(
-        inner.engine.reader(Role::Releaser, &spec.model),
+    let mut usage = Usage::default();
+    let mut end = follow(
+        inner.engine.reader(Role::Releaser),
         output,
-        spec.budget,
+        (&inner.gateway, &spec.run, spec.budget, &mut usage),
         shared.config.release_timeout,
         shared.config.stop_grace,
         stop,
     )
-    .await;
-    let mut end = end?;
+    .await?;
     let mut bundled = None;
     if matches!(
         end,
@@ -199,45 +226,44 @@ where
     })
 }
 
-/// Reads the releaser's output until it ends, spends `budget`, `timeout` passes or the runner
-/// stops it; returns how it ended and what it used.
+/// Reads the releaser's output until it ends, spends the budget the gateway counts against
+/// the run, `timeout` passes or the runner stops it; returns how it ended, and keeps in
+/// `usage` what the gateway counted.
 async fn follow(
     mut reader: impl StreamReader,
     mut output: Output<impl Process>,
-    budget: Amount,
+    (gateway, run, budget, usage): (&impl ModelGateway, &RunId, Amount, &mut Usage),
     timeout: Duration,
     grace: Duration,
     stop: &CancellationToken,
-) -> (PortResult<RunEnd>, Usage) {
+) -> PortResult<RunEnd> {
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
     let mut ending = None;
-    let mut usage = Usage::default();
     loop {
         tokio::select! {
             biased;
             () = stop.cancelled() => {
                 output.process.stop(grace).await;
-                return (Err(stopped()), usage);
+                return Err(stopped());
             }
             () = &mut deadline => {
                 output.process.stop(grace).await;
-                return (Ok(ReleaseError::Timeout.into()), usage);
+                return Ok(ReleaseError::Timeout.into());
+            }
+            used = gateway.used(run, *usage) => {
+                *usage = used;
+                if ending.is_none() && usage.spends(budget) {
+                    output.process.stop(grace).await;
+                    return Ok(RunEnd::BudgetSpent);
+                }
             }
             line = output.next_line() => match line {
                 Ok(Some(line)) => {
                     match reader.read_line(&line) {
-                        Ok(Some(EngineEvent::Used { usage: used })) => {
-                            usage = used;
-                            if ending.is_none() && usage.spends(budget) {
-                                output.process.stop(grace).await;
-                                return (Ok(RunEnd::BudgetSpent), usage);
-                            }
-                        }
                         Ok(Some(event)) => {
-                            if let Some((end, used)) = ended(event) {
+                            if let Some(end) = ended(event) {
                                 ending = Some(end);
-                                usage = used;
                             }
                         }
                         Ok(None) => {}
@@ -255,45 +281,36 @@ async fn follow(
     }
     let (status, stderr) = output.process.wait().await;
     debug!(?status, "releaser exited");
-    let ending = ending.unwrap_or_else(|| {
+    Ok(ending.unwrap_or_else(|| {
         ReleaseError::Crashed(match status {
             Ok(status) => format!("the engine exited ({status}): {stderr}"),
             Err(error) => format!("the engine was lost: {error}"),
         })
         .into()
-    });
-    (Ok(ending), usage)
+    }))
 }
 
 /// How the releaser ended, once an event says so.
-fn ended(event: EngineEvent) -> Option<(RunEnd, Usage)> {
+fn ended(event: EngineEvent) -> Option<RunEnd> {
     match event {
-        EngineEvent::Finished { outcome, usage, .. } => {
-            let ending = match outcome {
-                Outcome::Releaser(_) => RunEnd::Finished { outcome },
-                other => {
-                    ReleaseError::Crashed(format!("the engine answered as the {:?}", other.role()))
-                        .into()
-                }
-            };
-            Some((ending, usage))
-        }
-        EngineEvent::Stopped { reason, usage, .. } => {
-            let end = match reason {
-                StopReason::BudgetSpent => RunEnd::BudgetSpent,
-                StopReason::Error(reason) => ReleaseError::Crashed(reason).into(),
-            };
-            Some((end, usage))
-        }
-        EngineEvent::SessionStarted { .. }
-        | EngineEvent::Activity { .. }
-        | EngineEvent::Used { .. } => None,
+        EngineEvent::Finished { outcome, .. } => Some(match outcome {
+            Outcome::Releaser(_) => RunEnd::Finished { outcome },
+            other => {
+                ReleaseError::Crashed(format!("the engine answered as the {:?}", other.role()))
+                    .into()
+            }
+        }),
+        EngineEvent::Stopped { reason, .. } => Some(match reason {
+            StopReason::BudgetSpent => RunEnd::BudgetSpent,
+            StopReason::Error(reason) => ReleaseError::Crashed(reason).into(),
+        }),
+        EngineEvent::SessionStarted { .. } | EngineEvent::Activity { .. } => None,
     }
 }
 
 /// Saves the bundle of the release commit, on the release branch, as the run's.
-async fn bundle<E, A, B, H>(
-    inner: &Inner<E, A, B, H>,
+async fn bundle<E, A, B, G, H>(
+    inner: &Inner<E, A, B, G, H>,
     spec: &ReleaseSpec,
     run_dir: &Path,
     place: &H::Place,
@@ -302,6 +319,7 @@ where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    G: ModelGateway + 'static,
     H: Host,
 {
     let base = &spec.target.base;

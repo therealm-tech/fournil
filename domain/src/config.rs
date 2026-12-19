@@ -518,6 +518,18 @@ pub struct KubernetesConfig {
     /// in the cluster, where a `NetworkPolicy` admits the run pods alone to it.
     #[serde(default)]
     pub broker: Option<BrokerEndpoint>,
+    /// The `fournil gateway` the run pods reach their model through.
+    pub gateway: GatewayControl,
+}
+
+/// How fournil drives the model gateway of the run pods.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GatewayControl {
+    /// The URL of its control API, such as a Service's: `http://fournil-gateway.fournil.svc:7081`.
+    pub url: String,
+    /// The file holding the token it admits fournil with, as `fournil gateway` reads it.
+    pub token_file: PathBuf,
 }
 
 /// The broker's address where the runs reach it.
@@ -1033,7 +1045,13 @@ mod tests {
         let mut json = minimal();
         json["projects"][0]["broker"] = serde_json::json!(true);
         json["runner"] = serde_json::json!({
-            "kubernetes": {"image": "registry.example/fournil-run:1"},
+            "kubernetes": {
+                "image": "registry.example/fournil-run:1",
+                "gateway": {
+                    "url": "http://fournil-gateway.fournil.svc:7081",
+                    "token_file": "/run/secrets/fournil-gateway-token",
+                },
+            },
         });
         if let Some(broker) = broker {
             json["runner"]["kubernetes"]["broker"] = broker;
@@ -1165,6 +1183,21 @@ mod tests {
         assert_eq!(
             (kubernetes.namespace.as_str(), kubernetes.start_timeout),
             ("fournil-runs", Duration::from_mins(5))
+        );
+    }
+
+    #[test]
+    fn refuses_run_pods_without_a_gateway() {
+        let mut json = minimal();
+        json["runner"] = serde_json::json!({
+            "kubernetes": {"image": "registry.example/fournil-run:1"},
+        });
+
+        let result = serde_json::from_value::<OperatorConfig>(json);
+
+        assert!(
+            result.is_err_and(|e| e.to_string().contains("gateway")),
+            "a Kubernetes runner without a gateway"
         );
     }
 

@@ -936,11 +936,14 @@ dependencies = [
 name = "engine-pi"
 version = "0.0.0"
 dependencies = [
+ "axum",
  "domain",
+ "gateway",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
  "tracing",
  "uuid",
 ]
@@ -1123,6 +1126,7 @@ dependencies = [
  "event-log-jsonl",
  "forge-github",
  "forge-gitlab",
+ "gateway",
  "jiff 1.1.1",
  "mcp",
  "mockall",
@@ -1257,6 +1261,26 @@ dependencies = [
  "memchr",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gateway"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "clap",
+ "domain",
+ "futures-util",
+ "rand",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "wiremock",
 ]
 
 [[package]]

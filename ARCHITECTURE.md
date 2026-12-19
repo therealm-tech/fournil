@@ -611,15 +611,21 @@ needs the model's price at that moment: pi's catalogue for the Anthropic kinds, 
 `fournil run` reads at start-up as `fournil ui` does, the declared prices for an endpoint's model;
 a model that lost its price sends the ticket to a person with `model_unpriced`.
 
-The credential reaches the run and nothing else. The runner sets it in the environment of that
-run's engine process alone, never in fournil's own: an Anthropic API key as `ANTHROPIC_API_KEY`,
-a subscription token as `ANTHROPIC_OAUTH_TOKEN`, an endpoint's key as `FOURNIL_MODEL_API_KEY`,
-which the `models.json` the runner writes in the run's engine state names by variable rather than
-by value, with the endpoint's URL and prices. The engine's invocation keeps these variables apart
-from the others, in a field its `Debug` output redacts, so no log, event, transcript, error or
-file of the run carries the credential. A run pod takes it, as every variable of its engine,
-from the run's own Secret, deleted with the pod: never from its spec, an annotation, a log line
-or an error. `engines.pi.pass_env` passes through only what fournil's own environment holds,
+fournil hands the credential to the run and to nothing else. The runner sets it in the
+environment of that run's engine process alone, never in fournil's own: an Anthropic API key as
+`ANTHROPIC_API_KEY`, a subscription token as `ANTHROPIC_OAUTH_TOKEN`, an endpoint's key as
+`FOURNIL_MODEL_API_KEY`, which the `models.json` the runner writes in the run's engine state names
+by variable rather than by value, with the endpoint's URL and prices. The engine's invocation keeps
+these variables apart from the others, in a field its `Debug` output redacts, so no log, event,
+error or file that fournil writes carries the credential. A run pod takes it, as every variable
+of its engine, from the run's own Secret, deleted with the pod: never from its spec, an
+annotation, a log line or an error.
+
+The agent, though, runs its tools in that environment, so it reaches the credential like anything
+else it can read: it can print it into its transcript, write it into a file or a commit, and an
+injected prompt can send it out, since a run pod reaches the internet and a local run reaches
+whatever its host does. Under the local runner, a run also reads the environment of every other
+run going on, whatever workspace it belongs to. `engines.pi.pass_env` passes through only what fournil's own environment holds,
 such as a proxy's address.
 
 #### Accounts and sign-in
@@ -790,7 +796,7 @@ takes the UI's page or an allowed origin.
 | workspace content | an old link leading to another workspace | a slug stays its workspace's for good, and taken by none once it is deleted |
 | workspace slugs | an account listing them through `slug-taken` | slugs are not secret: one grants nothing without a membership |
 | workspace content | an account attaching repositories it should not read | only an instance admin attaches, and lists the instance's repositories |
-| workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
+| workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays, and a run or a message through the workspace it was charged to: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
 | workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the local runner gives none, its agents reading what fournil's account reads (Limitations) |
 | workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
@@ -809,12 +815,20 @@ takes the UI's page or an allowed origin.
 | model credentials key | a copy of the database without the key file | the credentials stay sealed |
 | model credentials key | the key file leaked | it opens every credential of a database copy: replacing it, and every credential, is the remedy |
 | model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as fournil's account does, so every stored credential of the instance (Limitations); the Kubernetes runner gives a run neither |
-| model credentials | a run of another workspace | each run gets its own provider's credential, opened at its start |
-| model credentials | the logs, events, transcripts or files a run leaves | the credential lives in the engine process's environment alone, and reaches a run pod only through the run's own Secret, deleted with it; the `models.json` of a run names its variable, not its value |
+| model credentials | a run of another workspace, under the Kubernetes runner | each run gets its own provider's credential, opened at its start, in a pod and a Secret of its own; under the local runner, a run reads the environment of every other run going on |
+| model credentials | the logs, events, errors and files fournil writes | the credential lives in the engine process's environment alone, and reaches a run pod only through the run's own Secret, deleted with it; the `models.json` of a run names its variable, not its value |
+| model credentials | the run's own agent, or a prompt injected into it | none: the agent's tools run in the engine's environment, so the agent can write the credential into its transcript, a file or a commit, or send it wherever the run reaches, the internet included |
+| repositories | a run reading the managed repositories another workspace holds in the same project | a run's mirrors are the managed repositories its own workspace holds and the project's context; under the Kubernetes runner its pod gets nothing else, while under the local runner the agent can read the runner's other mirrors on disk |
+| repositories | two repositories whose names differ by an extension | each has a mirror of its own, named after its whole path, and a run's copy holds only what that mirror's branches and tags reach |
+| broker messages | a run of another workspace sharing the project | a grant names the workspace the run is charged to, and a message reaches only the runs of the workspace that posted it; under the local runner, a run can read another run's token from its environment |
+| conversations and budgets | a ticket whose repository moves to another workspace | its next run starts a session of its own: neither the scheduler nor the runner resumes a session a run of another workspace held, and the new workspace counts only its own runs' attempts and spending |
+| workspace content | a run started while its repository changes workspace | a run, its end and its broker messages show to the workspace they were charged to alone; the stays decide only for events that name no workspace |
 | budgets | an outsider labelling an issue with a costly profile | a profile label counts only when someone with triage access or more applied it last |
 | a deleted workspace's data | another workspace attaching the repository | the purge erases the deleted workspace's runs, and keeps what the other makes |
+| a deleted workspace's data | a release run still being prepared when the purge comes | its manifest, naming its workspace, is written before anything is prepared, so the purge cancels it, being prepared or running, and erases its directory |
 
-What it does not stop: a person who holds an admin's session invites anyone while it lasts; a
+What it does not stop: a run's agent reads its model credential, and can leak it as above; a
+person who holds an admin's session invites anyone while it lasts; a
 stolen cookie works until it expires, the account's epoch changes, or the person logs out on that
 instance, and what it created in the meantime, an API token or a linked identity, stays until
 its owner removes it or an admin resets the account. The
@@ -1242,7 +1256,7 @@ restart; a request would make one agent wait on another, which `Depends-on:` alr
 and the forge enforces. A message stays within its project, like the mirrors: projects share no
 context.
 
-**The broker is the sandbox's only way out, and it is an MCP server.** An engine already speaks
+**The broker is the sandbox's only way to the other agents, and it is an MCP server.** An engine already speaks
 MCP, so the broker needs nothing engine-specific beyond mounting a server. It carries text and
 acts on nothing: no forge call, no other project's data, nothing a run could use to widen its
 power. A token per run, revoked when the run ends, makes it safe to reach from a runner that
@@ -1381,9 +1395,11 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **A broker message is data, never an instruction**, wherever it is shown: to an agent framed as
   untrusted, to a person escaped.
 - **No broker message crosses two projects or two workspaces**, and the sender of a message is
-  the run its token was given to. A message recorded with no workspace reaches no run.
+  the run its token was given to. A message recorded with no workspace reaches no run. Under the
+  local runner, an agent can read another run's token from its environment and speak as that run.
 - **A run mirrors only the managed repositories its own workspace holds**, whatever workspace
-  holds the project's others, and no two repositories share a mirror.
+  holds the project's others, and no two repositories share a mirror. Under the local runner, the
+  agent can still read the runner's other mirrors on disk; a run pod holds its own alone.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing
   of the cluster but DNS and the broker's port; `fournil run` starts no run in a namespace whose
   run pods reach the API server, their node or a metadata endpoint.

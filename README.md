@@ -40,8 +40,8 @@ fournil runs that loop. The human work is deciding what to build.
   mise use -g npm:@earendil-works/pi-coding-agent@1.10.0
   ```
 
-- A model provider credential for it: an Anthropic API key in `ANTHROPIC_API_KEY`, or a Claude
-  subscription token in `ANTHROPIC_OAUTH_TOKEN` (`claude setup-token` prints one).
+- A model provider for it, which each workspace adds in the UI: an Anthropic API key, a Claude
+  subscription token (`claude setup-token` prints one), or an endpoint speaking the OpenAI API.
 - On GitHub, a GitHub App installed on every owner whose repositories fournil reads or manages,
   with read and write access to contents, issues, pull requests, actions and workflows, and read
   access to checks, commit statuses and metadata. Its private key is a PEM file.
@@ -102,17 +102,14 @@ auto_release = { enabled = true, grace = "1h" }
 forge = "corp"
 path = "platform/auth"
 
-[roles]
-# Models as pi names them, `<provider>/<model>`.
-spec_check = { model = "anthropic/claude-haiku-5-5" }
-author = { model = "anthropic/claude-opus-5-5" }
-reviewer = { model = "anthropic/claude-opus-5-5" }
-# Makes the release commit and its note; the author's settings when unset.
-releaser = { model = "anthropic/claude-sonnet-5-5" }
+[model_providers]
+# Seals the workspaces' model credentials; `fournil run` opens them with it.
+key_file = "/run/secrets/fournil-model-credentials.key"
 
 [engines.pi]
-# The variables of fournil's environment the agents receive: their only credential.
-pass_env = ["ANTHROPIC_OAUTH_TOKEN"]
+# The variables of fournil's environment the agents receive, such as a proxy's. A run's model
+# credential comes from its workspace's provider, never from here.
+pass_env = ["HTTPS_PROXY"]
 
 # Optional: what every runner shares.
 [runner]
@@ -150,16 +147,6 @@ deadline = "24h"
 # run in the cluster.
 broker = { listen = "0.0.0.0:7070", url = "http://fournil-broker.fournil.svc:7070" }
 
-[budgets]
-# "usd" or "tokens": every amount below counts in it.
-unit = "usd"
-per_ticket = 10.0
-# Covers one release run.
-per_release = 5.0
-attempts = 3
-daily = 50.0
-per_milestone = 200.0
-
 [timing]
 poll_interval = "1m"
 ci_timeout = "1h"
@@ -176,30 +163,19 @@ url_file = "/run/secrets/slack-webhook"
 super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil-admin" }
 ```
 
-Only `state_dir`, `database.url`, `forges`, `projects`, `roles` and `budgets.per_ticket` are
-required, and `auth.super_admin` for `fournil ui`; the example
-shows the other settings at their defaults or with typical values. An unknown setting is refused.
+Only `state_dir`, `database.url`, `forges` and `projects` are required, and
+`auth.super_admin` for `fournil ui`; the example shows the other settings at their defaults or
+with typical values. An unknown setting is refused, and so are `[roles]` and `[budgets]`: each
+workspace sets its models and budgets on its *Profiles* page.
 
-Budgets count in dollars or in tokens, never both. In tokens, every amount is a whole number and
-`per_release` is required, as in:
-
-```toml
-[budgets]
-unit = "tokens"
-per_ticket = 2_000_000
-per_release = 500_000
-daily = 20_000_000
-```
+A deployment whose file still has them moves them to a workspace before `fournil run` works
+again: in `fournil ui`, create a workspace, attach the repositories to it under *Admin* as an
+instance admin, add a model provider under *Model providers*, and set the default models and
+budget under *Profiles*. Then remove the two sections from the file.
 
 `fournil run` refuses to start when `runner.local.pi.program` is not found or does not start with an empty
 home, and every run launches the absolute path it found. Through mise, give the real binary:
 `mise which pi`.
-
-A budget in dollars refuses a model with no price for any role: a model has one when pi lists it
-with a price for the credentials of `pass_env`, which `fournil run` asks pi at start-up. A local
-model, or a model of a subscription plan, has none. `fournil run` reads `[budgets]`
-again before each pass over the tickets, so a change applies from each ticket's next attempt; it
-reads every other setting at start-up.
 
 The command line takes these options, each also set by its environment variable:
 
@@ -217,7 +193,15 @@ fournil run
 
 It polls the forges every `poll_interval` and moves each ticket a step further. A maintainer starts
 a ticket by labelling an issue that has a milestone `fournil::ready`; the label then shows where
-the ticket stands. It first applies the database migrations it lacks. Only one `fournil run` works
+the ticket stands. It works the repositories a workspace holds, once that workspace's defaults set
+a model for every role, and leaves the others alone.
+
+A maintainer, an account with the triage role or more, picks a profile of the workspace for a
+ticket with its label `fournil::profile::<name>`: the ticket's runs then take the profile's
+models for the roles it sets, the defaults' for the others, and count against the profile's
+budget. A profile label someone below triage applied last counts for nothing. Two such labels, or
+one naming no profile, hand the ticket to a person. Fournil reads the labels again before each
+attempt, so a change applies from the next one, and what the ticket spent so far still counts. It first applies the database migrations it lacks. Only one `fournil run` works
 on a database at a time: a second one refuses to start.
 
 `SIGTERM` or `SIGINT` stops it once the current tick has ended: it stops the agents still running,
@@ -390,9 +374,9 @@ role says what each member does:
 | member | everything, transcripts and agents' messages included | nothing |
 | viewer | the board, tickets, costs and history, without what agents wrote | nothing |
 
-The last owner can neither leave nor be demoted. An instance admin attaches repositories to any
-workspace, and reads none it is not a member of. `fournil run` works every repository of the configuration, whichever workspace holds
-it.
+The last owner can neither leave nor be demoted. An instance admin reads no workspace it is not
+a member of. Deleting a workspace removes its members' access and its model credentials at once;
+`fournil run` then stops its runs and erases their mirrors, clones, artifacts and transcripts.
 
 A workspace's owners and admins add its model providers under *Model providers*: an Anthropic
 API key, a Claude subscription token as `claude setup-token` makes, or an endpoint speaking the
@@ -402,7 +386,8 @@ it encrypted and never shows it again, in the UI or the API. An account makes 10
 in 10 minutes, and a workspace's admins 20 together; past that, adding a provider or changing
 its credential or base URL waits, and the answer says how long. A new base URL takes the
 endpoint's key again. A provider's credential is sealed with a key of the operator's, without
-which no provider can be added or changed:
+which no provider can be added or changed, and no run on a provider with a credential can start:
+`fournil run` opens it at the start of each run, and hands it to that run's agent alone.
 
 ```toml
 [model_providers]
@@ -429,8 +414,12 @@ in dollars refuses a model with no price, its own or one it follows from the def
 shows every member and viewer the budget of the defaults and of each profile, and which models
 without a price keep a profile in tokens.
 
-`fournil run` takes its models and budgets from `[roles]` and `[budgets]`: what *Model
-providers* and *Profiles* set does not reach its runs.
+Every run of a ticket, its review included, counts against the budget of the ticket's profile,
+or the defaults' for a ticket without one; each profile's daily and per-milestone caps count its
+own tickets alone. A release run takes the defaults' releaser and `per_release`. A budget in
+dollars needs a price for each model at the start of every attempt: pi's catalogue for
+Anthropic's models, the declared prices for an OpenAI-compatible endpoint's; a model that lost
+its price hands the ticket to a person.
 
 A login lasts eight hours. Draw a session key so that a restart keeps people logged in:
 

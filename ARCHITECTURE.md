@@ -131,8 +131,9 @@ reports the budget spent, since the engine does not stop by itself.
 The local process runner runs the engine as a child process in a process group of its own, with
 an emptied environment: `PATH`, the locale, for the author and the releaser what `mise` sets for
 the repository's tools and where mise keeps them, the variables the operator passes through, and
-the engine's own. Its `HOME` is a directory of the run's own, so nothing in the home of fournil's
-account, its git configuration, SSH keys or CLI logins, is in reach of the agent. What a run starts with is the
+the engine's own, the run's model credential and broker token among them. Its `HOME` is a
+directory of the run's own, so nothing in the home of fournil's account, its git configuration,
+SSH keys or CLI logins, is in reach of the agent. What a run starts with is the
 operator's: the home starts as a copy of a template directory, empty without one, and the
 variables the operator sets go over all the others, so an operator shapes the agents' machine
 without a change to fournil. Stopping a run stops the whole
@@ -151,9 +152,11 @@ then starts it in a pod of its own, in a namespace that holds nothing but run po
 first process sleeps; the runner copies the run's directory in, the ticket's repository, the
 workspace, the mirrors, the home and the engine's state, as one archive through `exec`, installs
 the repository's tools with mise there for the author and the releaser, then starts the engine
-through another `exec`, whose output it reads as the local runner reads a child's. The engine there is the image's pi; the
-binary `[runner.local.pi]` names still lists the models and their prices at start-up. The engine's variables come from a Secret of
-the run's own, which the pod owns, so that the cluster deletes it with the pod: the pod mounts no
+through another `exec`, whose output it reads as the local runner reads a child's. The engine
+there is the image's pi; the binary `[runner.local.pi]` names still lists the models and their
+prices at start-up. The engine's variables, the run's model credential and broker token among
+them, come from a Secret of the run's own, which the pod owns, so that the cluster deletes it
+with the pod: the pod mounts no
 other Secret, no service account token, no host path and no volume but two empty directories of
 the configured size, runs as an unprivileged user of a user namespace of its own on a read-only
 root filesystem with every capability dropped, under the `RuntimeClass` the operator names, a
@@ -235,9 +238,10 @@ does not match.
 The engine reads each `message_end` and `compaction_end`, sums their `usage` into the run's tokens
 and their `usage.cost.total` into its cost, and reports the usage so far after each: pi has no
 spending cap, in dollars or in tokens, so the runner stops the run once the usage spends its
-budget. A model has a price when pi's catalogue gives it one: at start-up, the engine asks pi in
-RPC mode for the models the credentials passed through reach (`get_available_models`), and a
-model it does not list, or lists with no price, gets a cost of `n/a`. pi exits with 0 even when a
+budget. An Anthropic model has a price when pi's catalogue gives it one: at start-up, the engine
+asks pi in RPC mode for the models a placeholder Anthropic key reaches (`get_available_models`),
+and a model it does not list, or lists with no price, gets a cost of `n/a`; an endpoint's model
+has the prices its provider declares, which pi reads from the run's `models.json`. pi exits with 0 even when a
 run was aborted:
 `agent_settled` ends the run, and the stop reason of the agent's last message says whether it
 finished, hit the model's output limit or failed on an error.
@@ -248,9 +252,8 @@ they read declares reaches them. The runner runs no mise for them either, so the
 variable of the branch's `mise.toml`. The author and the releaser get `bash`, `edit` and `write` on
 top, and run with `--approve`: they follow the repository's `AGENTS.md`, its `.agents/skills`
 and what it declares under `.pi/`. pi asks no one before a tool call. With an agent directory of
-its own, pi reads no login of the operator's account: its credential comes through the variables
-the operator passes through. The engine and the model are set per role; the releaser takes the
-author's unless set.
+its own, pi reads no login of the operator's account: its credential is the one the runner sets
+for the run, from the workspace's provider. The model is set per role, by the ticket's plan.
 
 The run's MCP servers are written to `mcp.json` in its agent directory: none, or for an author
 run of a project with a broker that one server, its endpoint and an `Authorization` header that
@@ -470,6 +473,26 @@ withholds a ticket's questions and escalation reason, a release's note, why its 
 titles and why it is stuck, the free-text fields of events, broker messages and transcripts
 (403), and keeps the codes.
 
+`fournil run` works a ticket for the workspace that holds its repository when the tick reads it:
+before each pass the scheduler reads, through the `Workspaces` port that
+[fournil/src/workspaces.rs](fournil/src/workspaces.rs) implements over the database, which
+workspace holds each repository, with its defaults and profiles. A configured repository no
+workspace holds gets no work, and a workspace whose defaults lack a model for some role starts
+nothing and moves no ticket, without sending any to a person; each is logged once, at `info`.
+The board of such a workspace says so, from the `defaultModels` of its projects.
+
+Deleting a workspace records, in the transaction that deletes it, one row of
+`repository_purges` per stay of a repository in it: the repository, and when the stay began and
+ended. `fournil run` takes the pending purges before each pass
+([fournil/src/purge.rs](fournil/src/purge.rs)): it cancels the workspace's runs still going on
+the repository, erases the directory of each run the workspace made there, bundle, manifest,
+transcript and engine state, and, unless another workspace holds the repository now, the
+runner's mirror and the publisher's clone of it; then it marks the purge done. A run's manifest
+records the workspace its budget counts against, which is how a purge tells the deleted
+workspace's runs from those another workspace made since; a manifest that records none counts as
+the deleted workspace's when its run started during the stay. A purge that fails is taken again
+on the next pass, and erasing what is already gone changes nothing.
+
 The single-page app lives in [ui/web/](ui/web/): React and TypeScript, built by Vite into
 `ui/web/dist`, which [ui/build.rs](ui/build.rs) embeds in the crate and
 [ui/src/web.rs](ui/src/web.rs) serves for every path the API and the login flow do not answer,
@@ -541,6 +564,44 @@ the defaults that would leave a dollar profile on such a model answers 409 `unpr
 naming the profiles. The defaults and profiles, with their models, are for owners and admins;
 every member and viewer reads `/budgets`, the caps of the defaults and of each profile and the
 models without a price each runs with, by provider name, since they say what a ticket may spend.
+
+#### The models and budget of a run
+
+A ticket runs under a plan ([scheduler/src/plan.rs](scheduler/src/plan.rs)) the scheduler
+resolves before each attempt, from its issue's `fournil::profile::<name>` labels. A label counts
+only when the account that applied it last, as the forge's timeline or label events report it,
+has triage access or more: issue templates apply labels for anyone. No counted label runs the
+ticket on the defaults; one naming a profile of the workspace runs it on that profile's models for
+the roles it sets and the defaults' for the others, under the profile's whole budget. Two counted
+labels, or one naming no profile, send the ticket to `needs-human` with
+`profile_labels_conflict` or `unknown_profile`, and cancel its run still going. A release run
+belongs to no ticket: it always takes the defaults' releaser and `per_release`.
+
+Every run of a ticket, the reviewer's included, records in its manifest the workspace and the
+profile it counts against. The ticket's budget counts all its runs, whatever plan each ran
+under, so a label changed between two attempts applies from the next one and the spend so far
+still counts: a budget below it stops the ticket, and a change of unit counts that spend in the
+new unit, or sends the ticket to a person when a run of it has no price. Each profile's daily and
+per-milestone caps count the runs that recorded that profile, and the defaults' those that
+recorded none; no cap spans the whole workspace.
+
+The model of each attempt is opened at its start. A provider with a credential needs
+`[model_providers] key_file`: without it, or when the credential does not open under it, the
+ticket goes to a person with `model_unavailable`, and the log says which. A budget in dollars
+needs the model's price at that moment: pi's catalogue for the Anthropic kinds, which
+`fournil run` reads at start-up as `fournil ui` does, the declared prices for an endpoint's model;
+a model that lost its price sends the ticket to a person with `model_unpriced`.
+
+The credential reaches the run and nothing else. The runner sets it in the environment of that
+run's engine process alone, never in fournil's own: an Anthropic API key as `ANTHROPIC_API_KEY`,
+a subscription token as `ANTHROPIC_OAUTH_TOKEN`, an endpoint's key as `FOURNIL_MODEL_API_KEY`,
+which the `models.json` the runner writes in the run's engine state names by variable rather than
+by value, with the endpoint's URL and prices. The engine's invocation keeps these variables apart
+from the others, in a field its `Debug` output redacts, so no log, event, transcript, error or
+file of the run carries the credential. A run pod takes it, as every variable of its engine,
+from the run's own Secret, deleted with the pod: never from its spec, an annotation, a log line
+or an error. `engines.pi.pass_env` passes through only what fournil's own environment holds,
+such as a proxy's address.
 
 #### Accounts and sign-in
 
@@ -729,6 +790,10 @@ takes the UI's page or an allowed origin.
 | model credentials key | a copy of the database without the key file | the credentials stay sealed |
 | model credentials key | the key file leaked | it opens every credential of a database copy: replacing it, and every credential, is the remedy |
 | model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as fournil's account does, so every stored credential of the instance (Limitations); the Kubernetes runner gives a run neither |
+| model credentials | a run of another workspace | each run gets its own provider's credential, opened at its start |
+| model credentials | the logs, events, transcripts or files a run leaves | the credential lives in the engine process's environment alone, and reaches a run pod only through the run's own Secret, deleted with it; the `models.json` of a run names its variable, not its value |
+| budgets | an outsider labelling an issue with a costly profile | a profile label counts only when someone with triage access or more applied it last |
+| a deleted workspace's data | another workspace attaching the repository | the purge erases the deleted workspace's runs, and keeps what the other makes |
 
 What it does not stop: a person who holds an admin's session invites anyone while it lasts; a
 stolen cookie works until it expires, the account's epoch changes, or the person logs out on that
@@ -792,6 +857,10 @@ stateDiagram-v2
   awaitingMerge --> running : a person requests changes
   awaitingMerge --> [*] : a person merges
   needsHuman --> ready : a maintainer labels it ready again
+  note left of needsHuman
+    from any other state: conflicting or unknown profile labels,
+    a model that cannot be opened, or a dollar budget on a model with no price
+  end note
 ```
 
 The person stays in control through the labels:
@@ -801,6 +870,9 @@ The person stays in control through the labels:
 - **Removing the `fournil::*` label cancels the ticket**: the run is stopped and its slot freed.
 - **`needs-human` is final for fournil.** Nothing but a person setting `ready` again moves the
   ticket out of it.
+- **What the workspace cannot run sends the ticket to `needs-human` from any other state**: two
+  profile labels a maintainer applied, one naming no profile, a model whose credential cannot be
+  opened, or a dollar budget on a model that has no price.
 
 A person's change request on the pull request sends the ticket back to `running` from `ci`,
 `review`, `merging` or `awaiting-merge`, like the reviewer's. Every return to `running` after a
@@ -992,9 +1064,9 @@ question moves its label on.
 | forges | each forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
 | event log | fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
-| database | fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil run`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members, model providers with their sealed credentials, defaults and profiles | which instance is active, who signs in to the UI, what each workspace runs with |
+| database | fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil run`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers with their sealed credentials, defaults and profiles, and the purges of deleted workspaces | which instance is active, who signs in to the UI, which workspace holds each repository and what it runs with |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
-| operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's super admin, login providers and email allowlist | what fournil may do |
+| operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, sensitive paths, engines, the model credentials key, the UI's super admin, login providers and email allowlist | what fournil may do |
 | repository | the project | conventions, test commands, skills, its release skill, `mise.toml` | how the work is done |
 
 The scheduler's memory holds only what it has already done once: a stuck milestone, a spent
@@ -1003,8 +1075,8 @@ a report can go out again, and a consumer counts a run's end once per `runId`; a
 the forge holding its marker.
 The daily and per-milestone caps add up the cost of the runs in the artifact store, since
 midnight UTC for the daily cap and across the milestone's tickets for the other, each manifest
-recording the milestone of its ticket. They count in the budgets' unit; in dollars, a run with no
-price counts nothing.
+recording the milestone of its ticket and the profile it counted against. They count in their
+budget's unit; in dollars, a run with no price counts nothing.
 
 The event log carries the same costs, so it alone answers what each agent run cost, and so each
 ticket, milestone, project or day. `run.started` opens the story of a ticket's run and
@@ -1221,12 +1293,18 @@ which a model does not write.
 price, a local one for instance, consumes: a budget in either says what it caps, while a sum of
 both would mean nothing. Every run records its tokens, and its dollars when its model has a price,
 so the UI and the API show both side by side and a budget in tokens counts every run. A budget in
-dollars refuses a model with no price, which it could not count. The scheduler reads the budgets
-again before each pass over the tickets, so an operator raises or lowers a budget without a
-restart: a ticket's next attempt gets what the new budget leaves of what its runs already spent,
-and a ticket already past it stops. A change of unit counts that spend in the new unit, tokens
-always being known; when a run of the ticket has no price, its spend has no dollar value, and the
-ticket goes to a person.
+dollars refuses a model with no price, which it could not count. The scheduler reads the
+workspaces' budgets again before each pass over the tickets, so a workspace raises or lowers a
+budget without a restart: a ticket's next attempt gets what the new budget leaves of what its
+runs already spent, and a ticket already past it stops. A change of unit counts that spend in the
+new unit, tokens always being known; when a run of the ticket has no price, its spend has no
+dollar value, and the ticket goes to a person.
+
+**Models and budgets belong to the workspace, not to the operator's file.** A team picks its
+providers, pays for its models and caps its spending; the operator's file says what fournil may
+reach, never what a team spends. `fournil run` refuses a file that still sets `[roles]` or
+`[budgets]`, naming the workspace's *Profiles* page, rather than running on settings it would
+otherwise ignore.
 
 **Skills live in the repository.** fournil fetches nothing: the instructions an agent follows are
 files at a commit, and the commit is recorded in the run's events.
@@ -1255,10 +1333,12 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   only the author and the releaser, whose agents run commands, get its tools and its environment.
   Instructions and `mise.toml` come from the ticket's repository alone, never from a mirror.
 - **A ticket's budget covers all its attempts**, its review included, and the ticket stops at
-  whichever of the budget or the attempt limit is reached first. Daily and per-milestone caps
-  apply across tickets. Every budget and cap counts in the one unit `[budgets]` sets.
-- **A budget in dollars never covers a model with no price**: `fournil run` refuses to start, and
-  keeps the budgets it last read when the file changes to that.
+  whichever of the budget or the attempt limit is reached first. Each profile's daily and
+  per-milestone caps, and the defaults', apply across their own tickets. A budget and its caps
+  count in the one unit it sets.
+- **A budget in dollars never covers a model with no price**: the API refuses one, and an attempt
+  whose model has lost its price goes to a person instead of starting.
+- **A profile label counts only when an account with triage access or more applied it last.**
 - **Auto-merge requires a required CI check on the repository** and every gate passing: green CI,
   the reviewer's `approve`, no sensitive path touched, a diff within the size limit, the budget
   not exceeded, and no pending change request from a person.
@@ -1289,13 +1369,12 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
   lost, even in the middle of a tick.
-- **fournil never handles a model provider login.** The engine takes its credentials from the
-  environment the runner gives it.
+- **fournil never handles a model provider login.** The engine takes the credential of its
+  workspace's provider from the environment the runner gives that one run, and fournil's own
+  environment never holds it.
 
 ## Limitations
 
-- **`fournil run` works every repository of the configuration.** A workspace chooses which of
-  them it reads, not which fournil works on.
 - **A transcript can quote any repository of its run's context.** Projects and their contexts
   come from the configuration, so a run of one workspace's repository can read, and its
   transcript quote, a context repository another workspace holds.
@@ -1350,8 +1429,11 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   person adds it there. The note that replaces one whose markers were removed can, the other way
   round, list a pull request merged after the release pull request: the forge lists merged pull
   requests since a tag, not up to a commit.
-- **A release run counts against `budgets.per_release` alone**: it belongs to no ticket, so the
-  daily and per-milestone caps leave it out.
+- **A release run counts against the defaults' `per_release` alone**: it belongs to no ticket,
+  so the daily and per-milestone caps leave it out.
+- **A purge leaves a release run's engine state and the event log.** A release run writes no
+  manifest naming its workspace, so its directory stays in the artifact store; the event log is
+  history, shared by every workspace, and keeps the deleted workspace's events.
 - **A closed milestone whose title is not semver is not released.**
 - **Costs are the engines' own estimates** and can differ from the provider's bill: pi prices a
   model's tokens with the catalogue of the pinned version.
@@ -1359,19 +1441,14 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   from `.agents/skills` and `.pi/skills`; its `CLAUDE.md` is read only where it has no
   `AGENTS.md`.
 - **The agent's commands see the model provider's credential.** pi passes its environment on to
-  the commands it runs, the variables the operator passes through included. The Kubernetes
-  runner keeps it to the run's own pod, where it is the only Secret, but not from the agent.
+  the commands it runs, the credential of the run included. The Kubernetes runner keeps it to
+  the run's own pod, where its Secret is the only one, but not from the agent.
 - **The outcome is text the model writes.** No model is held to the outcome's schema: a last
   message without a valid outcome ends the run as crashed, and the attempt counts.
 - **A run stopped before its engine reports its usage records less than it spent**: nothing when
   it is cancelled or dies with fournil, and the budgets and caps count what it records.
-- **The models and budgets of `fournil run` come from `[roles]` and `[budgets]`.** The
-  providers, defaults and profiles a workspace sets are stored and checked, and no run reads
-  them.
 - **A new credentials key leaves the stored credentials sealed.** There is no rotation: each
   provider's credential is entered again under the new key.
-- **`fournil ui` shows the budgets it read at start-up**: it reads `[budgets]` once, while
-  `fournil run` reads it before each pass.
 - **A release run stopped with fournil has no `run.ended`**: only the release circuit's memory
   knew of it, and the next fournil runs the release again.
 - **A run that ends just as its ticket stops being tracked can have no `run.ended`**: the

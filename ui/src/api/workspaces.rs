@@ -140,7 +140,13 @@ async fn list_workspaces(
         .workspaces()
         .workspaces_of(caller.user.id)
         .await?;
-    Ok(Json(memberships.into_iter().map(Into::into).collect()))
+    Ok(Json(
+        memberships
+            .into_iter()
+            .filter(|m| caller.workspace.is_none_or(|token| token == m.workspace.id))
+            .map(Into::into)
+            .collect(),
+    ))
 }
 
 async fn create_workspace(
@@ -207,59 +213,64 @@ const CHANGE: &str = "`forbidden` for a role below the operation's, `session-req
 pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new()
         .api_route(
-        "/workspaces",
-        get_with(list_workspaces, |op| {
-            read(
-                op.tag(TAG_WORKSPACES)
-                    .summary("List the caller's workspaces")
-                    .description("Every workspace the caller is a member of, by name, with their role there."),
-            )
-        })
-        .post_with(create_workspace, |op| {
-            problem::<409>(
+            "/workspaces",
+            get_with(list_workspaces, |op| {
+                read(
+                    op.tag(TAG_WORKSPACES)
+                        .summary("List the caller's workspaces")
+                        .description(
+                            "Every workspace the caller is a member of, by name, with their role \
+                         there; for an API token, its own.",
+                        ),
+                )
+            })
+            .post_with(create_workspace, |op| {
+                problem::<409>(
+                    problem::<403>(
+                        op.tag(TAG_WORKSPACES)
+                            .summary("Create a workspace")
+                            .description("The caller becomes its one owner.")
+                            .security_requirement(SCHEME_SESSION)
+                            .response::<201, Json<WorkspaceResponse>>(),
+                        FROM_UI,
+                    ),
+                    "`slug-taken`: another workspace has, or had, this slug.",
+                )
+            }),
+        )
+        .api_route(
+            "/workspaces/{workspaceSlug}",
+            get_with(get_workspace, |op| {
+                read(op.tag(TAG_WORKSPACES).summary("Read a workspace"))
+            })
+            .put_with(update_workspace, |op| {
+                problem::<409>(
+                    problem::<403>(
+                        op.tag(TAG_WORKSPACES)
+                            .summary("Rename a workspace")
+                            .description(
+                                "Owners and admins. Its earlier slug keeps redirecting to it.",
+                            )
+                            .security_requirement(SCHEME_SESSION),
+                        CHANGE,
+                    ),
+                    "`slug-taken`: another workspace has, or had, this slug.",
+                )
+            })
+            .delete_with(delete_workspace, |op| {
                 problem::<403>(
                     op.tag(TAG_WORKSPACES)
-                        .summary("Create a workspace")
-                        .description("The caller becomes its one owner.")
-                        .security_requirement(SCHEME_SESSION)
-                        .response::<201, Json<WorkspaceResponse>>(),
-                    FROM_UI,
-                ),
-                "`slug-taken`: another workspace has, or had, this slug.",
-            )
-        }),
-    )
-    .api_route(
-        "/workspaces/{workspaceSlug}",
-        get_with(get_workspace, |op| {
-            read(op.tag(TAG_WORKSPACES).summary("Read a workspace"))
-        })
-        .put_with(update_workspace, |op| {
-            problem::<409>(
-                problem::<403>(
-                    op.tag(TAG_WORKSPACES)
-                        .summary("Rename a workspace")
-                        .description("Owners and admins. Its earlier slug keeps redirecting to it.")
-                        .security_requirement(SCHEME_SESSION),
-                    CHANGE,
-                ),
-                "`slug-taken`: another workspace has, or had, this slug.",
-            )
-        })
-        .delete_with(delete_workspace, |op| {
-            problem::<403>(
-                op.tag(TAG_WORKSPACES)
-                    .summary("Delete a workspace")
-                    .description(
-                        "Owners only. Its members lose access at once, and another workspace \
+                        .summary("Delete a workspace")
+                        .description(
+                            "Owners only. Its members lose access at once, and another workspace \
                          may attach its repositories.",
-                    )
-                    .security_requirement(SCHEME_SESSION)
-                    .response::<204, ()>(),
-                CHANGE,
-            )
-        }),
-    )
+                        )
+                        .security_requirement(SCHEME_SESSION)
+                        .response::<204, ()>(),
+                    CHANGE,
+                )
+            }),
+        )
 }
 
 #[cfg(test)]

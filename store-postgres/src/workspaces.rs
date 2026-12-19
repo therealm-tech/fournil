@@ -488,7 +488,8 @@ impl Workspaces {
         Ok(())
     }
 
-    /// Takes `user` out of the workspace, unless they are its last owner.
+    /// Takes `user` out of the workspace, with their API tokens for it, unless they are its
+    /// last owner.
     ///
     /// # Errors
     ///
@@ -504,6 +505,14 @@ impl Workspaces {
             .execute(&mut *tx)
             .await
             .map_err(StoreError)?;
+        sqlx::query(include_str!(
+            "../queries/workspaces/delete_member_tokens.sql"
+        ))
+        .bind(workspace)
+        .bind(user)
+        .execute(&mut *tx)
+        .await
+        .map_err(StoreError)?;
         tx.commit().await.map_err(StoreError)?;
         Ok(())
     }

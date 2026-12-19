@@ -86,7 +86,8 @@ export const zCreateSessionRequest = z.object({
 
 export const zCreateTokenRequest = z.object({
     expiresInDays: z.int().gte(1).lte(90),
-    name: z.string().min(1).max(100)
+    name: z.string().min(1).max(100),
+    workspaceId: z.uuid()
 });
 
 /**
@@ -455,7 +456,8 @@ export const zCreatedTokenResponse = z.object({
     expiresAt: zTime,
     id: z.string(),
     name: z.string(),
-    token: z.string()
+    token: z.string(),
+    workspaceId: z.string()
 });
 
 /**
@@ -751,7 +753,8 @@ export const zTokenResponse = z.object({
     expiresAt: zTime,
     id: z.string(),
     lastUsedAt: zTime.nullish(),
-    name: z.string()
+    name: z.string(),
+    workspaceId: z.string()
 });
 
 /**

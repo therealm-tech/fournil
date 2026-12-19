@@ -27,6 +27,9 @@ pub struct Caller {
     pub session: Option<SessionId>,
     /// When the caller must be checked again: a stream that serves them ends then.
     pub until: Timestamp,
+    /// The one workspace an API token reads; `None` for a session, which reads every
+    /// workspace of its account.
+    pub workspace: Option<uuid::Uuid>,
 }
 
 impl Caller {
@@ -295,7 +298,11 @@ async fn seat(
     match state.gate() {
         Gate::Accounts(auth) => {
             let workspaces = auth.accounts().workspaces();
-            let workspace = workspaces.by_slug(slug).await?.ok_or_else(not_found)?;
+            let workspace = workspaces
+                .by_slug(slug)
+                .await?
+                .filter(|w| caller.workspace.is_none_or(|token| token == w.id))
+                .ok_or_else(not_found)?;
             let role = workspaces
                 .role_of(workspace.id, caller.user.id)
                 .await?

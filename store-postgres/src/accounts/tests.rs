@@ -429,8 +429,16 @@ async fn authenticates_a_token_until_it_expires(pool: PgPool) {
     let ada = invited(&accounts, "ada@acme.example").await;
     let expires = now() + SignedDuration::from_hours(24);
     let token = accounts
-        .create_token(ada.id, "ci", &digest(5), expires, now())
+        .create_token(
+            ada.id,
+            workspace_of(&accounts, ada.id).await,
+            "ci",
+            &digest(5),
+            expires,
+            now(),
+        )
         .await
+        .unwrap()
         .unwrap();
 
     let found = accounts
@@ -442,8 +450,11 @@ async fn authenticates_a_token_until_it_expires(pool: PgPool) {
         .await
         .unwrap();
 
-    let (id, until, user) = found.unwrap();
-    assert_eq!((id, until, user.id), (token.id, expires, ada.id));
+    let found = found.unwrap();
+    assert_eq!(
+        (found.token_id, found.expires_at, found.user.id),
+        (token.id, expires, ada.id)
+    );
     assert_eq!(expired, None);
 }
 
@@ -454,12 +465,14 @@ async fn records_when_a_token_was_last_used(pool: PgPool) {
     accounts
         .create_token(
             ada.id,
+            workspace_of(&accounts, ada.id).await,
             "ci",
             &digest(5),
             now() + SignedDuration::from_hours(24),
             now(),
         )
         .await
+        .unwrap()
         .unwrap();
 
     accounts
@@ -478,12 +491,14 @@ async fn refuses_the_token_of_a_deactivated_account(pool: PgPool) {
     accounts
         .create_token(
             ada.id,
+            workspace_of(&accounts, ada.id).await,
             "ci",
             &digest(5),
             now() + SignedDuration::from_hours(24),
             now(),
         )
         .await
+        .unwrap()
         .unwrap();
     accounts.set_active(ada.id, false).await.unwrap();
 
@@ -502,12 +517,28 @@ async fn lists_and_revokes_only_its_owners_tokens(pool: PgPool) {
     let grace = invited(&accounts, "grace@acme.example").await;
     let later = now() + SignedDuration::from_hours(24);
     let token = accounts
-        .create_token(ada.id, "ci", &digest(5), later, now())
+        .create_token(
+            ada.id,
+            workspace_of(&accounts, ada.id).await,
+            "ci",
+            &digest(5),
+            later,
+            now(),
+        )
         .await
+        .unwrap()
         .unwrap();
     accounts
-        .create_token(grace.id, "laptop", &digest(6), later, now())
+        .create_token(
+            grace.id,
+            workspace_of(&accounts, grace.id).await,
+            "laptop",
+            &digest(6),
+            later,
+            now(),
+        )
         .await
+        .unwrap()
         .unwrap();
 
     accounts.delete_token(grace.id, token.id).await.unwrap();
@@ -635,12 +666,14 @@ async fn a_reset_takes_the_tokens_and_identities_away(pool: PgPool) {
     accounts
         .create_token(
             ada.id,
+            workspace_of(&accounts, ada.id).await,
             "ci",
             &digest(3),
             now() + SignedDuration::from_hours(1),
             now(),
         )
         .await
+        .unwrap()
         .unwrap();
     reset_link(&accounts, &ada, &root(&accounts).await, 9).await;
 
@@ -676,12 +709,14 @@ async fn strips_an_account_that_becomes_the_super_admin(pool: PgPool) {
     accounts
         .create_token(
             squatter.id,
+            workspace_of(&accounts, squatter.id).await,
             "ci",
             &digest(3),
             now() + SignedDuration::from_hours(1),
             now(),
         )
         .await
+        .unwrap()
         .unwrap();
     reset_link(&accounts, &squatter, &root(&accounts).await, 9).await;
 
@@ -813,4 +848,36 @@ async fn refuses_to_link_an_identity_to_an_account_whose_sessions_dropped(pool: 
         .await;
 
     assert!(matches!(linked, Err(CreateError::AccountChanged)));
+}
+
+/// A workspace of the account's own, for its tokens.
+async fn workspace_of(accounts: &Accounts, user: Uuid) -> Uuid {
+    accounts
+        .workspaces()
+        .create(&user.simple().to_string(), "Mine", user)
+        .await
+        .unwrap()
+        .id
+}
+
+#[sqlx::test]
+async fn creates_no_token_for_a_workspace_the_account_is_not_in(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let ada = invited(&accounts, "ada@acme.example").await;
+    let grace = invited(&accounts, "grace@acme.example").await;
+    let theirs = workspace_of(&accounts, grace.id).await;
+
+    let token = accounts
+        .create_token(
+            ada.id,
+            theirs,
+            "ci",
+            &digest(5),
+            now() + SignedDuration::from_hours(1),
+            now(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(token, None);
 }

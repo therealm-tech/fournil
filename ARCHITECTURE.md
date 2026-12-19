@@ -381,8 +381,8 @@ extractor reads the caller's role there on every request. A workspace the caller
 member of answers 404, like one that does not exist, so that a slug tells a stranger nothing. A
 renamed workspace keeps its earlier slugs, which no other workspace can take: one answers 308 to
 the same address under the current slug, after the membership check, and an old link never
-leads to another workspace. Removing a member takes effect at their next request, sessions and
-API tokens alike.
+leads to another workspace. Removing a member takes effect at their next request: their sessions
+no longer reach the workspace, and their API tokens for it are deleted.
 
 A member invitation is a link an owner or admin creates for a role they manage,
 `<public URL>/join#<secret>`, valid seven days and once: the first signed-in account that
@@ -535,8 +535,10 @@ carrying a token gets 403 `session-required`, so that no token renews itself. A 
 carries: an unknown, expired or revoked token, or one whose account is disabled, answers the same
 401. Any other credential there, such as the `Basic` a reverse proxy passes along, is not
 fournil's: the request is read from its cookie, so the UI keeps working behind such a proxy. A
-token reads what its account reads, and manages nothing: accounts, invitations, resets, links
-and tokens all take a session. A password change keeps the tokens and a reset deletes them;
+token belongs to an account and one workspace it is a member of: it reads that workspace under
+the account's role there at the time of each request, no other workspace, and manages nothing:
+accounts, workspaces, invitations, resets, links and tokens all take a session. Leaving the
+workspace, or being removed from it, deletes the account's tokens for it. A password change keeps the tokens and a reset deletes them;
 disabling the account refuses them, until it is enabled again. A token is never logged; its id is, at the debug level.
 
 #### Browsers on other sites
@@ -563,7 +565,7 @@ takes the UI's page or an allowed origin.
 | invitation and reset links | an admin's session stolen, or an admin removed | no link sets the super admin's password; every link dies with its creator's admin role, active account or session epoch |
 | the super admin | an account registered with its email ahead of the configuration | that account loses its identities, tokens and reset links as it becomes the super admin |
 | API tokens | a copy of the database | only their SHA-256 is stored |
-| API tokens | a token leaked | 1 to 90 days, revoked by its owner, refused once the account is disabled, spotted by its prefix |
+| API tokens | a token leaked | one workspace, its owner's role there, 1 to 90 days, revoked by its owner or with their membership, refused once the account is disabled, spotted by its prefix |
 | API tokens | a stolen token escalating | no token creates a token, nor manages any account |
 | linked identities | a provider account claiming someone's email | sign-up only on a verified email the allowlist names, never onto an existing account |
 | linked identities | linking the attacker's identity to a victim's account | linking takes the victim's session and the UI's own page, and the `state` of the login cookie |
@@ -572,7 +574,7 @@ takes the UI's page or an allowed origin.
 | session cookies | theft | `HttpOnly`, `Secure` and `__Host-` over https, eight hours, logout revocation, the epoch |
 | session cookies | another site acting as the person | `SameSite=Lax`, the origin check on every change, a CSP with no inline script |
 | workspace content | a stranger guessing slugs | 404 alike for a missing workspace and one the caller is not a member of, before any redirect |
-| workspace content | a removed member's session or API token | the membership read on every request |
+| workspace content | a removed member's session or API token | the membership read on every request; their tokens for the workspace deleted |
 | workspace content | an admin raising themselves or a friend | admins manage members and viewers only; owners alone grant admin or owner |
 | workspace content | an old link leading to another workspace | a slug stays its workspace's for good |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |

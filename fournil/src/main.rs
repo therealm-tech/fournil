@@ -137,8 +137,43 @@ async fn serve_ui_with(
             artifacts_dir.display()
         )
     })?;
-    ui::serve(args, config, forges, artifacts, accounts, shutdown).await?;
+    let catalogue = PiCatalogue {
+        program: config.engines.pi.program.clone(),
+    };
+    ui::serve(
+        args, config, forges, &catalogue, artifacts, accounts, shutdown,
+    )
+    .await?;
     Ok(())
+}
+
+/// pi's catalogue of Anthropic models, which the model provider pages offer.
+struct PiCatalogue {
+    program: std::path::PathBuf,
+}
+
+impl ui::ModelCatalogue for PiCatalogue {
+    fn anthropic_models(&self) -> Result<Vec<ui::CatalogueModel>, String> {
+        // pi lists only the models its credentials reach. `PI_OFFLINE` keeps it from calling
+        // anything, so a placeholder key reaches the whole Anthropic catalogue.
+        let env = [
+            ("PATH".to_owned(), std::env::var("PATH").unwrap_or_default()),
+            ("ANTHROPIC_API_KEY".to_owned(), "placeholder".to_owned()),
+        ];
+        let price = |usd: f64| (usd > 0.0).then_some(usd);
+        engine_pi::provider_models(&self.program, &env, "anthropic")
+            .map(|models| {
+                models
+                    .into_iter()
+                    .map(|model| ui::CatalogueModel {
+                        id: model.id,
+                        input_usd_per_mtok: price(model.input_usd_per_mtok),
+                        output_usd_per_mtok: price(model.output_usd_per_mtok),
+                    })
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Reports why fournil stops, with every cause in the chain.

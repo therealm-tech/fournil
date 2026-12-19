@@ -1,0 +1,229 @@
+use axum::http::{Method, StatusCode};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use store_postgres::credentials::CredentialKey;
+
+use crate::api::workspaces::tests::{team, workspace};
+use crate::auth::tests::{Answer, Browser, Instance, MODEL_HOST};
+use crate::models::{CatalogueModel, CheckFailure, MockProviderCheck, Models, Probe};
+
+const PROVIDERS: &str = "/api/v1/workspaces/acme/model-providers";
+const API_KEY: &str = "sk-ant-api03-secret";
+
+pub(crate) fn anthropic() -> Vec<CatalogueModel> {
+    let priced = |id: &str, input, output| CatalogueModel {
+        id: id.to_owned(),
+        input_usd_per_mtok: Some(input),
+        output_usd_per_mtok: Some(output),
+    };
+    vec![
+        priced("claude-haiku-5-5", 0.1, 0.5),
+        priced("claude-opus-5-5", 4.0, 20.0),
+    ]
+}
+
+/// A UI with a credentials key and pi's Anthropic models, whose checks `check` answers.
+pub(crate) async fn instance(pool: PgPool, check: MockProviderCheck) -> Instance {
+    let key = CredentialKey::derive(&[7; 32]).unwrap();
+    Instance::with_models(pool, Models::mocked(Some(key), check, anthropic())).await
+}
+
+/// A check that proves every provider, as often as asked.
+pub(crate) fn passing() -> MockProviderCheck {
+    let mut check = MockProviderCheck::new();
+    check
+        .expect_check()
+        .returning(|_| Box::pin(async { Ok(()) }));
+    check
+}
+
+pub(crate) async fn create(ui: &Instance, browser: &mut Browser, body: Value) -> Answer {
+    browser.send(ui, Method::POST, PROVIDERS, Some(body)).await
+}
+
+pub(crate) fn api_key() -> Value {
+    json!({"name": "Anthropic", "kind": "anthropicApiKey", "credential": API_KEY})
+}
+
+/// An OpenAI-compatible provider with one model, priced or not.
+pub(crate) fn local(price: Option<f64>) -> Value {
+    json!({
+        "name": "Local",
+        "kind": "openaiCompatible",
+        "baseUrl": format!("https://{MODEL_HOST}/v1"),
+        "models": [{"id": "qwen3-coder", "inputUsdPerMtok": price, "outputUsdPerMtok": price}],
+    })
+}
+
+/// The id of the provider `body` creates in `acme`.
+pub(crate) async fn provider(ui: &Instance, owner: &mut Browser, body: Value) -> String {
+    let answer = create(ui, owner, body).await;
+    assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
+    answer.body["id"].as_str().unwrap().to_owned()
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn proves_an_api_key_before_storing_it(pool: PgPool) {
+    let mut check = MockProviderCheck::new();
+    check
+        .expect_check()
+        .withf(|probe| matches!(probe, Probe::AnthropicApiKey(key) if key.expose() == API_KEY))
+        .times(1)
+        .returning(|_| Box::pin(async { Ok(()) }));
+    let ui = instance(pool, check).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+
+    let answer = create(&ui, &mut owner, api_key()).await;
+
+    assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
+    assert_eq!(answer.body["credentialStored"], true);
+    assert!(
+        !answer.body.to_string().contains(API_KEY),
+        "{:?}",
+        answer.body
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn never_shows_a_stored_credential(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let id = provider(&ui, &mut owner, api_key()).await;
+
+    let list = owner.send(&ui, Method::GET, PROVIDERS, None).await;
+    let one = owner
+        .send(&ui, Method::GET, &format!("{PROVIDERS}/{id}"), None)
+        .await;
+
+    assert_eq!(list.body["items"][0]["credentialStored"], true);
+    for body in [list.body, one.body] {
+        assert!(!body.to_string().contains(API_KEY), "{body:?}");
+    }
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn saves_nothing_the_provider_refuses(pool: PgPool) {
+    let mut check = MockProviderCheck::new();
+    check
+        .expect_check()
+        .returning(|_| Box::pin(async { Err(CheckFailure::Refused) }));
+    let ui = instance(pool, check).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+
+    let answer = create(&ui, &mut owner, api_key()).await;
+
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        answer.body["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("credential")
+    );
+    let list = owner.send(&ui, Method::GET, PROVIDERS, None).await;
+    assert_eq!(list.body["total"], 0);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_base_url_the_operator_did_not_allow_without_calling_it(pool: PgPool) {
+    let mut check = MockProviderCheck::new();
+    check.expect_check().never();
+    let ui = instance(pool, check).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let mut body = local(None);
+    body["baseUrl"] = json!("https://169.254.169.254/latest");
+
+    let answer = create(&ui, &mut owner, body).await;
+
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        answer.body["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("baseUrl")
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_the_stored_credential_when_a_change_leaves_it_out(pool: PgPool) {
+    let mut check = MockProviderCheck::new();
+    check
+        .expect_check()
+        .times(1)
+        .returning(|_| Box::pin(async { Ok(()) }));
+    let ui = instance(pool, check).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let id = provider(&ui, &mut owner, api_key()).await;
+
+    let answer = owner
+        .send(
+            &ui,
+            Method::PATCH,
+            &format!("{PROVIDERS}/{id}"),
+            Some(json!({"name": "Anthropic, team account"})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+    assert_eq!(answer.body["name"], "Anthropic, team account");
+    assert_eq!(answer.body["credentialStored"], true);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn lists_pi_s_anthropic_models_with_their_prices(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let id = provider(&ui, &mut owner, api_key()).await;
+
+    let answer = owner
+        .send(&ui, Method::GET, &format!("{PROVIDERS}/{id}/models"), None)
+        .await;
+
+    assert_eq!(answer.body["total"], 2);
+    assert_eq!(answer.body["items"][1]["id"], "claude-opus-5-5");
+    assert_eq!(answer.body["items"][1]["outputUsdPerMtok"], 20.0);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_the_providers_from_a_member(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let (_, _, mut member) = team(&ui, "member").await;
+
+    let answer = member.send(&ui, Method::GET, PROVIDERS, None).await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_delete_a_provider_the_defaults_use(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let id = provider(&ui, &mut owner, api_key()).await;
+    crate::api::profiles::tests::defaults(&ui, &mut owner, &id, "claude-opus-5-5", "usd").await;
+
+    let answer = owner
+        .send(&ui, Method::DELETE, &format!("{PROVIDERS}/{id}"), None)
+        .await;
+
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    assert_eq!(answer.body["type"], "provider-in-use");
+    assert_eq!(answer.body["detail"], "defaults");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn creates_no_provider_without_a_credentials_key(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+
+    let answer = create(&ui, &mut owner, api_key()).await;
+
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    assert_eq!(answer.body["type"], "no-credentials-key");
+}

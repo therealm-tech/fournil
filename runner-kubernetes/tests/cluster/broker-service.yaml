@@ -1,0 +1,14 @@
+# The address run pods reach the broker at.
+apiVersion: v1
+kind: Service
+metadata:
+  name: fournil-broker
+  namespace: fournil
+spec:
+  selector:
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: reconciler
+  ports:
+    - name: broker
+      port: 7070
+      targetPort: 7070

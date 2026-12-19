@@ -1,0 +1,9 @@
+# The namespace of the run pods, which holds nothing else: the runner deletes, at start, any
+# run pod or Secret it finds there.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fournil-runs
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

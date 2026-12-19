@@ -6,6 +6,12 @@ set:
   - nounset
   - pipefail
 
+vars:
+  # The cluster of `task test:kubernetes`, whose kubeconfig never joins ~/.kube/config.
+  CLUSTER: fournil-test
+  CLUSTER_KUBECONFIG: '{{.ROOT_DIR}}/target/k3d-fournil-test.kubeconfig'
+  K3S_IMAGE: rancher/k3s:v1.35.5-k3s1@sha256:2074403abe1bded11ef3dde09d457e13be8e0b64c218b1c4f8269b4565cfbc65
+
 tasks:
   default:
     cmds:
@@ -68,6 +74,40 @@ tasks:
     desc: Run the GitLab adapter against the sandbox project, with a token in GITLAB_TOKEN
     cmds:
       - cargo test -p forge-gitlab --test sandbox --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
+
+  test:kubernetes:
+    desc: Run the Kubernetes runner's tests in the disposable cluster, which they start runs in
+    env:
+      FOURNIL_TEST_KUBECONFIG: '{{.CLUSTER_KUBECONFIG}}'
+      FOURNIL_TEST_CREDENTIAL: a-credential
+    cmds:
+      - task: cluster:up
+      - cargo test -p runner-kubernetes --test cluster --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
+
+  cluster:up:
+    desc: Start the disposable k3d cluster of the Kubernetes runner's tests, with the run image
+    cmds:
+      - task: cluster:create
+      - docker build --file runner-kubernetes/Dockerfile --tag fournil-run:dev .
+      - k3d image import --cluster {{.CLUSTER}} fournil-run:dev
+      - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --filename runner-kubernetes/tests/cluster/namespace.yaml --filename runner-kubernetes/manifests --filename runner-kubernetes/tests/cluster
+      - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} wait --for=condition=Ready --timeout=2m --namespace fournil pod/broker
+      - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} wait --for=condition=Ready --timeout=2m --namespace default pod/outsider
+
+  cluster:create:
+    internal: true
+    status:
+      - k3d cluster get {{.CLUSTER}}
+    cmds:
+      - k3d cluster create {{.CLUSTER}} --image {{.K3S_IMAGE}} --no-lb --wait --kubeconfig-update-default=false --kubeconfig-switch-context=false
+      - mkdir -p target
+      - k3d kubeconfig get {{.CLUSTER}} > {{.CLUSTER_KUBECONFIG}}
+
+  cluster:down:
+    desc: Delete the disposable k3d cluster and its kubeconfig
+    cmds:
+      - k3d cluster delete {{.CLUSTER}}
+      - rm -f {{.CLUSTER_KUBECONFIG}}
 
   test:engine:
     desc: Run the engine tests that call a real model through pi, which cost money

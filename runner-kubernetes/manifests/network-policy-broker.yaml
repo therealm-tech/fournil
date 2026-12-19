@@ -1,0 +1,26 @@
+# The pod of `fournil run` takes connections from run pods alone, on the broker's port alone:
+# it serves nothing else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fournil-broker
+  namespace: fournil
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fournil
+      app.kubernetes.io/component: reconciler
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fournil-runs
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fournil
+              app.kubernetes.io/component: run
+      ports:
+        - protocol: TCP
+          port: 7070

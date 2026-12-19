@@ -1,0 +1,16 @@
+# A pod that is no run pod: the run pods must not reach it, nor it the broker.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: outsider
+  namespace: default
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: outsider
+      image: fournil-run:dev
+      imagePullPolicy: Never
+      command:
+        - /opt/fournil/node/bin/node
+        - --eval
+        - require('net').createServer((s) => s.end('ok\n')).listen(7070)

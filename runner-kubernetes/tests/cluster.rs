@@ -1,0 +1,449 @@
+//! Runs against the disposable cluster `task cluster:up` creates, as the service account
+//! fournil runs as: `task test:kubernetes`. Each test starts real runs in pods, whose engine is
+//! a shell script probing what the pod can see and reach.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use artifact_store_local::LocalArtifactStore;
+use domain::budget::Amount;
+use domain::outcome::{AuthorOutcome, Outcome, Role};
+use domain::ports::artifacts::ArtifactStore;
+use domain::ports::broker::MockBroker;
+use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
+use domain::ports::runner::Runner;
+use domain::repo::RepoRef;
+use domain::run::{
+    CommitId, GitRemote, Manifest, Model, RunEnd, RunId, RunInput, RunSpec, SessionId, TargetSpec,
+    TicketText, Usd, WorkspaceSpec,
+};
+use domain::secret::Secret;
+use domain::ticket::{IssueNumber, TicketId};
+use k8s_openapi::api::core::v1::{Node, Pod, Secret as KubeSecret};
+use kube::api::{AttachParams, ListParams};
+use kube::{Api, Client};
+use runner_kubernetes::{KubernetesRunner, Pods, PodsConfig, PodsError, pod};
+use runner_local::LocalRunnerConfig;
+use tokio::io::AsyncReadExt;
+
+const RUNS: &str = "fournil-runs";
+const SERVICE_ACCOUNT: &str = "system:serviceaccount:fournil:fournil";
+const BROKER: &str = "fournil-broker.fournil.svc.cluster.local";
+const CREDENTIAL: &str = "FOURNIL_TEST_CREDENTIAL";
+
+type TestRunner = KubernetesRunner<MockEngine, LocalArtifactStore, MockBroker>;
+
+/// The current context of `$FOURNIL_TEST_KUBECONFIG`, refused unless it is a k3d cluster made
+/// for these tests: they create and delete pods.
+async fn cluster(impersonate: bool) -> Client {
+    let path = std::env::var("FOURNIL_TEST_KUBECONFIG")
+        .expect("FOURNIL_TEST_KUBECONFIG names the test cluster's kubeconfig");
+    let kubeconfig = kube::config::Kubeconfig::read_from(&path).unwrap();
+    let context = kubeconfig.current_context.clone().unwrap_or_default();
+    assert!(
+        context.starts_with("k3d-fournil"),
+        "refusing the context `{context}`: not a test cluster"
+    );
+    let mut config = kube::Config::from_custom_kubeconfig(
+        kubeconfig,
+        &kube::config::KubeConfigOptions::default(),
+    )
+    .await
+    .unwrap();
+    if impersonate {
+        config.auth_info.impersonate = Some(SERVICE_ACCOUNT.to_owned());
+    }
+    Client::try_from(config).unwrap()
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// The engine's output: `done` once the author is done, nothing else.
+fn read_line(line: &str) -> Option<EngineEvent> {
+    (line == "done").then(|| EngineEvent::Finished {
+        outcome: Outcome::Author(AuthorOutcome::Done {
+            summary: "Probed.".into(),
+        }),
+        session: SessionId("s1".into()),
+        usage: domain::budget::Usage {
+            tokens: domain::budget::Tokens(1),
+            cost: Some(Usd(0.0)),
+        },
+    })
+}
+
+/// An engine that runs `script` with `sh`, `$STATE` its state directory.
+fn engine(script: &str) -> MockEngine {
+    let script = script.to_owned();
+    let mut engine = MockEngine::new();
+    engine
+        .expect_invocation()
+        .returning(move |_, dirs, _| Invocation {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.clone()],
+            env: vec![("STATE".into(), dirs.engine_state.display().to_string())],
+            stdin: Some("the ticket".into()),
+            files: Vec::new(),
+        });
+    engine.expect_reader().returning(|_, _| {
+        let mut reader = MockStreamReader::new();
+        reader
+            .expect_read_line()
+            .returning(|line| Ok(read_line(line)));
+        reader
+    });
+    engine
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    target: PathBuf,
+    base: CommitId,
+    artifacts: LocalArtifactStore,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("forge/shop");
+        std::fs::create_dir_all(&target).unwrap();
+        git(&target, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(target.join("README.md"), "shop\n").unwrap();
+        git(&target, &["add", "."]);
+        git(&target, &["commit", "--quiet", "--message", "README.md"]);
+        let base = CommitId(git(&target, &["rev-parse", "HEAD"]));
+        let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
+        Self {
+            dir,
+            target,
+            base,
+            artifacts,
+        }
+    }
+
+    async fn runner(&self, script: &str) -> TestRunner {
+        let mut config = LocalRunnerConfig::new(self.dir.path().join("runner"));
+        config.stop_grace = Duration::from_secs(2);
+        config.pass_env = vec![CREDENTIAL.to_owned()];
+        let pods = Pods::connect(
+            cluster(true).await,
+            PodsConfig::new(RUNS, "fournil-run:dev"),
+        )
+        .await
+        .unwrap();
+        let mut broker = MockBroker::new();
+        broker.expect_close().return_const(());
+        KubernetesRunner::with_host(config, pods, engine(script), self.artifacts.clone(), broker)
+    }
+
+    fn spec(&self, run: &str) -> RunSpec {
+        RunSpec {
+            run: RunId(run.into()),
+            ticket: TicketId {
+                repo: RepoRef::new("github", "acme/shop"),
+                issue: IssueNumber(7),
+            },
+            role: Role::Author,
+            milestone: None,
+            model: Model("claude-opus-5-5".into()),
+            budget: Amount::Usd(Usd(5.0)),
+            resume: None,
+            workspace: WorkspaceSpec {
+                target: TargetSpec {
+                    repo: RepoRef::new("github", "acme/shop"),
+                    remote: GitRemote {
+                        url: self.target.display().to_string(),
+                        username: "x-access-token".into(),
+                        token: Secret::new("forge-token"),
+                    },
+                    base: self.base.clone(),
+                    checkout: self.base.0.clone(),
+                },
+                mirrors: Vec::new(),
+            },
+            input: RunInput::Ticket(TicketText {
+                title: "Probe".into(),
+                body: "Probe the pod.".into(),
+            }),
+            broker_project: None,
+        }
+    }
+
+    /// Runs `script` in a run pod to its end; returns the run's manifest.
+    async fn run(&self, run: &str, script: &str) -> Manifest {
+        let runner = self.runner(script).await;
+        let id = RunId(run.into());
+        runner.start(self.spec(run)).await.unwrap();
+        tokio::time::timeout(Duration::from_mins(3), async {
+            while runner.list_active().await.unwrap().contains(&id) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("the run never ended");
+        self.artifacts.manifest(&id).await.unwrap().unwrap()
+    }
+
+    /// Runs `script` in a run pod; returns what it wrote to `$STATE/probe`.
+    async fn probe(&self, run: &str, script: &str) -> String {
+        self.run(run, &format!("{{ {script} ; }} > \"$STATE/probe\" 2>&1"))
+            .await;
+        let state = self
+            .artifacts
+            .engine_state_dir(&RunId(run.into()))
+            .await
+            .unwrap();
+        std::fs::read_to_string(state.join("probe"))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    }
+}
+
+/// A shell function `reach <host> <port>` printing `open` or `closed`, with the image's node.
+const REACH: &str = r#"reach() { /opt/fournil/node/bin/node -e '
+const s = require("net").connect({host: process.argv[1], port: +process.argv[2], timeout: 3000});
+const say = (w) => { console.log(w); process.exit(0); };
+s.on("connect", () => say("open")); s.on("timeout", () => say("closed")); s.on("error", () => say("closed"));
+' "$1" "$2"; }"#;
+
+async fn reach(run: &str, host: &str, port: u16) -> String {
+    Fixture::new()
+        .probe(run, &format!("{REACH}; reach {host} {port}"))
+        .await
+}
+
+/// The IP of the pod `name` in `namespace`.
+async fn pod_ip(namespace: &str, name: &str) -> String {
+    let pods: Api<Pod> = Api::namespaced(cluster(false).await, namespace);
+    pods.get(name)
+        .await
+        .unwrap()
+        .status
+        .and_then(|s| s.pod_ip)
+        .unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn refuses_a_namespace_whose_policy_lets_run_pods_reach_the_node() {
+    let config = PodsConfig::new("fournil-leaky", "fournil-run:dev");
+
+    let result = Pods::connect(cluster(false).await, config).await;
+
+    assert!(matches!(result, Err(PodsError::Leaking { .. })));
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn bundles_the_commits_the_agent_made_in_its_pod() {
+    let fx = Fixture::new();
+    let script = "echo change > f.txt && git add f.txt && git commit --quiet --message change \
+                  && echo done";
+
+    let manifest = fx.run("bundle", script).await;
+
+    assert!(
+        matches!(manifest.end, Some(RunEnd::Finished { .. })),
+        "{:?}",
+        manifest.end
+    );
+    assert!(manifest.bundle.is_some_and(|b| b.base == fx.base));
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn deletes_the_pod_and_its_secret_once_the_run_ends() {
+    let fx = Fixture::new();
+    fx.run("cleanup", "echo done").await;
+
+    let client = cluster(false).await;
+    let selector = ListParams::default().labels(&format!("{}=cleanup", pod::RUN_LABEL));
+    let pods = Api::<Pod>::namespaced(client.clone(), RUNS)
+        .list_metadata(&selector)
+        .await
+        .unwrap();
+    let secrets = Api::<KubeSecret>::namespaced(client, RUNS)
+        .list_metadata(&selector)
+        .await
+        .unwrap();
+
+    assert!(
+        pods.items
+            .iter()
+            .all(|p| p.metadata.deletion_timestamp.is_some()),
+        "{pods:?}"
+    );
+    assert!(secrets.items.is_empty(), "{secrets:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn mounts_no_service_account_token() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "token",
+            "ls /var/run/secrets/kubernetes.io/serviceaccount 2>/dev/null || echo none",
+        )
+        .await;
+
+    assert_eq!(probe, "none");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn mounts_no_volume_but_its_own_directories() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "mounts",
+            "awk '$2 ~ /^\\/(fournil|tmp|var\\/run\\/secrets|run\\/secrets)/ { print $2 }' \
+             /proc/mounts | sort",
+        )
+        .await;
+
+    assert_eq!(probe, "/fournil\n/tmp");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn gives_the_engine_its_credential() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "credential",
+            &format!("test -n \"${CREDENTIAL}\" && echo set"),
+        )
+        .await;
+
+    assert_eq!(probe, "set");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn resolves_names_through_the_cluster_dns() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "dns",
+            "/opt/fournil/node/bin/node -e \
+             'require(\"dns\").lookup(\"example.com\", (e) => console.log(e ? \"failed\" : \"resolved\"))'",
+        )
+        .await;
+
+    assert_eq!(probe, "resolved");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn reaches_the_internet() {
+    let reached = reach("internet", "example.com", 443).await;
+
+    assert_eq!(reached, "open");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn reaches_the_broker_on_its_port() {
+    let reached = reach("broker", BROKER, 7070).await;
+
+    assert_eq!(reached, "open");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn cannot_reach_the_broker_pod_on_another_port() {
+    let ip = pod_ip("fournil", "broker").await;
+
+    let reached = reach("broker-port", &ip, 7071).await;
+
+    assert_eq!(reached, "closed");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn cannot_reach_the_kubernetes_api() {
+    let reached = reach("api", "kubernetes.default.svc.cluster.local", 443).await;
+
+    assert_eq!(reached, "closed");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn cannot_reach_the_node() {
+    let nodes: Api<Node> = Api::all(cluster(false).await);
+    let node = nodes
+        .list(&ListParams::default())
+        .await
+        .unwrap()
+        .items
+        .remove(0);
+    let ip = node
+        .status
+        .and_then(|s| s.addresses)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.type_ == "InternalIP")
+        .unwrap()
+        .address;
+
+    let reached = reach("node", &ip, 6443).await;
+
+    assert_eq!(reached, "closed");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn cannot_reach_another_pod() {
+    let ip = pod_ip("default", "outsider").await;
+
+    let reached = reach("outsider", &ip, 7070).await;
+
+    assert_eq!(reached, "closed");
+}
+
+#[tokio::test]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn keeps_the_broker_out_of_reach_of_other_pods() {
+    let pods: Api<Pod> = Api::namespaced(cluster(false).await, "default");
+    let command = format!("{REACH}; reach {BROKER} 7070");
+
+    let mut attached = pods
+        .exec(
+            "outsider",
+            ["sh", "-c", &command],
+            &AttachParams::default().stderr(false),
+        )
+        .await
+        .unwrap();
+    let mut reached = String::new();
+    attached
+        .stdout()
+        .unwrap()
+        .read_to_string(&mut reached)
+        .await
+        .unwrap();
+    attached.join().await.unwrap();
+
+    assert_eq!(reached.trim(), "closed");
+}

@@ -21,6 +21,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 domain = { path = "../domain", features = ["mock"] }
+reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 serde_json.workspace = true
 

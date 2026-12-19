@@ -1,0 +1,6 @@
+# A run namespace whose policy selects the run pods both ways and lets everything out: fournil
+# must refuse to start runs there.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fournil-leaky

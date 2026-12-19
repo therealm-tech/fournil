@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
 use broker::MessageBroker;
-use domain::config::{Budgets, ConfigError, OperatorConfig, Roles};
+use domain::config::{Budgets, ConfigError, KubernetesConfig, OperatorConfig, Roles};
 use domain::event::Event;
 use domain::outcome::Role;
 use domain::ports::engine::Engine;
@@ -17,9 +17,11 @@ use event_log_jsonl::{JsonlEventLog, read_events};
 use notifier_webhook::WebhookNotifier;
 use publisher::release::ReleaserSettings;
 use puller::Puller;
-use runner_local::{LocalRunner, LocalRunnerConfig};
+use runner_kubernetes::{Pods, PodsConfig, PodsError};
+use runner_local::host::Host;
+use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
 use scheduler::{Ports, Scheduler};
-use store_postgres::{Database, DatabaseError, Heartbeat, Lease, LockError};
+use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
@@ -49,8 +51,10 @@ pub enum RunError {
     Webhooks(#[from] notifier_webhook::LoadError),
     #[error("the runs' home template `{}` is not a directory", .0.display())]
     RunnerHome(PathBuf),
-    #[error("cannot serve the broker on the loopback")]
+    #[error("cannot serve the broker")]
     Broker(#[source] std::io::Error),
+    #[error("cannot start the runs in Kubernetes pods")]
+    Pods(#[from] PodsError),
     #[error(transparent)]
     Budgets(#[from] ConfigError),
     #[error("cannot read the models pi reaches")]
@@ -80,7 +84,7 @@ pub async fn run(
     config
         .budgets
         .check_prices(&config.roles, |model| engine.priced(model))?;
-    let mut budgets = BudgetsFile::new(config_file, &config.roles, engine.clone());
+    let budgets = BudgetsFile::new(config_file, &config.roles, engine.clone());
     let database = Database::connect(&config.database).await?;
     let lock = database.lock_instance(Heartbeat::default()).await?;
     let state_dir = &config.state_dir;
@@ -99,64 +103,37 @@ pub async fn run(
     let history =
         read_events(&state_dir.join(JsonlEventLog::FILE_NAME)).map_err(RunError::EventLog)?;
     let (events, broker_server) = start_broker(&config, log, history).await?;
-    let local_runner = LocalRunner::new(
-        runner_config(&config)?,
-        engine,
-        artifacts.clone(),
-        events.clone(),
-    );
-    let runner = ports::Leased::new(local_runner.clone(), lock.lease());
-    let publisher = Arc::new(publisher::Publisher::new(
-        forges.clone(),
-        artifacts.clone(),
-        events.clone(),
-        state_dir,
-    ));
-    let mut scheduler = Scheduler::new(
-        Ports {
-            forge: forges.clone(),
-            runner: runner.clone(),
-            artifacts,
-            events: events.clone(),
-            publisher: ports::Publisher(Arc::clone(&publisher)),
-            reviewer: ports::Reviewer(reviewer::Reviewer::new(
-                Arc::clone(&publisher),
-                runner.clone(),
-                config.roles.reviewer.clone(),
-            )),
-            releases: ports::ReleaseCircuit(publisher::release::ReleaseCircuit::new(
-                publisher,
-                runner.clone(),
-                ReleaserSettings {
-                    model: config.roles.get(Role::Releaser).model.clone(),
-                },
-            )),
-        },
-        config.clone(),
-    );
-    let mut puller = Puller::new(forges, events, &config);
-
-    info!(
-        state_dir = %state_dir.display(),
-        poll_interval = ?config.timing.poll_interval,
-        repositories = config.projects.iter().map(|p| p.repositories.len()).sum::<usize>(),
-        "reconciling"
-    );
-    reconcile(
-        config.timing.poll_interval,
-        &shutdown,
-        &mut lock.lease(),
-        async || {
-            if let Some(read) = budgets.read() {
-                scheduler.use_budgets(read);
-            }
-            let snapshot = puller.pull(jiff::Timestamp::now()).await;
-            scheduler.tick(&snapshot).await;
-        },
-    )
-    .await;
-    info!("stopping the runs still going");
-    local_runner.shutdown().await;
+    let settings = runner_config(&config)?;
+    let started = Started {
+        budgets,
+        config: &config,
+        shutdown: &shutdown,
+        lock: &lock,
+        forges,
+        artifacts,
+        events,
+    };
+    if let Some(kubernetes) = &config.runner.kubernetes {
+        let client = runner_kubernetes::client(kubernetes.kubeconfig.as_deref()).await?;
+        let pods = Pods::connect(client, pods_config(kubernetes)).await?;
+        info!(namespace = %kubernetes.namespace, "starting the runs in pods of their own");
+        let runner = HostRunner::with_host(
+            settings,
+            pods,
+            engine,
+            started.artifacts.clone(),
+            started.events.clone(),
+        );
+        Box::pin(started.reconcile(runner)).await;
+    } else {
+        let runner = LocalRunner::new(
+            settings,
+            engine,
+            started.artifacts.clone(),
+            started.events.clone(),
+        );
+        Box::pin(started.reconcile(runner)).await;
+    }
     if let Some((stop, server)) = broker_server {
         stop.cancel();
         match server.await {
@@ -167,6 +144,87 @@ pub async fn run(
     }
     lock.release().await;
     Ok(())
+}
+
+type RunEvents = MessageBroker<Events<WebhookNotifier>>;
+
+/// What every runner reconciles with, once built.
+struct Started<'a> {
+    budgets: BudgetsFile<Pi>,
+    config: &'a OperatorConfig,
+    shutdown: &'a CancellationToken,
+    lock: &'a InstanceLock,
+    forges: Forges,
+    artifacts: LocalArtifactStore,
+    events: RunEvents,
+}
+
+impl Started<'_> {
+    /// Reconciles with `runner` until the shutdown, then stops the runs still going.
+    async fn reconcile<H: Host>(self, runner: HostRunner<Pi, LocalArtifactStore, RunEvents, H>) {
+        let Self {
+            mut budgets,
+            config,
+            shutdown,
+            lock,
+            forges,
+            artifacts,
+            events,
+        } = self;
+        let state_dir = &config.state_dir;
+        let leased = ports::Leased::new(runner.clone(), lock.lease());
+        let publisher = Arc::new(publisher::Publisher::new(
+            forges.clone(),
+            artifacts.clone(),
+            events.clone(),
+            state_dir,
+        ));
+        let mut scheduler = Scheduler::new(
+            Ports {
+                forge: forges.clone(),
+                runner: leased.clone(),
+                artifacts,
+                events: events.clone(),
+                publisher: ports::Publisher(Arc::clone(&publisher)),
+                reviewer: ports::Reviewer(reviewer::Reviewer::new(
+                    Arc::clone(&publisher),
+                    leased.clone(),
+                    config.roles.reviewer.clone(),
+                )),
+                releases: ports::ReleaseCircuit(publisher::release::ReleaseCircuit::new(
+                    publisher,
+                    leased,
+                    ReleaserSettings {
+                        model: config.roles.get(Role::Releaser).model.clone(),
+                    },
+                )),
+            },
+            config.clone(),
+        );
+        let mut puller = Puller::new(forges, events, config);
+
+        info!(
+            state_dir = %state_dir.display(),
+            poll_interval = ?config.timing.poll_interval,
+            repositories = config.projects.iter().map(|p| p.repositories.len()).sum::<usize>(),
+            "reconciling"
+        );
+        reconcile(
+            config.timing.poll_interval,
+            shutdown,
+            &mut lock.lease(),
+            async || {
+                if let Some(read) = budgets.read() {
+                    scheduler.use_budgets(read);
+                }
+                let snapshot = puller.pull(jiff::Timestamp::now()).await;
+                scheduler.tick(&snapshot).await;
+            },
+        )
+        .await;
+        info!("stopping the runs still going");
+        runner.shutdown().await;
+    }
 }
 
 /// The budgets of the configuration file, read again before each tick, with the engine that
@@ -232,6 +290,19 @@ fn pricing_env(config: &OperatorConfig) -> Vec<(String, String)> {
     env
 }
 
+/// Where and how the run pods start: the operator's `[runner.kubernetes]` section.
+fn pods_config(kubernetes: &KubernetesConfig) -> PodsConfig {
+    PodsConfig {
+        runtime_class: kubernetes.runtime_class.clone(),
+        requests: kubernetes.requests.clone(),
+        limits: kubernetes.limits.clone(),
+        storage: kubernetes.storage.clone(),
+        start_timeout: kubernetes.start_timeout,
+        deadline: kubernetes.deadline,
+        ..PodsConfig::new(&kubernetes.namespace, &kubernetes.image)
+    }
+}
+
 /// The runner's settings: the operator's `[runner]` section, and where it keeps its runs.
 fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError> {
     let runner = &config.runner;
@@ -255,7 +326,7 @@ fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError>
 type BrokerServer = (CancellationToken, JoinHandle<std::io::Result<()>>);
 
 /// The broker every component appends through, so that it sees a ticket let go, and its
-/// server on the loopback when a project turns it on.
+/// server when a project turns it on: on the loopback, or where the run pods reach it.
 async fn start_broker<L: EventLog + 'static>(
     config: &OperatorConfig,
     log: L,
@@ -264,7 +335,16 @@ async fn start_broker<L: EventLog + 'static>(
     if !config.projects.iter().any(|p| p.broker) {
         return Ok((MessageBroker::new(log, "", history), None));
     }
-    let (listener, url) = broker::bind_loopback().await.map_err(RunError::Broker)?;
+    let endpoint = config
+        .runner
+        .kubernetes
+        .as_ref()
+        .and_then(|k| k.broker.as_ref());
+    let (listener, url) = match endpoint {
+        Some(endpoint) => broker::bind(endpoint.listen, &endpoint.url).await,
+        None => broker::bind_loopback().await,
+    }
+    .map_err(RunError::Broker)?;
     info!(url, "broker listening");
     let broker = MessageBroker::new(log, url, history);
     let stop = CancellationToken::new();

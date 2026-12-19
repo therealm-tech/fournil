@@ -22,7 +22,7 @@ use subtle::ConstantTimeEq as _;
 
 use crate::book::Book;
 pub use crate::book::WINDOW;
-pub use crate::server::{bind_loopback, serve};
+pub use crate::server::{bind, bind_loopback, serve};
 
 /// The longest message, in bytes: a fact, not a document.
 pub const MAX_MESSAGE_BYTES: usize = 2048;
@@ -85,6 +85,11 @@ impl<L: EventLog> MessageBroker<L> {
                 admitted: Mutex::default(),
             }),
         }
+    }
+
+    /// Where the runs reach the broker.
+    pub(crate) fn url(&self) -> &str {
+        &self.inner.url
     }
 
     fn lock_admitted(&self) -> std::sync::MutexGuard<'_, Vec<Admitted>> {

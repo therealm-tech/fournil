@@ -36,10 +36,10 @@ flowchart LR
   end
 
   forge -->|"poll, conditional requests"| puller
-  runner -->|"spawn, workspace at base commit"| engine
+  runner -->|"process or pod, workspace at base commit"| engine
   runner -->|"fetch before each run"| mirrors[("mirrors")]
   mirrors -->|"read-only, catalogue"| engine
-  engine -->|"MCP over HTTP, loopback, run token"| broker
+  engine -->|"MCP over HTTP, run token"| broker
   engine -->|"bundle, manifest, transcript"| artifacts[("artifact store")]
   artifacts -->|"bundle"| publisher
   publisher -->|"push, PR, verdict, merge, release"| forge
@@ -142,6 +142,34 @@ the token is written to no git configuration and no command line. Git runs witho
 configuration of fournil's account, which keeps its credential helpers, signing keys and hooks
 away from the agent, and commits under the runner's own identity: through `GIT_CONFIG_GLOBAL`
 for fournil's own git commands, through the run's home for the agent's.
+
+The Kubernetes runner, [runner-kubernetes](runner-kubernetes/), lays each run out the same way,
+then starts it in a pod of its own, in a namespace that holds nothing but run pods. The pod's
+first process sleeps; the runner copies the run's directory in, the ticket's repository, the
+workspace, the mirrors, the home and the engine's state, as one archive through `exec`, installs
+the repository's tools with mise there, then starts the engine through another `exec`, whose
+output it reads as the local runner reads a child's. The engine's variables come from a Secret of
+the run's own, which the pod owns, so that the cluster deletes it with the pod: the pod mounts no
+other Secret, no service account token, no host path and no volume but two empty directories of
+the configured size, runs as an unprivileged user of a user namespace of its own on a read-only
+root filesystem with every capability dropped, under the `RuntimeClass` the operator names, a
+sandboxing runtime such as gVisor, and is killed by the cluster past its deadline whatever
+becomes of fournil. When the engine ends, the runner kills whatever it left, the pod makes a
+bundle of the agent's commits, and the runner fetches it into the run's copy of the ticket's
+repository once it reads as a git bundle, objects checked, and bundles from there as the local
+runner does; it copies the engine's state back, extracting regular files and directories only,
+then deletes the pod. Every command the runner runs in a pod has a deadline and a cap on what it
+prints, past which its connection is dropped rather than drained, and the engine's lines and
+logs are capped too: nothing an agent writes holds fournil up or fills its memory or its disk.
+A NetworkPolicy of the run namespace, in
+[runner-kubernetes/manifests](runner-kubernetes/manifests/), lets a run pod reach DNS, the broker
+on its port, and the internet outside the private, carrier-grade NAT and link-local ranges, and
+nothing reach it. `fournil run` refuses to start when no policy of the namespace selects the run
+pods both ways, or when a run pod it starts there reaches the API server, its node's kubelet or
+API port, or a cloud's metadata endpoint; it deletes the run pods and Secrets a previous
+instance left there, since their runs died with it, so a run namespace serves one instance. The runner reaches the API with the cluster's service account, or the kubeconfig
+the operator names, and needs no more than the role of the same directory grants in the run
+namespace.
 
 The runner also keeps a local mirror of every repository the run's project reads: its managed
 repositories and its context, the context's patterns resolved against what the operator's
@@ -253,7 +281,8 @@ is posted twice. The event stays in the log and the state on the issue.
 **Broker.** Lets the author runs of a project share facts while their tickets advance in
 parallel, such as "`POST /orders` now requires `currency`". The operator turns it on per project.
 Each author run of such a project reaches it as an MCP server over HTTP, on a port of the
-loopback, with two tools: `broadcast(message)` posts a fact to the other tickets of the project,
+loopback, or with the Kubernetes runner on the pod network, at the URL the operator gives, with
+two tools: `broadcast(message)` posts a fact to the other tickets of the project,
 and `read_messages()` returns those the ticket has not read yet. A message is a fact, never a
 request: nothing waits for an answer, and `Depends-on:` stays the only thing that orders tickets.
 
@@ -867,9 +896,9 @@ be merged.
 ## Design decisions
 
 **Pull, not push.** fournil polls the forge and exposes no endpoint: nothing reaches it from the
-outside, on-premises included. The broker listens on the loopback only, for the runs fournil
-started. Conditional requests keep polling cheap. Webhooks would need an
-inbound endpoint and would still need polling to recover what was missed while fournil was down.
+outside, on-premises included. The broker listens for the runs fournil started only: on the
+loopback, or on the pod network behind a NetworkPolicy that admits run pods alone, on its port.
+Conditional requests keep polling cheap. Webhooks would need an inbound endpoint and would still need polling to recover what was missed while fournil was down.
 `fournil ui` is the one endpoint reachable from outside, as a process of its own that only
 browsers and API clients call: `fournil run` stays closed, and stopping the UI changes nothing to
 the work.
@@ -953,6 +982,23 @@ isolates the agent, whatever else that runner exposes. A message travels from on
 other of the project, so it is the one way an injected prompt could spread: every message is
 framed as untrusted data, the reviewer never sees one, and only the author, whose change the
 reviewer and the CI still check, can post one.
+
+**A run pod sleeps, the runner drives it.** Starting the engine through `exec` into a pod already
+up keeps the local runner's lifecycle whole: the same layout, the same reading of the output, the
+same bundle and state checks, with the pod as one more place to run in. The run's files travel as
+an archive over the API instead of through a shared volume, so a run pod mounts nothing another
+run or fournil can see, and a node needs no storage of fournil's. The pod's variables sit in a
+Secret of the run's own because a pod spec is readable by whoever can list pods; the mise
+environment, which holds no credential, goes on the engine's command line.
+
+**The cluster enforces the network, fournil checks it does.** A NetworkPolicy is the one egress
+control every conformant cluster offers, and the CNI applies it outside the pod, where an agent
+cannot undo it. The internet is allowed as the address ranges outside the private and reserved
+ones, since a policy cannot name domains; those ranges hold the cluster's pods, services and
+nodes, and the clouds' metadata endpoints. Policies add up, other kinds of policy can allow more,
+and a CNI may enforce none, so reading the namespace's policies proves little: a run pod started
+at start-up tries the addresses a run must not reach, and fournil refuses to run agents when it
+reaches one.
 
 **The reviewer comments, it does not approve.** On both forges the author of a pull request
 cannot approve it, and the publisher opens it. An AI approval must not satisfy a human review
@@ -1056,6 +1102,11 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   untrusted, to a person escaped.
 - **No broker message crosses two projects**, and the sender of a message is the run its token was
   given to.
+- **A run pod holds no Secret but its own and no service account token**, and reaches nothing
+  of the cluster but DNS and the broker's port; `fournil run` starts no run in a namespace whose
+  run pods reach the API server, their node or a metadata endpoint.
+- **The broker serves the pod network only from inside the cluster**: `runner.kubernetes.broker`
+  is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
   lost, even in the middle of a tick.
 - **fournil never handles a model provider login.** The engine takes its credentials from the
@@ -1083,8 +1134,16 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   the lock over from another machine does not see the runs the other left going, and resumes
   their sessions beside them.
 - **The local process runner is not a security boundary.** The agent runs as the same user as
-  fournil and can read what that user can read, the other runs' broker tokens included; isolating
-  it takes a runner that sandboxes.
+  fournil and can read what that user can read, the other runs' broker tokens included; the
+  Kubernetes runner is the one that isolates a run.
+- **A run pod is as isolated as its cluster makes it.** Its container shares the node's kernel
+  unless `runtime_class` names a sandboxing runtime. The start-up check tries the API server,
+  the node and the metadata endpoints, not every address of the cluster: a cluster whose pods,
+  services or nodes have addresses outside the private ranges, public IPv6 ones for instance,
+  adds them to the policy's exceptions itself. The number of processes a pod may start is the
+  kubelet's `podPidsLimit`.
+- **A run pod installs its repository's tools on every run**: nothing of a run outlives its pod,
+  so a repository with a heavy `mise.toml` pays its download each time.
 - **A message reaches an agent when it reads.** The unread messages come with each start and
   resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
   with `done`; nothing interrupts it mid-run.
@@ -1110,8 +1169,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   from `.agents/skills` and `.pi/skills`; its `CLAUDE.md` is read only where it has no
   `AGENTS.md`.
 - **The agent's commands see the model provider's credential.** pi passes its environment on to
-  the commands it runs, the variables the operator passes through included; keeping the
-  credential from the agent takes a runner that sandboxes.
+  the commands it runs, the variables the operator passes through included. The Kubernetes
+  runner keeps it to the run's own pod, where it is the only Secret, but not from the agent.
 - **The outcome is text the model writes.** No model is held to the outcome's schema: a last
   message without a valid outcome ends the run as crashed, and the attempt counts.
 - **A run stopped before its engine reports its usage records less than it spent**: nothing when

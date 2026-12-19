@@ -1,7 +1,10 @@
-//! Runs the engine as a child process in a local workspace.
+//! The runner: lays each run out on the operator side, then runs its engine in a host, a child
+//! process of fournil here.
 
 mod env;
 mod git;
+pub mod host;
+mod local;
 mod prepare;
 mod process;
 mod release;
@@ -20,29 +23,29 @@ use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::run::{
-    Bundle, Manifest, MirrorHead, ReleaseRun, ReleaseSpec, RunDirs, RunEnd, RunId, RunSpec,
-    SessionId,
+    Bundle, Manifest, MirrorHead, ReleaseRun, ReleaseSpec, RunEnd, RunId, RunSpec, SessionId,
 };
 use domain::ticket::TicketId;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
 
 use crate::env::BaseEnv;
-use crate::git::Git;
-use crate::process::EngineProcess;
+pub use crate::env::Env;
+pub use crate::git::{Git, GitError};
+use crate::host::{BundleError, Host, Layout, Place, Process, STDOUT_LOG};
+pub use crate::local::{Directory, MiseError, Processes};
 
 const RUNS: &str = "runs";
 const BUNDLE: &str = "bundle";
-/// The run's home, where the agent's commands find their dotfiles: never those of the account
-/// fournil runs as.
-const HOME: &str = "home";
 /// How much of a failing command's output a reason keeps.
 const TAIL_BYTES: usize = 2000;
 
 /// The end of `text`, short enough to go into a manifest or an error.
-fn tail(text: &str) -> String {
+#[must_use]
+pub fn tail(text: &str) -> String {
     let text = text.trim();
     let mut start = text.len().saturating_sub(TAIL_BYTES);
     while !text.is_char_boundary(start) {
@@ -53,11 +56,13 @@ fn tail(text: &str) -> String {
 
 pub use domain::config::GitIdentity;
 
+/// The runner's settings on the operator side, whatever the host.
 #[derive(Debug, Clone)]
 pub struct LocalRunnerConfig {
-    /// Holds the repositories' caches and each run's directory while it runs.
+    /// Holds the repositories' caches and each run's directory while it is laid out and runs.
     pub root: PathBuf,
     pub git: PathBuf,
+    /// The mise that installs a workspace's tools, for the local host.
     pub mise: PathBuf,
     /// The variables of fournil's environment the engine receives, its model provider's
     /// credentials among them.
@@ -103,22 +108,50 @@ impl Shared {
         tree::run_dir(&self.config.root.join(RUNS), &run.0)
     }
 
-    /// The engine's environment, in a home of the run's own, `mise_env` giving the
-    /// repository's tools, the operator's variables over everything else.
-    async fn engine_env(&self, run_dir: &Path, mise_env: env::Env) -> PortResult<env::Env> {
-        let home = run_dir.join(HOME);
-        tree::seed_home(self.config.home.as_deref(), &home)
+    /// What every run's engine gets, whatever the host: its credential, git kept away from the
+    /// configuration of fournil's account, and the operator's variables over both.
+    fn run_env(&self) -> Env {
+        let mut env = self.credential();
+        env.extend(self.base_env.isolation());
+        env.extend(self.config.env.iter().cloned());
+        env
+    }
+
+    /// The model provider's credential a run gets: the variables of fournil's environment the
+    /// operator passes through.
+    fn credential(&self) -> Env {
+        env::passed_through(&self.config.pass_env)
+    }
+
+    /// The run as laid out in `run_dir`.
+    fn layout(
+        &self,
+        run: &RunId,
+        run_dir: &Path,
+        workspace: PathBuf,
+        mirrors: Option<PathBuf>,
+        engine_state: PathBuf,
+    ) -> Layout {
+        Layout {
+            run: run.clone(),
+            run_dir: run_dir.to_owned(),
+            origin: run_dir.join(prepare::ORIGIN),
+            workspace,
+            mirrors,
+            engine_state,
+            home: self.config.home.clone(),
+        }
+    }
+}
+
+/// Writes the files an engine asks for into its state, over any the seed brought.
+async fn write_files(engine_state: &Path, files: &[(PathBuf, String)]) -> PortResult<()> {
+    for (path, content) in files {
+        tokio::fs::write(engine_state.join(path), content)
             .await
             .map_err(|e| PortError::Other(e.into()))?;
-        let mut env = BaseEnv::inherited();
-        env.extend(env::mise_dirs());
-        env.extend(mise_env);
-        env.extend(env::passed_through(&self.config.pass_env));
-        env.extend(self.base_env.isolation());
-        env.push(("HOME".to_owned(), home.display().to_string()));
-        env.extend(self.config.env.iter().cloned());
-        Ok(env)
     }
+    Ok(())
 }
 
 async fn remove_dir(dir: PathBuf) {
@@ -158,8 +191,9 @@ impl From<RunError> for PortError {
     }
 }
 
-struct Inner<E, A, B> {
+struct Inner<E, A, B, H> {
     shared: Shared,
+    host: H,
     engine: E,
     artifacts: A,
     broker: B,
@@ -168,13 +202,17 @@ struct Inner<E, A, B> {
     stopping: AtomicBool,
 }
 
-/// A runner starting each engine as a child process of fournil, in a directory of its own
-/// under the configured root. It is not a sandbox: the agent runs as fournil's user.
-pub struct LocalRunner<E, A, B> {
-    inner: Arc<Inner<E, A, B>>,
+/// A runner laying each run out in a directory of its own under the configured root, then
+/// starting its engine in the host `H`.
+pub struct HostRunner<E, A, B, H> {
+    inner: Arc<Inner<E, A, B, H>>,
 }
 
-impl<E, A, B> Clone for LocalRunner<E, A, B> {
+/// A runner starting each engine as a child process of fournil. It is not a sandbox: the agent
+/// runs as fournil's user.
+pub type LocalRunner<E, A, B> = HostRunner<E, A, B, Processes>;
+
+impl<E, A, B, H> Clone for HostRunner<E, A, B, H> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -182,12 +220,47 @@ impl<E, A, B> Clone for LocalRunner<E, A, B> {
     }
 }
 
+/// The engine's output, each line copied into its state as it is read, up to `MAX_LOG_BYTES`.
+struct Output<P> {
+    process: P,
+    log: tokio::fs::File,
+    logged: u64,
+}
+
+impl<P: Process> Output<P> {
+    async fn new(process: P, engine_state: &Path) -> std::io::Result<Self> {
+        let log = tokio::fs::File::create(engine_state.join(STDOUT_LOG)).await?;
+        Ok(Self {
+            process,
+            log,
+            logged: 0,
+        })
+    }
+
+    async fn next_line(&mut self) -> std::io::Result<Option<String>> {
+        let line = self.process.next_line().await?;
+        if let Some(line) = &line
+            && self.logged < host::MAX_LOG_BYTES
+        {
+            self.logged += line.len() as u64 + 1;
+            let written = async {
+                self.log.write_all(line.as_bytes()).await?;
+                self.log.write_all(b"\n").await
+            };
+            if let Err(error) = written.await {
+                warn!(%error, "cannot keep the engine's output");
+            }
+        }
+        Ok(line)
+    }
+}
+
 /// A run whose engine is running.
-struct Launched {
-    process: EngineProcess,
+struct Launched<P: Place> {
+    output: Output<P::Process>,
+    place: P,
     manifest: Manifest,
     run_dir: PathBuf,
-    workspace: PathBuf,
 }
 
 impl<E, A, B> LocalRunner<E, A, B>
@@ -199,6 +272,28 @@ where
     /// A runner whose author runs reach `broker` when their spec names a project.
     pub fn new(config: LocalRunnerConfig, engine: E, artifacts: A, broker: B) -> Self {
         let base_env = BaseEnv::new(config.identity.clone());
+        let host = Processes::new(config.mise.clone(), base_env);
+        Self::with_host(config, host, engine, artifacts, broker)
+    }
+}
+
+impl<E, A, B, H> HostRunner<E, A, B, H>
+where
+    E: Engine + 'static,
+    A: ArtifactStore + 'static,
+    B: Broker + 'static,
+    H: Host,
+{
+    /// A runner starting its engines in `host`, whose author runs reach `broker` when their
+    /// spec names a project.
+    pub fn with_host(
+        config: LocalRunnerConfig,
+        host: H,
+        engine: E,
+        artifacts: A,
+        broker: B,
+    ) -> Self {
+        let base_env = BaseEnv::new(config.identity.clone());
         Self {
             inner: Arc::new(Inner {
                 shared: Shared {
@@ -207,6 +302,7 @@ where
                     config,
                     fetch_locks: tokio::sync::Mutex::default(),
                 },
+                host,
                 engine,
                 artifacts,
                 broker,
@@ -230,11 +326,12 @@ where
     }
 }
 
-impl<E, A, B> Inner<E, A, B>
+impl<E, A, B, H> Inner<E, A, B, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    H: Host,
 {
     fn lock_active(&self) -> std::sync::MutexGuard<'_, HashMap<RunId, Active>> {
         self.active.lock().unwrap_or_else(PoisonError::into_inner)
@@ -302,7 +399,8 @@ where
         self.broker.open(grant).await.map(Some)
     }
 
-    async fn launch(&self, spec: &RunSpec, run_dir: &Path) -> PortResult<Launched> {
+    /// Lays the run out, readies its place in the host, then starts its engine there.
+    async fn launch(&self, spec: &RunSpec, run_dir: &Path) -> PortResult<Launched<H::Place>> {
         let engine_state = self.artifacts.engine_state_dir(&spec.run).await?;
         if let Some(session) = &spec.resume {
             self.seed(spec, session, &engine_state).await?;
@@ -314,14 +412,37 @@ where
             .workspace(run_dir, &spec.workspace.target, branch.as_deref(), false)
             .await?;
         let mirrors = shared.mirrors(run_dir, &spec.workspace.mirrors).await?;
-        let mise_env = shared.mise(&workspace).await?;
-        let dirs = RunDirs {
-            workspace: workspace.clone(),
-            engine_state: engine_state.clone(),
-            mirrors,
-        };
         let broker = self.open_broker(spec).await?;
-        let invocation = self.engine.invocation(spec, &dirs, broker.as_ref());
+        let layout = shared.layout(&spec.run, run_dir, workspace, Some(mirrors), engine_state);
+        let invocation = self
+            .engine
+            .invocation(spec, &self.host.dirs(&layout), broker.as_ref());
+        write_files(&layout.engine_state, &invocation.files).await?;
+        let place = self
+            .host
+            .prepare(&shared.git, &layout, invocation, shared.run_env())
+            .await?;
+        match self.start_in(spec, &layout, &place).await {
+            Ok((output, manifest)) => Ok(Launched {
+                output,
+                place,
+                manifest,
+                run_dir: run_dir.to_owned(),
+            }),
+            Err(error) => {
+                place.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Writes the run's first manifest, then starts its engine in `place`.
+    async fn start_in(
+        &self,
+        spec: &RunSpec,
+        layout: &Layout,
+        place: &H::Place,
+    ) -> PortResult<(Output<<H::Place as Place>::Process>, Manifest)> {
         let mut manifest = Manifest {
             run: spec.run.clone(),
             ticket: spec.ticket.clone(),
@@ -346,14 +467,12 @@ where
             bundle: None,
         };
         self.artifacts.save_manifest(&manifest).await?;
-        let env = shared.engine_env(run_dir, mise_env).await?;
-        match EngineProcess::spawn(invocation, env, &workspace, &engine_state).await {
-            Ok(process) => Ok(Launched {
-                process,
-                manifest,
-                run_dir: run_dir.to_owned(),
-                workspace,
-            }),
+        let started = match place.spawn().await {
+            Ok(process) => Output::new(process, &layout.engine_state).await,
+            Err(error) => Err(error),
+        };
+        match started {
+            Ok(output) => Ok((output, manifest)),
             Err(error) => {
                 manifest.end = Some(RunEnd::Crashed {
                     reason: format!("cannot start the engine: {error}"),
@@ -375,15 +494,15 @@ where
     async fn watch(
         self: Arc<Self>,
         spec: RunSpec,
-        launched: Launched,
+        launched: Launched<H::Place>,
         stop: CancellationToken,
         done: watch::Sender<bool>,
     ) {
         let Launched {
-            mut process,
+            mut output,
+            place,
             mut manifest,
             run_dir,
-            workspace,
         } = launched;
         let mut ending = None;
         let mut unreadable = None;
@@ -392,21 +511,18 @@ where
             tokio::select! {
                 biased;
                 () = stop.cancelled() => break Some(Stop::Cancelled),
-                line = process.lines.next_line() => match line {
-                    Ok(Some(line)) => {
-                        process.log_line(&line).await;
-                        match reader.read_line(&line) {
-                            Ok(Some(event)) => {
-                                if let Some(end) = self.follow(&mut manifest, event).await {
-                                    ending = Some(end);
-                                } else if manifest.usage.spends(spec.budget) {
-                                    break Some(Stop::BudgetSpent);
-                                }
+                line = output.next_line() => match line {
+                    Ok(Some(line)) => match reader.read_line(&line) {
+                        Ok(Some(event)) => {
+                            if let Some(end) = self.follow(&mut manifest, event).await {
+                                ending = Some(end);
+                            } else if manifest.usage.spends(spec.budget) {
+                                break Some(Stop::BudgetSpent);
                             }
-                            Ok(None) => {}
-                            Err(error) => unreadable = Some(error.to_string()),
                         }
-                    }
+                        Ok(None) => {}
+                        Err(error) => unreadable = Some(error.to_string()),
+                    },
                     Ok(None) => break None,
                     Err(error) => {
                         unreadable = Some(format!("unreadable engine output: {error}"));
@@ -416,7 +532,7 @@ where
             }
         };
         let end = if let Some(stop) = stop {
-            process.stop(self.shared.config.stop_grace).await;
+            output.process.stop(self.shared.config.stop_grace).await;
             match stop {
                 Stop::BudgetSpent => {
                     info!(run = %spec.run, budget = %spec.budget, "the run spent its budget, stopping it");
@@ -427,7 +543,7 @@ where
                 }
             }
         } else {
-            let (status, stderr) = process.wait().await;
+            let (status, stderr) = output.process.wait().await;
             let end = match (unreadable, ending) {
                 (Some(reason), _) => RunEnd::Crashed { reason },
                 (None, Some(end)) => end,
@@ -441,10 +557,11 @@ where
                 },
             };
             Some(
-                self.with_bundle(&spec, &mut manifest, &run_dir, &workspace, end)
+                self.with_bundle(&spec, &mut manifest, &place, &run_dir, end)
                     .await,
             )
         };
+        place.close().await;
         if let Some(end) = end {
             info!(run = %spec.run, ticket = %spec.ticket, ?end, tokens = manifest.usage.tokens.0, cost = ?manifest.usage.cost, "run ended");
             manifest.end = Some(end);
@@ -508,8 +625,8 @@ where
         &self,
         spec: &RunSpec,
         manifest: &mut Manifest,
+        place: &H::Place,
         run_dir: &Path,
-        workspace: &Path,
         end: RunEnd,
     ) -> RunEnd {
         if !matches!(
@@ -521,55 +638,45 @@ where
             return end;
         }
         let base = &spec.workspace.target.base;
-        match self
-            .bundle(workspace, &spec.ticket.branch(), base, run_dir, &spec.run)
+        let path = run_dir.join(BUNDLE);
+        let bundled = match place
+            .bundle(&self.shared.git, &spec.ticket.branch(), base, &path)
             .await
         {
-            Ok(bundle) => {
-                manifest.bundle = Some(bundle);
+            Ok(tip) => self
+                .artifacts
+                .save_bundle(&spec.run, &path)
+                .await
+                .map(|()| tip)
+                .map_err(|e| e.to_string()),
+            Err(BundleError::NothingCommitted) => {
+                Err("the agent ended with done but committed nothing".to_owned())
+            }
+            Err(BundleError::NotOnBase(base)) => {
+                Err(format!("the agent's commits are not on top of {base}"))
+            }
+            Err(BundleError::Failed(reason)) => Err(reason),
+        };
+        match bundled {
+            Ok(tip) => {
+                debug!(run = %spec.run, %tip, "bundle saved");
+                manifest.bundle = Some(Bundle {
+                    base: base.clone(),
+                    tip,
+                });
                 end
             }
             Err(reason) => RunEnd::Crashed { reason },
         }
     }
-
-    async fn bundle(
-        &self,
-        workspace: &Path,
-        branch: &str,
-        base: &domain::run::CommitId,
-        run_dir: &Path,
-        run: &RunId,
-    ) -> Result<Bundle, String> {
-        let git = &self.shared.git;
-        let tip = git.head(workspace).await.map_err(|e| e.to_string())?;
-        if tip == *base {
-            return Err("the agent ended with done but committed nothing".to_owned());
-        }
-        if !git.is_ancestor(workspace, base, &tip).await {
-            return Err(format!("the agent's commits are not on top of {base}"));
-        }
-        let path = run_dir.join(BUNDLE);
-        git.bundle(workspace, branch, base, &tip, &path)
-            .await
-            .map_err(|e| e.to_string())?;
-        self.artifacts
-            .save_bundle(run, &path)
-            .await
-            .map_err(|e| e.to_string())?;
-        debug!(%run, %tip, "bundle saved");
-        Ok(Bundle {
-            base: base.clone(),
-            tip,
-        })
-    }
 }
 
-impl<E, A, B> Runner for LocalRunner<E, A, B>
+impl<E, A, B, H> Runner for HostRunner<E, A, B, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    H: Host,
 {
     async fn start(&self, spec: RunSpec) -> PortResult<()> {
         let inner = &self.inner;

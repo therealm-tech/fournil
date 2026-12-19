@@ -162,6 +162,39 @@ impl Offer {
         Ok(())
     }
 
+    /// The models without a price that `settings` runs with, its own or those it follows in
+    /// `defaults`, each once.
+    fn unpriced(
+        &self,
+        settings: &ProfileSettings,
+        defaults: Option<&ProfileSettings>,
+    ) -> Vec<UnpricedModelResponse> {
+        let roles: &[ModelRole] = if defaults.is_some() {
+            &PROFILE_ROLES
+        } else {
+            &ModelRole::ALL
+        };
+        let mut unpriced: Vec<UnpricedModelResponse> = Vec::new();
+        for role in roles {
+            let choice = settings
+                .models
+                .get(role)
+                .or_else(|| defaults.and_then(|d| d.models.get(role)));
+            if let Some(choice) = choice
+                && self.model(choice).is_some_and(|m| !m.priced())
+            {
+                let model = UnpricedModelResponse {
+                    provider_name: self.provider_name(choice.provider_id).map(str::to_owned),
+                    model: choice.model.clone(),
+                };
+                if !unpriced.contains(&model) {
+                    unpriced.push(model);
+                }
+            }
+        }
+        unpriced
+    }
+
     /// The names of what this offer breaks: `defaults` when they break, then each profile
     /// that breaks when following `defaults`.
     pub(super) fn breaks(&self, defaults: Option<&Profile>, profiles: &[Profile]) -> Vec<String> {
@@ -499,6 +532,26 @@ pub struct DefaultsResponse {
     pub updated_at: Option<Time>,
 }
 
+/// A model with no price, as a budget in tokens shows why it counts tokens.
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UnpricedModelResponse {
+    pub provider_name: Option<String>,
+    pub model: String,
+}
+
+/// The budget of the defaults or of a profile.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileBudgetResponse {
+    /// `null` for the defaults, which tickets without a profile label and releases use.
+    pub profile_name: Option<String>,
+    pub budget: BudgetResponse,
+    /// The models without a price it runs with, its own or those it follows: it cannot count
+    /// in dollars while they stay.
+    pub unpriced: Vec<UnpricedModelResponse>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileResponse {
@@ -565,7 +618,7 @@ async fn get_defaults(
     State(state): State<AppState>,
     seat: Seat,
 ) -> Result<Json<DefaultsResponse>, ApiError> {
-    seat.require(WorkspaceRole::Viewer)?;
+    seat.require(WorkspaceRole::Admin)?;
     let defaults = state
         .auth()?
         .accounts()
@@ -574,6 +627,44 @@ async fn get_defaults(
         .await?;
     let offer = Offer::load(&state, seat.workspace.id).await?;
     Ok(Json(defaults_response(&offer, defaults.as_ref())))
+}
+
+async fn list_budgets(
+    State(state): State<AppState>,
+    seat: Seat,
+    Query(page): Query<PageQuery>,
+) -> Result<Json<Page<ProfileBudgetResponse>>, ApiError> {
+    seat.require(WorkspaceRole::Viewer)?;
+    page.validate()?;
+    let defaults = state
+        .auth()?
+        .accounts()
+        .profiles()
+        .defaults(seat.workspace.id)
+        .await?;
+    let profiles = all_profiles(&state, seat.workspace.id).await?;
+    let offer = Offer::load(&state, seat.workspace.id).await?;
+    let followed = defaults.as_ref().map(|d| &d.settings);
+    let mut rows: Vec<ProfileBudgetResponse> = defaults
+        .iter()
+        .map(|d| ProfileBudgetResponse {
+            profile_name: None,
+            budget: (&d.settings).into(),
+            unpriced: offer.unpriced(&d.settings, None),
+        })
+        .collect();
+    rows.extend(profiles.into_iter().map(|p| {
+        let empty = ProfileSettings {
+            models: BTreeMap::new(),
+            ..p.settings.clone()
+        };
+        ProfileBudgetResponse {
+            unpriced: offer.unpriced(&p.settings, followed.or(Some(&empty))),
+            budget: (&p.settings).into(),
+            profile_name: p.name,
+        }
+    }));
+    Ok(Json(page.page(rows, |row| row)))
 }
 
 async fn update_defaults(
@@ -788,8 +879,8 @@ pub fn routes() -> ApiRouter<AppState> {
             "/workspaces/{workspaceSlug}/defaults",
             get_with(get_defaults, |op| {
                 read(op.tag(TAG_PROFILES).summary("Read the defaults").description(
-                    "Every member and viewer. The model of each role, and the budget of tickets \
-                     with no profile and of releases.",
+                    "Owners and admins. The model of each role, and the budget of tickets with no \
+                     profile and of releases.",
                 ))
             })
             .put_with(update_defaults, |op| {
@@ -809,6 +900,15 @@ pub fn routes() -> ApiRouter<AppState> {
                     "`unpriced-profiles`: dollar profiles would follow a model with no price; \
                      `detail` names them.",
                 )
+            }),
+        )
+        .api_route(
+            "/workspaces/{workspaceSlug}/budgets",
+            get_with(list_budgets, |op| {
+                read(op.tag(TAG_PROFILES).summary("List the budgets").description(
+                    "Every member and viewer. The defaults' budget first, then each profile's \
+                     by name, with the models without a price each runs with.",
+                ))
             }),
         )
         .api_route(

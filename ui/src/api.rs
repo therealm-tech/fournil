@@ -16,6 +16,9 @@ mod updates;
 mod users;
 mod workspaces;
 
+#[cfg(test)]
+pub(crate) use workspaces::tests as workspace_tests;
+
 use aide::axum::ApiRouter;
 use aide::openapi::{OpenApi, SecurityScheme, Tag};
 use aide::transform::{TransformOpenApi, TransformOperation};

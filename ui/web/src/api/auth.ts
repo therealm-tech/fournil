@@ -29,24 +29,6 @@ export function useLoggedOut(): boolean {
   );
 }
 
-/** The provider's login page, coming back to where the person is now. */
-export function loginHref(
-  loginUrl: string,
-  location: { pathname: string; search: string },
-): string {
-  const url = new URL(loginUrl, window.location.origin);
-  url.searchParams.set("returnTo", `${location.pathname}${location.search}`);
-  return url.origin === window.location.origin ? `${url.pathname}${url.search}` : url.toString();
-}
-
-/** The provider's login page, linking its account to the signed-in one. */
-export function linkHref(loginUrl: string): string {
-  const url = new URL(loginUrl, window.location.origin);
-  url.searchParams.set("link", "true");
-  url.searchParams.set("returnTo", "/account");
-  return url.origin === window.location.origin ? `${url.pathname}${url.search}` : url.toString();
-}
-
 /** What a provider login that failed says, by the `error` it came back with. */
 export const LOGIN_ERRORS: Readonly<Record<string, string>> = {
   "not-allowed": "This email isn't allowed on this instance. Ask the person who runs it to add it.",

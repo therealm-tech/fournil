@@ -15,11 +15,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Form, Path, Query, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, LOCATION, ORIGIN};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use domain::config::AuthConfig;
@@ -27,7 +27,8 @@ use domain::secret::Secret;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use store_postgres::accounts::{Accounts, CreateError, StoreError, User};
+use store_postgres::accounts::{Accounts, CreateError, Digest, StoreError, User};
+use store_postgres::workspaces::{JoinError, Membership};
 use subtle::ConstantTimeEq as _;
 use tracing::{debug, info, warn};
 use url::Url;
@@ -261,6 +262,8 @@ struct LoginCookie {
     /// The account the identity is linked to, when the login links one rather than signing
     /// in.
     link: Option<Uuid>,
+    /// The member invitation the person joins with once signed in.
+    invitation: Option<Digest>,
     until: i64,
 }
 
@@ -680,14 +683,16 @@ impl LoginFailure {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LoginQuery {
+struct LoginForm {
     /// A path of the UI to come back to, never another origin.
     return_to: Option<String>,
     /// Links the identity to the signed-in account instead of signing in with it.
     #[serde(default)]
     link: bool,
+    /// The secret of a member invitation link, to join its workspace once signed in.
+    invitation: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -718,26 +723,39 @@ fn fail(auth: &Auth, linking: bool, failure: LoginFailure) -> Response {
     )
 }
 
-/// Redirects to the provider's authorization page, the login's `state` and PKCE verifier kept
-/// in a signed cookie of the browser. A link starts only from a page of the UI, with the
-/// session of the account it links to: another site cannot have a browser link an identity.
+/// Redirects to the provider's authorization page, the login's `state`, PKCE verifier and
+/// invitation kept in a sealed cookie of the browser. A login starts only from a form of the
+/// UI's own pages, so another site cannot sign a browser in to an account of its choosing; a
+/// link, also only with the session of the account it links to.
 async fn log_in(
     State(auth): State<Arc<Auth>>,
     Path(provider): Path<String>,
-    Query(query): Query<LoginQuery>,
     headers: HeaderMap,
+    Form(form): Form<LoginForm>,
 ) -> Response {
     let Some(provider) = auth.providers.get(&provider) else {
         return ApiError::NotFound(format!("login provider {provider}")).into_response();
     };
-    let Some(return_to) = return_path(query.return_to.as_deref()) else {
+    if !auth.site.same_origin(&headers) {
+        info!(provider = %provider.id, "refused a login started by another site");
+        return fail(&auth, form.link, LoginFailure::StartAgain);
+    }
+    let Some(return_to) = return_path(form.return_to.as_deref()) else {
         return ApiError::BadRequest("`returnTo` must be a path of the UI".into()).into_response();
     };
-    let link = if query.link {
+    let invitation = match form.invitation.as_deref() {
+        None => None,
+        Some(_) if form.link => {
+            return ApiError::BadRequest("a link joins no workspace".into()).into_response();
+        }
+        Some(secret) => match token::digest("", secret) {
+            Some(digest) => Some(digest),
+            None => return joined(&auth, Err(JoinError::InvalidLink), HeaderMap::new()),
+        },
+    };
+    let link = if form.link {
         match auth.caller(&headers, Timestamp::now()).await {
-            Ok(Some(caller)) if caller.session.is_some() && auth.site.same_origin(&headers) => {
-                Some(caller.user.id)
-            }
+            Ok(Some(caller)) if caller.session.is_some() => Some(caller.user.id),
             Ok(_) => {
                 info!(provider = %provider.id, "refused a link without a session from the UI");
                 return fail(&auth, true, LoginFailure::SessionRequired);
@@ -774,6 +792,7 @@ async fn log_in(
         verifier,
         return_to,
         link,
+        invitation,
         until: (Timestamp::now() + LOGIN_LIFETIME).as_second(),
     };
     let mut headers = HeaderMap::new();
@@ -836,10 +855,31 @@ async fn complete(
             if !linking {
                 auth.start_session(&mut set, &user, now);
             }
-            redirect(&auth.site.page(&login.return_to), set)
+            match login.invitation {
+                Some(digest) => {
+                    let outcome = auth.accounts.workspaces().join(&digest, user.id, now).await;
+                    joined(auth, outcome, set)
+                }
+                None => redirect(&auth.site.page(&login.return_to), set),
+            }
         }
         Err(failure) => fail(auth, linking, failure),
     }
+}
+
+/// Opens the workspace a login joined, or the join page naming why it could not.
+fn joined(auth: &Auth, outcome: Result<Membership, JoinError>, set: HeaderMap) -> Response {
+    let page = match outcome {
+        Ok(membership) | Err(JoinError::AlreadyMember(membership)) => {
+            format!("/w/{}", membership.workspace.slug)
+        }
+        Err(JoinError::InvalidLink) => "/join?error=invalid-link".to_owned(),
+        Err(JoinError::Store(error)) => {
+            warn!(%error, "cannot join a workspace after a login");
+            "/join?error=unavailable".to_owned()
+        }
+    };
+    redirect(&auth.site.page(&page), set)
 }
 
 async fn identify(
@@ -997,7 +1037,7 @@ async fn sign_in(
 
 pub fn routes(auth: Arc<Auth>) -> Router {
     Router::new()
-        .route("/auth/{providerId}/login", get(log_in))
+        .route("/auth/{providerId}/login", post(log_in))
         .route("/auth/{providerId}/callback", get(callback))
         .with_state(auth)
 }

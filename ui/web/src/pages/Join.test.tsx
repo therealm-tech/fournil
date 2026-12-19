@@ -82,64 +82,31 @@ describe("Join", () => {
     await waitFor(() => expect(window.location.pathname).toBe("/w/partners"));
   });
 
-  it("keeps nothing in the tab for a password login", async () => {
-    signedOutUntilLogIn();
-    renderInBrowserAt("/join#the-secret");
-
-    await screen.findByRole("heading", { name: "Log in" });
-
-    expect(window.sessionStorage.getItem("fournil.join")).toBeNull();
-  });
-
-  it("keeps the secret while a login provider signs the person in", async () => {
+  it("sends the link's secret with a provider login, never keeping it in the browser", async () => {
     const data = sampleData();
     server.use(
       http.get("/api/v1/session", () =>
         HttpResponse.json({
           ...data.session,
           user: null,
-          providers: [{ id: "sso", kind: "oidc", name: "SSO", loginUrl: "/api/v1/login/sso" }],
+          providers: [{ id: "sso", kind: "oidc", name: "SSO", loginUrl: "/auth/sso/login" }],
         }),
       ),
     );
-    const user = userEvent.setup();
+
     renderInBrowserAt("/join#the-secret");
-    const provider = await screen.findByRole("link", { name: "Continue with SSO" });
-    provider.addEventListener("click", (event) => event.preventDefault());
 
-    await user.click(provider);
-
-    expect(JSON.parse(window.sessionStorage.getItem("fournil.join") ?? "{}")).toMatchObject({
-      secret: "the-secret",
+    const provider = await screen.findByRole("button", { name: "Continue with SSO" });
+    expect(Object.fromEntries(new FormData(provider.closest("form") ?? undefined))).toEqual({
+      returnTo: "/join",
+      invitation: "the-secret",
     });
+    expect(window.sessionStorage.length).toBe(0);
+    expect(window.localStorage.length).toBe(0);
   });
 
-  it("joins with the secret kept for a provider login, and forgets it", async () => {
-    let sent: unknown;
-    server.use(
-      http.post("/api/v1/memberships", async ({ request }) => {
-        sent = await request.json();
-        return problem(422, "invalid-link");
-      }),
-    );
-    window.sessionStorage.setItem(
-      "fournil.join",
-      JSON.stringify({ secret: "kept", until: Date.now() + 60_000 }),
-    );
-
-    renderInBrowserAt("/join");
-
-    await waitFor(() => expect(sent).toEqual({ invitation: "kept" }));
-    expect(window.sessionStorage.getItem("fournil.join")).toBeNull();
-  });
-
-  it("ignores a secret kept longer than a login lasts", async () => {
-    window.sessionStorage.setItem(
-      "fournil.join",
-      JSON.stringify({ secret: "stale", until: Date.now() - 1 }),
-    );
-
-    renderInBrowserAt("/join");
+  it("says when a provider login found the link no longer works", async () => {
+    renderInBrowserAt("/join?error=invalid-link");
 
     expect(await screen.findByText(/Ask an owner or an admin/)).toBeInTheDocument();
   });

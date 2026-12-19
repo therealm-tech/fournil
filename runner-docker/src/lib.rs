@@ -5,7 +5,9 @@ pub mod container;
 mod exec;
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bollard::Docker;
@@ -20,6 +22,8 @@ use runner_container::place::{NO_INPUT, strings};
 use runner_container::{ContainerPlace, ContainerProcess};
 use runner_local::host::{Host, Layout};
 use runner_local::{Env, Git, HostRunner};
+use tokio::net::TcpListener;
+use tokio::task::AbortHandle;
 use tracing::{debug, info, warn};
 
 pub use crate::exec::DockerExec;
@@ -89,6 +93,8 @@ pub enum ContainersError {
          it IPv4 only"
     )]
     Ipv6Network(String),
+    #[error("cannot open the port the run containers must not reach")]
+    Canary(#[source] std::io::Error),
     #[error(
         "a run container on the network {network} reaches {reached}, which the network's \
          firewall should keep it from"
@@ -132,30 +138,97 @@ const HOST_PORTS: [u16; 3] = [22, 2375, 2376];
 const HOST_NAMES: [&str; 2] = ["host.docker.internal", "host.containers.internal"];
 /// The clouds' metadata endpoints.
 const METADATA: [&str; 2] = ["169.254.169.254", "168.63.129.16"];
+/// What a run container must not have: an IPv6 address on an interface, which the runs'
+/// firewall does not filter. Prints it as something the container reaches.
+const IPV6: &str = r#"awk '$6 != "lo" { found = 1 } END { if (found) print "IPv6 on its interfaces" }' /proc/net/if_inet6 2>/dev/null"#;
 /// The port the peer container of the isolation check listens on, with `git daemon`.
 const PEER_PORT: u16 = 9418;
 /// How many times a container is removed again after a failure, waiting twice as long each
 /// time from a second.
 const REMOVE_ATTEMPTS: u32 = 6;
 
-/// What the isolation check probes, each a host and a port: every address of the Docker
-/// host, on its own ports and on those of what is `forbidden`, what is `forbidden`, the
-/// metadata endpoints and the `peer` container.
-fn targets(forbidden: &[(String, u16)], gateways: &[String], peer: &str) -> Vec<(String, String)> {
+/// What the isolation check probes, each a host and a port: every address of the host,
+/// `hosts`, on its own ports, the `canary`'s and those of what is `forbidden`; what is
+/// `forbidden`; the metadata endpoints; and the `peer` container, when there is one.
+fn targets(
+    forbidden: &[(String, u16)],
+    hosts: &[String],
+    canary: u16,
+    peer: Option<&str>,
+) -> Vec<(String, String)> {
     let ports: Vec<u16> = HOST_PORTS
         .into_iter()
+        .chain([canary])
         .chain(forbidden.iter().map(|(_, port)| *port))
         .collect();
-    gateways
+    hosts
         .iter()
         .map(String::as_str)
         .chain(HOST_NAMES)
         .flat_map(|host| ports.iter().map(move |port| (host.to_owned(), *port)))
         .chain(forbidden.iter().cloned())
         .chain(METADATA.map(|ip| (ip.to_owned(), 80)))
-        .chain([(peer.to_owned(), PEER_PORT)])
+        .chain(peer.map(|peer| (peer.to_owned(), PEER_PORT)))
         .map(|(host, port)| (host, port.to_string()))
         .collect()
+}
+
+/// The IPv4 addresses of the host fournil runs on, but its loopback's: a run container sees
+/// those of its own there.
+fn host_addresses() -> Vec<String> {
+    let Ok(interfaces) = nix::ifaddrs::getifaddrs() else {
+        warn!("cannot list the host's addresses");
+        return Vec::new();
+    };
+    let mut addresses: Vec<String> = interfaces
+        .filter_map(|interface| {
+            interface
+                .address?
+                .as_sockaddr_in()
+                .map(nix::sys::socket::SockaddrIn::ip)
+        })
+        .filter(|ip| !ip.is_loopback())
+        .map(|ip| IpAddr::V4(ip).to_string())
+        .collect();
+    addresses.sort();
+    addresses.dedup();
+    addresses
+}
+
+/// A port fournil opens on every address of its host, which no run may reach: whatever else
+/// the host serves, a run that reaches the host reaches it.
+struct Canary {
+    port: u16,
+    accept: AbortHandle,
+}
+
+impl Canary {
+    async fn open() -> Result<Self, ContainersError> {
+        let listener = TcpListener::bind(("0.0.0.0", 0))
+            .await
+            .map_err(ContainersError::Canary)?;
+        let port = listener
+            .local_addr()
+            .map_err(ContainersError::Canary)?
+            .port();
+        // Connections must be accepted: once the backlog is full, new ones time out, which
+        // the probe would take for a port out of reach.
+        let accept = tokio::spawn(async move {
+            loop {
+                if listener.accept().await.is_err() {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        })
+        .abort_handle();
+        Ok(Self { port, accept })
+    }
+}
+
+impl Drop for Canary {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
 }
 
 /// Removed, or gone already.
@@ -239,18 +312,57 @@ fn not_found(error: &bollard::errors::Error) -> bool {
     )
 }
 
+async fn check_image(docker: &Docker, image: &str) -> Result<(), ContainersError> {
+    match docker
+        .inspect_image(
+            image,
+            None::<bollard::query_parameters::InspectImageOptions>,
+        )
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(e) if not_found(&e) => Err(ContainersError::MissingImage(image.to_owned())),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// The gateways of the network `name`: the Docker host's addresses on it.
+async fn gateways(docker: &Docker, name: &str) -> Result<Vec<String>, ContainersError> {
+    let network = match docker.inspect_network(name, None).await {
+        Ok(network) => network,
+        Err(e) if not_found(&e) => return Err(ContainersError::MissingNetwork(name.to_owned())),
+        Err(e) => return Err(e.into()),
+    };
+    let subnets = network
+        .ipam
+        .and_then(|ipam| ipam.config)
+        .unwrap_or_default();
+    if network.enable_ipv6 == Some(true)
+        || subnets
+            .iter()
+            .any(|s| s.subnet.as_deref().is_some_and(|s| s.contains(':')))
+    {
+        return Err(ContainersError::Ipv6Network(name.to_owned()));
+    }
+    Ok(subnets.into_iter().filter_map(|s| s.gateway).collect())
+}
+
 /// The containers of the runs.
 #[derive(Clone)]
 pub struct Containers {
     config: ContainersConfig,
     docker: Docker,
+    /// The host's addresses a run must not reach: those it has on the runs' network, and those
+    /// of the host fournil runs on.
+    hosts: Vec<String>,
+    canary: Arc<Canary>,
 }
 
 impl Containers {
     /// The run containers of `config`'s instance, once two containers started on its network
     /// prove that it keeps a run off the Docker host, the other runs, the clouds' metadata and
     /// what `config` forbids; the containers a previous fournil of the instance left are
-    /// removed first.
+    /// removed first. fournil runs on the Docker host, whose addresses it probes as its own.
     ///
     /// # Errors
     ///
@@ -260,49 +372,31 @@ impl Containers {
         docker: Docker,
         config: ContainersConfig,
     ) -> Result<Self, ContainersError> {
-        let containers = Self { config, docker };
-        containers.check_image().await?;
-        let gateways = containers.gateways().await?;
+        check_image(&docker, &config.image).await?;
+        let mut hosts = gateways(&docker, &config.network).await?;
+        hosts.extend(host_addresses());
+        hosts.sort();
+        hosts.dedup();
+        let containers = Self {
+            config,
+            docker,
+            hosts,
+            canary: Arc::new(Canary::open().await?),
+        };
         containers.remove_leftovers().await?;
-        Box::pin(containers.check_isolation(&gateways)).await?;
+        Box::pin(containers.check_isolation()).await?;
         Ok(containers)
     }
 
-    async fn check_image(&self) -> Result<(), ContainersError> {
-        let image = &self.config.image;
-        match self
-            .docker
-            .inspect_image(
-                image,
-                None::<bollard::query_parameters::InspectImageOptions>,
-            )
-            .await
-        {
-            Ok(_) => Ok(()),
-            Err(e) if not_found(&e) => Err(ContainersError::MissingImage(image.clone())),
-            Err(e) => Err(e.into()),
-        }
+    fn targets(&self, peer: Option<&str>) -> Vec<(String, String)> {
+        targets(&self.config.forbidden, &self.hosts, self.canary.port, peer)
     }
 
-    /// The gateways of the runs' network: the Docker host's addresses on it.
-    async fn gateways(&self) -> Result<Vec<String>, ContainersError> {
-        let name = &self.config.network;
-        let network = match self.docker.inspect_network(name, None).await {
-            Ok(network) => network,
-            Err(e) if not_found(&e) => return Err(ContainersError::MissingNetwork(name.clone())),
-            Err(e) => return Err(e.into()),
-        };
-        let subnets = network
-            .ipam
-            .and_then(|ipam| ipam.config)
-            .unwrap_or_default();
-        if subnets
-            .iter()
-            .any(|s| s.subnet.as_deref().is_some_and(|s| s.contains(':')))
-        {
-            return Err(ContainersError::Ipv6Network(name.clone()));
+    fn leaking(&self, reached: String) -> ContainersError {
+        ContainersError::Leaking {
+            network: self.config.network.clone(),
+            reached,
         }
-        Ok(subnets.into_iter().filter_map(|s| s.gateway).collect())
     }
 
     /// Removes the run containers a previous fournil of the instance left: their runs died
@@ -327,8 +421,8 @@ impl Containers {
 
     /// Starts two run containers, the second listening, and removes them: fails when the
     /// first reaches the second, the Docker host, a metadata endpoint or what the
-    /// configuration forbids.
-    async fn check_isolation(&self, gateways: &[String]) -> Result<(), ContainersError> {
+    /// configuration forbids, or has an IPv6 address.
+    async fn check_isolation(&self) -> Result<(), ContainersError> {
         let (probe, probe_removal) =
             Box::pin(self.start(&RunId("isolation-check".to_owned()), BTreeMap::new())).await?;
         let (peer, peer_removal) =
@@ -355,17 +449,14 @@ impl Containers {
             .await
             .map_err(check(&peer))?;
         let peer_ip = self.address(peer.container()).await?;
-        let targets = targets(&self.config.forbidden, gateways, &peer_ip);
-        let unreached = runner_container::unreached(&probe, "", &targets)
+        let targets = self.targets(Some(&peer_ip));
+        let unreached = runner_container::unreached(&probe, IPV6, &targets)
             .await
             .map_err(check(&probe))?;
         drop(listening);
         runner_container::Cleanup::delete(probe_removal).await;
         runner_container::Cleanup::delete(peer_removal).await;
-        unreached.map_err(|reached| ContainersError::Leaking {
-            network: self.config.network.clone(),
-            reached,
-        })?;
+        unreached.map_err(|reached| self.leaking(reached))?;
         info!(network = %self.config.network, "the run containers are isolated");
         Ok(())
     }
@@ -393,12 +484,13 @@ impl Containers {
         env: BTreeMap<String, String>,
     ) -> Result<(Shell<DockerExec>, Removal), ContainersError> {
         let name = container::name(&self.config.instance, run);
-        // Armed before anything exists, should the run end, or this be dropped, on the way.
-        let removal = Removal::new(self.docker.clone(), name.clone());
         let options = CreateContainerOptionsBuilder::default().name(&name).build();
-        self.docker
+        let created = self
+            .docker
             .create_container(Some(options), container::container(run, &self.config, &env))
             .await?;
+        // By its id: a container of the same name that was there before is not this run's.
+        let removal = Removal::new(self.docker.clone(), created.id);
         self.docker.start_container(&name, None).await?;
         let state = self
             .docker
@@ -418,6 +510,25 @@ impl Containers {
             removal,
         ))
     }
+
+    /// Starts the run's container as [`Self::start`] does, once it reaches nothing it must
+    /// not: the network's firewall can be lost while fournil runs, with the engine or the host
+    /// firewall restarted.
+    async fn start_isolated(
+        &self,
+        run: &RunId,
+        env: BTreeMap<String, String>,
+    ) -> Result<(Shell<DockerExec>, Removal), ContainersError> {
+        let (shell, removal) = Box::pin(self.start(run, env)).await?;
+        let unreached = runner_container::unreached(&shell, IPV6, &self.targets(None))
+            .await
+            .map_err(|source| ContainersError::Check {
+                container: shell.container().to_owned(),
+                source,
+            })?;
+        unreached.map_err(|reached| self.leaking(reached))?;
+        Ok((shell, removal))
+    }
 }
 
 impl Host for Containers {
@@ -435,7 +546,7 @@ impl Host for Containers {
         env: Env,
     ) -> PortResult<DockerPlace> {
         let name = container::name(&self.config.instance, &layout.run);
-        let start = |env| Box::pin(self.start(&layout.run, env));
+        let start = |env| Box::pin(self.start_isolated(&layout.run, env));
         runner_container::prepare(&name, git, layout, invocation, env, start)
             .await
             .map_err(|e| PortError::Other(Box::new(e)))
@@ -454,7 +565,7 @@ mod tests {
     fn probes_the_host_on_the_ports_of_what_is_forbidden() {
         let forbidden = vec![("db.internal".to_owned(), 5432)];
 
-        let targets = targets(&forbidden, &["172.30.0.1".to_owned()], "172.30.0.3");
+        let targets = targets(&forbidden, &["172.30.0.1".to_owned()], 40000, None);
 
         assert!(has(&targets, "172.30.0.1", "5432"), "{targets:?}");
         assert!(has(&targets, "db.internal", "5432"), "{targets:?}");
@@ -462,17 +573,56 @@ mod tests {
 
     #[test]
     fn probes_the_docker_api_on_the_host() {
-        let targets = targets(&[], &["172.30.0.1".to_owned()], "172.30.0.3");
+        let targets = targets(&[], &["172.30.0.1".to_owned()], 40000, None);
 
         assert!(has(&targets, "172.30.0.1", "2375"), "{targets:?}");
         assert!(has(&targets, "host.docker.internal", "2376"), "{targets:?}");
     }
 
     #[test]
+    fn probes_the_canary_on_every_address_of_the_host() {
+        let hosts = ["172.30.0.1".to_owned(), "203.0.113.7".to_owned()];
+
+        let targets = targets(&[], &hosts, 40000, None);
+
+        assert!(has(&targets, "172.30.0.1", "40000"), "{targets:?}");
+        assert!(has(&targets, "203.0.113.7", "40000"), "{targets:?}");
+        assert!(
+            has(&targets, "host.containers.internal", "40000"),
+            "{targets:?}"
+        );
+    }
+
+    #[test]
     fn probes_the_metadata_endpoints_and_the_peer() {
-        let targets = targets(&[], &[], "172.30.0.3");
+        let targets = targets(&[], &[], 40000, Some("172.30.0.3"));
 
         assert!(has(&targets, "169.254.169.254", "80"), "{targets:?}");
         assert!(has(&targets, "172.30.0.3", "9418"), "{targets:?}");
+    }
+
+    #[test]
+    fn lists_the_host_s_addresses_but_its_loopback() {
+        let addresses = host_addresses();
+
+        assert!(
+            addresses.iter().all(|a| !a.starts_with("127.")),
+            "{addresses:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn accepts_more_connections_than_its_backlog_holds() {
+        let canary = Canary::open().await.unwrap();
+        let connect = async {
+            for _ in 0..2000 {
+                tokio::net::TcpStream::connect(("127.0.0.1", canary.port)).await?;
+            }
+            std::io::Result::Ok(())
+        };
+
+        let connected = tokio::time::timeout(Duration::from_secs(20), connect).await;
+
+        assert!(matches!(connected, Ok(Ok(()))), "{connected:?}");
     }
 }

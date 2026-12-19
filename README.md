@@ -273,12 +273,13 @@ A run namespace serves one fournil instance: each deletes, at start, the run pod
 #### On a Docker or Podman host
 
 A run container mounts nothing of the host, runs unprivileged on a read-only root filesystem
-within memory, CPU and process limits, on a network the host's firewall filters. fournil talks to
-the engine's API through its socket, and whoever holds the socket of a Docker running as root is
-root on the host: prefer [rootless Docker](https://docs.docker.com/engine/security/rootless/) or
-[Podman](https://podman.io)'s socket. The steps below run on the host, Linux with `iptables`, for
-an engine that creates its bridges in the host's network namespace; a rootless engine creates them
-in a namespace of its own, where `firewall.sh` runs instead.
+within memory, CPU and process limits, on a network the host's firewall filters. fournil runs on
+the Docker host and talks to the engine's API through its socket. Whoever holds the socket of a
+Docker running as root is root on the host: prefer
+[rootless Docker](https://docs.docker.com/engine/security/rootless/) or
+[Podman](https://podman.io)'s socket, under an account other than fournil's, so that a run
+escaping its container gets neither fournil's files nor root. The steps below run on the host,
+Linux with `iptables`.
 
 1. Build the run image on the host:
 
@@ -297,13 +298,26 @@ in a namespace of its own, where `firewall.sh` runs instead.
    systemd unit for instance.
 
    ```sh
-   sudo sh runner-docker/firewall.sh fournil-runs 172.30.0.1 7070
+   sudo sh runner-docker/firewall.sh fournil-runs --broker 172.30.0.1:7070
    ```
 
+   A rootless engine keeps its bridges in a network namespace of its own: run the script there,
+   through `nsenter` into the namespace of the engine's RootlessKit process, and add a
+   `--deny <address>` for each public address of the host, which the runs otherwise reach
+   through the engine's user-mode network. Podman's resolver answers the runs on the host:
+   add `--dns`, and give netavark the `nftables` firewall driver, whose rules leave the
+   script's in force.
+
+The run's files take the disk of the engine's data root, unbounded: give it a filesystem of its
+own, apart from fournil's state directory and the database. On a cloud whose resolver sits at a
+private or link-local address, set the engine's `dns` to a public resolver, since the runs reach
+neither.
+
 `fournil run` refuses to start when the image or the network is missing, when the network has
-IPv6 addresses, or when a container it starts there reaches the host on the SSH, Docker API or
-database ports, the database, a cloud's metadata endpoint, or another container of the network.
-At start, it removes the run containers of its `instance` it finds on the host.
+IPv6 addresses, or when a container it starts there has an IPv6 address or reaches the host on
+any of its addresses, the database, a cloud's metadata endpoint, or another container of the
+network. It checks every run's container the same way before the run starts. At start, it
+removes the run containers of its `instance` it finds on the host.
 
 ### Writing tickets from your agent
 

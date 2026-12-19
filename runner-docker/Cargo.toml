@@ -9,10 +9,11 @@ publish = false
 bollard.workspace = true
 domain = { path = "../domain" }
 futures-util = { version = "=0.3.34", default-features = false }
+nix = { workspace = true, features = ["net"] }
 runner-container = { path = "../runner-container" }
 runner-local = { path = "../runner-local" }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
 tracing.workspace = true
 
 [dev-dependencies]

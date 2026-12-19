@@ -187,8 +187,8 @@ one host, through the Docker Engine API, which Podman also serves, at the Unix s
 operator names. It follows the Kubernetes runner's scheme, from the same image: the container's
 first process sleeps until the run's deadline, after which the container ends and the engine
 removes it whatever becomes of fournil; the runner copies the run in as one archive through an
-exec, installs the tools, starts the engine through another exec, and brings the bundle and the
-engine's state back with the same checks and the same caps. What the two runners share lives in
+exec, installs the tools for the runs that get them, starts the engine through another exec, and
+brings the bundle and the engine's state back with the same checks and the same caps. What the two runners share lives in
 [runner-container](runner-container/): the image's layout, the archive, the commands run in the
 container and the engine driven through them, each runner giving only the way it starts a
 command, starts the container and takes it down. A run container takes its variables from its own
@@ -201,8 +201,11 @@ filters: a run reaches DNS, the broker on its port, and the internet outside the
 carrier-grade NAT, link-local and reserved ranges, and neither the host nor another container of
 the network. `fournil run` refuses to start when the image or the network is missing, when the
 network has IPv6 addresses, which the firewall does not filter, or when a container it starts
-there reaches the host on the SSH, Docker API or database ports, the database, a cloud's metadata
-endpoint, or a second container it starts listening beside it. Every container carries the
+there has one, or reaches a port fournil opens on every address of its host, the host's SSH,
+Docker API or database ports, the database, a cloud's metadata endpoint, or a second container
+it starts listening beside it; every run's container passes the same check before anything is
+copied in, so a firewall lost while fournil runs fails the runs instead of exposing the host. A
+run container writes no log on the host. Every container carries the
 labels of its run and of the instance the operator names, and fournil removes those of its
 instance a previous run of it left, so instances sharing a host each name their own.
 
@@ -1319,7 +1322,10 @@ of a NetworkPolicy, and a bridge network reaches the host and every private netw
 routes to. Rules of the host's firewall, on the bridge the operator names, do what a policy does
 and stay out of reach of a container. fournil does not write them itself: that takes root on the
 host, which fournil does not need otherwise. It probes them instead, as it probes a cluster's
-policies, with two containers of its own at every start.
+policies, with two containers of its own at every start and with every run's container. The
+port fournil opens on all of its host's addresses makes the check prove itself: whatever else
+the host serves, a run that reaches the host reaches that port, through the gateway, the host's
+public address under a rootless engine's user-mode network, or any other.
 
 **The cluster enforces the network, fournil checks it does.** A NetworkPolicy is the one egress
 control every conformant cluster offers, and the CNI applies it outside the pod, where an agent
@@ -1452,8 +1458,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   of the cluster but DNS and the broker's port; `fournil run` starts no run in a namespace whose
   run pods reach the API server, their node or a metadata endpoint.
 - **A run container mounts nothing of the host and reaches neither the host nor another
-  container**, but the broker's port; `fournil run` starts no run on a network whose containers
-  reach the host, each other, the database or a metadata endpoint.
+  container**, but the broker's port; no run starts in a container that reaches the host, the
+  database, a metadata endpoint or, at start-up, another container of its network.
 - **The broker serves the pod network only from inside the cluster**: `runner.kubernetes.broker`
   is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
@@ -1500,9 +1506,10 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   kubelet's `podPidsLimit`.
 - **A run container is as isolated as its host makes it.** It shares the host's kernel unless
   `runtime` names a sandboxing runtime. The firewall is the host's IPv4 rules, which a reboot
-  drops until the operator applies them again, and the start-up check tries the host, the
-  database, the metadata endpoints and one other container, not every address the host routes
-  to. Nothing bounds the disk a run's files take but the host's.
+  drops until the operator applies them again, and the check tries the host, the database, the
+  metadata endpoints and one other container, not every address the host routes to: another
+  machine of the host's network stays out of reach only through the firewall's ranges. Nothing
+  bounds the disk a run's files take but the filesystem of the engine's data root.
 - **A run pod or container installs its repository's tools on every author and releaser run**:
   nothing of a run outlives its pod or container, so a repository with a heavy `mise.toml` pays
   its download each time.

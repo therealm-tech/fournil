@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use bollard::models::{ContainerCreateBody, HostConfig, Mount, MountType};
+use bollard::models::{ContainerCreateBody, HostConfig, HostConfigLogConfig, Mount, MountType};
 use domain::run::RunId;
 use runner_container::paths::{self, ROOT};
 
@@ -90,6 +90,12 @@ pub fn container(
             pids_limit: Some(i64::from(config.pids)),
             runtime: config.runtime.clone(),
             auto_remove: Some(true),
+            // The first process's output would reach the engine's log, unbounded on the host's
+            // disk; fournil reads none of it.
+            log_config: Some(HostConfigLogConfig {
+                typ: Some("none".to_owned()),
+                config: None,
+            }),
             mounts: Some(vec![Mount {
                 target: Some(ROOT.to_owned()),
                 typ: Some(MountType::VOLUME),
@@ -153,6 +159,14 @@ mod tests {
                 .all(|m| m.typ == Some(MountType::VOLUME) && m.source.is_none()),
             "{mounts:?}"
         );
+    }
+
+    #[test]
+    fn writes_no_log_on_the_host() {
+        let body = container(&run(), &config(), &BTreeMap::new());
+
+        let log = host(&body).log_config.as_ref().unwrap();
+        assert_eq!(log.typ.as_deref(), Some("none"));
     }
 
     #[test]

@@ -26,7 +26,7 @@ service() {
 
 network fournil-runs 172.30.0.0/24
 network fournil-leaky 172.31.0.0/24
-sh /fournil-docker/firewall.sh fournil-runs 172.30.0.1 7070
+sh /fournil-docker/firewall.sh fournil-runs --broker 172.30.0.1:7070
 service database bridge 5432
 # The host's services, the broker on 7070 among them, listen on every address of the host.
 service host-services host 7070 7071 5432

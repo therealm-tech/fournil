@@ -306,7 +306,13 @@ impl<E: Exec> ContainerProcess<E> {
 
     async fn finish(self) -> String {
         drop(self.connection);
-        self.stderr.await.unwrap_or_default()
+        let mut stderr = self.stderr;
+        if let Ok(kept) = tokio::time::timeout(KILLED_WAIT, &mut stderr).await {
+            return kept.unwrap_or_default();
+        }
+        // A connection dropped mid-stream can leave its pipe open with no writer.
+        stderr.abort();
+        String::new()
     }
 }
 
@@ -352,5 +358,67 @@ impl<E: Exec> Process for ContainerProcess<E> {
         self.signal("KILL").await;
         let exit = exit.map(|code| format!("exit status: {code}"));
         (exit, self.finish().await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncWriteExt, simplex};
+
+    use super::*;
+    use crate::exec::{Attached, BUFFER};
+
+    /// Runs every command at once, printing nothing.
+    #[derive(Clone)]
+    struct Silent;
+
+    impl Exec for Silent {
+        type Connection = ();
+
+        fn container(&self) -> &'static str {
+            "silent"
+        }
+
+        fn attach(
+            &self,
+            _command: Vec<String>,
+            _stdin: bool,
+        ) -> impl Future<Output = Result<Attached<()>, ExecError>> + Send {
+            let (stdout, mut out) = simplex(BUFFER);
+            let (stderr, mut err) = simplex(BUFFER);
+            let exit = tokio::spawn(async move {
+                let _ = out.shutdown().await;
+                let _ = err.shutdown().await;
+                Ok(0)
+            });
+            std::future::ready(Ok(Attached {
+                stdin: None,
+                stdout,
+                stderr,
+                exit,
+                connection: (),
+            }))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn ends_when_the_engine_s_stderr_never_does() {
+        let (stdout, _stdout_writer) = simplex(BUFFER);
+        let (mut stderr, _stderr_writer) = simplex(BUFFER);
+        let process = ContainerProcess {
+            shell: Shell::new(Silent),
+            connection: (),
+            stdout: BufReader::new(stdout),
+            exit: tokio::spawn(async { Ok(0) }),
+            stderr: tokio::spawn(async move {
+                let mut kept = String::new();
+                let _ = stderr.read_to_string(&mut kept).await;
+                kept
+            }),
+        };
+
+        let ended = tokio::time::timeout(Duration::from_secs(60), process.wait()).await;
+
+        assert!(ended.is_ok());
     }
 }

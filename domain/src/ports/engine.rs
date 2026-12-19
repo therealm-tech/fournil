@@ -3,9 +3,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::PortResult;
+use crate::budget::Usage;
 use crate::outcome::{Outcome, Role};
 use crate::ports::broker::BrokerAccess;
-use crate::run::{ReleaseSpec, RunDirs, RunSpec, SessionId, Usd};
+use crate::run::{Model, ReleaseSpec, RunDirs, RunSpec, SessionId};
 
 /// The process a runner starts for an engine. The runner starts it with an emptied
 /// environment: `env` is all the engine gets, beside what the operator passes through.
@@ -34,16 +35,21 @@ pub enum EngineEvent {
     Activity {
         summary: String,
     },
+    /// What the run used so far, all of it: the runner stops a run once it spends its budget.
+    Used {
+        usage: Usage,
+    },
+    /// `usage` is all the run used.
     Finished {
         outcome: Outcome,
         session: SessionId,
-        cost: Usd,
+        usage: Usage,
     },
-    /// The engine ended without an outcome.
+    /// The engine ended without an outcome; `usage` is all the run used.
     Stopped {
         reason: StopReason,
         session: Option<SessionId>,
-        cost: Usd,
+        usage: Usage,
     },
 }
 
@@ -67,6 +73,10 @@ pub trait Engine: Send + Sync {
     /// The releaser's invocation, in a workspace on the default branch, its engine state in
     /// `engine_state`.
     fn release_invocation(&self, spec: &ReleaseSpec, engine_state: &Path) -> Invocation;
+
+    /// Whether `model` has a price, so that the run's usage has a cost: a dollar budget
+    /// refuses a model without one.
+    fn priced(&self, model: &Model) -> bool;
 
     /// Reads one line of the engine's standard output; `None` for a line that says nothing
     /// fournil keeps.

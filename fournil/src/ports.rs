@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use domain::budget::Amount;
 use domain::config::RepositoryConfig;
 use domain::event::Cause;
 use domain::outcome::Verdict;
@@ -11,7 +12,7 @@ use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequest, PullRequestId, Releases, Repositories};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
-use domain::run::{Manifest, MirrorSpec, ReleaseRun, ReleaseSpec, RunId, RunSpec, Usd};
+use domain::run::{Manifest, MirrorSpec, ReleaseRun, ReleaseSpec, RunId, RunSpec};
 use domain::ticket::{Issue, Milestone, TicketId};
 use scheduler::ports::{Changes, Publication, Update};
 use store_postgres::Lease;
@@ -149,7 +150,7 @@ where
         run: RunId,
         issue: &Issue,
         pull_request: &PullRequest,
-        budget: Usd,
+        budget: Amount,
         mirrors: &[MirrorSpec],
     ) -> PortResult<()> {
         self.0
@@ -171,10 +172,13 @@ where
         &self,
         repository: &RepositoryConfig,
         milestones: &[Milestone],
+        budget: Amount,
         now: jiff::Timestamp,
         cause: &Cause,
     ) -> PortResult<()> {
-        self.0.advance(repository, milestones, now, cause).await
+        self.0
+            .advance(repository, milestones, budget, now, cause)
+            .await
     }
 }
 
@@ -186,7 +190,7 @@ mod tests {
     use domain::ports::runner::MockRunner;
     use domain::repo::RepoRef;
     use domain::run::{
-        CommitId, GitRemote, Model, RunInput, TargetSpec, TicketText, WorkspaceSpec,
+        CommitId, GitRemote, Model, RunInput, TargetSpec, TicketText, Usd, WorkspaceSpec,
     };
     use domain::secret::Secret;
     use domain::ticket::IssueNumber;
@@ -213,7 +217,7 @@ mod tests {
             role: Role::Author,
             milestone: None,
             model: Model("claude-opus-5-5".into()),
-            budget: Usd(5.0),
+            budget: Amount::Usd(Usd(5.0)),
             resume: None,
             workspace: WorkspaceSpec {
                 target: TargetSpec {
@@ -292,7 +296,7 @@ mod tests {
             target: spec().workspace.target,
             version: "1.2.0".parse().unwrap(),
             model: Model("claude-opus-5-5".into()),
-            budget: Usd(1.0),
+            budget: Amount::Usd(Usd(1.0)),
             pull_requests: Vec::new(),
         };
 

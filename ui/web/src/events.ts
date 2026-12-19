@@ -1,5 +1,5 @@
 import type { EventResponse } from "./api/types";
-import { plural, usd } from "./format";
+import { inUnit, plural, tokens, usd } from "./format";
 
 const PREFIX = "tech.therealm.fournil.";
 
@@ -32,8 +32,20 @@ function texts(data: Record<string, unknown>, field: string): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
+/** A budget's spend against its limit, in its unit; `usd` in an event written before units. */
 function spent(data: Record<string, unknown>): string {
-  return `${usd(number(data, "spentUsd") ?? 0)} of ${usd(number(data, "limitUsd") ?? 0)}`;
+  const unit = text(data, "unit") === "tokens" ? "tokens" : "usd";
+  const amount = (field: string, legacy: string) =>
+    inUnit(number(data, field) ?? number(data, legacy) ?? 0, unit);
+  return `${amount("spent", "spentUsd")} of ${amount("limit", "limitUsd")}`;
+}
+
+/** A run's cost beside its tokens: `n/a` when its model has no price. */
+function runCost(data: Record<string, unknown>): string {
+  const cost = number(data, "costUsd");
+  const used = number(data, "tokens");
+  const dollars = cost === undefined ? "n/a" : usd(cost);
+  return used ? `${dollars}, ${tokens(used)}` : dollars;
 }
 
 function role(data: Record<string, unknown>): string {
@@ -79,11 +91,10 @@ export function summarize(event: EventResponse): EventSummary {
       };
     case "run.ended": {
       const outcome = text(data, "outcome") ?? text(data, "end")?.replace(/_/g, " ") ?? "ended";
-      const cost = number(data, "costUsd");
       const partial = data.costComplete === false ? " (partial)" : "";
       return {
         name,
-        label: `${role(data)} run ended: ${outcome}${cost === undefined ? "" : `, estimated ${usd(cost)}${partial}`}`,
+        label: `${role(data)} run ended: ${outcome}, estimated ${runCost(data)}${partial}`,
       };
     }
     case "questions.posted": {

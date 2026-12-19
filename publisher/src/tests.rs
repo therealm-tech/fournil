@@ -55,7 +55,10 @@ fn manifest(bundle: Bundle) -> Manifest {
         base: bundle.base.clone(),
         mirrors: Vec::new(),
         session: None,
-        cost: Usd(1.0),
+        usage: domain::budget::Usage {
+            tokens: domain::budget::Tokens(1000),
+            cost: Some(Usd(1.0)),
+        },
         started_at: "2026-12-13T10:00:00Z".parse().unwrap(),
         ended_at: Some("2026-12-13T10:20:00Z".parse().unwrap()),
         end: Some(RunEnd::Finished {

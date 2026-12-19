@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::budget::{Amount, Usage};
 use crate::outcome::{Outcome, ReleaserOutcome, ReviewComment, Role};
 use crate::ports::forge::{CiFailure, MergedPullRequest};
 use crate::release::{ReleaseNote, Version};
@@ -47,7 +48,7 @@ impl fmt::Display for CommitId {
     }
 }
 
-/// An amount in US dollars, as the engines estimate it.
+/// An amount in US dollars, as the engines estimate it from the model's price.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Usd(pub f64);
@@ -164,8 +165,8 @@ pub struct RunSpec {
     /// The title of the ticket's milestone, which the manifest records for its spending cap.
     pub milestone: Option<String>,
     pub model: Model,
-    /// The most this run may spend: what is left of the ticket's budget.
-    pub budget: Usd,
+    /// The most this run may spend: what is left of the ticket's budget, in its unit.
+    pub budget: Amount,
     pub resume: Option<SessionId>,
     pub workspace: WorkspaceSpec,
     pub input: RunInput,
@@ -185,7 +186,7 @@ pub struct ReleaseSpec {
     pub target: TargetSpec,
     pub version: Version,
     pub model: Model,
-    pub budget: Usd,
+    pub budget: Amount,
     /// The pull requests merged since the previous release, which the note covers.
     pub pull_requests: Vec<MergedPullRequest>,
 }
@@ -197,7 +198,7 @@ pub struct ReleaseRun {
     pub end: RunEnd,
     /// Set once the releaser ended with `done` and its commit is bundled.
     pub bundle: Option<Bundle>,
-    pub cost: Usd,
+    pub usage: Usage,
     pub started_at: jiff::Timestamp,
     pub ended_at: jiff::Timestamp,
 }
@@ -255,7 +256,9 @@ pub struct Manifest {
     /// The commit of each mirror the run could read.
     pub mirrors: Vec<MirrorHead>,
     pub session: Option<SessionId>,
-    pub cost: Usd,
+    /// Its `cost` field alone in a manifest written before tokens were counted.
+    #[serde(flatten)]
+    pub usage: Usage,
     pub started_at: jiff::Timestamp,
     pub ended_at: Option<jiff::Timestamp>,
     /// `None` while the run is going, or when it died with fournil.

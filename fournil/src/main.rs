@@ -93,7 +93,10 @@ async fn main() -> ExitCode {
 /// Each subcommand fails with errors of its own types, reported alike.
 async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
-        Command::Run => run::run(config::load(&cli.config_file)?, run::stop_on_signal()).await?,
+        Command::Run => {
+            let config = config::load(&cli.config_file)?;
+            run::run(&cli.config_file, config, run::stop_on_signal()).await?;
+        }
         Command::Mcp => mcp::serve(&config::load(&cli.config_file)?).await?,
         Command::Messages(args) => {
             let text = messages::run(&args)

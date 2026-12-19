@@ -1,4 +1,4 @@
-import type { RepositoryResponse } from "./api/types";
+import type { AmountResponse, RepositoryResponse, UnitResponse } from "./api/types";
 
 const NBSP = " ";
 
@@ -15,6 +15,23 @@ export function usd(value: number): string {
 /** An amount in a column whose header states the currency. */
 export function bareUsd(value: number): string {
   return amount.format(value);
+}
+
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+/** "840 tokens", "42K tokens", "1.2M tokens". */
+export function tokens(value: number): string {
+  return `${compact.format(value)}${NBSP}tokens`;
+}
+
+/** A number of dollars or of tokens. */
+export function inUnit(value: number, unit: UnitResponse): string {
+  return unit === "usd" ? usd(value) : tokens(value);
+}
+
+/** A budget's amount, in its unit. */
+export function budget(value: AmountResponse): string {
+  return "usd" in value ? usd(value.usd) : tokens(value.tokens);
 }
 
 /** "45 s", "14 min", "3 h", "2 d". */

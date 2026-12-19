@@ -68,6 +68,24 @@ pub fn run_ended(id: &str, run: &str, issue: u64, end: &str, cost: f64, time: &s
     )
 }
 
+/// The end of a finished `author` run whose model has no price, written with its tokens.
+pub fn unpriced_run_ended(id: &str, run: &str, issue: u64, tokens: u64, time: &str) -> LoggedEvent {
+    event(
+        id,
+        "run.ended",
+        time,
+        &about(
+            "acme/shop",
+            issue,
+            &json!({
+                "runId": run, "role": "author", "milestone": "1.2.0", "end": "finished",
+                "outcome": "done", "costUsd": null, "tokens": tokens, "costComplete": true,
+                "startedAt": "2026-12-13T10:00:00Z", "endedAt": time,
+            }),
+        ),
+    )
+}
+
 /// The end of a `releaser` run of `acme/shop`, making the release commit of `version`.
 pub fn releaser_ended(id: &str, run: &str, version: &str, cost: f64) -> LoggedEvent {
     let data = json!({

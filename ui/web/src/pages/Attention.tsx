@@ -14,6 +14,7 @@ import type {
 } from "../api/types";
 import { useNow } from "../clock";
 import { Chip } from "../components/chips";
+import { Cost } from "../components/cost";
 import { LoginNeeded } from "../components/LoginNeeded";
 import { RepoPicker } from "../components/RepoPicker";
 import { ticketPath } from "../components/refs";
@@ -21,7 +22,7 @@ import { NoteSource, ReleaseNote } from "../components/release";
 import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { ago, inFuture, usd, when } from "../format";
+import { ago, budget, inFuture, when } from "../format";
 import { useProject } from "../project";
 
 const SECTIONS: Record<
@@ -60,7 +61,7 @@ function What({ ticket }: { ticket: TicketSummaryResponse }) {
           {attention.detail && <span className="text">{attention.detail}</span>}
           <span className="meta">
             {ticket.attempts.used} of {ticket.attempts.limit} attempts · estimated{" "}
-            {usd(ticket.cost.usd)} of {usd(ticket.budgetUsd)}
+            <Cost cost={ticket.cost} /> of {budget(ticket.budget)}
           </span>
         </div>
       );

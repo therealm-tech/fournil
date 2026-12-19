@@ -4,13 +4,14 @@
 use std::path::Path;
 use std::time::Duration;
 
+use domain::budget::{Amount, Usage};
 use domain::outcome::{Outcome, ReleaserOutcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
 use domain::ports::engine::{Engine, EngineEvent, StopReason};
 use domain::ports::{PortError, PortResult};
 use domain::release::Release;
-use domain::run::{Bundle, ReleaseRun, ReleaseSpec, RunEnd, Usd};
+use domain::run::{Bundle, ReleaseRun, ReleaseSpec, RunEnd};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -68,7 +69,9 @@ where
     remove_dir(run_dir).await;
     inner.unregister(&spec.run, &done);
     match &released {
-        Ok(run) => info!(run = %spec.run, end = ?run.end, cost = run.cost.0, "release run ended"),
+        Ok(run) => {
+            info!(run = %spec.run, end = ?run.end, tokens = run.usage.tokens.0, cost = ?run.usage.cost, "release run ended");
+        }
         Err(error) => warn!(run = %spec.run, %error, "release failed"),
     }
     released
@@ -105,9 +108,10 @@ where
     let process = EngineProcess::spawn(invocation, env, &workspace, &engine_state)
         .await
         .map_err(RunError::Spawn)?;
-    let (end, cost) = follow(
+    let (end, usage) = follow(
         &inner.engine,
         process,
+        spec.budget,
         shared.config.release_timeout,
         shared.config.stop_grace,
         stop,
@@ -129,44 +133,52 @@ where
     Ok(ReleaseRun {
         end,
         bundle: bundled,
-        cost,
+        usage,
         started_at,
         ended_at: jiff::Timestamp::now(),
     })
 }
 
-/// Reads the releaser's output until it ends, `timeout` passes or the runner stops it; returns
-/// how it ended and what it spent.
+/// Reads the releaser's output until it ends, spends `budget`, `timeout` passes or the runner
+/// stops it; returns how it ended and what it used.
 async fn follow<E: Engine>(
     engine: &E,
     mut process: EngineProcess,
+    budget: Amount,
     timeout: Duration,
     grace: Duration,
     stop: &CancellationToken,
-) -> (PortResult<RunEnd>, Usd) {
+) -> (PortResult<RunEnd>, Usage) {
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
     let mut ending = None;
-    let mut cost = Usd::default();
+    let mut usage = Usage::default();
     loop {
         tokio::select! {
             biased;
             () = stop.cancelled() => {
                 process.stop(grace).await;
-                return (Err(stopped()), cost);
+                return (Err(stopped()), usage);
             }
             () = &mut deadline => {
                 process.stop(grace).await;
-                return (Ok(ReleaseError::Timeout.into()), cost);
+                return (Ok(ReleaseError::Timeout.into()), usage);
             }
             line = process.lines.next_line() => match line {
                 Ok(Some(line)) => {
                     process.log_line(&line).await;
                     match engine.read_line(Role::Releaser, &line) {
+                        Ok(Some(EngineEvent::Used { usage: used })) => {
+                            usage = used;
+                            if ending.is_none() && usage.spends(budget) {
+                                process.stop(grace).await;
+                                return (Ok(RunEnd::BudgetSpent), usage);
+                            }
+                        }
                         Ok(Some(event)) => {
-                            if let Some((end, spent)) = ended(event) {
+                            if let Some((end, used)) = ended(event) {
                                 ending = Some(end);
-                                cost = spent;
+                                usage = used;
                             }
                         }
                         Ok(None) => {}
@@ -191,13 +203,13 @@ async fn follow<E: Engine>(
         })
         .into()
     });
-    (Ok(ending), cost)
+    (Ok(ending), usage)
 }
 
 /// How the releaser ended, once an event says so.
-fn ended(event: EngineEvent) -> Option<(RunEnd, Usd)> {
+fn ended(event: EngineEvent) -> Option<(RunEnd, Usage)> {
     match event {
-        EngineEvent::Finished { outcome, cost, .. } => {
+        EngineEvent::Finished { outcome, usage, .. } => {
             let ending = match outcome {
                 Outcome::Releaser(_) => RunEnd::Finished { outcome },
                 other => {
@@ -205,16 +217,18 @@ fn ended(event: EngineEvent) -> Option<(RunEnd, Usd)> {
                         .into()
                 }
             };
-            Some((ending, cost))
+            Some((ending, usage))
         }
-        EngineEvent::Stopped { reason, cost, .. } => {
+        EngineEvent::Stopped { reason, usage, .. } => {
             let end = match reason {
                 StopReason::BudgetSpent => RunEnd::BudgetSpent,
                 StopReason::Error(reason) => ReleaseError::Crashed(reason).into(),
             };
-            Some((end, cost))
+            Some((end, usage))
         }
-        EngineEvent::SessionStarted { .. } | EngineEvent::Activity { .. } => None,
+        EngineEvent::SessionStarted { .. }
+        | EngineEvent::Activity { .. }
+        | EngineEvent::Used { .. } => None,
     }
 }
 

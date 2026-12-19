@@ -1,9 +1,11 @@
 use std::fmt::Write;
 
+use domain::budget::Unit;
 use domain::config::ChatKind;
 use domain::event::{
     DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, MilestoneStuck, QuestionsPosted,
-    ReleasePublished, ReleasePullRequestOpened, Ticket, TicketBudgetExceeded, TicketEscalated,
+    ReleasePublished, ReleasePullRequestOpened, Spending, Ticket, TicketBudgetExceeded,
+    TicketEscalated,
 };
 use domain::repo::ForgeDirectory;
 use serde_json::{Value, json};
@@ -45,35 +47,26 @@ impl Message {
                 details: vec![reason.clone()],
                 link: issue(ticket, "Open the issue"),
             },
-            EventKind::TicketBudgetExceeded(TicketBudgetExceeded {
-                ticket,
-                spent_usd,
-                limit_usd,
-            }) => Self {
+            EventKind::TicketBudgetExceeded(TicketBudgetExceeded { ticket, spending }) => Self {
                 headline: format!("{} spent its budget", name(ticket)),
-                details: vec![spending(*spent_usd, *limit_usd)],
+                details: vec![spent(spending)],
                 link: issue(ticket, "Open the issue"),
             },
-            EventKind::DailyBudgetExceeded(DailyBudgetExceeded {
-                spent_usd,
-                limit_usd,
-                ..
-            }) => Self {
+            EventKind::DailyBudgetExceeded(DailyBudgetExceeded { spending, .. }) => Self {
                 headline: "The daily budget is spent".to_owned(),
-                details: vec![spending(*spent_usd, *limit_usd)],
+                details: vec![spent(spending)],
                 link: None,
             },
             EventKind::MilestoneBudgetExceeded(MilestoneBudgetExceeded {
                 repository,
                 milestone,
-                spent_usd,
-                limit_usd,
+                spending,
             }) => Self {
                 headline: format!(
                     "Milestone {milestone} of {} spent its budget",
                     repository.repository
                 ),
-                details: vec![spending(*spent_usd, *limit_usd)],
+                details: vec![spent(spending)],
                 link: None,
             },
             EventKind::MilestoneStuck(MilestoneStuck {
@@ -217,8 +210,38 @@ fn name(ticket: &Ticket) -> String {
     format!("{}#{}", ticket.repository, ticket.issue)
 }
 
-fn spending(spent: f64, limit: f64) -> String {
-    format!("${spent:.2} spent of ${limit:.2}")
+fn spent(spending: &Spending) -> String {
+    match spending.unit {
+        Unit::Usd => {
+            let dollars = |n: &serde_json::Number| n.as_f64().unwrap_or_default();
+            format!(
+                "${:.2} spent of ${:.2}",
+                dollars(&spending.spent),
+                dollars(&spending.limit)
+            )
+        }
+        Unit::Tokens => {
+            let tokens = |n: &serde_json::Number| grouped(n.as_u64().unwrap_or_default());
+            format!(
+                "{} tokens spent of {}",
+                tokens(&spending.spent),
+                tokens(&spending.limit)
+            )
+        }
+    }
+}
+
+/// `2400000` as `2,400,000`.
+fn grouped(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -252,8 +275,10 @@ fn discord_escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use domain::budget::{Amount, Tokens};
     use domain::event::{AutoMergeEnabled, ReleaseNoteSource, Repository};
     use domain::repo::{ForgeId, ForgeKind};
+    use domain::run::Usd;
 
     use super::*;
 
@@ -334,14 +359,32 @@ mod tests {
         );
     }
 
+    fn dollars() -> Spending {
+        Spending::new(Amount::Usd(Usd(10.5)), Amount::Usd(Usd(10.0)))
+    }
+
+    #[test]
+    fn says_how_many_tokens_a_budget_in_tokens_spent() {
+        let kind = TicketBudgetExceeded {
+            ticket: ticket(),
+            spending: Spending::new(
+                Amount::Tokens(Tokens(2_400_000)),
+                Amount::Tokens(Tokens(2_000_000)),
+            ),
+        };
+
+        let message = message(kind);
+
+        assert_eq!(message.details, ["2,400,000 tokens spent of 2,000,000"]);
+    }
+
     #[test]
     fn names_the_budget_spent_by_its_scope() {
         let spent: [(EventKind, &str); 3] = [
             (
                 TicketBudgetExceeded {
                     ticket: ticket(),
-                    spent_usd: 10.5,
-                    limit_usd: 10.0,
+                    spending: dollars(),
                 }
                 .into(),
                 "acme/shop#42 spent its budget",
@@ -349,8 +392,7 @@ mod tests {
             (
                 DailyBudgetExceeded {
                     day: "2026-12-13".parse().unwrap(),
-                    spent_usd: 10.5,
-                    limit_usd: 10.0,
+                    spending: dollars(),
                 }
                 .into(),
                 "The daily budget is spent",
@@ -359,8 +401,7 @@ mod tests {
                 MilestoneBudgetExceeded {
                     repository: repository("acme/shop"),
                     milestone: "1.2.0".into(),
-                    spent_usd: 10.5,
-                    limit_usd: 10.0,
+                    spending: dollars(),
                 }
                 .into(),
                 "Milestone 1.2.0 of acme/shop spent its budget",

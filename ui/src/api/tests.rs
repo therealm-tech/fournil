@@ -20,7 +20,7 @@ use crate::index::{Gained, LoggedEvent};
 use crate::state::AppState;
 use crate::testing::{
     about, config, event, milestone_stuck, release_published, release_pull_request_opened,
-    releaser_ended, run_ended, run_started,
+    releaser_ended, run_ended, run_started, unpriced_run_ended,
 };
 
 const NOW: &str = "2026-12-13T12:00:00Z";
@@ -357,7 +357,45 @@ async fn lists_the_projects_with_the_operators_budgets() {
 
     assert_eq!(ids(&page, "name"), ["shop", "blog"]);
     assert_eq!(page["items"][0]["repositories"], 2);
-    assert_eq!(page["items"][0]["budgets"]["perMilestoneUsd"], 50.0);
+    assert_eq!(
+        page["items"][0]["budgets"],
+        json!({"unit": "usd", "perTicket": {"usd": 10.0}, "attempts": 3, "daily": null, "perMilestone": {"usd": 50.0}})
+    );
+}
+
+#[tokio::test]
+async fn shows_the_cost_of_a_run_with_no_price_as_none_beside_its_tokens() {
+    let ui = Fixture::new(vec![unpriced_run_ended(
+        "e1",
+        "r1",
+        1,
+        42_000,
+        "2026-12-13T10:10:00Z",
+    )]);
+
+    let run = ui.body("/api/v1/runs/r1").await;
+
+    assert_eq!(
+        run["cost"],
+        json!({"usd": null, "tokens": 42_000, "unpricedRuns": 1, "complete": true})
+    );
+}
+
+#[tokio::test]
+async fn adds_up_the_dollars_of_the_priced_runs_and_the_tokens_of_all_apart() {
+    let ui = Fixture::new(vec![
+        run_ended("e1", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
+        unpriced_run_ended("e2", "r2", 1, 42_000, "2026-12-13T10:20:00Z"),
+    ])
+    .forge(tracked(vec![issue(1, "t", TicketState::Ci)]));
+
+    let ticket = ui.body("/api/v1/tickets/github%3Aacme%2Fshop%231").await;
+
+    assert_eq!(
+        ticket["cost"],
+        json!({"usd": 1.0, "tokens": 42_000, "unpricedRuns": 1, "complete": true})
+    );
+    assert_eq!(ticket["budget"], json!({"usd": 10.0}));
 }
 
 #[tokio::test]
@@ -538,7 +576,10 @@ async fn counts_a_tickets_attempts_and_what_they_spent() {
     let ticket = ui.body("/api/v1/tickets/github%3Aacme%2Fshop%231").await;
 
     assert_eq!(ticket["attempts"], json!({"used": 2, "limit": 3}));
-    assert_eq!(ticket["cost"], json!({"usd": 1.5, "complete": true}));
+    assert_eq!(
+        ticket["cost"],
+        json!({"usd": 1.5, "tokens": 0, "unpricedRuns": 0, "complete": true})
+    );
 }
 
 #[tokio::test]
@@ -588,7 +629,7 @@ async fn shows_the_cost_of_a_running_run_as_partial() {
 
     assert_eq!(
         page["items"][0]["cost"],
-        json!({"usd": 0.0, "complete": false})
+        json!({"usd": 0.0, "tokens": 0, "unpricedRuns": 0, "complete": false})
     );
     assert_eq!(page["items"][0]["end"], Value::Null);
 }
@@ -710,7 +751,7 @@ async fn marks_a_cost_partial_when_one_of_its_runs_is_still_going() {
     assert_eq!(page["items"][0]["key"], "1.2.0");
     assert_eq!(
         page["items"][0]["cost"],
-        json!({"usd": 1.0, "complete": false})
+        json!({"usd": 1.0, "tokens": 0, "unpricedRuns": 0, "complete": false})
     );
 }
 
@@ -881,7 +922,10 @@ async fn sums_what_a_milestones_runs_spent_and_counts_its_tickets() {
 
     let milestone = ui.body("/api/v1/projects/shop/milestones/1.2.0").await;
 
-    assert_eq!(milestone["cost"], json!({"usd": 3.0, "complete": true}));
+    assert_eq!(
+        milestone["cost"],
+        json!({"usd": 3.0, "tokens": 0, "unpricedRuns": 0, "complete": true})
+    );
     assert_eq!(
         milestone["tickets"],
         json!({"open": 1, "merged": 1, "total": 2})
@@ -1084,10 +1128,13 @@ async fn counts_what_the_releaser_spent_apart_from_the_tickets_runs() {
     let page = ui.body("/api/v1/releases").await;
 
     let release = &page["items"][0];
-    assert_eq!(release["cost"], json!({"usd": 1.0, "complete": true}));
+    assert_eq!(
+        release["cost"],
+        json!({"usd": 1.0, "tokens": 0, "unpricedRuns": 0, "complete": true})
+    );
     assert_eq!(
         release["releaserCost"],
-        json!({"usd": 0.25, "complete": true})
+        json!({"usd": 0.25, "tokens": 0, "unpricedRuns": 0, "complete": true})
     );
     assert_eq!(release["releaserRunIds"], json!(["r2"]));
 }

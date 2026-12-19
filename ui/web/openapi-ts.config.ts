@@ -3,7 +3,8 @@ import { defineConfig } from "@hey-api/openapi-ts";
 type Schema = { format?: string; [key: string]: unknown };
 
 // The zod plugin turns every `uint64` into a `BigInt`, while the generated types say `number`.
-// The API's only `uint64` is a page's `total`, which stays far below 2^53: read it as a number.
+// The API's `uint64`s, a page's `total` and counts of tokens, stay far below 2^53: read them as
+// numbers.
 function dropUint64(node: unknown): void {
   if (Array.isArray(node)) {
     node.forEach(dropUint64);

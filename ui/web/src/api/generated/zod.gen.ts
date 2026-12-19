@@ -3,6 +3,18 @@
 import * as z from 'zod';
 
 /**
+ * An amount of a budget, in its unit: `{"usd": 10.0}` or `{"tokens": 2000000}`.
+ */
+export const zAmountResponse = z.union([
+    z.object({
+        usd: z.number()
+    }),
+    z.object({
+        tokens: z.int().gte(0)
+    })
+]);
+
+/**
  * The attempts a ticket used, of those the operator allows.
  */
 export const zAttemptsResponse = z.object({
@@ -21,16 +33,6 @@ export const zAuthModeResponse = z.union([
     z.literal('none')
 ]);
 
-/**
- * The operator's spending caps, which apply to every project.
- */
-export const zBudgetsResponse = z.object({
-    attempts: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    dailyUsd: z.number().nullish(),
-    perMilestoneUsd: z.number().nullish(),
-    perTicketUsd: z.number()
-});
-
 export const zCiResponse = z.union([
     z.literal('pending'),
     z.literal('green'),
@@ -47,11 +49,14 @@ export const zCostGrouping = z.enum([
 ]);
 
 /**
- * What runs spent, as the engines estimate it at API prices.
+ * What runs spent: the tokens of every run, and the dollars of those whose model has a price,
+ * as the engines estimate them. The two are never added up.
  */
 export const zCostResponse = z.object({
     complete: z.boolean(),
-    usd: z.number()
+    tokens: z.int().gte(0),
+    unpricedRuns: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    usd: z.number().nullish()
 });
 
 /**
@@ -159,26 +164,6 @@ export const zProjectMilestonesPath = z.object({
 
 export const zProjectPath = z.object({
     projectName: z.string()
-});
-
-/**
- * A project the caller can read at least one repository of.
- */
-export const zProjectResponse = z.object({
-    budgets: zBudgetsResponse,
-    loginNeeded: z.array(z.string()),
-    name: z.string(),
-    repositories: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
-});
-
-/**
- * One page of a collection.
- */
-export const zPage = z.object({
-    items: z.array(zProjectResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
 });
 
 export const zPullRequestStateResponse = z.enum([
@@ -424,7 +409,7 @@ export const zMessageResponse = z.object({
 export const zMilestoneResponse = z.object({
     closedAt: zTime.nullish(),
     cost: zCostResponse,
-    limitUsd: z.number().nullish(),
+    limit: zAmountResponse.nullish(),
     projectName: z.string(),
     repositories: z.array(zMilestoneRepositoryResponse),
     runs: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -568,7 +553,7 @@ export const zTicketResponse = z.object({
     baseCommit: z.string().nullish(),
     blocks: z.array(z.string()),
     branch: z.string().nullish(),
-    budgetUsd: z.number(),
+    budget: zAmountResponse,
     cost: zCostResponse,
     dependsOn: z.array(z.string()),
     id: z.string(),
@@ -591,7 +576,7 @@ export const zTicketSummaryResponse = z.object({
     activeRunId: z.string().nullish(),
     attempts: zAttemptsResponse,
     attention: zAttentionResponse.nullish(),
-    budgetUsd: z.number(),
+    budget: zAmountResponse,
     cost: zCostResponse,
     dependsOn: z.array(z.string()),
     id: z.string(),
@@ -656,6 +641,42 @@ export const zTranscriptEntryResponse = z.object({
  */
 export const zPage6 = z.object({
     items: z.array(zTranscriptEntryResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
+});
+
+/**
+ * What the budgets count: every run of a ticket counts in it, whichever its role.
+ */
+export const zUnitResponse = z.enum(['usd', 'tokens']);
+
+/**
+ * The operator's spending caps, which apply to every project, all in one unit.
+ */
+export const zBudgetsResponse = z.object({
+    attempts: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    daily: zAmountResponse.nullish(),
+    perMilestone: zAmountResponse.nullish(),
+    perTicket: zAmountResponse,
+    unit: zUnitResponse
+});
+
+/**
+ * A project the caller can read at least one repository of.
+ */
+export const zProjectResponse = z.object({
+    budgets: zBudgetsResponse,
+    loginNeeded: z.array(z.string()),
+    name: z.string(),
+    repositories: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
+});
+
+/**
+ * One page of a collection.
+ */
+export const zPage = z.object({
+    items: z.array(zProjectResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     total: z.int().gte(0)

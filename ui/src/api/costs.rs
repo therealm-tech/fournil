@@ -107,9 +107,15 @@ async fn list_costs(
             }
         }
         let mut groups: Vec<_> = groups.into_iter().collect();
-        match query.group_by {
-            CostGrouping::Day => groups.sort_by(|a, b| b.0.cmp(&a.0)),
-            _ => groups.sort_by(|a, b| b.1.usd.total_cmp(&a.1.usd).then_with(|| a.0.cmp(&b.0))),
+        if let CostGrouping::Day = query.group_by {
+            groups.sort_by(|a, b| b.0.cmp(&a.0));
+        } else {
+            let unit = view.config.budgets.unit;
+            groups.sort_by(|a, b| {
+                b.1.in_unit(unit)
+                    .total_cmp(&a.1.in_unit(unit))
+                    .then_with(|| a.0.cmp(&b.0))
+            });
         }
         page.page(groups, |(key, spent)| CostGroupResponse {
             key,

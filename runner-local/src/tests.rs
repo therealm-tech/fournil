@@ -3,6 +3,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
+use domain::budget::{Amount, Tokens, Usage};
 use domain::outcome::{AuthorOutcome, Outcome, ReleaserOutcome};
 use domain::ports::broker::{BrokerAccess, MockBroker};
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, StopReason};
@@ -62,9 +63,26 @@ fn remote(dir: &Path) -> GitRemote {
     }
 }
 
-/// The fake engine's output: one word per line.
+/// A run's usage, priced at `cost`.
+fn usage(cost: f64) -> Usage {
+    Usage {
+        tokens: Tokens(1000),
+        cost: Some(Usd(cost)),
+    }
+}
+
+/// The fake engine's output: one word per line, or `used <tokens>` for the tokens of a model
+/// with no price.
 fn read_fake_line(line: &str) -> PortResult<Option<EngineEvent>> {
     let session = || SessionId("s1".into());
+    if let Some(tokens) = line.strip_prefix("used ") {
+        return Ok(Some(EngineEvent::Used {
+            usage: Usage {
+                tokens: Tokens(tokens.parse().unwrap()),
+                cost: None,
+            },
+        }));
+    }
     Ok(match line {
         "session" => Some(EngineEvent::SessionStarted { session: session() }),
         "done" => Some(EngineEvent::Finished {
@@ -72,31 +90,31 @@ fn read_fake_line(line: &str) -> PortResult<Option<EngineEvent>> {
                 summary: "Adds a file.".into(),
             }),
             session: session(),
-            cost: Usd(0.5),
+            usage: usage(0.5),
         }),
         "needs_input" => Some(EngineEvent::Finished {
             outcome: Outcome::Author(AuthorOutcome::NeedsInput {
                 questions: vec!["Which file?".into()],
             }),
             session: session(),
-            cost: Usd(0.25),
+            usage: usage(0.25),
         }),
         "budget" => Some(EngineEvent::Stopped {
             reason: StopReason::BudgetSpent,
             session: Some(session()),
-            cost: Usd(1.0),
+            usage: usage(1.0),
         }),
         "release_done" => Some(EngineEvent::Finished {
             outcome: Outcome::Releaser(ReleaserOutcome::Done { note: note() }),
             session: session(),
-            cost: Usd(0.75),
+            usage: usage(0.75),
         }),
         "release_failed" => Some(EngineEvent::Finished {
             outcome: Outcome::Releaser(ReleaserOutcome::Failed {
                 reason: "no lockfile tool".into(),
             }),
             session: session(),
-            cost: Usd(0.25),
+            usage: usage(0.25),
         }),
         "garbage" => return Err(PortError::Other("unreadable outcome".into())),
         _ => None,
@@ -220,7 +238,7 @@ impl Fixture {
             role: Role::Author,
             milestone: Some("1.2.0".into()),
             model: Model("claude-opus-5-5".into()),
-            budget: Usd(5.0),
+            budget: Amount::Usd(Usd(5.0)),
             resume: None,
             workspace: WorkspaceSpec {
                 target: self.target(),
@@ -322,7 +340,7 @@ async fn records_the_session_cost_and_milestone_of_a_run() {
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
     assert_eq!(manifest.session, Some(SessionId("s1".into())));
-    assert_eq!(manifest.cost, Usd(0.5));
+    assert_eq!(manifest.usage, usage(0.5));
     assert_eq!(manifest.milestone, Some("1.2.0".into()));
     assert_eq!(manifest.base, fx.base);
     assert!(manifest.ended_at.is_some());
@@ -365,7 +383,53 @@ async fn records_a_spent_budget() {
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
     assert_eq!(manifest.end, Some(RunEnd::BudgetSpent));
-    assert_eq!(manifest.cost, Usd(1.0));
+    assert_eq!(manifest.usage, usage(1.0));
+}
+
+#[tokio::test]
+async fn stops_a_run_once_the_usage_it_reports_spends_its_budget() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; echo used 600; echo used 1200; sleep 30 & wait");
+    let mut spec = fx.spec("r1");
+    spec.budget = Amount::Tokens(Tokens(1000));
+
+    let manifest = run_to_end(&runner, &fx.artifacts, spec).await;
+
+    assert_eq!(manifest.end, Some(RunEnd::BudgetSpent));
+    assert_eq!(manifest.usage.tokens, Tokens(1200));
+}
+
+#[tokio::test]
+async fn stops_a_run_with_no_price_under_a_dollar_budget() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; echo used 10; sleep 30 & wait");
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(manifest.end, Some(RunEnd::BudgetSpent));
+}
+
+#[tokio::test]
+async fn keeps_what_a_cancelled_run_reported_it_used() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; echo used 600; touch \"$STATE/used\"; sleep 30 & wait");
+    let mut spec = fx.spec("r1");
+    spec.budget = Amount::Tokens(Tokens(1000));
+    runner.start(spec).await.unwrap();
+    wait_for_file(&fx.state("r1").await.join("used")).await;
+
+    runner.cancel(&RunId("r1".into())).await.unwrap();
+
+    let manifest = fx
+        .artifacts
+        .manifest(&RunId("r1".into()))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (manifest.end, manifest.usage.tokens),
+        (Some(RunEnd::Cancelled), Tokens(600))
+    );
 }
 
 #[tokio::test]
@@ -799,7 +863,7 @@ fn release_spec(fx: &Fixture) -> ReleaseSpec {
         },
         version: "1.2.0".parse().unwrap(),
         model: Model("claude-sonnet-5-5".into()),
-        budget: Usd(2.0),
+        budget: Amount::Usd(Usd(2.0)),
         pull_requests: Vec::new(),
     }
 }
@@ -823,7 +887,7 @@ async fn bundles_the_releasers_commit_on_the_base_commit_with_its_note() {
     let (bundle, released_note) = released.released().unwrap();
     assert_eq!(bundle.base, base);
     assert_eq!(*released_note, note());
-    assert_eq!(released.cost, Usd(0.75));
+    assert_eq!(released.usage, usage(0.75));
     let fetched = fx.dir.path().join("fetched.bundle");
     fx.artifacts
         .fetch_bundle(&RunId("rel1".into()), &fetched)
@@ -884,7 +948,7 @@ async fn reports_a_releaser_that_failed_with_its_outcome_and_cost() {
             })
         }
     );
-    assert_eq!(released.cost, Usd(0.25));
+    assert_eq!(released.usage, usage(0.25));
     assert_eq!(released.bundle, None);
 }
 
@@ -899,7 +963,7 @@ async fn ends_a_release_that_commits_nothing_as_a_crash_keeping_its_cost() {
         matches!(&released.end, RunEnd::Crashed { reason } if reason.contains("committed nothing")),
         "{released:?}"
     );
-    assert_eq!(released.cost, Usd(0.75));
+    assert_eq!(released.usage, usage(0.75));
 }
 
 #[tokio::test]
@@ -910,8 +974,23 @@ async fn reports_a_releaser_that_ran_out_of_budget_with_its_cost() {
     let released = runner.release(release_spec(&fx)).await.unwrap();
 
     assert_eq!(
-        (released.end, released.cost),
-        (RunEnd::BudgetSpent, Usd(1.0))
+        (released.end, released.usage),
+        (RunEnd::BudgetSpent, usage(1.0))
+    );
+}
+
+#[tokio::test]
+async fn stops_a_releaser_once_the_usage_it_reports_spends_its_budget() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo used 600; echo used 1200; sleep 30 & wait");
+    let mut spec = release_spec(&fx);
+    spec.budget = Amount::Tokens(Tokens(1000));
+
+    let released = runner.release(spec).await.unwrap();
+
+    assert_eq!(
+        (released.end, released.usage.tokens),
+        (RunEnd::BudgetSpent, Tokens(1200))
     );
 }
 

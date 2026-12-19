@@ -13,12 +13,12 @@ import { useLiveTranscript, useUpdates } from "../api/updates";
 import { useNow } from "../clock";
 import { BackLink } from "../components/BackLink";
 import { RoleChip } from "../components/chips";
-import { Cost } from "../components/cost";
+import { BudgetBar, Cost } from "../components/cost";
 import { ticketPath } from "../components/refs";
 import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href } from "../filters";
-import { between, duration, shortId, usd, when } from "../format";
+import { between, budget, duration, shortId, when } from "../format";
 
 const KIND_TAGS = {
   input: "input",
@@ -111,20 +111,12 @@ function Aside({ run }: { run: RunResponse }) {
             <>
               <dt>Ticket</dt>
               <dd>
-                <Cost cost={ticket.cost} /> of {usd(ticket.budgetUsd)}
+                <Cost cost={ticket.cost} /> of {budget(ticket.budget)}
               </dd>
             </>
           )}
         </dl>
-        {ticket && ticket.budgetUsd > 0 && (
-          <div className="bar run" aria-hidden="true">
-            <div
-              style={{
-                width: `${Math.min(100, Math.round((ticket.cost.usd / ticket.budgetUsd) * 100))}%`,
-              }}
-            />
-          </div>
-        )}
+        {ticket && <BudgetBar cost={ticket.cost} limit={ticket.budget} />}
       </section>
       <section className="box" aria-label="Messages">
         <h2>Messages</h2>

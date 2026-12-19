@@ -14,9 +14,10 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
+use domain::budget::{Amount, Unit};
+use domain::config::{Budgets, OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::event::{
-    DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, NewEvent, RunEnded, Source,
+    DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, NewEvent, RunEnded, Source, Spending,
     TicketMoved, ticket_version,
 };
 use domain::lifecycle::{InvalidTransition, Next, Trigger};
@@ -27,7 +28,7 @@ use domain::ports::forge::{ChangeRequests, Repositories, Tickets};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Manifest, MirrorSpec, RunId, Usd};
+use domain::run::{Manifest, MirrorSpec, RunId};
 use domain::ticket::{TicketId, TicketState};
 use tracing::{debug, info, warn};
 
@@ -77,9 +78,10 @@ struct Tick<'s> {
     snapshot: &'s Snapshot,
     now: jiff::Timestamp,
     active: BTreeSet<RunId>,
-    /// What the daily cap leaves, `None` without a cap.
-    daily_left: Option<Usd>,
-    milestone_left: BTreeMap<(RepoRef, String), Usd>,
+    /// What the day spent, and the runs started in this tick may spend, `None` without a
+    /// daily cap.
+    daily_spent: Option<Amount>,
+    milestone_spent: BTreeMap<(RepoRef, String), Amount>,
     /// The tickets of each repository in `running`, which the concurrency limit counts.
     running: BTreeMap<RepoRef, u32>,
     projects: BTreeMap<String, Vec<MirrorSpec>>,
@@ -88,7 +90,8 @@ struct Tick<'s> {
 /// Why a run cannot start now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NoBudget {
-    /// The ticket's own budget is spent: the ticket needs a human.
+    /// The ticket's own budget is spent, or its unit cannot count what the ticket spent: the
+    /// ticket needs a human.
     Ticket,
     /// A daily or per-milestone cap is reached: the ticket waits.
     Capped,
@@ -120,6 +123,15 @@ where
         }
     }
 
+    /// The budgets the next ticks count with, read again before each: an attempt starts
+    /// under the budget current when it starts, and counts what the ticket already spent.
+    pub fn use_budgets(&mut self, budgets: Budgets) {
+        if budgets != self.config.budgets {
+            info!(unit = %budgets.unit, per_ticket = %budgets.per_ticket, "budgets changed");
+            self.config.budgets = budgets;
+        }
+    }
+
     /// Takes the next step of every ticket the snapshot shows, then of every repository's
     /// releases. Each step is read again from the forges and the artifact store, so a restart
     /// resumes where the last instance stopped: a run still alive is waited on, a run that
@@ -137,8 +149,8 @@ where
             snapshot,
             now: snapshot.taken_at,
             active,
-            daily_left: None,
-            milestone_left: BTreeMap::new(),
+            daily_spent: None,
+            milestone_spent: BTreeMap::new(),
             running: BTreeMap::new(),
             projects: BTreeMap::new(),
         };
@@ -201,16 +213,10 @@ where
             .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .start_of_day()
             .map_or(tick.now, |day| day.timestamp());
-        let spent: Usd = self
-            .ports
-            .artifacts
-            .manifests_since(midnight)
-            .await?
-            .iter()
-            .map(|m| m.cost)
-            .sum();
-        debug!(spent = spent.0, limit = limit.0, "spent today");
-        tick.daily_left = Some(limit - spent);
+        let manifests = self.ports.artifacts.manifests_since(midnight).await?;
+        let spent = counted(&manifests, self.config.budgets.unit);
+        debug!(%spent, %limit, "spent today");
+        tick.daily_spent = Some(spent);
         Ok(())
     }
 
@@ -265,6 +271,7 @@ where
                 .advance(
                     repository,
                     &observed.milestones,
+                    self.config.budgets.per_release,
                     snapshot.taken_at,
                     &snapshot.cause,
                 )
@@ -335,72 +342,70 @@ where
     }
 
     /// The most the ticket's next run may spend: what is left of its own budget, of the day's
-    /// and of its milestone's.
+    /// and of its milestone's. `remaining` is `None` when the budget cannot count what the
+    /// ticket spent.
     async fn budget(
         &mut self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
-        remaining: Usd,
-    ) -> PortResult<Result<Usd, NoBudget>> {
-        if remaining <= Usd(0.0) {
+        remaining: Option<Amount>,
+    ) -> PortResult<Result<Amount, NoBudget>> {
+        let Some(mut budget) = remaining.filter(|r| !r.is_spent()) else {
             return Ok(Err(NoBudget::Ticket));
-        }
-        let mut budget = remaining;
-        if let (Some(limit), Some(left)) = (self.config.budgets.daily, tick.daily_left) {
-            if left <= Usd(0.0) {
+        };
+        if let (Some(limit), Some(spent)) = (self.config.budgets.daily, tick.daily_spent) {
+            let left = limit.minus(spent);
+            if left.is_spent() {
                 let day = tick.now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
                 let exceeded = DailyBudgetExceeded {
                     day,
-                    spent_usd: (limit - left).0,
-                    limit_usd: limit.0,
+                    spending: Spending::new(spent, limit),
                 };
                 self.report_cap(tick, exceeded.into()).await;
                 return Ok(Err(NoBudget::Capped));
             }
-            budget = min(budget, left);
+            budget = budget.min(left);
         }
         if let (Some(limit), Some(milestone)) =
             (self.config.budgets.per_milestone, &ticket.issue.milestone)
         {
             let key = (ticket.issue.ticket.repo.clone(), milestone.title.clone());
-            let left = if let Some(left) = tick.milestone_left.get(&key) {
-                *left
+            let spent = if let Some(spent) = tick.milestone_spent.get(&key) {
+                *spent
             } else {
-                let spent: Usd = self
+                let manifests = self
                     .ports
                     .artifacts
                     .milestone_manifests(&key.0, &key.1)
-                    .await?
-                    .iter()
-                    .map(|m| m.cost)
-                    .sum();
-                tick.milestone_left.insert(key.clone(), limit - spent);
-                limit - spent
+                    .await?;
+                let spent = counted(&manifests, self.config.budgets.unit);
+                tick.milestone_spent.insert(key.clone(), spent);
+                spent
             };
-            if left <= Usd(0.0) {
+            let left = limit.minus(spent);
+            if left.is_spent() {
                 let exceeded = MilestoneBudgetExceeded {
                     repository: (&key.0).into(),
                     milestone: key.1.clone(),
-                    spent_usd: (limit - left).0,
-                    limit_usd: limit.0,
+                    spending: Spending::new(spent, limit),
                 };
                 self.report_cap(tick, exceeded.into()).await;
                 return Ok(Err(NoBudget::Capped));
             }
-            budget = min(budget, left);
+            budget = budget.min(left);
         }
         Ok(Ok(budget))
     }
 
-    /// Takes a run's budget out of what the caps leave for the rest of the tick.
-    fn reserve(tick: &mut Tick<'_>, ticket: &TicketObservation, budget: Usd) {
-        if let Some(left) = &mut tick.daily_left {
-            *left = *left - budget;
+    /// Counts a run's budget in what the caps see spent for the rest of the tick.
+    fn reserve(tick: &mut Tick<'_>, ticket: &TicketObservation, budget: Amount) {
+        if let Some(spent) = &mut tick.daily_spent {
+            *spent = spent.plus(budget);
         }
         if let Some(milestone) = &ticket.issue.milestone {
             let key = (ticket.issue.ticket.repo.clone(), milestone.title.clone());
-            if let Some(left) = tick.milestone_left.get_mut(&key) {
-                *left = *left - budget;
+            if let Some(spent) = tick.milestone_spent.get_mut(&key) {
+                *spent = spent.plus(budget);
             }
         }
     }
@@ -435,8 +440,11 @@ where
     }
 }
 
-fn min(a: Usd, b: Usd) -> Usd {
-    if a <= b { a } else { b }
+/// What `runs` spent, in `unit`: a run with no price counts nothing in dollars.
+fn counted(runs: &[Manifest], unit: Unit) -> Amount {
+    runs.iter()
+        .filter_map(|m| m.usage.in_unit(unit))
+        .fold(Amount::zero(unit), Amount::plus)
 }
 
 /// Whether at least `limit` has passed between `since` and `now`.

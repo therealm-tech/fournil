@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use domain::budget::Unit;
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::ports::forge::PullRequestState;
 use domain::repo::{ForgeDirectory, RepoRef};
@@ -58,10 +59,14 @@ impl Standing {
     }
 }
 
-/// What runs spent, and whether that is all of it.
+/// What runs spent, and whether that is all of it: the dollars of the runs with a price and
+/// the tokens of all, never added up.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spent {
     pub usd: f64,
+    pub tokens: u64,
+    /// The runs whose model has no price, which `usd` leaves out.
+    pub unpriced: u32,
     pub complete: bool,
     pub runs: u32,
 }
@@ -70,6 +75,8 @@ impl Default for Spent {
     fn default() -> Self {
         Self {
             usd: 0.0,
+            tokens: 0,
+            unpriced: 0,
             complete: true,
             runs: 0,
         }
@@ -78,10 +85,25 @@ impl Default for Spent {
 
 impl Spent {
     pub fn add(&mut self, run: &Run) {
-        let (usd, complete) = run.cost();
-        self.usd += usd;
-        self.complete &= complete;
+        let cost = run.cost();
+        match cost.usd {
+            Some(usd) => self.usd += usd,
+            None => self.unpriced += 1,
+        }
+        self.tokens = self.tokens.saturating_add(cost.tokens);
+        self.complete &= cost.complete;
         self.runs += 1;
+    }
+
+    /// How much it spent in `unit`, for sorting: the dollars leave out the runs with no price.
+    #[must_use]
+    pub fn in_unit(&self, unit: Unit) -> f64 {
+        match unit {
+            Unit::Usd => self.usd,
+            // Sorting only: a total past 2^53 tokens loses its last digits.
+            #[allow(clippy::cast_precision_loss)]
+            Unit::Tokens => self.tokens as f64,
+        }
     }
 
     pub fn of<'r>(runs: impl IntoIterator<Item = &'r Run>) -> Self {

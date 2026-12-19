@@ -339,7 +339,7 @@ where
                 })
                 .collect(),
             session: spec.resume.clone(),
-            cost: domain::run::Usd::default(),
+            usage: domain::budget::Usage::default(),
             started_at: jiff::Timestamp::now(),
             ended_at: None,
             end: None,
@@ -387,10 +387,10 @@ where
         } = launched;
         let mut ending = None;
         let mut unreadable = None;
-        let stopped = loop {
+        let stop = loop {
             tokio::select! {
                 biased;
-                () = stop.cancelled() => break true,
+                () = stop.cancelled() => break Some(Stop::Cancelled),
                 line = process.lines.next_line() => match line {
                     Ok(Some(line)) => {
                         process.log_line(&line).await;
@@ -398,23 +398,33 @@ where
                             Ok(Some(event)) => {
                                 if let Some(end) = self.follow(&mut manifest, event).await {
                                     ending = Some(end);
+                                } else if manifest.usage.spends(spec.budget) {
+                                    break Some(Stop::BudgetSpent);
                                 }
                             }
                             Ok(None) => {}
                             Err(error) => unreadable = Some(error.to_string()),
                         }
                     }
-                    Ok(None) => break false,
+                    Ok(None) => break None,
                     Err(error) => {
                         unreadable = Some(format!("unreadable engine output: {error}"));
-                        break false;
+                        break None;
                     }
                 },
             }
         };
-        let end = if stopped {
+        let end = if let Some(stop) = stop {
             process.stop(self.shared.config.stop_grace).await;
-            (!self.stopping.load(Ordering::SeqCst)).then_some(RunEnd::Cancelled)
+            match stop {
+                Stop::BudgetSpent => {
+                    info!(run = %spec.run, budget = %spec.budget, "the run spent its budget, stopping it");
+                    Some(RunEnd::BudgetSpent)
+                }
+                Stop::Cancelled => {
+                    (!self.stopping.load(Ordering::SeqCst)).then_some(RunEnd::Cancelled)
+                }
+            }
         } else {
             let (status, stderr) = process.wait().await;
             let end = match (unreadable, ending) {
@@ -435,7 +445,7 @@ where
             )
         };
         if let Some(end) = end {
-            info!(run = %spec.run, ticket = %spec.ticket, ?end, cost = manifest.cost.0, "run ended");
+            info!(run = %spec.run, ticket = %spec.ticket, ?end, tokens = manifest.usage.tokens.0, cost = ?manifest.usage.cost, "run ended");
             manifest.end = Some(end);
             manifest.ended_at = Some(jiff::Timestamp::now());
         } else {
@@ -460,24 +470,30 @@ where
                 debug!(run = %manifest.run, %summary, "engine activity");
                 None
             }
+            EngineEvent::Used { usage } => {
+                debug!(run = %manifest.run, tokens = usage.tokens.0, cost = ?usage.cost, "usage so far");
+                manifest.usage = usage;
+                self.save(manifest).await;
+                None
+            }
             EngineEvent::Finished {
                 outcome,
                 session,
-                cost,
+                usage,
             } => {
                 manifest.session = Some(session);
-                manifest.cost = cost;
+                manifest.usage = usage;
                 Some(RunEnd::Finished { outcome })
             }
             EngineEvent::Stopped {
                 reason,
                 session,
-                cost,
+                usage,
             } => {
                 if session.is_some() {
                     manifest.session = session;
                 }
-                manifest.cost = cost;
+                manifest.usage = usage;
                 Some(match reason {
                     StopReason::BudgetSpent => RunEnd::BudgetSpent,
                     StopReason::Error(reason) => RunEnd::Crashed { reason },
@@ -610,6 +626,13 @@ where
     async fn release(&self, spec: ReleaseSpec) -> PortResult<ReleaseRun> {
         release::run(&self.inner, spec).await
     }
+}
+
+/// Why the runner stopped an engine before it ended.
+enum Stop {
+    Cancelled,
+    /// The usage it reported spent the run's budget.
+    BudgetSpent,
 }
 
 #[cfg(test)]

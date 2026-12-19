@@ -4,14 +4,14 @@ import type { EventResponse, TicketResponse } from "../api/types";
 import { useNow } from "../clock";
 import { BackLink } from "../components/BackLink";
 import { StateChip, StateNameChip } from "../components/chips";
-import { Cost } from "../components/cost";
+import { BudgetBar, Cost } from "../components/cost";
 import { Message } from "../components/Message";
 import { RunLink, TicketLink } from "../components/refs";
 import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { summarize } from "../events";
 import { href } from "../filters";
-import { ROLE_LABELS, usd, when } from "../format";
+import { budget, ROLE_LABELS, when } from "../format";
 
 function HistoryLine({ event }: { event: EventResponse }) {
   const now = useNow(60_000);
@@ -124,17 +124,9 @@ function Aside({ ticket }: { ticket: TicketResponse }) {
         <h2>Budget</h2>
         <div className="stack">
           <span className="stat-value num">
-            <Cost cost={ticket.cost} /> <span className="meta-l">of {usd(ticket.budgetUsd)}</span>
+            <Cost cost={ticket.cost} /> <span className="meta-l">of {budget(ticket.budget)}</span>
           </span>
-          {ticket.budgetUsd > 0 && (
-            <div className="bar run" aria-hidden="true">
-              <div
-                style={{
-                  width: `${Math.min(100, Math.round((ticket.cost.usd / ticket.budgetUsd) * 100))}%`,
-                }}
-              />
-            </div>
-          )}
+          <BudgetBar cost={ticket.cost} limit={ticket.budget} />
           <span className="meta">Estimated cost</span>
         </div>
         <dl className="kv">

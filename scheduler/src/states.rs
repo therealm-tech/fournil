@@ -6,7 +6,7 @@
 //! no longer count once the label had moved.
 
 use domain::event::{
-    MilestoneStuck, QuestionsPosted, ReplyReceived, RunStarted, TicketBudgetExceeded,
+    MilestoneStuck, QuestionsPosted, ReplyReceived, RunStarted, Spending, TicketBudgetExceeded,
     TicketEscalated, TicketMoved, role_name,
 };
 use domain::lifecycle::{Allowance, Asker, Next, Requester, Trigger};
@@ -744,14 +744,14 @@ where
             Err(NoBudget::Capped) => return Ok(()),
             Err(NoBudget::Ticket) => {
                 self.report_ticket_budget(tick, ticket, history).await;
-                let reason = "the ticket's budget is spent before its review";
+                let reason = format!("{}, before its review", self.no_budget(history));
                 return self
                     .needs_human(
                         tick,
                         ticket,
                         TicketState::Review,
                         Trigger::ReviewerNeedsHuman,
-                        reason,
+                        &reason,
                         None,
                     )
                     .await;
@@ -764,7 +764,7 @@ where
             .start(run.clone(), &ticket.issue, pull_request, budget, &mirrors)
             .await?;
         Self::reserve(tick, ticket, budget);
-        info!(ticket = %ticket.issue.ticket, %run, budget = budget.0, "review started");
+        info!(ticket = %ticket.issue.ticket, %run, %budget, "review started");
         let started = RunStarted {
             ticket: (&ticket.issue.ticket).into(),
             run_id: run.0.clone(),
@@ -849,7 +849,7 @@ where
             required_check,
             pull_request,
             changes: &changes,
-            budget_spent: history.spent() >= self.config.budgets.per_ticket,
+            budget_spent: history.usage().spends(self.config.budgets.per_ticket),
         });
         let auto_merge = failing.is_empty();
         if auto_merge {
@@ -1013,7 +1013,7 @@ where
             }
             Allowance::BudgetSpent => {
                 self.report_ticket_budget(tick, ticket, history).await;
-                let reason = format!("{}, and the ticket's budget is spent", back.what);
+                let reason = format!("{}, and {}", back.what, self.no_budget(history));
                 self.needs_human(tick, ticket, back.from, trigger, &reason, None)
                     .await
             }
@@ -1086,21 +1086,35 @@ where
         from: TicketState,
     ) -> Result<(), Error> {
         self.report_ticket_budget(tick, ticket, history).await;
-        let reason = "the ticket's budget is spent";
+        let reason = self.no_budget(history);
         self.needs_human(tick, ticket, from, Trigger::BudgetSpent, reason, None)
             .await
     }
 
+    /// Why the ticket's budget leaves nothing: it is spent, or it counts dollars now and the
+    /// ticket ran a model with no price, a spend no dollar amount can stand for.
+    fn no_budget(&self, history: &History<'_>) -> &'static str {
+        if history.remaining(&self.config.budgets).is_some() {
+            "the ticket's budget is spent"
+        } else {
+            "the ticket's budget now counts dollars, and some of its runs have no price"
+        }
+    }
+
+    /// Records the spent budget, when its unit can count what the ticket spent.
     async fn report_ticket_budget(
         &mut self,
         tick: &Tick<'_>,
         ticket: &TicketObservation,
         history: &History<'_>,
     ) {
+        let limit = self.config.budgets.per_ticket;
+        let Some(spent) = history.usage().in_unit(limit.unit()) else {
+            return;
+        };
         let exceeded = TicketBudgetExceeded {
             ticket: (&ticket.issue.ticket).into(),
-            spent_usd: history.spent().0,
-            limit_usd: self.config.budgets.per_ticket.0,
+            spending: Spending::new(spent, limit),
         };
         self.log(tick, exceeded).await;
     }
@@ -1156,7 +1170,7 @@ where
         };
         self.ports.runner.start(spec).await?;
         Self::reserve(tick, ticket, budget);
-        info!(ticket = %id, %run, role = ?request.role, budget = budget.0, resumed = request.resume.is_some(), "run started");
+        info!(ticket = %id, %run, role = ?request.role, %budget, resumed = request.resume.is_some(), "run started");
         let started = RunStarted {
             ticket: id.into(),
             run_id: run.0.clone(),

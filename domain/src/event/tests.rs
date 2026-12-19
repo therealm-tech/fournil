@@ -3,6 +3,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::*;
+use crate::budget::{Amount, Tokens, Usage};
 use crate::lifecycle::{Next, Trigger};
 use crate::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
 use crate::repo::RepoRef;
@@ -266,8 +267,7 @@ fn only_what_a_person_must_act_on_needs_attention() {
         escalated().into(),
         DailyBudgetExceeded {
             day: "2026-12-13".parse().unwrap(),
-            spent_usd: 10.0,
-            limit_usd: 10.0,
+            spending: Spending::new(Amount::Usd(Usd(10.0)), Amount::Usd(Usd(10.0))),
         }
         .into(),
         AutoMergeEnabled {
@@ -297,7 +297,10 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         base: CommitId("base".into()),
         mirrors: vec![],
         session: None,
-        cost: Usd(1.375),
+        usage: Usage {
+            tokens: Tokens(412_000),
+            cost: Some(Usd(1.375)),
+        },
         started_at: "2026-12-13T10:00:00Z".parse().unwrap(),
         ended_at: end
             .as_ref()
@@ -374,7 +377,10 @@ fn ends_a_release_run_on_the_release_it_makes_with_no_issue() {
             reason: "the releaser ran past its timeout".into(),
         },
         bundle: None,
-        cost: Usd(0.25),
+        usage: Usage {
+            tokens: Tokens(30_000),
+            cost: Some(Usd(0.25)),
+        },
         started_at: "2026-12-13T10:00:00Z".parse().unwrap(),
         ended_at: "2026-12-13T10:30:00Z".parse().unwrap(),
     };
@@ -394,11 +400,44 @@ fn ends_a_release_run_on_the_release_it_makes_with_no_issue() {
             "end": "crashed",
             "outcome": null,
             "costUsd": 0.25,
+            "tokens": 30000,
             "costComplete": false,
             "startedAt": "2026-12-13T10:00:00Z",
             "endedAt": "2026-12-13T10:30:00Z",
         })
     );
+}
+
+#[test]
+fn ends_a_run_with_no_price_with_its_tokens_and_no_cost() {
+    let mut run = manifest(Some(RunEnd::BudgetSpent));
+    run.usage.cost = None;
+
+    let ended = RunEnded::new(&run);
+
+    assert_eq!((ended.cost_usd, ended.tokens), (None, 412_000));
+}
+
+#[test]
+fn reads_a_budget_event_written_before_budgets_counted_tokens() {
+    let data = json!({"forge": "github", "repository": "acme/shop", "issue": 42, "spentUsd": 12.5, "limitUsd": 10.0});
+
+    let exceeded: TicketBudgetExceeded = serde_json::from_value(data).unwrap();
+
+    assert_eq!(
+        exceeded.spending,
+        Spending::new(Amount::Usd(Usd(12.5)), Amount::Usd(Usd(10.0)))
+    );
+}
+
+#[test]
+fn reads_a_run_end_written_before_runs_counted_tokens() {
+    let mut data = serde_json::to_value(RunEnded::new(&manifest(None))).unwrap();
+    data.as_object_mut().unwrap().remove("tokens");
+
+    let ended: RunEnded = serde_json::from_value(data).unwrap();
+
+    assert_eq!((ended.cost_usd, ended.tokens), (Some(1.375), 0));
 }
 
 #[test]

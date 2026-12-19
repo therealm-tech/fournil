@@ -17,6 +17,7 @@ import type {
   TokenResponse,
   TranscriptEntryResponse,
 } from "../api/types";
+import { sumCosts } from "../spend";
 import type { FakeData } from "./data";
 
 /** One page of `items`, as the API cuts it from `page` and `perPage`. */
@@ -54,10 +55,7 @@ function flag(url: URL, name: string): boolean | undefined {
 }
 
 function costOf(runs: RunResponse[]): CostGroupResponse["cost"] {
-  return {
-    usd: runs.reduce((sum, run) => sum + run.cost.usd, 0),
-    complete: runs.every((run) => run.cost.complete),
-  };
+  return sumCosts(runs.map((run) => run.cost));
 }
 
 /** The API's handlers, serving `data` with the filters the contract declares. */

@@ -70,10 +70,20 @@ pub struct Run {
 pub struct RunEnded {
     pub end: String,
     pub outcome: Option<String>,
-    pub cost_usd: f64,
+    /// `None` when its model has no price.
+    pub cost_usd: Option<f64>,
+    pub tokens: u64,
     pub cost_complete: bool,
     pub ended_at: Option<jiff::Timestamp>,
     pub milestone: Option<String>,
+}
+
+/// What a run spent: its tokens, and their cost unless its model has no price.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunCost {
+    pub usd: Option<f64>,
+    pub tokens: u64,
+    pub complete: bool,
 }
 
 impl Run {
@@ -84,10 +94,19 @@ impl Run {
 
     /// What it spent, and whether that is all of it.
     #[must_use]
-    pub fn cost(&self) -> (f64, bool) {
-        self.ended
-            .as_ref()
-            .map_or((0.0, false), |e| (e.cost_usd, e.cost_complete))
+    pub fn cost(&self) -> RunCost {
+        self.ended.as_ref().map_or(
+            RunCost {
+                usd: Some(0.0),
+                tokens: 0,
+                complete: false,
+            },
+            |e| RunCost {
+                usd: e.cost_usd,
+                tokens: e.tokens,
+                complete: e.cost_complete,
+            },
+        )
     }
 
     /// Whether the next author run of its ticket is a new attempt, as the scheduler counts
@@ -305,11 +324,12 @@ impl EventIndex {
         let ended = RunEnded {
             end: text("end").unwrap_or_default(),
             outcome: text("outcome"),
-            cost_usd: event
+            cost_usd: event.data.get("costUsd").and_then(Value::as_f64),
+            tokens: event
                 .data
-                .get("costUsd")
-                .and_then(Value::as_f64)
-                .unwrap_or(0.0),
+                .get("tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
             cost_complete: event
                 .data
                 .get("costComplete")

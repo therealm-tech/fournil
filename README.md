@@ -119,6 +119,8 @@ mise = "mise"
 stop_grace = "10s"
 
 [budgets]
+# "usd" or "tokens": every amount below counts in it.
+unit = "usd"
 per_ticket = 10.0
 # Covers one release run.
 per_release = 5.0
@@ -141,6 +143,21 @@ url_file = "/run/secrets/slack-webhook"
 Only `state_dir`, `database.url`, `forges`, `projects`, `roles` and `budgets.per_ticket` are
 required; the example
 shows the other settings at their defaults or with typical values. An unknown setting is refused.
+
+Budgets count in dollars or in tokens, never both. In tokens, every amount is a whole number and
+`per_release` is required, as in:
+
+```toml
+[budgets]
+unit = "tokens"
+per_ticket = 2_000_000
+per_release = 500_000
+daily = 20_000_000
+```
+
+A budget in dollars refuses a model with no price for any role. `fournil run` reads `[budgets]`
+again before each pass over the tickets, so a change applies from each ticket's next attempt; it
+reads every other setting at start-up.
 
 The command line takes these options, each also set by its environment variable:
 

@@ -24,7 +24,7 @@ describe("Flow", () => {
 
     expect(region("worker")).toHaveAccessibleName("worker github 1 of 2 slots in use");
     expect(slot).toHaveAttribute("href", `/runs/${runId("7f3a2c")}`);
-    expect(slot).toHaveTextContent("try 2/4 · $4.93partial · 14 min · CI red");
+    expect(slot).toHaveTextContent("try 2/4 · $4.93 · 887.4K tokenspartial · 14 min · CI red");
   });
 
   it("names the ticket a blocked one waits on, in the queue", async () => {

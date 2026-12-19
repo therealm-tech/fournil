@@ -4,12 +4,13 @@ use std::collections::BTreeSet;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use domain::budget::Unit;
 use domain::config::ProjectConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
-use super::shared::{Page, PageQuery};
+use super::shared::{AmountResponse, Page, PageQuery};
 use super::{TAG_PROJECTS, read};
 use crate::access::Viewer;
 use crate::error::ApiError;
@@ -29,14 +30,32 @@ pub struct ProjectResponse {
     pub budgets: BudgetsResponse,
 }
 
-/// The operator's spending caps, which apply to every project.
+/// The operator's spending caps, which apply to every project, all in one unit.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetsResponse {
-    pub per_ticket_usd: f64,
+    pub unit: UnitResponse,
+    pub per_ticket: AmountResponse,
     pub attempts: u32,
-    pub daily_usd: Option<f64>,
-    pub per_milestone_usd: Option<f64>,
+    pub daily: Option<AmountResponse>,
+    pub per_milestone: Option<AmountResponse>,
+}
+
+/// What the budgets count: every run of a ticket counts in it, whichever its role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum UnitResponse {
+    Usd,
+    Tokens,
+}
+
+impl From<Unit> for UnitResponse {
+    fn from(unit: Unit) -> Self {
+        match unit {
+            Unit::Usd => Self::Usd,
+            Unit::Tokens => Self::Tokens,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -64,10 +83,11 @@ fn project(view: &View<'_>, project: &ProjectConfig) -> Option<ProjectResponse> 
         repositories: u32::try_from(readable).unwrap_or(u32::MAX),
         login_needed: login_needed.into_iter().collect(),
         budgets: BudgetsResponse {
-            per_ticket_usd: budgets.per_ticket.0,
+            unit: budgets.unit.into(),
+            per_ticket: budgets.per_ticket.into(),
             attempts: budgets.attempts.get(),
-            daily_usd: budgets.daily.map(|d| d.0),
-            per_milestone_usd: budgets.per_milestone.map(|m| m.0),
+            daily: budgets.daily.map(Into::into),
+            per_milestone: budgets.per_milestone.map(Into::into),
         },
     })
 }

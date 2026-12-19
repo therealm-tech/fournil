@@ -136,6 +136,32 @@ fn resumes_a_session_by_forking_it_into_the_new_run() {
     assert_eq!(option(&invocation, "--session-id"), Some("r1"));
 }
 
+fn resumed(model: &str) -> Invocation {
+    let mut spec = spec(
+        Role::Author,
+        RunInput::FollowUp(Feedback::Retry {
+            reason: "tests time out".into(),
+        }),
+    );
+    spec.model = Model(model.into());
+    spec.resume = Some(SessionId("r0".into()));
+    engine().invocation(&spec, &dirs(), None)
+}
+
+#[test]
+fn resumes_a_session_at_the_default_thinking_level_rather_than_the_one_it_last_set() {
+    let invocation = resumed("anthropic/claude-opus-5-5");
+
+    assert_eq!(option(&invocation, "--thinking"), Some("medium"));
+}
+
+#[test]
+fn resumes_a_session_at_the_thinking_level_its_model_name_sets() {
+    let invocation = resumed("anthropic/claude-opus-5-5:high");
+
+    assert_eq!(option(&invocation, "--thinking"), None);
+}
+
 #[test]
 fn keeps_pi_from_calling_home() {
     let invocation = author();
@@ -496,4 +522,65 @@ fn reads_a_suffix_that_is_no_thinking_level_as_part_of_the_name() {
     let priced = engine.priced(&Model("openrouter/acme/coder:free".into()));
 
     assert!(!priced);
+}
+
+const SESSION_FILE: &str = "sessions/--runs-r1-workspace--/2026-12-13T10-00-00-000Z_r1.jsonl";
+
+#[test]
+fn hands_a_resumed_run_the_file_of_its_session() {
+    let held = engine().holds_session(Path::new(SESSION_FILE), &SessionId("r1".into()));
+
+    assert!(held);
+}
+
+#[test]
+fn hands_a_resumed_run_nothing_pi_loads_as_configuration_or_code() {
+    let session = SessionId("r1".into());
+    let loaded = [
+        "settings.json",
+        "models.json",
+        "auth.json",
+        "mcp.json",
+        "AGENTS.md",
+        "CLAUDE.md",
+        "SYSTEM.md",
+        "APPEND_SYSTEM.md",
+        "extensions/planted.ts",
+        "skills/planted/SKILL.md",
+        "prompts/planted.md",
+        "themes/planted.json",
+        "tools/planted",
+        "bin/rg",
+        "sessions/settings.json",
+        "sessions/--runs-r1-workspace--/extensions/x_r1.jsonl",
+    ];
+
+    let held: Vec<_> = loaded
+        .into_iter()
+        .filter(|path| engine().holds_session(Path::new(path), &session))
+        .collect();
+
+    assert_eq!(held, Vec::<&str>::new());
+}
+
+#[test]
+fn hands_a_resumed_run_no_other_session() {
+    let held = engine().holds_session(Path::new(SESSION_FILE), &SessionId("r2".into()));
+
+    assert!(!held);
+}
+
+#[test]
+fn holds_nothing_for_a_session_id_that_names_a_path() {
+    let sessions = ["", "../r1", "/tmp/r1", "r1.jsonl", "a/r1"];
+
+    let held: Vec<_> = sessions
+        .into_iter()
+        .filter(|id| {
+            let path = format!("sessions/--runs-r1-workspace--/t_{id}.jsonl");
+            engine().holds_session(Path::new(&path), &SessionId((*id).into()))
+        })
+        .collect();
+
+    assert_eq!(held, Vec::<&str>::new());
 }

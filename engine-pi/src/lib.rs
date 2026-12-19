@@ -6,7 +6,7 @@ mod prompt;
 mod stream;
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use domain::outcome::Role;
@@ -41,8 +41,23 @@ const ISOLATED: [&str; 5] = [
 /// The author and the releaser follow the repository's own instructions, those it gates
 /// behind project trust included.
 const TRUSTED: &str = "--approve";
+/// Where pi keeps its sessions in the agent directory, one directory per working directory:
+/// `sessions/<workspace>/<time>_<session>.jsonl`.
+const SESSIONS: &str = "sessions";
 /// The thinking levels pi reads after a model's name, as in `anthropic/claude-opus-5-5:high`.
 const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// pi's thinking level for a model whose name sets none, as a run that starts a session gets it.
+/// A run that resumes one is given it explicitly: pi would take the level the session last set,
+/// which its agent could have written.
+const DEFAULT_THINKING: &str = "medium";
+
+/// A model's name without the thinking level that may follow it, and that level.
+fn thinking_level(name: &str) -> (&str, Option<&str>) {
+    match name.rsplit_once(':') {
+        Some((base, level)) if THINKING.contains(&level) => (base, Some(level)),
+        _ => (name, None),
+    }
+}
 
 /// The broker's MCP server, its tools declared to the model like the built-in ones.
 fn mcp_config(broker: Option<&BrokerAccess>) -> String {
@@ -167,6 +182,9 @@ impl Engine for Pi {
         // has a directory of its own: `--fork` carries the session over to this one.
         if let Some(SessionId(session)) = &spec.resume {
             args.extend(["--fork".to_owned(), session.clone()]);
+            if thinking_level(&spec.model.0).1.is_none() {
+                args.extend(["--thinking".to_owned(), DEFAULT_THINKING.to_owned()]);
+            }
         }
         let mut env = vec![(OFFLINE.to_owned(), "1".to_owned())];
         if let Some(broker) = broker {
@@ -198,14 +216,30 @@ impl Engine for Pi {
         }
     }
 
+    /// A session is one file: the conversation pi replays to the model. What pi would also
+    /// restore from it, the model, the tools and the thinking level, the invocation sets. A
+    /// session id that could name a path matches none: `--fork` would read a session from
+    /// anywhere.
+    fn holds_session(&self, path: &Path, session: &SessionId) -> bool {
+        let id = session.0.as_str();
+        let plain = !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+        let components: Vec<_> = path.components().collect();
+        plain
+            && matches!(
+                components.as_slice(),
+                [Component::Normal(sessions), Component::Normal(_), Component::Normal(file)]
+                    if *sessions == SESSIONS
+                        && file.to_str().is_some_and(|f| f.ends_with(&format!("_{id}.jsonl")))
+            )
+    }
+
     /// A model has a price when pi's catalogue gives it one, whatever thinking level follows
     /// its name.
     fn priced(&self, model: &Model) -> bool {
-        let name = model.0.as_str();
-        self.priced.contains(name)
-            || name.rsplit_once(':').is_some_and(|(base, level)| {
-                THINKING.contains(&level) && self.priced.contains(base)
-            })
+        self.priced.contains(&model.0) || self.priced.contains(thinking_level(&model.0).0)
     }
 
     fn reader(&self, role: Role, model: &Model) -> PiReader {

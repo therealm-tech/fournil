@@ -114,7 +114,7 @@ where
         write_files(&layout.engine_state, &invocation.files).await?;
         let place = inner
             .host
-            .prepare(&layout, invocation, shared.run_env())
+            .prepare(&shared.git, &layout, invocation, shared.run_env())
             .await?;
         PortResult::Ok((layout, place))
     };

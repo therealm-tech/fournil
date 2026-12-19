@@ -1,0 +1,54 @@
+# Run pods take no connection, and reach DNS, the broker on its port, and the internet outside
+# the private, carrier-grade NAT and link-local ranges, cloud metadata endpoints included. A
+# cluster whose pod or service network lies outside those ranges adds it to `except`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fournil-runs
+  namespace: fournil-runs
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fournil
+      app.kubernetes.io/component: run
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: fournil
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: fournil
+              app.kubernetes.io/component: reconciler
+      ports:
+        - protocol: TCP
+          port: 7070
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 100.64.0.0/10
+              - 169.254.0.0/16
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fc00::/7
+              - fe80::/10

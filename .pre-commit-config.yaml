@@ -92,6 +92,20 @@ repos:
         types:
           - sql
         require_serial: true
+      - id: hadolint
+        name: hadolint
+        entry: hadolint
+        language: system
+        types:
+          - dockerfile
+        # identify reads `Dockerfile.dockerignore` as a Dockerfile, by its name.
+        exclude: \.dockerignore$
+      - id: trivy-dockerfile
+        name: trivy config (runner-kubernetes/Dockerfile)
+        entry: trivy config --exit-code 1 --quiet runner-kubernetes/Dockerfile
+        language: system
+        pass_filenames: false
+        files: ^runner-kubernetes/Dockerfile$
       - id: zizmor
         name: zizmor
         entry: zizmor --offline --strict-collection --no-progress

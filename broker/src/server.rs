@@ -1,4 +1,5 @@
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
@@ -192,6 +193,18 @@ async fn authenticate<L: EventLog + 'static>(
 pub async fn bind_loopback() -> io::Result<(TcpListener, String)> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let url = format!("http://{}{PATH}", listener.local_addr()?);
+    Ok((listener, url))
+}
+
+/// Binds the broker to `address`; returns the listener and its MCP URL under `base`, where the
+/// runs reach that address.
+///
+/// # Errors
+///
+/// `address` cannot be bound.
+pub async fn bind(address: SocketAddr, base: &str) -> io::Result<(TcpListener, String)> {
+    let listener = TcpListener::bind(address).await?;
+    let url = format!("{}{PATH}", base.trim_end_matches('/'));
     Ok((listener, url))
 }
 

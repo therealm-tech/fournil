@@ -1,0 +1,5 @@
+# The namespace `fournil run` runs in, as a deployment would create it.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fournil

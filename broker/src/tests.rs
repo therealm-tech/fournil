@@ -240,6 +240,17 @@ async fn refuses_the_token_of_a_closed_run() {
     assert_eq!(admitted, None);
 }
 
+#[tokio::test]
+async fn gives_the_url_the_runs_reach_the_bound_address_at() {
+    let address = "127.0.0.1:0".parse().unwrap();
+
+    let (_, url) = crate::bind(address, "http://fournil-broker.fournil.svc:7070/")
+        .await
+        .unwrap();
+
+    assert_eq!(url, "http://fournil-broker.fournil.svc:7070/mcp");
+}
+
 /// A broker serving on the loopback, until the test ends.
 async fn served() -> (MessageBroker<MockEventLog>, CancellationGuard) {
     let (listener, url) = bind_loopback().await.unwrap();

@@ -1,0 +1,27 @@
+[package]
+name = "runner-kubernetes"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+domain = { path = "../domain" }
+k8s-openapi.workspace = true
+kube.workspace = true
+nix = { workspace = true, features = ["fs"] }
+runner-local = { path = "../runner-local" }
+serde.workspace = true
+serde_json.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util", "sync", "time"] }
+tracing.workspace = true
+
+[dev-dependencies]
+artifact-store-local = { path = "../artifact-store-local" }
+domain = { path = "../domain", features = ["mock"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

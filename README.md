@@ -125,6 +125,19 @@ git = "git"
 mise = "mise"
 stop_grace = "10s"
 
+# Optional: starts each run in a Kubernetes pod of its own: see "Isolating the runs".
+[runner.kubernetes]
+image = "registry.example.com/fournil-run:1.10.0"
+namespace = "fournil-runs"
+# kubeconfig = "/etc/fournil/kubeconfig"  # the cluster fournil runs in when unset
+# runtime_class = "gvisor"
+requests = { cpu = "500m", memory = "1Gi" }
+limits = { memory = "4Gi" }
+storage = "10Gi"
+start_timeout = "5m"
+# Where the broker listens for the run pods, needed when a project turns it on.
+broker = { listen = "0.0.0.0:7070", url = "http://fournil-broker.fournil.svc:7070" }
+
 [budgets]
 # "usd" or "tokens": every amount below counts in it.
 unit = "usd"
@@ -193,6 +206,35 @@ on a database at a time: a second one refuses to start.
 
 `SIGTERM` or `SIGINT` stops it once the current tick has ended: it stops the agents still running,
 and the next `fournil run` resumes their sessions.
+
+### Isolating the runs
+
+The agents run as the account fournil runs as, unless `[runner.kubernetes]` starts each run in a
+pod of its own, with no Secret but its own, no service account token, and a network limited to
+DNS, the broker and the internet. fournil runs beside the cluster with a kubeconfig, or in it
+under a service account of its own; either way the cluster needs a CNI that enforces
+NetworkPolicies.
+
+1. Build the run image, which holds pi, Node.js, git and mise, and push it where the cluster
+   pulls from:
+
+   ```sh
+   docker build --file runner-kubernetes/Dockerfile --tag registry.example.com/fournil-run:1.10.0 .
+   ```
+
+2. Apply the run namespace, the role fournil's service account `fournil/fournil` gets there, and
+   the NetworkPolicies, after adjusting the broker's port and the labels of fournil's pod,
+   `app.kubernetes.io/name: fournil` and `app.kubernetes.io/component: reconciler`, to your
+   deployment:
+
+   ```sh
+   kubectl apply --filename runner-kubernetes/manifests
+   ```
+
+3. With the broker on, give run pods a Service in front of fournil's pod on the broker's port,
+   and set its URL in `runner.kubernetes.broker`.
+
+`fournil run` refuses to start when no NetworkPolicy of the namespace isolates the run pods.
 
 ### Writing tickets from your agent
 

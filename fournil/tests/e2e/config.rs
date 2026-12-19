@@ -73,11 +73,12 @@ pub fn operator(
         },
         engines: Engines {
             pi: PiConfig {
+                program: std::env::var_os("FOURNIL_TEST_PI")
+                    .map_or_else(|| PiConfig::default().program, Into::into),
                 pass_env: vec![
                     "ANTHROPIC_API_KEY".to_owned(),
                     "ANTHROPIC_OAUTH_TOKEN".to_owned(),
                 ],
-                ..PiConfig::default()
             },
         },
         runner: RunnerConfig::default(),

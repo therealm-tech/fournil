@@ -1,5 +1,6 @@
 //! Engine running pi in JSON mode.
 
+mod binary;
 mod catalogue;
 mod prompt;
 mod stream;
@@ -14,6 +15,7 @@ use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{Engine, Invocation};
 use domain::run::{Model, ReleaseSpec, RunDirs, RunId, RunSpec, SessionId};
 
+pub use binary::BinaryError;
 pub use catalogue::CatalogueError;
 pub use stream::PiReader;
 
@@ -75,6 +77,20 @@ impl Pi {
             program: config.program.clone(),
             priced: Arc::default(),
         }
+    }
+
+    /// pi, at the absolute path of the configured binary, which must start with an empty home.
+    ///
+    /// # Errors
+    ///
+    /// The binary is not on the `PATH`, cannot be run, or fails to start.
+    pub fn start(config: &PiConfig) -> Result<Self, BinaryError> {
+        let program = binary::resolve(&config.program)?;
+        binary::check(&program)?;
+        Ok(Self {
+            program,
+            priced: Arc::default(),
+        })
     }
 
     /// pi, knowing the prices of the models it reaches with the variables of `env` alone, its

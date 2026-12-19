@@ -384,6 +384,10 @@ pub struct Engines {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PiConfig {
+    /// pi's binary. A bare name is looked up on the `PATH` when fournil starts, and every run
+    /// launches the absolute path found. A launcher that reads its own configuration from
+    /// `HOME`, a version manager's shim for one, fails under a run's empty home: name the
+    /// binary it launches instead.
     #[serde(default = "pi_program")]
     pub program: PathBuf,
     /// The variables of fournil's environment the engine receives, its model provider's

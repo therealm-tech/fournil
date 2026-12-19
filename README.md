@@ -111,6 +111,9 @@ reviewer = { model = "anthropic/claude-opus-5-5" }
 releaser = { model = "anthropic/claude-sonnet-5-5" }
 
 [engines.pi]
+# pi's binary, looked up on the PATH when fournil starts. Name its path when pi comes through a
+# launcher, such as a version manager's shim, that reads its own configuration from HOME.
+program = "/usr/local/bin/pi"
 # The variables of fournil's environment the agents receive: their only credential.
 pass_env = ["ANTHROPIC_OAUTH_TOKEN"]
 
@@ -165,6 +168,10 @@ per_ticket = 2_000_000
 per_release = 500_000
 daily = 20_000_000
 ```
+
+`fournil run` refuses to start when `engines.pi.program` is not found or does not start with an empty
+home, and every run launches the absolute path it found. Through mise, give the real binary:
+`mise which pi`.
 
 A budget in dollars refuses a model with no price for any role: a model has one when pi lists it
 with a price for the credentials of `pass_env`, which `fournil run` asks pi at start-up. A local

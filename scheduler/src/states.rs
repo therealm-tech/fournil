@@ -843,6 +843,7 @@ where
             base: target.head.0,
             resumed_session: None,
             profile: charge.profile,
+            title: Some(ticket.issue.title.clone()),
         };
         self.log(tick, started).await;
         Ok(())
@@ -1266,6 +1267,7 @@ where
             base: base.0,
             resumed_session: request.resume.map(|s| s.0),
             profile: charge.profile,
+            title: Some(ticket.issue.title.clone()),
         };
         self.log(tick, started).await;
         Ok(Ok(run))

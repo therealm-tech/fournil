@@ -32,7 +32,7 @@ pub struct TicketSummaryResponse {
     pub id: String,
     pub repository_id: String,
     pub issue: u64,
-    /// Absent when fournil has not read the issue since it started.
+    /// Absent when neither the forge, since the UI started, nor a run of the ticket gave it.
     pub title: Option<String>,
     pub url: String,
     pub state: TicketStateResponse,
@@ -290,7 +290,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
         id: ticket_id(ticket),
         repository_id: repository_id(&ticket.repo),
         issue: ticket.issue.0,
-        title: forge.and_then(|f| f.title(ticket)).map(str::to_owned),
+        title: view.title_of(ticket).map(Cow::into_owned),
         url: view.ticket_url(ticket),
         state: standing.into(),
         since: since.map(Time),
@@ -375,11 +375,7 @@ async fn list_tickets(
                     return None;
                 }
                 if let Some(needle) = &needle {
-                    let title = view
-                        .live(&ticket.repo)
-                        .and_then(|f| f.title(ticket))
-                        .unwrap_or_default()
-                        .to_lowercase();
+                    let title = view.title_of(ticket).unwrap_or_default().to_lowercase();
                     let number = needle.trim_start_matches('#');
                     if !title.contains(needle.as_str()) && ticket.issue.0.to_string() != number {
                         return None;

@@ -143,6 +143,8 @@ pub struct TicketHistory {
     pub needed_a_person: bool,
     /// Its runs, in the order they started.
     pub runs: Vec<String>,
+    /// The issue's title as its latest `run.started` gave it.
+    pub title: Option<String>,
     pub last_event_at: Option<jiff::Timestamp>,
 }
 
@@ -235,6 +237,9 @@ impl TicketHistory {
                     && !self.runs.contains(run)
                 {
                     self.runs.push(run.clone());
+                }
+                if let Some(title) = event.text("title") {
+                    self.title = Some(title.to_owned());
                 }
             }
             RUN_ENDED | MESSAGE_POSTED => {

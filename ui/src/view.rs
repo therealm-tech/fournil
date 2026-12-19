@@ -415,6 +415,20 @@ impl<'a> View<'a> {
 
     /// What the log says of the ticket inside the workspace's stays; `None` when nothing
     /// happened to it there.
+    /// The issue's title: the forge's while the workspace reads it live, else the one its latest
+    /// run inside the workspace's stays started with, so that a ticket closed before a restart
+    /// keeps it.
+    #[must_use]
+    pub fn title_of(&self, ticket: &TicketId) -> Option<Cow<'a, str>> {
+        if let Some(title) = self.live(&ticket.repo).and_then(|f| f.title(ticket)) {
+            return Some(Cow::Borrowed(title));
+        }
+        match self.history(ticket)? {
+            Cow::Borrowed(history) => history.title.as_deref().map(Cow::Borrowed),
+            Cow::Owned(history) => history.title.map(Cow::Owned),
+        }
+    }
+
     #[must_use]
     pub fn history(&self, ticket: &TicketId) -> Option<Cow<'a, TicketHistory>> {
         within(

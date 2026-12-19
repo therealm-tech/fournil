@@ -868,6 +868,7 @@ mod ready {
                     base: "main-head".into(),
                     resumed_session: None,
                     profile: None,
+                    title: Some("Add a cart".into()),
                 }),
             ]
         );

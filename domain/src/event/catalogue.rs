@@ -415,6 +415,9 @@ pub struct RunStarted {
     /// Absent from an event written before profiles.
     #[serde(default)]
     pub profile: Option<String>,
+    /// The issue's title as the run started. Absent from an event written before titles.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// An agent run is over, with what it spent: a ticket's, `issue` set, or a releaser's, whose

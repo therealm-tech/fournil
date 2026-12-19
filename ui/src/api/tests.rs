@@ -538,6 +538,43 @@ async fn lists_the_tickets_of_a_closed_milestone_when_asked() {
     assert_eq!(page["items"][0]["state"], "merged");
 }
 
+#[tokio::test]
+async fn keeps_the_title_of_a_closed_ticket_across_a_restart() {
+    let started = event(
+        "e1",
+        "run.started",
+        "2026-12-13T08:00:00Z",
+        &about(
+            "acme/shop",
+            4,
+            &json!({"runId": "r1", "role": "author", "model": "m", "base": "abc123", "title": "Add a --json flag"}),
+        ),
+    );
+    let ui = Fixture::new(vec![
+        started,
+        moved("e2", 4, None, "issue_closed", "2026-12-13T09:00:00Z"),
+    ])
+    .forge(|forge| forge.set_status(ticket(4), DependencyStatus::Closed));
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(page["items"][0]["title"], "Add a --json flag");
+}
+
+#[tokio::test]
+async fn prefers_the_title_the_forge_reads_now() {
+    let ui =
+        Fixture::new(vec![run_started_under("e1", "r1", 1, "fast")]).forge(tracked(vec![issue(
+            1,
+            "Renamed on the forge",
+            TicketState::Running,
+        )]));
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(page["items"][0]["title"], "Renamed on the forge");
+}
+
 /// The start of an `author` run of `issue` counted against `profile`.
 fn run_started_under(id: &str, run: &str, issue: u64, profile: &str) -> LoggedEvent {
     event(
@@ -547,7 +584,7 @@ fn run_started_under(id: &str, run: &str, issue: u64, profile: &str) -> LoggedEv
         &about(
             "acme/shop",
             issue,
-            &json!({"runId": run, "role": "author", "model": "m", "base": "abc123", "profile": profile}),
+            &json!({"runId": run, "role": "author", "model": "m", "base": "abc123", "profile": profile, "title": "As the run started"}),
         ),
     )
 }

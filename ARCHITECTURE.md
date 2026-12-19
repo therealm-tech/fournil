@@ -381,7 +381,9 @@ skipped, and a file shorter than what was read is read again from its start. Eac
 once, as written: its attributes, its data whatever its type, those it does not know included,
 and the repository, ticket and run its data names. Beside it the index keeps what the answers
 need: each run from its `run.started`, with the profile it counted against, and its latest
-`run.ended`, which a restarted scheduler may record twice; for each ticket the state its latest move left it in, its questions, the reason it
+`run.ended`, which a restarted scheduler may record twice; for each ticket the title its latest
+run started with, which the forge's own wins over while the workspace holds its repository, so
+that a ticket closed before a restart keeps its title, the state its latest move left it in, its questions, the reason it
 was handed to a person, its branch and pull request; who read each broker message; when each
 milestone closed; and for each release, its pull request with how its note was written, its
 publication, and why it was last reported stuck. A query filters references to that memory and builds the answer of the page
@@ -1115,7 +1117,7 @@ budget's unit; in dollars, a run with no price counts nothing.
 
 The event log carries the same costs, so it alone answers what each agent run cost, and so each
 ticket, milestone, project or day. `run.started` opens the story of a ticket's run, naming the
-profile it counts against, `null` for the defaults, and
+issue's title and the profile it counts against, `null` for the defaults, and
 `run.ended` closes the story of every agent run, with the ticket, the role, the milestone, how the
 run ended (`finished` with the outcome's name,
 `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that died with fournil), its

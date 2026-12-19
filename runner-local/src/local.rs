@@ -118,7 +118,8 @@ impl Host for Processes {
     }
 
     /// The engine's environment, in a home of the run's own, mise giving the repository's
-    /// tools, `env` and then the invocation's own over everything else.
+    /// tools when the layout asks for them, `env` and then the invocation's own over everything
+    /// else.
     async fn prepare(
         &self,
         _git: &Git,
@@ -130,10 +131,14 @@ impl Host for Processes {
         tree::seed_home(layout.home.as_deref(), &home)
             .await
             .map_err(|e| PortError::Other(e.into()))?;
-        let mise_env = self.mise(&layout.workspace).await?;
         let mut all = BaseEnv::inherited();
-        all.extend(env::mise_dirs());
-        all.extend(mise_env);
+        if layout.tools {
+            let mise_env = self.mise(&layout.workspace).await?;
+            all.extend(env::mise_dirs());
+            all.extend(mise_env);
+        } else {
+            debug!(run = %layout.run, "no mise for this role");
+        }
         all.push(("HOME".to_owned(), home.display().to_string()));
         all.extend(env);
         all.extend(invocation.env.iter().cloned());

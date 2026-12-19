@@ -128,10 +128,10 @@ writes the files the engine asks for into the run's engine state. It stops a run
 reports the budget spent, since the engine does not stop by itself.
 
 The local process runner runs the engine as a child process in a process group of its own, with
-an emptied environment: `PATH`, the locale, what `mise` sets for the repository's tools and
-where mise keeps them, the variables the operator passes through, and the engine's own. Its
-`HOME` is a directory of the run's own, so nothing in the home of fournil's account, its git
-configuration, SSH keys or CLI logins, is in reach of the agent. What a run starts with is the
+an emptied environment: `PATH`, the locale, for the author and the releaser what `mise` sets for
+the repository's tools and where mise keeps them, the variables the operator passes through, and
+the engine's own. Its `HOME` is a directory of the run's own, so nothing in the home of fournil's
+account, its git configuration, SSH keys or CLI logins, is in reach of the agent. What a run starts with is the
 operator's: the home starts as a copy of a template directory, empty without one, and the
 variables the operator sets go over all the others, so an operator shapes the agents' machine
 without a change to fournil. Stopping a run stops the whole
@@ -149,8 +149,8 @@ The Kubernetes runner, [runner-kubernetes](runner-kubernetes/), lays each run ou
 then starts it in a pod of its own, in a namespace that holds nothing but run pods. The pod's
 first process sleeps; the runner copies the run's directory in, the ticket's repository, the
 workspace, the mirrors, the home and the engine's state, as one archive through `exec`, installs
-the repository's tools with mise there, then starts the engine through another `exec`, whose
-output it reads as the local runner reads a child's. The engine there is the image's pi; the
+the repository's tools with mise there for the author and the releaser, then starts the engine
+through another `exec`, whose output it reads as the local runner reads a child's. The engine there is the image's pi; the
 binary `[runner.local.pi]` names still lists the models and their prices at start-up. The engine's variables come from a Secret of
 the run's own, which the pod owns, so that the cluster deletes it with the pod: the pod mounts no
 other Secret, no service account token, no host path and no volume but two empty directories of
@@ -243,7 +243,8 @@ finished, hit the model's output limit or failed on an error.
 
 The spec check and the reviewer get the read-only tools, `read`, `grep`, `find` and `ls`, and run
 with `--no-context-files --no-skills --no-extensions --no-mcp --no-approve`: nothing the branch
-they read declares reaches them. The author and the releaser get `bash`, `edit` and `write` on
+they read declares reaches them. The runner runs no mise for them either, so their pi gets no
+variable of the branch's `mise.toml`. The author and the releaser get `bash`, `edit` and `write` on
 top, and run with `--approve`: they follow the repository's `AGENTS.md`, its `.agents/skills`
 and what it declares under `.pi/`. pi asks no one before a tool call. With an agent directory of
 its own, pi reads no login of the operator's account: its credential comes through the variables
@@ -785,9 +786,14 @@ sequenceDiagram
 ```
 
 The workspace is prepared before the engine starts: the ticket's repository at the base commit,
-the mirrors updated, then `mise install` from the ticket repository's own `mise.toml`, with the
-same privileges as the agent: the runner trusts that file for the install alone, through
-`MISE_TRUSTED_CONFIG_PATHS`, and `mise` gets none of the variables passed through to the engine.
+the mirrors updated, then, for the author and the releaser, `mise install` from the ticket
+repository's own `mise.toml`, with the same privileges as the agent: the runner trusts that file
+for the install alone, through `MISE_TRUSTED_CONFIG_PATHS`, and `mise` gets none of the variables
+passed through to the engine. `mise env` gives the engine the tools' environment, the `[env]` of
+that file included. The spec check and the reviewer get neither: they run no command, so they need
+no tool, and the branch they read is an agent's. An environment its `mise.toml` sets would reach
+their pi, a `NODE_OPTIONS` that loads a file of the branch, or a proxy with
+`NODE_TLS_REJECT_UNAUTHORIZED=0`, and code running in the reviewer's pi could write its verdict.
 The skills and the `AGENTS.md` the engine loads are the ones
 committed in the ticket's repository: the author reads them from its working branch, the reviewer
 from the base branch. Nothing in a mirror is loaded or installed.
@@ -1176,12 +1182,14 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 - **Only the operator's configuration sets what a project reads.** A context declared in a
   repository is refused.
 - **The reviewer never loads instructions from the branch it reviews**: no skill, no `AGENTS.md`,
-  no `CLAUDE.md`, nothing under `.pi/`, no extension and no MCP server from the pull request. Nor
-  does the spec check, from the ticket's repository.
+  no `CLAUDE.md`, nothing under `.pi/`, no extension and no MCP server from the pull request, and
+  no environment from its `mise.toml`: the runner runs no mise for it. Nor does the spec check,
+  from the ticket's repository.
 - **A run inherits nothing from an earlier run but the session it resumes.** No configuration,
   instruction or code an agent leaves in its engine state reaches a later run of the ticket.
 - **Preparing a workspace runs with the agent's privileges, never more.** Trusting the
-  repository's `mise.toml` is safe only because it grants nothing the agent does not already have.
+  repository's `mise.toml` is safe only because it grants nothing the agent does not already have:
+  only the author and the releaser, whose agents run commands, get its tools and its environment.
   Instructions and `mise.toml` come from the ticket's repository alone, never from a mirror.
 - **A ticket's budget covers all its attempts**, its review included, and the ticket stops at
   whichever of the budget or the attempt limit is reached first. Daily and per-milestone caps
@@ -1257,8 +1265,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   services or nodes have addresses outside the private ranges, public IPv6 ones for instance,
   adds them to the policy's exceptions itself. The number of processes a pod may start is the
   kubelet's `podPidsLimit`.
-- **A run pod installs its repository's tools on every run**: nothing of a run outlives its pod,
-  so a repository with a heavy `mise.toml` pays its download each time.
+- **A run pod installs its repository's tools on every author and releaser run**: nothing of a
+  run outlives its pod, so a repository with a heavy `mise.toml` pays its download each time.
 - **A message reaches an agent when it reads.** The unread messages come with each start and
   resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
   with `done`; nothing interrupts it mid-run.

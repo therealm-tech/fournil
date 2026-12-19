@@ -179,7 +179,7 @@ pub struct RunSpec {
 /// workspace is on the default branch, named by `target.checkout`, at `target.base`, its
 /// `origin` a remote it fetches with no credential and where `origin/HEAD` and the default
 /// branch both point at `target.base`, the forge's tags included; `mise install` runs first, as
-/// before an agent run. The run's bundle holds the release commit, any tag left out.
+/// before an author run. The run's bundle holds the release commit, any tag left out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReleaseSpec {
     pub run: RunId,

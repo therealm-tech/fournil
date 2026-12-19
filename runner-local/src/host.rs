@@ -50,6 +50,9 @@ pub struct Layout {
     pub engine_state: PathBuf,
     /// The operator's template of the run's home.
     pub home: Option<PathBuf>,
+    /// Whether mise installs the workspace's tools and gives the engine their environment. When
+    /// unset, the host runs no mise and the engine gets no variable of mise's.
+    pub tools: bool,
 }
 
 impl Layout {
@@ -112,7 +115,8 @@ pub trait Host: Send + Sync + 'static {
     /// The run's directories as the engine sees them, for a run laid out as `layout`.
     fn dirs(&self, layout: &Layout) -> RunDirs;
 
-    /// Readies the place of the run laid out as `layout`, its tools installed, for the engine
+    /// Readies the place of the run laid out as `layout`, its tools installed when the layout
+    /// asks for them, for the engine
     /// `invocation` starts, given `env` over what the host sets itself and the invocation's own
     /// variables over `env`. `git` runs on the operator side.
     fn prepare(

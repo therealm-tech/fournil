@@ -107,7 +107,14 @@ where
             .workspace(run_dir, target, Some(&target.checkout), true)
             .await?;
         let engine_state = inner.artifacts.engine_state_dir(&spec.run).await?;
-        let layout = shared.layout(&spec.run, run_dir, workspace, None, engine_state);
+        let layout = shared.layout(
+            &spec.run,
+            Role::Releaser,
+            run_dir,
+            workspace,
+            None,
+            engine_state,
+        );
         let invocation = inner
             .engine
             .release_invocation(spec, &inner.host.dirs(&layout).engine_state);

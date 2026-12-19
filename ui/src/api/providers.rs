@@ -31,6 +31,7 @@ use super::shared::{Page, PageQuery, Time, body};
 use super::workspaces::named;
 use super::{SCHEME_SESSION, TAG_MODEL_PROVIDERS, from_ui, problem, read};
 use crate::access::Seat;
+use crate::auth::limiter::{CHECK_WINDOW, CHECKS_PER_ACCOUNT, CHECKS_PER_WORKSPACE};
 use crate::error::ApiError;
 use crate::models::{CatalogueModel, CheckFailure, Probe, ProviderCheck as _, base_url};
 use crate::state::AppState;
@@ -244,8 +245,23 @@ fn parsed_base_url(state: &AppState, value: &str) -> Result<url::Url, ApiError> 
         .map_err(|error| ApiError::field("baseUrl", error.to_string()))
 }
 
-/// Proves the provider works, or says which field to fix.
-async fn prove(state: &AppState, kind: ProviderKind, probe: Probe) -> Result<(), ApiError> {
+/// Proves the provider works, or says which field to fix, as often as the account and the
+/// workspace may.
+async fn prove(
+    state: &AppState,
+    seat: &Seat,
+    kind: ProviderKind,
+    probe: Probe,
+) -> Result<(), ApiError> {
+    let (user, workspace) = (seat.caller.user.id, seat.workspace.id);
+    state
+        .models()
+        .checks
+        .check(user, workspace, jiff::Timestamp::now())
+        .map_err(|wait| {
+            tracing::info!(%user, %workspace, "refused a model provider check: too many");
+            ApiError::TooManyChecks(wait)
+        })?;
     match state.models().checker.check(probe).await {
         Ok(()) => Ok(()),
         Err(CheckFailure::Refused) => Err(ApiError::field(
@@ -345,7 +361,7 @@ async fn create_provider(
     };
     let probe = probe(kind, base_url.clone(), credential.clone())
         .ok_or_else(|| ApiError::field("credential", "this kind of provider needs one"))?;
-    prove(&state, kind, probe).await?;
+    prove(&state, &seat, kind, probe).await?;
     let provider = auth
         .accounts()
         .providers()
@@ -459,7 +475,7 @@ async fn update_provider(
         };
         let probe = probe(current.kind, base, credential.clone())
             .ok_or_else(|| ApiError::field("credential", "this kind of provider needs one"))?;
-        prove(&state, current.kind, probe).await?;
+        prove(&state, &seat, current.kind, probe).await?;
     }
     if let Some(models) = &models {
         let changed = Provider {
@@ -563,56 +579,63 @@ const SAVE: &str = "`invalid`: a field of the wrong shape, or the provider refus
                     A base URL must be `https://` to a host and port the operator allows. \
                     Nothing is saved.";
 
-fn create_docs(op: TransformOperation<'_>) -> TransformOperation<'_> {
-    problem::<502>(
-        problem::<409>(
-            problem::<422>(
-                problem::<403>(
-                    op.tag(TAG_MODEL_PROVIDERS)
-                        .summary("Create a model provider")
-                        .description(
-                            "Owners and admins. One free call listing its models proves the \
-                             credential, or the base URL, first. The credential is encrypted and \
-                             never returned.",
-                        )
-                        .security_requirement(SCHEME_SESSION)
-                        .response::<201, Json<ModelProviderResponse>>(),
-                    CHANGE,
-                ),
-                SAVE,
-            ),
-            "`no-credentials-key`: the operator has set no `model_providers.key_file`. \
-             `name-taken`: another provider has this name.",
-        ),
-        "`provider-unavailable`: the Anthropic API did not answer.",
+fn too_many_checks() -> String {
+    format!(
+        "`too-many-checks`, with `Retry-After` in seconds: the account asked for \
+         {CHECKS_PER_ACCOUNT} checks in {} minutes, or the workspace's admins for \
+         {CHECKS_PER_WORKSPACE}.",
+        CHECK_WINDOW.as_mins()
     )
 }
 
-fn update_docs(op: TransformOperation<'_>) -> TransformOperation<'_> {
-    problem::<502>(
-        problem::<409>(
-            problem::<422>(
-                problem::<403>(
-                    op.tag(TAG_MODEL_PROVIDERS)
-                        .summary("Change a model provider")
-                        .description(
-                            "Owners and admins. A field left out keeps its value: without \
-                             `credential`, the stored credential stays, since it is never shown. \
-                             A new `baseUrl` takes `credential` too when one is stored, since a \
-                             stored key goes nowhere else than where it came with. A new \
-                             credential or base URL is proven first. `models` replaces every \
-                             declared model.",
-                        )
-                        .security_requirement(SCHEME_SESSION),
-                    CHANGE,
-                ),
-                SAVE,
-            ),
-            "`no-credentials-key`, `name-taken`; `provider-in-use`: the defaults or a profile use \
-             a model the change removes or leaves without a price, which `detail` names.",
-        ),
+fn create_docs(op: TransformOperation<'_>) -> TransformOperation<'_> {
+    let op = op
+        .tag(TAG_MODEL_PROVIDERS)
+        .summary("Create a model provider")
+        .description(
+            "Owners and admins. One free call listing its models proves the credential, or the \
+             base URL, first. The credential is encrypted and never returned.",
+        )
+        .security_requirement(SCHEME_SESSION)
+        .response::<201, Json<ModelProviderResponse>>();
+    let op = problem::<403>(op, CHANGE);
+    let op = problem::<422>(op, SAVE);
+    let op = problem::<409>(
+        op,
+        "`no-credentials-key`: the operator has set no `model_providers.key_file`. \
+         `name-taken`: another provider has this name.",
+    );
+    let op = problem::<502>(
+        op,
         "`provider-unavailable`: the Anthropic API did not answer.",
-    )
+    );
+    problem::<429>(op, &too_many_checks())
+}
+
+fn update_docs(op: TransformOperation<'_>) -> TransformOperation<'_> {
+    let op = op
+        .tag(TAG_MODEL_PROVIDERS)
+        .summary("Change a model provider")
+        .description(
+            "Owners and admins. A field left out keeps its value: without `credential`, the \
+             stored credential stays, since it is never shown. A new `baseUrl` takes \
+             `credential` too when one is stored, since a stored key goes nowhere but where it \
+             came with. A new credential or base URL is proven first. `models` replaces every \
+             declared model.",
+        )
+        .security_requirement(SCHEME_SESSION);
+    let op = problem::<403>(op, CHANGE);
+    let op = problem::<422>(op, SAVE);
+    let op = problem::<409>(
+        op,
+        "`no-credentials-key`, `name-taken`; `provider-in-use`: the defaults or a profile use a \
+         model the change removes or leaves without a price, which `detail` names.",
+    );
+    let op = problem::<502>(
+        op,
+        "`provider-unavailable`: the Anthropic API did not answer.",
+    );
+    problem::<429>(op, &too_many_checks())
 }
 
 pub fn routes() -> ApiRouter<AppState> {

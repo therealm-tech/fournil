@@ -398,8 +398,11 @@ A workspace's owners and admins add its model providers under *Model providers*:
 API key, a Claude subscription token as `claude setup-token` makes, or an endpoint speaking the
 OpenAI API with the models it serves and, optionally, their prices. Fournil proves a credential
 with one call listing the provider's models, which costs nothing, before it saves it; it stores
-it encrypted and never shows it again, in the UI or the API. A provider's credential is sealed
-with a key of the operator's, without which no provider can be added or changed:
+it encrypted and never shows it again, in the UI or the API. An account makes 10 such checks
+in 10 minutes, and a workspace's admins 20 together; past that, adding a provider or changing
+its credential or base URL waits, and the answer says how long. A new base URL takes the
+endpoint's key again. A provider's credential is sealed with a key of the operator's, without
+which no provider can be added or changed:
 
 ```toml
 [model_providers]

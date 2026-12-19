@@ -98,6 +98,20 @@ describe("Providers", () => {
     await waitFor(() => expect(sent).toEqual({ credential: "sk-ant-new" }));
   });
 
+  it("says how long to wait after too many checks", async () => {
+    const user = userEvent.setup();
+    renderAt(PROVIDERS);
+    const anthropic = await row("anthropic");
+    await user.click(anthropic.getByRole("button", { name: "Replace" }));
+    await user.type(anthropic.getByLabelText("New API key"), "too-many");
+
+    await user.click(anthropic.getByRole("button", { name: "Save" }));
+
+    expect(await anthropic.findByRole("alert")).toHaveTextContent(
+      "Too many checks. Try again in 9 minutes.",
+    );
+  });
+
   it("says what uses a provider it cannot delete", async () => {
     const user = userEvent.setup();
     renderAt(PROVIDERS);

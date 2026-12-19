@@ -4,6 +4,7 @@ use sqlx::PgPool;
 use store_postgres::credentials::CredentialKey;
 
 use crate::api::workspaces::tests::{team, workspace};
+use crate::auth::limiter::CHECKS_PER_ACCOUNT;
 use crate::auth::tests::{Answer, Browser, Instance, MODEL_HOST};
 use crate::models::{CatalogueModel, CheckFailure, MockProviderCheck, Models, Probe};
 
@@ -349,4 +350,72 @@ async fn keeps_a_refused_credential_out_of_the_error(pool: PgPool) {
         !answer.body.to_string().contains("sk-ant-api03-"),
         "the 422 echoes the credential"
     );
+}
+
+/// The owner of `acme` has used every check its account has, on providers named `Anthropic 0`
+/// to `Anthropic 9`.
+async fn checked_ten_times(ui: &Instance) -> Browser {
+    let mut owner = ui.root().await;
+    workspace(ui, &mut owner, "acme").await;
+    for n in 0..CHECKS_PER_ACCOUNT {
+        let mut body = api_key();
+        body["name"] = json!(format!("Anthropic {n}"));
+        provider(ui, &mut owner, body).await;
+    }
+    owner
+}
+
+fn assert_waits(answer: &Answer) {
+    assert_eq!(
+        answer.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{:?}",
+        answer.body
+    );
+    assert_eq!(answer.body["type"], "too-many-checks");
+    let retry: u64 = answer.headers["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=600).contains(&retry), "{retry}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn makes_an_account_wait_after_ten_provider_checks(pool: PgPool) {
+    let mut check = MockProviderCheck::new();
+    check
+        .expect_check()
+        .times(CHECKS_PER_ACCOUNT)
+        .returning(|_| Box::pin(async { Ok(()) }));
+    let ui = instance(pool, check).await;
+    let mut owner = checked_ten_times(&ui).await;
+
+    let answer = create(&ui, &mut owner, api_key()).await;
+
+    assert_waits(&answer);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn counts_a_replaced_credential_as_a_check(pool: PgPool) {
+    let mut check = MockProviderCheck::new();
+    check
+        .expect_check()
+        .times(CHECKS_PER_ACCOUNT)
+        .returning(|_| Box::pin(async { Ok(()) }));
+    let ui = instance(pool, check).await;
+    let mut owner = checked_ten_times(&ui).await;
+    let list = owner.send(&ui, Method::GET, PROVIDERS, None).await;
+    let id = list.body["items"][0]["id"].as_str().unwrap().to_owned();
+
+    let answer = owner
+        .send(
+            &ui,
+            Method::PATCH,
+            &format!("{PROVIDERS}/{id}"),
+            Some(json!({"credential": "sk-ant-api03-other"})),
+        )
+        .await;
+
+    assert_waits(&answer);
 }

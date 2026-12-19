@@ -12,6 +12,8 @@ use domain::secret::Secret;
 use store_postgres::credentials::CredentialKey;
 use url::Url;
 
+use crate::auth::limiter::ProviderChecks;
+
 const ANTHROPIC_API: &str = "https://api.anthropic.com";
 const ANTHROPIC_VERSION: &str = "2026-10-21";
 /// What the Anthropic API asks of an OAuth token on its routes other than messages.
@@ -189,12 +191,14 @@ impl ProviderCheck for Checker {
     }
 }
 
-/// The model providers' runtime: the key, the checks, the Anthropic catalogue.
+/// The model providers' runtime: the key, the checks and how often they run, the Anthropic
+/// catalogue.
 #[derive(Debug)]
 pub struct Models {
     /// `None` without `model_providers.key_file`: no provider can then be created or changed.
     pub key: Option<CredentialKey>,
     pub checker: Checker,
+    pub checks: ProviderChecks,
     pub anthropic: Vec<CatalogueModel>,
 }
 
@@ -211,6 +215,7 @@ impl Models {
         Ok(Self {
             key,
             checker: Checker::Http(HttpCheck::new(ANTHROPIC_API)?),
+            checks: ProviderChecks::default(),
             anthropic,
         })
     }
@@ -231,6 +236,7 @@ impl Models {
         Self {
             key,
             checker: Checker::Mock(check),
+            checks: ProviderChecks::default(),
             anthropic,
         }
     }

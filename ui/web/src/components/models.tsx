@@ -9,6 +9,7 @@ import type {
   ModelResponse,
 } from "../api/types";
 import { type BudgetDraft, priced } from "../models";
+import { minutes } from "./Login";
 import { Failure } from "./states";
 
 /** A model of one of the workspace's providers, as a picker offers it. */
@@ -229,6 +230,8 @@ export function ModelFailure({ error }: { error: unknown }) {
           return "The stored credential no longer opens with the operator's key. Enter it again.";
         case "provider-unavailable":
           return "The provider did not answer. Try again in a moment.";
+        case "too-many-checks":
+          return `Too many checks. Try again in ${minutes(error.retryAfter)}.`;
         default:
           return error.status === 422 && error.detail ? invalid(error.detail) : undefined;
       }

@@ -339,6 +339,12 @@ export function createHandlers(data: FakeData) {
       if (body.credential === "refused") {
         return problem(422, "invalid", "credential: the provider refused this credential");
       }
+      if (body.credential === "too-many") {
+        return HttpResponse.json(
+          { type: "too-many-checks", title: "wait", status: 429 },
+          { status: 429, headers: { "Retry-After": "540" } },
+        );
+      }
       const moved = body.baseUrl !== undefined && body.baseUrl !== provider.baseUrl;
       if (moved && provider.credentialStored && !body.credential) {
         return problem(422, "invalid", "credential: send the key again with a new base URL");

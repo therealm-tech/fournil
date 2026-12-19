@@ -25,6 +25,8 @@ pub enum ApiError {
     WrongCredentials,
     #[error("too many failed logins: try again later")]
     TooManyAttempts(jiff::SignedDuration),
+    #[error("too many model provider checks: try again later")]
+    TooManyChecks(jiff::SignedDuration),
     /// An invitation or a reset link unknown, used or expired.
     #[error("this link no longer works")]
     InvalidLink,
@@ -96,7 +98,7 @@ impl ApiError {
             }
             Self::Unauthenticated | Self::WrongCredentials => StatusCode::UNAUTHORIZED,
             Self::Forbidden | Self::CrossSite | Self::SessionRequired => StatusCode::FORBIDDEN,
-            Self::TooManyAttempts(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::TooManyAttempts(_) | Self::TooManyChecks(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::EmailTaken
             | Self::LastSignInMethod
             | Self::SlugTaken
@@ -123,6 +125,7 @@ impl ApiError {
             Self::Forbidden => "forbidden",
             Self::WrongCredentials => "wrong-credentials",
             Self::TooManyAttempts(_) => "too-many-attempts",
+            Self::TooManyChecks(_) => "too-many-checks",
             Self::InvalidLink => "invalid-link",
             Self::EmailTaken => "email-taken",
             Self::LastSignInMethod => "last-sign-in-method",
@@ -214,7 +217,7 @@ impl IntoResponse for ApiError {
                 .headers_mut()
                 .insert(axum::http::header::LOCATION, value);
         }
-        if let Self::TooManyAttempts(wait) = &self {
+        if let Self::TooManyAttempts(wait) | Self::TooManyChecks(wait) = &self {
             let seconds = wait.as_secs().max(1).to_string();
             if let Ok(value) = axum::http::HeaderValue::from_str(&seconds) {
                 response

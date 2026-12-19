@@ -503,7 +503,10 @@ Before a provider is saved, a new credential or base URL is proven with one call
 provider's models, which costs nothing: `GET /v1/models` on the Anthropic API, with `x-api-key`
 or, for a subscription token, a bearer and the `oauth-2025-04-20` beta, and `GET {base URL}/models`
 for an endpoint. The call follows no redirect and gives up after ten seconds; a refusal is a 422
-on the field to fix, and nothing is saved. An endpoint's base URL is refused before any request
+on the field to fix, and nothing is saved. Each check is a call from the server's address with
+a key someone typed, so the UI's limiter counts them as it counts failed logins, in memory: 10 per
+account and 20 per workspace in 10 minutes, past which a creation or a change waits with a 429
+`too-many-checks` and its `Retry-After`. An endpoint's base URL is refused before any request
 unless it is `https://`, carries no user, query or fragment, and its host and port are listed in
 `model_providers.openai_compatible_hosts`: a workspace admin cannot point fournil at an internal
 service the operator did not name. The check sits behind the `ProviderCheck` trait of
@@ -720,6 +723,7 @@ takes the UI's page or an allowed origin.
 | model credentials | a sealed row copied to another provider or workspace | the associated data names the workspace and the provider: it does not open there |
 | model credentials | an admin, or a stolen admin session, moving an endpoint's base URL to send its stored key elsewhere | a new base URL takes the key again, refused before any request without it; the associated data names the base URL, so the stored key does not open for another |
 | model credentials | an admin, or a stolen admin session, reading one back | no answer, log or error carries it; a change only replaces it |
+| Anthropic keys and Claude tokens | anyone owning a workspace trying keys in bulk from the server's address | 10 checks per account and 20 per workspace in 10 minutes |
 | model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
 | model credentials key | a copy of the database without the key file | the credentials stay sealed |
 | model credentials key | the key file leaked | it opens every credential of a database copy: replacing it, and every credential, is the remedy |

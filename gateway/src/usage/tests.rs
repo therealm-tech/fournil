@@ -161,6 +161,37 @@ fn estimates_an_answer_that_gives_no_usage_from_its_size() {
 }
 
 #[test]
+fn estimates_an_answer_whose_usage_is_null() {
+    let body = r#"{"choices":[{"message":{"content":"hi"}}],"usage":null}"#;
+    let mut meter = metered(Dialect::Openai, false, 300, body);
+
+    let used = meter.charge(None).unwrap();
+
+    assert_eq!(used.tokens, Tokens(100 + (body.len() as u64).div_ceil(3)));
+}
+
+#[test]
+fn estimates_the_output_of_a_stream_whose_last_delta_counts_nothing() {
+    let stream = sse(&[MESSAGE_START, r#"{"type":"message_delta","usage":null}"#]);
+    let mut meter = metered(Dialect::Anthropic, true, 30, &stream);
+
+    let used = meter.charge(None).unwrap();
+
+    assert_eq!(
+        used.tokens,
+        Tokens(1000 + 2000 + (stream.len() as u64).div_ceil(3))
+    );
+}
+
+#[test]
+fn reserves_the_request_as_input_and_its_whole_output() {
+    let reserved = reservation(Some(&prices()), 3000, 500);
+
+    assert_eq!(reserved.tokens, Tokens(1500));
+    assert_cost(reserved, (1000.0 * 3.0 + 500.0 * 15.0) / 1e6);
+}
+
+#[test]
 fn estimates_the_output_of_a_stream_cut_before_its_last_delta() {
     let stream = sse(&[MESSAGE_START]);
     let mut meter = metered(Dialect::Anthropic, true, 30, &stream);

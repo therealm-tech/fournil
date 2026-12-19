@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use domain::budget::{Amount, Usage};
+use domain::budget::{Amount, Tokens, Usage};
 use domain::ports::gateway::{GatewayAccess, ModelGateway};
 use domain::ports::{PortError, PortResult};
 use domain::run::{ModelAccess, Prices, RunId, RunModel, Usd};
@@ -77,6 +77,9 @@ pub(crate) enum AnthropicAuth {
     Subscription(Secret),
 }
 
+/// The most calls of one run under way at once.
+pub(crate) const MAX_CALLS: usize = 8;
+
 /// One open run: what it may call, and what it used.
 pub(crate) struct Lease {
     pub(crate) run: RunId,
@@ -86,8 +89,13 @@ pub(crate) struct Lease {
     pub(crate) prices: Option<Prices>,
     budget: Amount,
     usage: watch::Sender<Usage>,
+    /// What the calls under way may still use, beyond what they were charged: each reserves
+    /// its whole input and output before it is forwarded.
+    outstanding: Mutex<Usage>,
     /// The calls under way.
     calls: watch::Sender<usize>,
+    /// Whether the run was closed before its calls ended: they then count no further.
+    closed: watch::Sender<bool>,
 }
 
 impl Lease {
@@ -95,29 +103,78 @@ impl Lease {
         self.usage.borrow().spends(self.budget)
     }
 
-    pub(crate) fn charge(&self, used: Usage) {
-        self.usage.send_modify(|usage| *usage = *usage + used);
+    pub(crate) fn closed(&self) -> watch::Receiver<bool> {
+        self.closed.subscribe()
     }
 
-    /// Counts a call under way until the guard drops.
-    pub(crate) fn call(self: &Arc<Self>) -> CallGuard {
-        self.calls.send_modify(|calls| *calls += 1);
-        CallGuard(Arc::clone(self))
+    fn nothing(&self) -> Usage {
+        Usage {
+            tokens: Tokens::default(),
+            cost: self.prices.as_ref().map(|_| Usd::default()),
+        }
     }
 }
 
-pub(crate) struct CallGuard(Arc<Lease>);
+/// One call under way, counted until it drops, with what it reserved and was not charged yet.
+pub(crate) struct CallGuard {
+    lease: Arc<Lease>,
+    remaining: Usage,
+}
 
 impl CallGuard {
     pub(crate) fn lease(&self) -> &Lease {
-        &self.0
+        &self.lease
+    }
+
+    /// Reserves `reservation` for the call, unless what the run used and what its other calls
+    /// under way reserved already spend its budget: a run spends at most one call past it.
+    pub(crate) fn reserve(&mut self, reservation: Usage) -> bool {
+        let mut outstanding = lock(&self.lease.outstanding);
+        if (*self.lease.usage.borrow() + *outstanding).spends(self.lease.budget) {
+            return false;
+        }
+        *outstanding = *outstanding + reservation;
+        self.remaining = self.remaining + reservation;
+        true
+    }
+
+    /// Charges `used` to the run, out of what the call reserved.
+    pub(crate) fn charge(&mut self, used: Usage) {
+        let taken = least(used, self.remaining);
+        self.remaining = minus(self.remaining, taken);
+        let mut outstanding = lock(&self.lease.outstanding);
+        *outstanding = minus(*outstanding, taken);
+        self.lease.usage.send_modify(|usage| *usage = *usage + used);
     }
 }
 
 impl Drop for CallGuard {
     fn drop(&mut self) {
-        self.0.calls.send_modify(|calls| *calls -= 1);
+        let mut outstanding = lock(&self.lease.outstanding);
+        *outstanding = minus(*outstanding, self.remaining);
+        drop(outstanding);
+        self.lease.calls.send_modify(|calls| *calls -= 1);
     }
+}
+
+fn least(a: Usage, b: Usage) -> Usage {
+    Usage {
+        tokens: Tokens(a.tokens.0.min(b.tokens.0)),
+        cost: a.cost.zip(b.cost).map(|(a, b)| Usd(a.0.min(b.0))),
+    }
+}
+
+fn minus(a: Usage, b: Usage) -> Usage {
+    Usage {
+        tokens: Tokens(a.tokens.0.saturating_sub(b.tokens.0)),
+        cost: a.cost.zip(b.cost).map(|(a, b)| Usd((a.0 - b.0).max(0.0))),
+    }
+}
+
+/// Why a call is not let in.
+pub(crate) enum CallRefusal {
+    Unknown,
+    TooMany,
 }
 
 struct Inner {
@@ -194,8 +251,27 @@ impl Gateway {
     }
 
     /// The open run `token` belongs to.
+    #[cfg(test)]
     pub(crate) fn lease(&self, token: &str) -> Option<Arc<Lease>> {
         lock(&self.inner.leases).get(&digest(token)).cloned()
+    }
+
+    /// Counts a call of the open run `token` belongs to, under the lock a close takes, so that
+    /// a close waits for every call it did not refuse.
+    pub(crate) fn call(&self, token: &str) -> Result<CallGuard, CallRefusal> {
+        let leases = lock(&self.inner.leases);
+        let lease = leases.get(&digest(token)).ok_or(CallRefusal::Unknown)?;
+        if *lease.calls.borrow() >= MAX_CALLS {
+            return Err(CallRefusal::TooMany);
+        }
+        lease.calls.send_modify(|calls| *calls += 1);
+        Ok(CallGuard {
+            remaining: Usage {
+                tokens: Tokens::default(),
+                cost: lease.nothing().cost,
+            },
+            lease: Arc::clone(lease),
+        })
     }
 
     fn upstream(&self, access: &ModelAccess) -> Upstream {
@@ -241,24 +317,27 @@ impl Gateway {
         })
     }
 
-    /// Refuses the token of `run`, waits for its calls under way, and returns what it used.
-    pub(crate) async fn release(&self, run: &RunId) -> Usage {
-        let Some(key) = lock(&self.inner.runs).remove(run) else {
-            return Usage::default();
-        };
-        let Some(lease) = lock(&self.inner.leases).remove(&key) else {
-            return Usage::default();
-        };
+    /// Refuses the token of `run`, waits for its calls under way, and returns what it used,
+    /// or `None` for a run it does not know. Calls still under way after the drain stop, and
+    /// what they reserved is charged in full.
+    pub(crate) async fn release(&self, run: &RunId) -> Option<Usage> {
+        let key = lock(&self.inner.runs).remove(run)?;
+        let lease = lock(&self.inner.leases).remove(&key)?;
         let mut calls = lease.calls.subscribe();
         if tokio::time::timeout(self.inner.drain, calls.wait_for(|calls| *calls == 0))
             .await
             .is_err()
         {
-            tracing::warn!(%run, calls = *calls.borrow(), "the run closed with calls still under way, which count no further");
+            lease.closed.send_replace(true);
+            let outstanding = *lock(&lease.outstanding);
+            lease
+                .usage
+                .send_modify(|usage| *usage = *usage + outstanding);
+            tracing::warn!(%run, calls = *calls.borrow(), tokens = outstanding.tokens.0, cost = ?outstanding.cost, "the run closed with calls still under way, charged what they reserved");
         }
         let usage = *lease.usage.borrow();
         tracing::debug!(%run, tokens = usage.tokens.0, cost = ?usage.cost, "the run no longer reaches its model");
-        usage
+        Some(usage)
     }
 
     fn open_lease(
@@ -283,10 +362,15 @@ impl Gateway {
             prices: model.prices.clone(),
             budget,
             usage: watch::Sender::new(Usage {
-                tokens: domain::budget::Tokens::default(),
+                tokens: Tokens::default(),
+                cost: model.prices.as_ref().map(|_| Usd::default()),
+            }),
+            outstanding: Mutex::new(Usage {
+                tokens: Tokens::default(),
                 cost: model.prices.as_ref().map(|_| Usd::default()),
             }),
             calls: watch::Sender::new(0),
+            closed: watch::Sender::new(false),
         };
         let key = digest(token.expose());
         lock(&self.inner.leases).insert(key, Arc::new(lease));
@@ -343,7 +427,9 @@ impl ModelGateway for Gateway {
     }
 
     async fn close(&self, run: &RunId) -> PortResult<Usage> {
-        Ok(self.release(run).await)
+        self.release(run)
+            .await
+            .ok_or_else(|| PortError::NotFound(format!("the run {run} at the model gateway")))
     }
 }
 

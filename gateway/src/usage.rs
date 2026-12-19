@@ -109,8 +109,7 @@ impl AnthropicUsage {
 struct OpenaiUsage {
     #[serde(default)]
     prompt_tokens: u64,
-    #[serde(default)]
-    completion_tokens: u64,
+    completion_tokens: Option<u64>,
     prompt_tokens_details: Option<PromptDetails>,
 }
 
@@ -129,10 +128,26 @@ impl OpenaiUsage {
             .min(self.prompt_tokens);
         Counted {
             input: self.prompt_tokens - cached,
-            output: self.completion_tokens,
+            output: self.completion_tokens.unwrap_or_default(),
             cache_read: cached,
             ..Counted::default()
         }
+    }
+}
+
+/// What a call may use at most before it is forwarded: its request read as input, and as much
+/// output as it allows itself.
+// A request stays far below 2^64 bytes.
+#[allow(clippy::cast_possible_truncation)]
+pub fn reservation(prices: Option<&Prices>, request_bytes: usize, max_output: u64) -> Usage {
+    let counted = Counted {
+        input: (request_bytes as u64).div_ceil(BYTES_PER_TOKEN),
+        output: max_output,
+        ..Counted::default()
+    };
+    Usage {
+        tokens: Tokens(counted.total()),
+        cost: cost(prices, counted.input, counted),
     }
 }
 
@@ -211,8 +226,7 @@ impl Meter {
         } else if let Ok(body) = serde_json::from_slice::<Value>(&self.body)
             && let Some(usage) = body.get("usage")
         {
-            self.usage(usage);
-            self.settled = true;
+            self.settled = self.usage(usage);
         }
         if !self.settled {
             let estimate = Counted {
@@ -267,34 +281,36 @@ impl Meter {
                 }
                 Some("message_delta") => {
                     if let Some(usage) = event.get("usage") {
-                        self.usage(usage);
-                        self.settled = true;
+                        self.settled |= self.usage(usage);
                     }
                 }
                 _ => {}
             },
             Dialect::Openai => {
-                if let Some(usage) = event.get("usage").filter(|u| u.is_object()) {
-                    self.usage(usage);
-                    self.settled = true;
+                if let Some(usage) = event.get("usage") {
+                    self.settled |= self.usage(usage);
                 }
             }
         }
     }
 
-    /// Counts are cumulative: the largest of each seen so far is the call's.
-    fn usage(&mut self, usage: &Value) {
+    /// Counts are cumulative: the largest of each seen so far is the call's. Returns whether
+    /// the usage holds an output count, which only a final count does: a usage that is not
+    /// one, `null` included, leaves the call to be estimated.
+    fn usage(&mut self, usage: &Value) -> bool {
         let counted = match self.dialect {
             Dialect::Anthropic => serde_json::from_value::<AnthropicUsage>(usage.clone())
-                .map(|u| u.counted())
-                .ok(),
+                .ok()
+                .map(|u| (u.counted(), u.output_tokens.is_some())),
             Dialect::Openai => serde_json::from_value::<OpenaiUsage>(usage.clone())
-                .map(|u| u.counted())
-                .ok(),
+                .ok()
+                .map(|u| (u.counted(), u.completion_tokens.is_some())),
         };
-        if let Some(counted) = counted {
-            self.seen = self.seen.max(counted);
-        }
+        let Some((counted, output)) = counted else {
+            return false;
+        };
+        self.seen = self.seen.max(counted);
+        output
     }
 }
 

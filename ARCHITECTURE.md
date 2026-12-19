@@ -310,29 +310,45 @@ back a base URL and a token of 256 bits from the operating system's generator, k
 SHA-256, prefixed so that pi speaks as a subscription when the provider is a Claude
 subscription. pi sends the gateway what it would send the provider, under the provider's own
 paths: `/models/anthropic/v1/messages` for the Anthropic kinds, `/models/openai/chat/completions`
-for an endpoint. The gateway refuses an unknown or closed token with a 401, a run whose budget is
-spent with a 403, which pi does not retry, a model other than the run's, and Anthropic's
-server-side `fallbacks`, which would bill another model; it asks an `OpenAI` stream for its usage.
-It then swaps the token for the workspace's credential, an `x-api-key` or a bearer, forwards the
-request and streams the answer back, following no redirect. It reads the usage from the answer
+for an endpoint. The gateway checks the token before it reads a body, of 32 MiB at most, and
+refuses an unknown or closed token with a 401 and a run whose budget is spent with a 403, which
+pi does not retry. It refuses a model other than the run's, a body that names `model` or
+`stream` in another case or a `stream` that is not a boolean, and what the provider bills beside
+the tokens the gateway counts or answers with another model: Anthropic's `fallbacks`,
+`mcp_servers`, `container`, `service_tier`, `speed` and `inference_geo`, `OpenAI`'s
+`service_tier` and `web_search_options`, and any tool the provider runs itself, declared in the
+request's list or added on the way by a system message, since a run's tools run on its side. It
+forwards the body as it read it, so that a duplicate key reads the same at the provider, and asks
+an `OpenAI` stream for its usage. Each call reserves what it may use at most, its request read as
+input and the output its `max_tokens` allows, 32,768 tokens when it sets none, and is let in
+only while what the run used and what its calls under way reserved leave its budget unspent: a
+run that its other calls hold back gets a 429, which pi retries, as it does past 8 calls under
+way. A run thus spends at most one call's reservation past its budget, give or take what the
+estimate of its input misses. The gateway then swaps the token for the workspace's credential, an
+`x-api-key` or a bearer, and makes the call in a task of its own, following no redirect, which
+streams the answer back and reads it to its end whether the run still listens or not: a run that
+hangs up, or stops reading for 10 seconds, is charged all the same. It reads the usage from the answer
 of every call that succeeded: Anthropic's `message_start` and `message_delta`, `OpenAI`'s usage
 chunk, or the body of an answer that does not stream. It prices it with the model's rates, the
 tier the request's input reaches, cache reads and writes, and a one-hour cache write at twice the
 input rate, and charges it to the run as it goes, so that the runner sees the budget spent
-mid-answer. A call keeps being read and counted when its client goes away; a successful answer
-that gives no usage is counted from its size and the request's, a token for three bytes, and
-logged. Closing a run refuses its token and waits up to a minute for its calls under way, whose
-answers hold their usage.
+mid-answer. A successful answer whose usage gives no output count, or is `null`, is counted from
+its size and the request's, a token for three bytes, and logged; a call cut after it reached the
+provider is charged its request the same way. Closing a run refuses its token and waits up to a
+minute for its calls under way, whose answers hold their usage; it then stops those still going
+and charges the run what they reserved and were not charged yet.
 
 Runs on fournil's host reach a gateway inside `fournil run`, on a free port of the loopback.
 Run pods reach `fournil gateway`, a process of its own in the cluster, which `fournil run` drives
 through a control API on another port: `PUT /runs/{run}` lets a run in, with its model, its
 credential and its budget; `GET /runs/{run}/usage` answers once the run's usage differs from
 what the caller knows, or with a 204 after 25 seconds, and a 404 once the run is closed; and
-`DELETE /runs/{run}` closes it and returns what it used. Every control call carries a token of
+`DELETE /runs/{run}` closes it and returns what it used, or a 404 for a run the gateway does not
+know. Every control call carries a token of
 32 bytes or more, from a file both sides read, compared by its SHA-256. A run's lease lives in
 the gateway's memory: `fournil gateway` restarted forgets the runs it let in, whose calls it then
-refuses, and `fournil run` keeps what it last counted for them.
+refuses and whose close it answers with a 404, and `fournil run` keeps what it last counted for
+them.
 
 **Artifact store.** Holds, per run, the git bundle of the agent's commits, the manifest (base
 commit, session, cost, outcome) and the session transcript. The local store is a directory:
@@ -893,9 +909,9 @@ takes the UI's page or an allowed origin.
 | model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as fournil's account does, so every stored credential of the instance (Limitations); the Kubernetes and Docker runners give a run neither |
 | model credentials | a run of another workspace, under the Kubernetes or Docker runner | no run gets a credential: each gets a gateway token of its own, in a pod and a Secret of its own or a container of its own, which reaches its own model within its own budget; under the local runner, a run reads the environment of every other run going on |
 | model credentials | the logs, events, errors and files fournil writes | the credential lives in the model gateway's memory, and reaches `fournil gateway` only through its control API; the run's token lives in the engine process's environment alone, reaches a run pod only through the run's own Secret, and a run container only through its own configuration, each deleted with the run, and the `models.json` of a run names its variable, not its value |
-| model credentials | the run's own agent, or a prompt injected into it | under the Kubernetes runner, the credential never reaches the run: its gateway token does, which the agent can leak, and which spends nothing beyond the run's budget, nor after the run ends, and works from run pods alone |
+| model credentials | the run's own agent, or a prompt injected into it | under the Kubernetes runner, the credential never reaches the run: its gateway token does, which the agent can leak, and which spends at most one call's reservation beyond the run's budget, nothing once the run is closed, and works from run pods alone |
 | model credentials | a pod other than a run pod or `fournil run` | the gateway's port admits run pods alone and its control port `fournil run` alone, and every control call carries the control token |
-| budgets | a run's agent reporting less than it used, or nothing | the gateway counts from the provider's answers, never from the run's output, and refuses the run's calls once its budget is spent |
+| budgets | a run's agent reporting less than it used, or nothing | under the Kubernetes runner, the gateway counts from the provider's answers, never from the run's output, reserves each call's most before forwarding it, meters a call to its end whatever its client does, and refuses what the provider bills beside the tokens; under the local runner, the agent can rewrite what fournil records, as it reads and writes what fournil's account does (Limitations) |
 | repositories | a run reading the managed repositories another workspace holds in the same project | a run's mirrors are the managed repositories its own workspace holds and the project's context; under the Kubernetes or Docker runner its pod or container gets nothing else, while under the local runner the agent can read the runner's other mirrors on disk |
 | repositories | two repositories whose names differ by an extension | each has a mirror of its own, named after its whole path, and a run's copy holds only what that mirror's branches and tags reach |
 | broker messages | a run of another workspace sharing the project | a grant names the workspace the run is charged to, and a message reaches only the runs of the workspace that posted it; under the local runner, a run can read another run's token from its environment |
@@ -1199,8 +1215,8 @@ run ended (`finished` with the outcome's name,
 `tokens` and its `costUsd`, null when its model has no price, and when it started and ended. A
 spent budget or cap is reported with its `unit`, what was `spent` and the `limit`. A run's cost is
 what the model gateway counted when the runner closed it, so `costComplete` is true for every
-run that ended; an interrupted run records what the gateway had counted when its manifest was
-last saved.
+run that ended; a run whose gateway cannot be closed, and an interrupted run, record what the
+gateway had counted when the runner last read it.
 
 A release run has no ticket and no ticket manifest: its `release.json` records its repository,
 version, workspace and start, and nothing the caps count. The release circuit reports its
@@ -1535,9 +1551,10 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   own environment never holds it.
 - **What a run is charged rests on nothing the run writes.** The model gateway counts it from
   the provider's answers, and the runner records what the gateway counted; no engine reports a
-  usage.
-- **No run gets a model credential.** It gets a token of its own, which reaches its own model
-  through the gateway, until it ends or spends its budget.
+  usage. This holds under the Kubernetes runner: under the local runner, the agent runs as
+  fournil's account, which writes the artifact store and the database.
+- **No run of the Kubernetes runner gets a model credential.** It gets a token of its own, which
+  reaches its own model through the gateway, until it ends or spends its budget.
 
 ## Limitations
 
@@ -1619,7 +1636,8 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   reach the model gateway, and `fournil run` its control API, over HTTP, guarded by the
   NetworkPolicies and the tokens, not by TLS.
 - **`fournil gateway` keeps its runs in memory**: when it restarts, the runs under way lose
-  their model and crash, and what they used past the last count `fournil run` read is lost.
+  their model and crash, and what they used past the last count `fournil run` read is lost. A
+  run whose `fournil run` is gone keeps its token until its gateway restarts, within its budget.
 - **pi does not read `.claude/skills`.** A repository's skills reach the author and the releaser
   from `.agents/skills` and `.pi/skills`; its `CLAUDE.md` is read only where it has no
   `AGENTS.md`.

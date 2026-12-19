@@ -92,6 +92,11 @@ async fn usage(
     }
 }
 
-async fn close(State(control): State<Control>, Path(run): Path<String>) -> Json<Usage> {
-    Json(control.gateway.release(&RunId(run)).await)
+/// What the run used, once its calls under way ended; `404` for a run the gateway does not
+/// know, which it may have lost on a restart.
+async fn close(State(control): State<Control>, Path(run): Path<String>) -> Response {
+    match control.gateway.release(&RunId(run)).await {
+        Some(usage) => Json(usage).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }

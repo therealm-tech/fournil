@@ -20,6 +20,10 @@ struct Served {
 }
 
 async fn served() -> Served {
+    served_draining(Duration::from_secs(5)).await
+}
+
+async fn served_draining(drain: Duration) -> Served {
     let provider = MockServer::start().await;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
@@ -27,7 +31,7 @@ async fn served() -> Served {
     let address = listener.local_addr().unwrap();
     let gateway = Gateway::new(format!("http://{address}{PATH}"))
         .unwrap()
-        .with_anthropic(&provider.uri(), Duration::from_secs(5));
+        .with_anthropic(&provider.uri(), drain);
     tokio::spawn(axum::serve(listener, router(gateway.clone())).into_future());
     Served {
         gateway,
@@ -64,6 +68,18 @@ async fn answers_anthropic(provider: &MockServer) {
         .await;
 }
 
+async fn answers_anthropic_after(provider: &MockServer, delay: Duration) {
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(ANSWER, "text/event-stream")
+                .set_delay(delay),
+        )
+        .mount(provider)
+        .await;
+}
+
 impl Served {
     fn open(&self, run: &str, model: &RunModel, budget: Amount) -> GatewayAccess {
         self.gateway
@@ -80,6 +96,26 @@ impl Served {
             .send()
             .await
             .unwrap()
+    }
+
+    /// Starts a call, and returns once the provider has it.
+    async fn call_under_way(&self, access: &GatewayAccess, body: &Value) {
+        let sent = self.provider.received_requests().await.unwrap().len();
+        let client = self.client.clone();
+        let url = format!("{}/v1/messages", access.base_url);
+        let token = access.token.expose().to_owned();
+        let body = body.clone();
+        tokio::spawn(async move {
+            let _ = client
+                .post(url)
+                .header("x-api-key", token)
+                .json(&body)
+                .send()
+                .await;
+        });
+        while self.provider.received_requests().await.unwrap().len() == sent {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     async fn close(&self, run: &str) -> Usage {
@@ -535,4 +571,203 @@ fn refuses_a_short_control_token() {
     let token = read_control_token(&path);
 
     assert!(matches!(token, Err(CommandError::ShortToken(_))));
+}
+
+#[tokio::test]
+async fn counts_a_call_whose_run_hung_up_before_the_answer_began() {
+    let served = served().await;
+    answers_anthropic_after(&served.provider, Duration::from_millis(300)).await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+    let hung_up = served
+        .client
+        .post(format!("{}/v1/messages", access.base_url))
+        .header("x-api-key", access.token.expose())
+        .json(&messages("claude-test"))
+        .timeout(Duration::from_millis(50))
+        .send()
+        .await;
+    assert!(hung_up.is_err());
+
+    let usage = served.close("r1").await;
+
+    assert_eq!(usage.tokens, Tokens(1500));
+}
+
+#[tokio::test]
+async fn holds_back_a_call_its_budget_cannot_cover_beside_one_under_way() {
+    let served = served().await;
+    answers_anthropic_after(&served.provider, Duration::from_millis(500)).await;
+    let access = served.open("r1", &api_key(), Amount::Tokens(Tokens(500)));
+    let mut body = messages("claude-test");
+    body["max_tokens"] = json!(600);
+    served.call_under_way(&access, &body).await;
+
+    let answer = served.call(&access, &body).await;
+
+    assert_eq!(answer.status(), 429);
+}
+
+#[tokio::test]
+async fn holds_back_a_call_past_the_calls_a_run_may_have_under_way() {
+    let served = served().await;
+    answers_anthropic_after(&served.provider, Duration::from_millis(500)).await;
+    let access = served.open("r1", &api_key(), dollars(100.0));
+    for _ in 0..MAX_CALLS {
+        served
+            .call_under_way(&access, &messages("claude-test"))
+            .await;
+    }
+
+    let answer = served.call(&access, &messages("claude-test")).await;
+
+    assert_eq!(answer.status(), 429);
+}
+
+#[tokio::test]
+async fn charges_what_a_call_reserved_when_its_run_closes_before_it_ends() {
+    let served = served_draining(Duration::from_millis(50)).await;
+    answers_anthropic_after(&served.provider, Duration::from_secs(5)).await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+    let body = messages("claude-test");
+    served.call_under_way(&access, &body).await;
+
+    let usage = served.close("r1").await;
+
+    let request = serde_json::to_vec(&body).unwrap().len() as u64;
+    assert_eq!(usage.tokens, Tokens(request.div_ceil(3) + 10));
+}
+
+#[tokio::test]
+async fn knows_no_usage_of_a_run_it_never_opened() {
+    let served = served().await;
+
+    let closed = served.gateway.close(&RunId("r1".to_owned())).await;
+
+    assert!(closed.is_err());
+}
+
+#[tokio::test]
+async fn refuses_an_unknown_token_before_reading_the_body() {
+    let served = served().await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+
+    let answer = served
+        .client
+        .post(format!("{}/v1/messages", access.base_url))
+        .header("x-api-key", "fournil-unknown")
+        .body(reqwest::Body::wrap_stream(futures_util::stream::pending::<
+            Result<Vec<u8>, std::io::Error>,
+        >()))
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(answer.status(), 401);
+}
+
+#[tokio::test]
+async fn refuses_a_tool_the_provider_runs() {
+    let served = served().await;
+    answers_anthropic(&served.provider).await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+    let mut body = messages("claude-test");
+    body["tools"] = json!([{"type": "web_search_20250305", "name": "web_search"}]);
+
+    let answer = served.call(&access, &body).await;
+
+    assert_eq!(answer.status(), 400);
+}
+
+#[tokio::test]
+async fn refuses_a_tool_the_provider_runs_added_on_the_way() {
+    let served = served().await;
+    answers_anthropic(&served.provider).await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+    let mut body = messages("claude-test");
+    body["messages"] = json!([{"role": "system", "content": [{
+        "type": "tool_addition",
+        "tool": {"type": "tool_definition", "definition": {"type": "code_execution_20250825", "name": "code_execution"}},
+    }]}]);
+
+    let answer = served.call(&access, &body).await;
+
+    assert_eq!(answer.status(), 400);
+}
+
+#[tokio::test]
+async fn forwards_the_tools_a_run_runs_itself() {
+    let served = served().await;
+    answers_anthropic(&served.provider).await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+    let mut body = messages("claude-test");
+    body["tools"] = json!([
+        {"name": "read", "input_schema": {"type": "object"}},
+        {"type": "custom", "name": "edit", "input_schema": {"type": "object"}},
+    ]);
+
+    let answer = served.call(&access, &body).await;
+
+    assert_eq!(answer.status(), 200);
+}
+
+#[tokio::test]
+async fn refuses_a_feature_billed_beside_the_tokens() {
+    let served = served().await;
+    answers_anthropic(&served.provider).await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+    let mut body = messages("claude-test");
+    body["speed"] = json!("fast");
+
+    let answer = served.call(&access, &body).await;
+
+    assert_eq!(answer.status(), 400);
+}
+
+#[tokio::test]
+async fn refuses_a_stream_flag_that_is_not_a_boolean() {
+    let served = served().await;
+    answers_anthropic(&served.provider).await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+    let mut body = messages("claude-test");
+    body["stream"] = json!("true");
+
+    let answer = served.call(&access, &body).await;
+
+    assert_eq!(answer.status(), 400);
+}
+
+#[tokio::test]
+async fn refuses_a_model_named_in_another_case() {
+    let served = served().await;
+    answers_anthropic(&served.provider).await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+    let mut body = messages("claude-test");
+    body["Model"] = json!("claude-pricier");
+
+    let answer = served.call(&access, &body).await;
+
+    assert_eq!(answer.status(), 400);
+}
+
+#[tokio::test]
+async fn forwards_the_body_as_it_read_it() {
+    let served = served().await;
+    answers_anthropic(&served.provider).await;
+    let access = served.open("r1", &api_key(), dollars(1.0));
+    let twice = r#"{"model":"claude-pricier","model":"claude-test","max_tokens":10,"stream":true,"messages":[]}"#;
+
+    served
+        .client
+        .post(format!("{}/v1/messages", access.base_url))
+        .header("x-api-key", access.token.expose())
+        .header("content-type", "application/json")
+        .body(twice)
+        .send()
+        .await
+        .unwrap();
+
+    let forwarded = served.provider.received_requests().await.unwrap();
+    let forwarded = String::from_utf8_lossy(&forwarded[0].body).into_owned();
+    assert!(!forwarded.contains("claude-pricier"), "{forwarded}");
 }

@@ -78,7 +78,7 @@ pub async fn run(
     config: OperatorConfig,
     shutdown: CancellationToken,
 ) -> Result<(), RunError> {
-    let engine = Pi::start(&config.engines.pi)?.with_prices(&pricing_env(&config))?;
+    let engine = Pi::start(&config.runner.local.pi.program)?.with_prices(&pricing_env(&config))?;
     config
         .budgets
         .check_prices(&config.roles, |model| engine.priced(model))?;
@@ -234,19 +234,20 @@ fn pricing_env(config: &OperatorConfig) -> Vec<(String, String)> {
     env
 }
 
-/// The runner's settings: the operator's `[runner]` section, and where it keeps its runs.
+/// The runner's settings: the operator's `[runner]` section and its `[runner.local]`, and where it keeps its runs.
 fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError> {
     let runner = &config.runner;
-    if let Some(home) = &runner.home
+    let local = &runner.local;
+    if let Some(home) = &local.home
         && !home.is_dir()
     {
         return Err(RunError::RunnerHome(home.clone()));
     }
     Ok(LocalRunnerConfig {
-        git: runner.git.clone(),
-        mise: runner.mise.clone(),
+        git: local.git.clone(),
+        mise: local.mise.clone(),
         pass_env: config.engines.pi.pass_env.clone(),
-        home: runner.home.clone(),
+        home: local.home.clone(),
         env: runner.env.clone().into_iter().collect(),
         identity: runner.identity.clone(),
         stop_grace: runner.stop_grace,
@@ -446,7 +447,7 @@ mod tests {
     fn refuses_a_home_template_that_is_not_a_directory() {
         let dir = tempfile::tempdir().unwrap();
         let mut config = testing::parse(&testing::minimal_config(dir.path(), "unused"));
-        config.runner.home = Some(dir.path().join("missing"));
+        config.runner.local.home = Some(dir.path().join("missing"));
 
         let runner = runner_config(&config);
 

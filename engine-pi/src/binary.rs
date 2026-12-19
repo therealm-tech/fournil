@@ -5,16 +5,16 @@ use std::process::{Command, Stdio};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BinaryError {
-    #[error("`engines.pi.program` is `{}`, which is not found on the PATH", .0.display())]
+    #[error("`runner.local.pi.program` is `{}`, which is not found on the PATH", .0.display())]
     NotFound(PathBuf),
-    #[error("`engines.pi.program` is `{}`, which cannot be run", program.display())]
+    #[error("`runner.local.pi.program` is `{}`, which cannot be run", program.display())]
     Run {
         program: PathBuf,
         #[source]
         source: std::io::Error,
     },
     #[error(
-        "`engines.pi.program` is `{}`, which fails to start with an empty home: {reason}",
+        "`runner.local.pi.program` is `{}`, which fails to start with an empty home: {reason}",
         program.display()
     )]
     Fails { program: PathBuf, reason: String },
@@ -105,7 +105,7 @@ mod tests {
         let error = resolve(Path::new("pi-that-nobody-installed")).unwrap_err();
 
         assert!(matches!(error, BinaryError::NotFound(_)));
-        assert!(error.to_string().contains("engines.pi.program"));
+        assert!(error.to_string().contains("runner.local.pi.program"));
     }
 
     #[test]

@@ -111,22 +111,28 @@ reviewer = { model = "anthropic/claude-opus-5-5" }
 releaser = { model = "anthropic/claude-sonnet-5-5" }
 
 [engines.pi]
-# pi's binary, looked up on the PATH when fournil starts. Name its path when pi comes through a
-# launcher, such as a version manager's shim, that reads its own configuration from HOME.
-program = "/usr/local/bin/pi"
 # The variables of fournil's environment the agents receive: their only credential.
 pass_env = ["ANTHROPIC_OAUTH_TOKEN"]
 
-# Optional: what an agent works with. Each run gets a home of its own, empty unless `home`
-# names a directory to copy it from, never the home of the account fournil runs as.
+# Optional: what every runner shares.
 [runner]
-home = "/etc/fournil/agent-home"
 # Set in every run, over everything fournil sets.
 env = { UV_CACHE_DIR = "/var/cache/fournil/uv" }
 identity = { name = "fournil", email = "fournil@localhost" }
+stop_grace = "10s"
+
+# The local runner, the default: agents run as processes of this host. Each run gets a home of
+# its own, empty unless `home` names a directory to copy it from, never the home of the account
+# fournil runs as.
+[runner.local]
+home = "/etc/fournil/agent-home"
 git = "git"
 mise = "mise"
-stop_grace = "10s"
+
+[runner.local.pi]
+# pi's binary, looked up on the PATH when fournil starts. Name its path when pi comes through a
+# launcher, such as a version manager's shim, that reads its own configuration from HOME.
+program = "/usr/local/bin/pi"
 
 [budgets]
 # "usd" or "tokens": every amount below counts in it.
@@ -169,7 +175,7 @@ per_release = 500_000
 daily = 20_000_000
 ```
 
-`fournil run` refuses to start when `engines.pi.program` is not found or does not start with an empty
+`fournil run` refuses to start when `runner.local.pi.program` is not found or does not start with an empty
 home, and every run launches the absolute path it found. Through mise, give the real binary:
 `mise which pi`.
 

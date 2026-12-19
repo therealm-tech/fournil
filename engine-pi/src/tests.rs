@@ -59,7 +59,7 @@ fn dirs() -> RunDirs {
 }
 
 fn engine() -> Pi {
-    Pi::new(&PiConfig::default())
+    Pi::new("pi")
 }
 
 fn author() -> Invocation {

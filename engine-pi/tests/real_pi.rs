@@ -4,12 +4,11 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use domain::budget::{Amount, Tokens, Usage};
-use domain::config::PiConfig;
 use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::engine::{Engine, EngineEvent, Invocation, StreamReader};
 use domain::repo::RepoRef;
@@ -44,14 +43,12 @@ const PLANTED: &[(&str, &str)] = &[
     (".pi/settings.json", "{\"defaultTools\": [\"+codemode\"]}"),
 ];
 
-/// The binary `FOURNIL_TEST_PI` names, as `[engines.pi]` would, or `pi` on the `PATH`.
+/// The binary `FOURNIL_TEST_PI` names, as `[runner.local.pi]` would, or `pi` on the `PATH`.
 fn pi() -> Pi {
-    let program = std::env::var_os("FOURNIL_TEST_PI").map_or_else(|| "pi".into(), Into::into);
-    Pi::start(&PiConfig {
-        program,
-        ..PiConfig::default()
-    })
-    .expect("pi does not start: install the tools of mise.toml or set FOURNIL_TEST_PI")
+    let program: PathBuf =
+        std::env::var_os("FOURNIL_TEST_PI").map_or_else(|| "pi".into(), Into::into);
+    Pi::start(&program)
+        .expect("pi does not start: install the tools of mise.toml or set FOURNIL_TEST_PI")
 }
 
 fn spec(role: Role, model: &str, input: RunInput) -> RunSpec {

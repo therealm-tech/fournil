@@ -155,19 +155,47 @@ impl ApiError {
         );
         Self::Invalid(errors)
     }
-}
 
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let status = self.status();
-        let detail = match &self {
-            Self::Invalid(errors) => Some(errors.to_string()),
+    fn detail(&self) -> Option<String> {
+        match self {
+            Self::Invalid(errors) => {
+                let mut errors = errors.clone();
+                drop_values(&mut errors);
+                Some(errors.to_string())
+            }
             Self::InvalidBody(detail) => Some(detail.clone()),
             Self::ProviderInUse(names) | Self::UnpricedProfiles(names) if !names.is_empty() => {
                 Some(names.join(", "))
             }
             _ => None,
-        };
+        }
+    }
+}
+
+/// Takes out the values the errors refused, which a rule with no message of its own would
+/// print: a refused password or key never comes back in an answer.
+fn drop_values(errors: &mut validator::ValidationErrors) {
+    for kind in errors.errors_mut().values_mut() {
+        match kind {
+            validator::ValidationErrorsKind::Field(list) => {
+                for error in list {
+                    error.params.remove("value");
+                }
+            }
+            validator::ValidationErrorsKind::Struct(inner) => drop_values(inner),
+            validator::ValidationErrorsKind::List(items) => {
+                for inner in items.values_mut() {
+                    drop_values(inner);
+                }
+            }
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = self.status();
+        let detail = self.detail();
         let body = ProblemResponse {
             kind: self.kind(),
             title: self.to_string(),
@@ -236,4 +264,23 @@ impl From<store_postgres::workspaces::AttachError> for ApiError {
 
 impl aide::OperationOutput for ApiError {
     type Inner = ();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_a_refused_value_out_of_the_detail() {
+        let mut refused = validator::ValidationError::new("length");
+        refused.add_param("max".into(), &4096);
+        refused.add_param("value".into(), &"hunter2-secret");
+        let mut errors = validator::ValidationErrors::new();
+        errors.add("password", refused);
+
+        let detail = ApiError::Invalid(errors).detail().unwrap();
+
+        assert!(detail.starts_with("password: "), "{detail}");
+        assert!(!detail.contains("hunter2"), "the detail echoes the value");
+    }
 }

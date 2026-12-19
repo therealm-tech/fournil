@@ -169,7 +169,7 @@ pub struct CreateModelProviderRequest {
     pub base_url: Option<String>,
     /// An API key or a subscription token; optional for an OpenAI-compatible provider. Never
     /// returned.
-    #[validate(length(min = 1, max = 4096))]
+    #[validate(length(min = 1, max = 4096, message = "between 1 and 4096 characters"))]
     pub credential: Option<String>,
     /// An OpenAI-compatible provider's, which declares one at least.
     #[serde(default)]
@@ -195,7 +195,7 @@ pub struct UpdateModelProviderRequest {
     #[validate(length(max = 2000))]
     pub base_url: Option<String>,
     /// Replaces the stored credential; left out, the stored one stays.
-    #[validate(length(min = 1, max = 4096))]
+    #[validate(length(min = 1, max = 4096, message = "between 1 and 4096 characters"))]
     pub credential: Option<String>,
     /// Replaces every declared model.
     #[validate(length(max = 100), nested)]

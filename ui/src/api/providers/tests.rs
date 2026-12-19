@@ -327,3 +327,26 @@ async fn moves_a_provider_with_no_key_to_a_new_base_url(pool: PgPool) {
     assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
     assert_eq!(answer.body["baseUrl"], moved);
 }
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_a_refused_credential_out_of_the_error(pool: PgPool) {
+    let mut check = MockProviderCheck::new();
+    check.expect_check().never();
+    let ui = instance(pool, check).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let long = format!("sk-ant-api03-{}", "x".repeat(4100));
+
+    let answer = create(
+        &ui,
+        &mut owner,
+        json!({"name": "Anthropic", "kind": "anthropicApiKey", "credential": long}),
+    )
+    .await;
+
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        !answer.body.to_string().contains("sk-ant-api03-"),
+        "the 422 echoes the credential"
+    );
+}

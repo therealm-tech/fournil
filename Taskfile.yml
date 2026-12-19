@@ -93,7 +93,7 @@ tasks:
       - task: cluster:create
       - docker build --file runner-kubernetes/Dockerfile --tag fournil-run:dev .
       - k3d image import --cluster {{.CLUSTER}} fournil-run:dev
-      - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --filename runner-kubernetes/tests/cluster/namespace.yaml --filename runner-kubernetes/manifests --filename runner-kubernetes/tests/cluster
+      - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --filename runner-kubernetes/tests/cluster/namespace.yaml --filename runner-kubernetes/manifests/namespace.yaml --filename runner-kubernetes/manifests --filename runner-kubernetes/tests/cluster
       - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} wait --for=condition=Ready --timeout=2m --namespace fournil pod/broker
       - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} wait --for=condition=Ready --timeout=2m --namespace default pod/outsider
 

@@ -656,6 +656,7 @@ takes the UI's page or an allowed origin.
 | workspace slugs | an account listing them through `slug-taken` | slugs are not secret: one grants nothing without a membership |
 | workspace content | an account attaching repositories it should not read | only an instance admin attaches, and lists the instance's repositories |
 | workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
+| workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the local runner gives none, its agents reading what fournil's account reads (Limitations) |
 | workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
 | member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
@@ -1243,9 +1244,13 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   another instance took the lock in that window, both may start a run. An instance that takes
   the lock over from another machine does not see the runs the other left going, and resumes
   their sessions beside them.
-- **The local process runner is not a security boundary.** The agent runs as the same user as
-  fournil and can read what that user can read, the other runs' broker tokens included; the
-  Kubernetes runner is the one that isolates a run.
+- **The local process runner is not a security boundary, between runs or between workspaces.**
+  The agent runs as the same user as fournil and can read what that user can read: the
+  environment of the other runs, their broker tokens included, whatever workspace they belong
+  to; the transcripts of every workspace; the operator's configuration and the credentials it
+  names, the database's included. Under the local runner, the isolation between workspaces
+  holds for people reading through the UI and the API, not for the agents. The Kubernetes runner
+  is the one that isolates a run; which runner an instance uses is the operator's choice.
 - **A run pod is as isolated as its cluster makes it.** Its container shares the node's kernel
   unless `runtime_class` names a sandboxing runtime. The start-up check tries the API server,
   the node and the metadata endpoints, not every address of the cluster: a cluster whose pods,

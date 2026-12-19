@@ -231,6 +231,10 @@ DNS, the broker and the internet. fournil runs beside the cluster with a kubecon
 under a service account of its own; either way the cluster needs a CNI that enforces
 NetworkPolicies.
 
+An instance that several teams share uses the Kubernetes runner: under the local one, an agent of
+any workspace reads what fournil's account reads, the other workspaces' runs, transcripts and
+credentials included (see Limitations in `ARCHITECTURE.md`).
+
 1. Build the run image, which holds pi, Node.js, git and mise, and push it where the cluster
    pulls from. The runs launch the image's pi; fournil still starts the one of
    `[runner.local.pi]` once, to list the models and their prices:

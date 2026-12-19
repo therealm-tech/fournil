@@ -81,4 +81,66 @@ describe("Join", () => {
 
     await waitFor(() => expect(window.location.pathname).toBe("/w/partners"));
   });
+
+  it("keeps nothing in the tab for a password login", async () => {
+    signedOutUntilLogIn();
+    renderInBrowserAt("/join#the-secret");
+
+    await screen.findByRole("heading", { name: "Log in" });
+
+    expect(window.sessionStorage.getItem("fournil.join")).toBeNull();
+  });
+
+  it("keeps the secret while a login provider signs the person in", async () => {
+    const data = sampleData();
+    server.use(
+      http.get("/api/v1/session", () =>
+        HttpResponse.json({
+          ...data.session,
+          user: null,
+          providers: [{ id: "sso", kind: "oidc", name: "SSO", loginUrl: "/api/v1/login/sso" }],
+        }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderInBrowserAt("/join#the-secret");
+    const provider = await screen.findByRole("link", { name: "Continue with SSO" });
+    provider.addEventListener("click", (event) => event.preventDefault());
+
+    await user.click(provider);
+
+    expect(JSON.parse(window.sessionStorage.getItem("fournil.join") ?? "{}")).toMatchObject({
+      secret: "the-secret",
+    });
+  });
+
+  it("joins with the secret kept for a provider login, and forgets it", async () => {
+    let sent: unknown;
+    server.use(
+      http.post("/api/v1/memberships", async ({ request }) => {
+        sent = await request.json();
+        return problem(422, "invalid-link");
+      }),
+    );
+    window.sessionStorage.setItem(
+      "fournil.join",
+      JSON.stringify({ secret: "kept", until: Date.now() + 60_000 }),
+    );
+
+    renderInBrowserAt("/join");
+
+    await waitFor(() => expect(sent).toEqual({ invitation: "kept" }));
+    expect(window.sessionStorage.getItem("fournil.join")).toBeNull();
+  });
+
+  it("ignores a secret kept longer than a login lasts", async () => {
+    window.sessionStorage.setItem(
+      "fournil.join",
+      JSON.stringify({ secret: "stale", until: Date.now() - 1 }),
+    );
+
+    renderInBrowserAt("/join");
+
+    expect(await screen.findByText(/Ask an owner or an admin/)).toBeInTheDocument();
+  });
 });

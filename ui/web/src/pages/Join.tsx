@@ -7,17 +7,36 @@ import { Failure, Loading } from "../components/states";
 import { workspaceHome } from "../workspace";
 
 /**
- * Keeps the link's secret for the length of a sign-in, which may go through a login provider
- * and come back to `/join` without it.
+ * A login provider signs people in on its own site and sends them back to `/join` without the
+ * link's secret, which `keep` holds in the tab meanwhile. It lasts as long as the server's
+ * login (10 minutes) and is read once, so a tab left mid-login cannot join for whoever signs in
+ * next.
  */
 const PENDING = "fournil.join";
+const PENDING_LIFETIME_MS = 10 * 60_000;
+
+function keep(secret: string): void {
+  window.sessionStorage.setItem(
+    PENDING,
+    JSON.stringify({ secret, until: Date.now() + PENDING_LIFETIME_MS }),
+  );
+}
+
+function kept(): string {
+  try {
+    const { secret, until } = JSON.parse(window.sessionStorage.getItem(PENDING) ?? "null") ?? {};
+    return typeof secret === "string" && typeof until === "number" && until > Date.now()
+      ? secret
+      : "";
+  } catch {
+    return "";
+  }
+}
 
 function usePendingSecret(): string {
   const fromLink = useLinkSecret();
-  const [secret] = useState(() => fromLink || window.sessionStorage.getItem(PENDING) || "");
-  useEffect(() => {
-    if (secret) window.sessionStorage.setItem(PENDING, secret);
-  }, [secret]);
+  const [secret] = useState(() => fromLink || kept());
+  useEffect(() => window.sessionStorage.removeItem(PENDING), []);
   return secret;
 }
 
@@ -31,7 +50,6 @@ function Joining({ secret }: { secret: string }) {
     sent.current = true;
     join.mutate(secret, {
       onSuccess: (workspace) => void navigate(workspaceHome(workspace.slug), { replace: true }),
-      onSettled: () => window.sessionStorage.removeItem(PENDING),
     });
   }, [join, secret, navigate]);
 
@@ -67,6 +85,6 @@ export function Join() {
       </Gate>
     );
   }
-  if (!session.data.user) return <Login />;
+  if (!session.data.user) return <Login onProvider={() => keep(secret)} />;
   return <Joining secret={secret} />;
 }

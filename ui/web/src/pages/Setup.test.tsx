@@ -96,6 +96,41 @@ describe("First sign-in guide", () => {
     expect(await screen.findByRole("heading", { name: "Repository" })).toBeInTheDocument();
   });
 
+  it("lets an instance admin attach a repository to the workspace", async () => {
+    const user = userEvent.setup();
+    const data = withFreshWorkspace();
+    renderAt("/w/mara/setup?step=repository", data);
+    await user.selectOptions(
+      await screen.findByRole("combobox", { name: "Repository" }),
+      "acme/infra",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Attach" }));
+
+    expect(await screen.findByRole("button", { name: "Next" })).toBeInTheDocument();
+    expect(data.holders[repositoryId("infra")]).toBe(FRESH);
+  });
+
+  it("asks an instance admin for no workspace slug", async () => {
+    renderAt("/w/mara/setup?step=repository", withFreshWorkspace());
+
+    await screen.findByRole("combobox", { name: "Repository" });
+
+    expect(screen.queryByRole("textbox", { name: "Workspace slug" })).not.toBeInTheDocument();
+  });
+
+  it("tells someone who is no instance admin who attaches the repositories", async () => {
+    const data = withFreshWorkspace();
+    if (data.session.user) data.session.user.instanceRole = null;
+
+    renderAt("/w/mara/setup?step=repository", data);
+
+    expect(
+      await screen.findByText(/An instance admin attaches this workspace's repositories/),
+    ).toHaveTextContent("Its slug: mara");
+    expect(screen.queryByRole("button", { name: "Attach" })).not.toBeInTheDocument();
+  });
+
   it.each([
     ["repository", "Model provider"],
     ["provider", "Default models"],

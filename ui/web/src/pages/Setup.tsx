@@ -1,9 +1,8 @@
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Navigate, useNavigate } from "react-router";
 import { useDefaults, useModelProviders, useSaveDefaults } from "../api/models";
-import { useSession } from "../api/queries";
+import { useRepositoryCount, useSession } from "../api/queries";
 import type { DefaultsResponse } from "../api/types";
-import { useHeldRepositories } from "../api/workspaces";
 import { AttachRepository } from "../components/AttachRepository";
 import {
   budgetDraft,
@@ -95,15 +94,27 @@ function ForgeStep({ onNext }: StepProps) {
   );
 }
 
+/** Where someone who is no instance admin learns who attaches the workspace's repositories. */
+function AskAnAdmin() {
+  const { slug } = useWorkspace();
+  return (
+    <p>
+      An instance admin attaches this workspace's repositories. Its slug:{" "}
+      <code className="mono">{slug}</code>
+    </p>
+  );
+}
+
 function RepositoryStep({ onNext }: StepProps) {
   const { slug } = useWorkspace();
-  const held = useHeldRepositories();
-  const attached = (held.data?.length ?? 0) > 0;
+  const session = useSession();
+  const held = useRepositoryCount();
+  const admin = Boolean(session.data?.user?.instanceRole);
   return (
     <Step
       step="repository"
       actions={
-        attached ? (
+        held.data ? (
           <button type="button" className="button primary" onClick={onNext}>
             Next
           </button>
@@ -112,7 +123,13 @@ function RepositoryStep({ onNext }: StepProps) {
         )
       }
     >
-      <AttachRepository workspaceSlug={slug} />
+      {session.data === undefined ? (
+        <Loading />
+      ) : admin ? (
+        <AttachRepository workspaceSlug={slug} />
+      ) : (
+        <AskAnAdmin />
+      )}
     </Step>
   );
 }
@@ -228,12 +245,12 @@ const STEPS: Record<Exclude<SetupStep, "workspace">, (props: StepProps) => React
  * `done`. The forge step holds nothing of the workspace's, so the guide resumes past it.
  */
 function useFirstMissing(enabled: boolean): SetupStep | "done" | undefined {
-  const held = useHeldRepositories();
+  const held = useRepositoryCount();
   const providers = useModelProviders(enabled);
   const defaults = useDefaults();
   if (!enabled) return undefined;
-  if (!held.data || !providers.data || !defaults.data) return undefined;
-  if (held.data.length === 0) return "repository";
+  if (held.data === undefined || !providers.data || !defaults.data) return undefined;
+  if (held.data === 0) return "repository";
   if (providers.data.length === 0) return "provider";
   if (!defaults.data.budget) return "models";
   return "done";

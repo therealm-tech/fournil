@@ -240,6 +240,74 @@ async fn refuses_the_token_of_a_closed_run() {
     assert_eq!(admitted, None);
 }
 
+#[tokio::test]
+async fn gives_the_url_the_runs_reach_the_bound_address_at() {
+    let address = "127.0.0.1:0".parse().unwrap();
+
+    let (_, url) = crate::bind(address, "http://fournil-broker.fournil.svc:7070/")
+        .await
+        .unwrap();
+
+    assert_eq!(url, "http://fournil-broker.fournil.svc:7070/mcp");
+}
+
+/// Serves a broker the runs reach at `http://broker.test:<port>/mcp`, on the loopback; returns
+/// it and the port.
+async fn served_as_a_service() -> (MessageBroker<MockEventLog>, u16, CancellationGuard) {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (log, _) = recording_log();
+    let broker = MessageBroker::new(log, format!("http://broker.test:{port}/mcp"), []);
+    let stop = tokio_util::sync::CancellationToken::new();
+    tokio::spawn(serve(listener, broker.clone(), stop.clone()));
+    (broker, port, stop.drop_guard())
+}
+
+/// The status of an MCP `initialize` sent to the loopback's `port` with `host` as `Host`.
+async fn initialize_as(port: u16, host: &str, token: &Secret) -> reqwest::StatusCode {
+    reqwest::Client::new()
+        .post(format!("http://127.0.0.1:{port}/mcp"))
+        .header("Host", host)
+        .header("Accept", "application/json, text/event-stream")
+        .bearer_auth(token.expose())
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        }))
+        .send()
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn answers_a_run_naming_it_by_its_url() {
+    let (broker, port, _stop) = served_as_a_service().await;
+    let access = broker.open(grant(1, "r1")).await.unwrap();
+
+    let status = initialize_as(port, &format!("broker.test:{port}"), &access.token).await;
+
+    assert_eq!(status, reqwest::StatusCode::OK);
+}
+
+#[tokio::test]
+async fn refuses_a_request_naming_another_host() {
+    let (broker, port, _stop) = served_as_a_service().await;
+    let access = broker.open(grant(1, "r1")).await.unwrap();
+
+    let status = initialize_as(port, &format!("rebound.test:{port}"), &access.token).await;
+
+    assert_eq!(status, reqwest::StatusCode::FORBIDDEN);
+}
+
 /// A broker serving on the loopback, until the test ends.
 async fn served() -> (MessageBroker<MockEventLog>, CancellationGuard) {
     let (listener, url) = bind_loopback().await.unwrap();

@@ -1,0 +1,20 @@
+# Stands for the pod of `fournil run`, with its labels: it answers on the broker's port, and on
+# another that nothing may reach.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: broker
+  namespace: fournil
+  labels:
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: reconciler
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: broker
+      image: fournil-run:dev
+      imagePullPolicy: Never
+      command:
+        - /opt/fournil/node/bin/node
+        - --eval
+        - for (const port of [7070, 7071]) require('net').createServer((s) => s.end('ok\n')).listen(port)

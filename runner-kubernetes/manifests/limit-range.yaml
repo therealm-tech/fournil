@@ -1,0 +1,18 @@
+# What a run pod gets when fournil's configuration sets no requests or limits: a run without
+# limits could starve its node. `runner.kubernetes` overrides these.
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: fournil-runs
+  namespace: fournil-runs
+spec:
+  limits:
+    - type: Container
+      default:
+        cpu: '2'
+        memory: 4Gi
+        ephemeral-storage: 20Gi
+      defaultRequest:
+        cpu: 500m
+        memory: 1Gi
+        ephemeral-storage: 1Gi

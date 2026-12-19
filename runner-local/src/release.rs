@@ -15,8 +15,8 @@ use domain::run::{Bundle, ReleaseRun, ReleaseSpec, RunEnd};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::process::EngineProcess;
-use crate::{Inner, RunError, remove_dir};
+use crate::host::{BundleError, Host, Place, Process};
+use crate::{Inner, Output, RunError, remove_dir, write_files};
 
 /// Why a releaser crashed, as its run's end gives it.
 #[derive(Debug, thiserror::Error)]
@@ -38,6 +38,16 @@ fn stopped() -> PortError {
     PortError::Transient(Box::new(RunError::Cancelled))
 }
 
+impl From<BundleError> for ReleaseError {
+    fn from(error: BundleError) -> Self {
+        match error {
+            BundleError::NothingCommitted => Self::NothingCommitted,
+            BundleError::NotOnBase(_) => Self::NotOnBase,
+            BundleError::Failed(reason) => Self::Bundle(reason),
+        }
+    }
+}
+
 impl From<ReleaseError> for RunEnd {
     fn from(error: ReleaseError) -> Self {
         Self::Crashed {
@@ -46,11 +56,12 @@ impl From<ReleaseError> for RunEnd {
     }
 }
 
-pub async fn run<E, A, B>(inner: &Inner<E, A, B>, spec: ReleaseSpec) -> PortResult<ReleaseRun>
+pub async fn run<E, A, B, H>(inner: &Inner<E, A, B, H>, spec: ReleaseSpec) -> PortResult<ReleaseRun>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    H: Host,
 {
     // Refused while the runner stops: the next start runs the release again.
     let (stop, done) = inner
@@ -77,8 +88,8 @@ where
     released
 }
 
-async fn release<E, A, B>(
-    inner: &Inner<E, A, B>,
+async fn release<E, A, B, H>(
+    inner: &Inner<E, A, B, H>,
     spec: &ReleaseSpec,
     run_dir: &Path,
     stop: &CancellationToken,
@@ -87,6 +98,7 @@ where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    H: Host,
 {
     let shared = &inner.shared;
     let target = &spec.target;
@@ -94,23 +106,52 @@ where
         let workspace = shared
             .workspace(run_dir, target, Some(&target.checkout), true)
             .await?;
-        let mise_env = shared.mise(&workspace).await?;
-        PortResult::Ok((workspace, mise_env))
+        let engine_state = inner.artifacts.engine_state_dir(&spec.run).await?;
+        let layout = shared.layout(&spec.run, run_dir, workspace, None, engine_state);
+        let invocation = inner
+            .engine
+            .release_invocation(spec, &inner.host.dirs(&layout).engine_state);
+        write_files(&layout.engine_state, &invocation.files).await?;
+        let place = inner
+            .host
+            .prepare(&shared.git, &layout, invocation, shared.run_env())
+            .await?;
+        PortResult::Ok((layout, place))
     };
-    let (workspace, mise_env) = tokio::select! {
+    let (layout, place) = tokio::select! {
         prepared = prepared => prepared?,
         () = stop.cancelled() => return Err(stopped()),
     };
-    let engine_state = inner.artifacts.engine_state_dir(&spec.run).await?;
-    let invocation = inner.engine.release_invocation(spec, &engine_state);
-    let env = shared.engine_env(run_dir, mise_env).await?;
+    let released = release_in(inner, spec, &layout.engine_state, run_dir, &place, stop).await;
+    place.close().await;
+    released
+}
+
+/// Runs the releaser in `place` to its end, and bundles its commit once it is done.
+async fn release_in<E, A, B, H>(
+    inner: &Inner<E, A, B, H>,
+    spec: &ReleaseSpec,
+    engine_state: &Path,
+    run_dir: &Path,
+    place: &H::Place,
+    stop: &CancellationToken,
+) -> PortResult<ReleaseRun>
+where
+    E: Engine + 'static,
+    A: ArtifactStore + 'static,
+    B: Broker + 'static,
+    H: Host,
+{
+    let shared = &inner.shared;
     let started_at = jiff::Timestamp::now();
-    let process = EngineProcess::spawn(invocation, env, &workspace, &engine_state)
-        .await
-        .map_err(RunError::Spawn)?;
+    let started = match place.spawn().await {
+        Ok(process) => Output::new(process, engine_state).await,
+        Err(error) => Err(error),
+    };
+    let output = started.map_err(RunError::Spawn)?;
     let (end, usage) = follow(
         inner.engine.reader(Role::Releaser, &spec.model),
-        process,
+        output,
         spec.budget,
         shared.config.release_timeout,
         shared.config.stop_grace,
@@ -125,7 +166,7 @@ where
             outcome: Outcome::Releaser(ReleaserOutcome::Done { .. })
         }
     ) {
-        match bundle(inner, spec, run_dir, &workspace).await {
+        match bundle(inner, spec, run_dir, place).await {
             Ok(bundle) => bundled = Some(bundle),
             Err(error) => end = error.into(),
         }
@@ -143,7 +184,7 @@ where
 /// stops it; returns how it ended and what it used.
 async fn follow(
     mut reader: impl StreamReader,
-    mut process: EngineProcess,
+    mut output: Output<impl Process>,
     budget: Amount,
     timeout: Duration,
     grace: Duration,
@@ -157,21 +198,20 @@ async fn follow(
         tokio::select! {
             biased;
             () = stop.cancelled() => {
-                process.stop(grace).await;
+                output.process.stop(grace).await;
                 return (Err(stopped()), usage);
             }
             () = &mut deadline => {
-                process.stop(grace).await;
+                output.process.stop(grace).await;
                 return (Ok(ReleaseError::Timeout.into()), usage);
             }
-            line = process.lines.next_line() => match line {
+            line = output.next_line() => match line {
                 Ok(Some(line)) => {
-                    process.log_line(&line).await;
                     match reader.read_line(&line) {
                         Ok(Some(EngineEvent::Used { usage: used })) => {
                             usage = used;
                             if ending.is_none() && usage.spends(budget) {
-                                process.stop(grace).await;
+                                output.process.stop(grace).await;
                                 return (Ok(RunEnd::BudgetSpent), usage);
                             }
                         }
@@ -194,7 +234,7 @@ async fn follow(
             },
         }
     }
-    let (status, stderr) = process.wait().await;
+    let (status, stderr) = output.process.wait().await;
     debug!(?status, "releaser exited");
     let ending = ending.unwrap_or_else(|| {
         ReleaseError::Crashed(match status {
@@ -233,38 +273,28 @@ fn ended(event: EngineEvent) -> Option<(RunEnd, Usage)> {
 }
 
 /// Saves the bundle of the release commit, on the release branch, as the run's.
-async fn bundle<E, A, B>(
-    inner: &Inner<E, A, B>,
+async fn bundle<E, A, B, H>(
+    inner: &Inner<E, A, B, H>,
     spec: &ReleaseSpec,
     run_dir: &Path,
-    workspace: &Path,
+    place: &H::Place,
 ) -> Result<Bundle, ReleaseError>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    H: Host,
 {
-    let git = &inner.shared.git;
     let base = &spec.target.base;
-    let tip = git
-        .head(workspace)
-        .await
-        .map_err(|e| ReleaseError::Bundle(e.to_string()))?;
-    if tip == *base {
-        return Err(ReleaseError::NothingCommitted);
-    }
-    if !git.is_ancestor(workspace, base, &tip).await {
-        return Err(ReleaseError::NotOnBase);
-    }
     let branch = Release {
         repo: spec.target.repo.clone(),
         version: spec.version.clone(),
     }
     .branch();
     let path = run_dir.join(crate::BUNDLE);
-    git.bundle(workspace, &branch, base, &tip, &path)
-        .await
-        .map_err(|e| ReleaseError::Bundle(e.to_string()))?;
+    let tip = place
+        .bundle(&inner.shared.git, &branch, base, &path)
+        .await?;
     inner
         .artifacts
         .save_bundle(&spec.run, &path)

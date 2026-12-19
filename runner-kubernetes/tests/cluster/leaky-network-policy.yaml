@@ -1,0 +1,16 @@
+# Isolates the run pods on paper only: it allows every connection out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fournil-runs
+  namespace: fournil-leaky
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fournil
+      app.kubernetes.io/component: run
+  policyTypes:
+    - Ingress
+    - Egress
+  egress:
+    - {}

@@ -3,6 +3,10 @@ min_version = "2026.12.3"
 [tools]
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
 "github:groupbees/pollen" = "0.8.0"
+hadolint = "2.16.1"
+# The disposable cluster the Kubernetes runner's tests run against.
+k3d = "5.9.0"
+kubectl = "1.38.0"
 # The agent every run starts; its version is the engine's.
 "npm:@earendil-works/pi-coding-agent" = "1.10.0"
 # The web UI's toolchain; npm ships with it.

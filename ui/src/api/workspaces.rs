@@ -99,7 +99,7 @@ pub fn slug(value: &str) -> Result<(), ValidationError> {
     }
 }
 
-fn named(value: &str) -> Result<(), ValidationError> {
+pub(super) fn named(value: &str) -> Result<(), ValidationError> {
     if value.trim().is_empty() {
         Err(ValidationError::new("blank").with_message("a name is needed".into()))
     } else {

@@ -55,6 +55,22 @@ pub enum ApiError {
     LastOwner,
     #[error("another workspace holds this repository")]
     HeldElsewhere,
+    /// The operator set no `model_providers.key_file`.
+    #[error("the operator has set no key for model credentials")]
+    NoCredentialsKey,
+    #[error("another one of the workspace has this name")]
+    NameTaken,
+    /// What uses it, by name: `defaults`, or a profile's name.
+    #[error("the defaults or a profile use this provider")]
+    ProviderInUse(Vec<String>),
+    /// The dollar profiles a change would leave on a model with no price, by name.
+    #[error("dollar profiles would follow a model with no price")]
+    UnpricedProfiles(Vec<String>),
+    /// A stored credential that the key file no longer opens: it was replaced.
+    #[error("the stored credential does not open with the current key: enter it again")]
+    CredentialUnreadable,
+    #[error("the model provider did not answer")]
+    ProviderUnavailable,
 }
 
 /// The body of every error.
@@ -85,10 +101,15 @@ impl ApiError {
             | Self::LastSignInMethod
             | Self::SlugTaken
             | Self::LastOwner
-            | Self::HeldElsewhere => StatusCode::CONFLICT,
+            | Self::HeldElsewhere
+            | Self::NoCredentialsKey
+            | Self::NameTaken
+            | Self::ProviderInUse(_)
+            | Self::UnpricedProfiles(_)
+            | Self::CredentialUnreadable => StatusCode::CONFLICT,
             Self::Moved(_) => StatusCode::PERMANENT_REDIRECT,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
-            Self::Forge => StatusCode::BAD_GATEWAY,
+            Self::Forge | Self::ProviderUnavailable => StatusCode::BAD_GATEWAY,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -114,7 +135,25 @@ impl ApiError {
             Self::SlugTaken => "slug-taken",
             Self::LastOwner => "last-owner",
             Self::HeldElsewhere => "held-elsewhere",
+            Self::NoCredentialsKey => "no-credentials-key",
+            Self::NameTaken => "name-taken",
+            Self::ProviderInUse(_) => "provider-in-use",
+            Self::UnpricedProfiles(_) => "unpriced-profiles",
+            Self::CredentialUnreadable => "credential-unreadable",
+            Self::ProviderUnavailable => "provider-unavailable",
         }
+    }
+}
+
+impl ApiError {
+    /// 422 for the one field `field` of the body, saying why.
+    pub fn field(field: &'static str, message: impl Into<String>) -> Self {
+        let mut errors = validator::ValidationErrors::new();
+        errors.add(
+            field,
+            validator::ValidationError::new("invalid").with_message(message.into().into()),
+        );
+        Self::Invalid(errors)
     }
 }
 
@@ -124,6 +163,9 @@ impl IntoResponse for ApiError {
         let detail = match &self {
             Self::Invalid(errors) => Some(errors.to_string()),
             Self::InvalidBody(detail) => Some(detail.clone()),
+            Self::ProviderInUse(names) | Self::UnpricedProfiles(names) if !names.is_empty() => {
+                Some(names.join(", "))
+            }
             _ => None,
         };
         let body = ProblemResponse {

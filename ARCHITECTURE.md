@@ -55,6 +55,7 @@ flowchart LR
   ui -->|"ticket state"| forge
   ui -->|"accounts, workspaces, credentials"| database
   ui -->|"OAuth, OpenID Connect"| providers["login providers"]
+  ui -->|"list models, to prove a credential"| models["model providers<br/>Anthropic / OpenAI-compatible"]
 ```
 
 ## Components
@@ -418,6 +419,53 @@ only of an `http` or `https` URL: the few constructs a note uses, with no depend
 Files under `/assets/` are named after a hash of their content and cached for a year; `index.html`
 is revalidated on every load.
 
+#### Model providers
+
+A workspace calls models through its own providers, kept in `model_providers` with the models an
+OpenAI-compatible one declares in `provider_models`: an Anthropic API key, a Claude subscription
+token, or an endpoint speaking the API of OpenAI. Owners and admins alone read and change them,
+through `/api/v1/workspaces/{slug}/model-providers`; members and viewers get 403. A credential
+enters through the API and never leaves it: answers say whether one is stored, a change without
+one keeps it, and neither the logs nor the errors carry it.
+
+Before a provider is saved, a new credential or base URL is proven with one call listing the
+provider's models, which costs nothing: `GET /v1/models` on the Anthropic API, with `x-api-key`
+or, for a subscription token, a bearer and the `oauth-2025-04-20` beta, and `GET {base URL}/models`
+for an endpoint. The call follows no redirect and gives up after ten seconds; a refusal is a 422
+on the field to fix, and nothing is saved. An endpoint's base URL is refused before any request
+unless it is `https://`, carries no user, query or fragment, and its host and port are listed in
+`model_providers.openai_compatible_hosts`: a workspace admin cannot point fournil at an internal
+service the operator did not name. The check sits behind the `ProviderCheck` trait of
+[ui/src/models.rs](ui/src/models.rs), which the tests replace.
+
+A credential is sealed by [store-postgres/src/credentials.rs](store-postgres/src/credentials.rs)
+with AES-256-GCM, a fresh 96-bit nonce from the OS for each seal, under a key HKDF-SHA256 derives
+from `model_providers.key_file` with the info `fournil model credentials v1`, so it shares
+nothing with the session key. The associated data binds the ciphertext to its row:
+`fournil-provider`, the workspace's id and the provider's id, so a ciphertext copied to another
+row or workspace does not open. Without the key file, `fournil ui` starts and every change to a
+provider answers 409 `no-credentials-key`; a key file under 32 bytes stops it at start-up.
+
+The Anthropic kinds offer pi's Anthropic models with their prices, which `fournil ui` reads once
+at start-up with a placeholder key and pi offline, and keeps in memory: when pi cannot be read,
+it serves with none and says so in its log. An endpoint offers the models declared on it, with
+the prices given, if any.
+
+`profiles` holds a workspace's defaults, the one row with no name, and its named profiles, each
+with a budget; `profile_models` holds the model of each role a row sets. The defaults set all four
+roles and the release budget; a profile sets some of the spec check, the author and the
+reviewer, follows the defaults for the others and the releaser, and copies the defaults' budget
+when created without one. A partial unique index keeps one defaults row per workspace. A
+profile's model references its provider through `(workspace_id, provider_id)`, so it can name
+none of another workspace's, and the reference is checked at commit: deleting a workspace
+cascades to both tables in no set order, while deleting a provider still in use is refused, the
+API answering 409 `provider-in-use` with what uses it. The API refuses a model its provider does
+not offer, and a dollar budget on a model with no price, its own or one it follows: a change to
+the defaults that would leave a dollar profile on such a model answers 409 `unpriced-profiles`,
+naming the profiles. The defaults and profiles, with their models, are for owners and admins;
+every member and viewer reads `/budgets`, the caps of the defaults and of each profile and the
+models without a price each runs with, by provider name, since they say what a ticket may spend.
+
 #### Accounts and sign-in
 
 Everyone who uses the UI has an account in the database: an email, an optional password, an
@@ -588,6 +636,12 @@ takes the UI's page or an allowed origin.
 | member invitations | an admin demoted or removed | a link works only while its creator still grants its role |
 | member invitations | the secret left in the browser or a URL during a provider login | it goes in the login form's body and, as its SHA-256, in the sealed login cookie of that login alone, never in storage, a URL or a log |
 | provider logins | another site starting a login, to sign a browser in to an account it controls | a login starts only from a form the UI's own pages post, checked by its `Origin` |
+| model credentials | a copy of the database | AES-256-GCM under a key that lives in a file of the operator's, never in the database |
+| model credentials | a sealed row copied to another provider or workspace | the associated data names the workspace and the provider: it does not open there |
+| model credentials | an admin, or a stolen admin session, reading one back | no answer, log or error carries it; a change only replaces it |
+| model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
+| model credentials key | a copy of the database without the key file | the credentials stay sealed |
+| model credentials key | the key file leaked | it opens every credential of a database copy: replacing it, and every credential, is the remedy |
 
 What it does not stop: a person who holds an admin's session invites anyone while it lasts; a
 stolen cookie works until it expires, the account's epoch changes, or the person logs out on that
@@ -846,7 +900,7 @@ question moves its label on.
 | forges | each forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
 | event log | fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
-| database | fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil run`, and the UI's accounts, linked identities, API tokens, invitations and password resets | which instance is active, who signs in to the UI |
+| database | fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil run`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members, model providers with their sealed credentials, defaults and profiles | which instance is active, who signs in to the UI, what each workspace runs with |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's super admin, login providers and email allowlist | what fournil may do |
 | repository | the project | conventions, test commands, skills, its release skill, `mise.toml` | how the work is done |
@@ -1170,6 +1224,11 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   message without a valid outcome ends the run as crashed, and the attempt counts.
 - **A run stopped before its engine reports its usage records less than it spent**: nothing when
   it is cancelled or dies with fournil, and the budgets and caps count what it records.
+- **The models and budgets of `fournil run` come from `[roles]` and `[budgets]`.** The
+  providers, defaults and profiles a workspace sets are stored and checked, and no run reads
+  them.
+- **A new credentials key leaves the stored credentials sealed.** There is no rotation: each
+  provider's credential is entered again under the new key.
 - **`fournil ui` shows the budgets it read at start-up**: it reads `[budgets]` once, while
   `fournil run` reads it before each pass.
 - **A release run stopped with fournil has no `run.ended`**: only the release circuit's memory

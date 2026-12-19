@@ -349,6 +349,18 @@ impl Accounts {
         crate::workspaces::Workspaces::new(self.pool.clone())
     }
 
+    /// The workspaces' model providers, on the same database.
+    #[must_use]
+    pub fn providers(&self) -> crate::providers::ModelProviders {
+        crate::providers::ModelProviders::new(self.pool.clone())
+    }
+
+    /// The workspaces' defaults and profiles, on the same database.
+    #[must_use]
+    pub fn profiles(&self) -> crate::profiles::Profiles {
+        crate::profiles::Profiles::new(self.pool.clone())
+    }
+
     /// # Errors
     ///
     /// The database's.

@@ -81,15 +81,19 @@ describe("Nav", () => {
       within(settings)
         .getAllByRole("link")
         .map((link) => link.textContent?.trim()),
-    ).toEqual(["Members", "Repositories", "Settings"]);
+    ).toEqual(["Members", "Repositories", "Model providers", "Profiles", "Budget", "Settings"]);
   });
 
-  it("keeps the settings pages from a member", async () => {
+  it("offers a member the budget alone of the settings pages", async () => {
     renderAt("/w/acme/history", sampleDataAs("member"));
 
-    await screen.findByRole("navigation", { name: "Main" });
+    const settings = await screen.findByRole("navigation", { name: "Workspace" });
 
-    expect(screen.queryByRole("navigation", { name: "Workspace" })).not.toBeInTheDocument();
+    expect(
+      within(settings)
+        .getAllByRole("link")
+        .map((link) => link.textContent?.trim()),
+    ).toEqual(["Budget"]);
   });
 
   it("hides the messages from a viewer", async () => {

@@ -2,7 +2,10 @@ import { HttpResponse, http } from "msw";
 import type {
   CostGroupResponse,
   CreatedTokenResponse,
+  CreateModelProviderRequest,
+  CreateProfileRequest,
   CreateTokenRequest,
+  DefaultsResponse,
   EventResponse,
   InvitationResponse,
   LinkResponse,
@@ -10,8 +13,14 @@ import type {
   MemberResponse,
   MessageResponse,
   MilestoneResponse,
+  ModelChoiceRequest,
+  ModelChoiceResponse,
+  ModelProviderResponse,
+  ModelResponse,
   Page,
   ProblemResponse,
+  ProfileBudgetResponse,
+  ProfileResponse,
   ProjectResponse,
   ReachableRepositoryResponse,
   ReleaseResponse,
@@ -23,12 +32,15 @@ import type {
   TicketSummaryResponse,
   TokenResponse,
   TranscriptEntryResponse,
+  UpdateDefaultsRequest,
+  UpdateModelProviderRequest,
+  UpdateProfileRequest,
   UpdateUserRequest,
   UserResponse,
   WorkspaceResponse,
   WorkspaceRole,
 } from "../api/types";
-import { managesMember } from "../roles";
+import { managesMember, managesWorkspace } from "../roles";
 import { sumCosts } from "../spend";
 import type { FakeData } from "./data";
 
@@ -58,8 +70,8 @@ function link(page: "invite" | "reset" | "join"): LinkResponse {
   };
 }
 
-export function problem(status: number, type: string): Response {
-  const body: ProblemResponse = { type, title: type, status };
+export function problem(status: number, type: string, detail?: string): Response {
+  const body: ProblemResponse = { type, title: type, status, ...(detail ? { detail } : {}) };
   return Response.json(body, {
     status,
     headers: { "Content-Type": "application/problem+json" },
@@ -125,6 +137,51 @@ export function createHandlers(data: FakeData) {
       workspace(params)?.role === "viewer" ? stripFreeText(found) : found;
 
   const membersOf = (id: string) => data.members[id] ?? [];
+
+  const providersOf = (id: string) => data.modelProviders[id] ?? [];
+  const profilesOf = (id: string) => data.profiles[id] ?? [];
+
+  const offered = (provider: ModelProviderResponse): ModelResponse[] =>
+    provider.kind === "openaiCompatible" ? provider.models : data.anthropicModels;
+
+  const chosen = (
+    seat: WorkspaceResponse,
+    choice: ModelChoiceRequest | null | undefined,
+  ): ModelChoiceResponse | null => {
+    if (!choice) return null;
+    const provider = providersOf(seat.id).find((candidate) => candidate.id === choice.providerId);
+    return {
+      providerId: choice.providerId,
+      providerName: provider?.name ?? null,
+      model: choice.model,
+    };
+  };
+
+  /** What uses a model of `providerId` that `affected` picks, any of them by default. */
+  const usedBy = (
+    seat: WorkspaceResponse,
+    providerId: string,
+    affected: (model: string) => boolean = () => true,
+  ): string[] => {
+    const uses = (models: object) =>
+      Object.values(models).some(
+        (choice: ModelChoiceResponse | null | undefined) =>
+          choice?.providerId === providerId && affected(choice.model),
+      );
+    const defaults = data.defaults[seat.id];
+    return [
+      ...(defaults && uses(defaults.models) ? ["defaults"] : []),
+      ...profilesOf(seat.id)
+        .filter((profile) => uses(profile.models))
+        .map((profile) => profile.name),
+    ];
+  };
+
+  const profileModels = (seat: WorkspaceResponse, request: CreateProfileRequest["models"]) => ({
+    specCheck: chosen(seat, request?.specCheck),
+    author: chosen(seat, request?.author),
+    reviewer: chosen(seat, request?.reviewer),
+  });
 
   const taken = (slug: string) =>
     data.workspaces.some((candidate) => candidate.slug === slug) ||
@@ -218,6 +275,233 @@ export function createHandlers(data: FakeData) {
       if (found === undefined) return notFound("workspace");
       if (found.role !== "owner") return forbidden();
       data.workspaces = data.workspaces.filter((candidate) => candidate.id !== found.id);
+      return noContent();
+    }),
+
+    http.get(`${W}/model-providers`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      return HttpResponse.json<Page<ModelProviderResponse>>(
+        paginate(providersOf(found.id), new URL(request.url)),
+      );
+    }),
+
+    http.post(`${W}/model-providers`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const body = (await request.json()) as CreateModelProviderRequest;
+      if (body.credential === "refused") {
+        return problem(422, "invalid", "credential: the provider refused this credential");
+      }
+      if (providersOf(found.id).some((provider) => provider.name === body.name)) {
+        return problem(409, "name-taken");
+      }
+      const now = new Date().toISOString();
+      const created: ModelProviderResponse = {
+        id: crypto.randomUUID(),
+        name: body.name,
+        kind: body.kind,
+        baseUrl: body.baseUrl ?? null,
+        credentialStored: Boolean(body.credential),
+        models: (body.models ?? []).map((model) => ({
+          id: model.id,
+          inputUsdPerMtok: model.inputUsdPerMtok ?? null,
+          outputUsdPerMtok: model.outputUsdPerMtok ?? null,
+        })),
+        creatorId: me(),
+        createdAt: now,
+        updatedAt: now,
+      };
+      data.modelProviders[found.id] = [...providersOf(found.id), created];
+      return HttpResponse.json(created, { status: 201 });
+    }),
+
+    http.patch(`${W}/model-providers/:providerId`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const provider = providersOf(found.id).find((p) => p.id === String(params.providerId));
+      if (provider === undefined) return notFound("provider");
+      const body = (await request.json()) as UpdateModelProviderRequest;
+      if (body.credential === "refused") {
+        return problem(422, "invalid", "credential: the provider refused this credential");
+      }
+      if (body.models) {
+        const kept = new Set(body.models.map((model) => model.id));
+        const users = usedBy(found, provider.id, (model) => !kept.has(model));
+        if (users.length > 0) return problem(409, "provider-in-use", users.join(", "));
+        provider.models = body.models.map((model) => ({
+          id: model.id,
+          inputUsdPerMtok: model.inputUsdPerMtok ?? null,
+          outputUsdPerMtok: model.outputUsdPerMtok ?? null,
+        }));
+      }
+      if (body.name) provider.name = body.name;
+      if (body.baseUrl) provider.baseUrl = body.baseUrl;
+      if (body.credential) provider.credentialStored = true;
+      provider.updatedAt = new Date().toISOString();
+      return HttpResponse.json(provider);
+    }),
+
+    http.delete(`${W}/model-providers/:providerId`, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const id = String(params.providerId);
+      const users = usedBy(found, id);
+      if (users.length > 0) return problem(409, "provider-in-use", users.join(", "));
+      data.modelProviders[found.id] = providersOf(found.id).filter((p) => p.id !== id);
+      return noContent();
+    }),
+
+    http.get(`${W}/model-providers/:providerId/models`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const provider = providersOf(found.id).find((p) => p.id === String(params.providerId));
+      if (provider === undefined) return notFound("provider");
+      return HttpResponse.json<Page<ModelResponse>>(
+        paginate(offered(provider), new URL(request.url)),
+      );
+    }),
+
+    http.get(`${W}/budgets`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      const defaults = data.defaults[found.id];
+      const unpricedOnce = (choices: (ModelChoiceResponse | null | undefined)[]) =>
+        choices.flatMap((choice) => {
+          const provider = providersOf(found.id).find((p) => p.id === choice?.providerId);
+          const model = provider && offered(provider).find((m) => m.id === choice?.model);
+          return provider &&
+            model &&
+            (model.inputUsdPerMtok == null || model.outputUsdPerMtok == null)
+            ? [{ providerName: provider.name, model: model.id }]
+            : [];
+        });
+      const unpriced = (choices: (ModelChoiceResponse | null | undefined)[]) =>
+        unpricedOnce(choices).filter(
+          (found, index, all) =>
+            all.findIndex(
+              (other) => other.providerName === found.providerName && other.model === found.model,
+            ) === index,
+        );
+      const rows: ProfileBudgetResponse[] = [
+        ...(defaults?.budget
+          ? [
+              {
+                profileName: null,
+                budget: defaults.budget,
+                unpriced: unpriced(Object.values(defaults.models)),
+              },
+            ]
+          : []),
+        ...profilesOf(found.id).map((profile) => ({
+          profileName: profile.name,
+          budget: profile.budget,
+          unpriced: unpriced(
+            (["specCheck", "author", "reviewer"] as const).map(
+              (role) => profile.models[role] ?? defaults?.models[role],
+            ),
+          ),
+        })),
+      ];
+      return HttpResponse.json<Page<ProfileBudgetResponse>>(paginate(rows, new URL(request.url)));
+    }),
+
+    http.get(`${W}/defaults`, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      return HttpResponse.json<DefaultsResponse>(
+        data.defaults[found.id] ?? {
+          models: { specCheck: null, author: null, reviewer: null, releaser: null },
+          budget: null,
+          updatedAt: null,
+        },
+      );
+    }),
+
+    http.put(`${W}/defaults`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const body = (await request.json()) as UpdateDefaultsRequest;
+      const saved: DefaultsResponse = {
+        models: {
+          specCheck: chosen(found, body.models.specCheck),
+          author: chosen(found, body.models.author),
+          reviewer: chosen(found, body.models.reviewer),
+          releaser: chosen(found, body.models.releaser),
+        },
+        budget: {
+          unit: body.budget.unit,
+          perTicket: body.budget.perTicket,
+          attempts: body.budget.attempts,
+          perDay: body.budget.perDay ?? null,
+          perMilestone: body.budget.perMilestone ?? null,
+          perRelease: body.budget.perRelease,
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      data.defaults[found.id] = saved;
+      return HttpResponse.json(saved);
+    }),
+
+    http.get(`${W}/profiles`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      return HttpResponse.json<Page<ProfileResponse>>(
+        paginate(profilesOf(found.id), new URL(request.url)),
+      );
+    }),
+
+    http.post(`${W}/profiles`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const body = (await request.json()) as CreateProfileRequest;
+      if (profilesOf(found.id).some((profile) => profile.name === body.name)) {
+        return problem(409, "name-taken");
+      }
+      const budget = body.budget ?? data.defaults[found.id]?.budget;
+      if (!budget) return problem(422, "invalid", "budget: the workspace has no default budget");
+      const now = new Date().toISOString();
+      const created: ProfileResponse = {
+        name: body.name,
+        label: `fournil::profile::${body.name}`,
+        models: profileModels(found, body.models),
+        budget: { ...budget, perRelease: null },
+        createdAt: now,
+        updatedAt: now,
+      };
+      data.profiles[found.id] = [...profilesOf(found.id), created];
+      return HttpResponse.json(created, { status: 201 });
+    }),
+
+    http.put(`${W}/profiles/:profileName`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const profile = profilesOf(found.id).find((p) => p.name === String(params.profileName));
+      if (profile === undefined) return notFound("profile");
+      const body = (await request.json()) as UpdateProfileRequest;
+      profile.models = profileModels(found, body.models);
+      profile.budget = { ...body.budget, perRelease: null };
+      profile.updatedAt = new Date().toISOString();
+      return HttpResponse.json(profile);
+    }),
+
+    http.delete(`${W}/profiles/:profileName`, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      data.profiles[found.id] = profilesOf(found.id).filter(
+        (profile) => profile.name !== String(params.profileName),
+      );
       return noContent();
     }),
 

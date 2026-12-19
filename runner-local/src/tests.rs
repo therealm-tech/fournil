@@ -865,9 +865,12 @@ fn fake_mise(dir: &Path) -> PathBuf {
     mise
 }
 
+/// A `mise.toml` setting a variable, which the fake mise gives back.
+const MISE_ENV: (&str, &str) = ("mise.toml", "[env]\nFROM_MISE = \"yes\"\n");
+
 #[tokio::test]
 async fn installs_the_tools_of_the_ticket_repository_for_the_engine() {
-    let fx = Fixture::with_files(&[("mise.toml", "[tools]\n")]);
+    let fx = Fixture::with_files(&[MISE_ENV]);
     let mut config = fx.config();
     config.mise = fake_mise(fx.dir.path());
     let runner = fx.runner_with(
@@ -888,6 +891,46 @@ async fn installs_the_tools_of_the_ticket_repository_for_the_engine() {
     assert_eq!(calls, ["install", "env"]);
     let workspace = log.lines().next().unwrap().split(' ').nth(1).unwrap();
     assert!(workspace.ends_with("/runs/r1/workspace"), "{workspace}");
+}
+
+#[tokio::test]
+async fn runs_no_mise_and_gives_none_of_its_variables_to_a_spec_check_or_a_reviewer() {
+    for role in [Role::SpecCheck, Role::Reviewer] {
+        let fx = Fixture::with_files(&[MISE_ENV]);
+        let mut config = fx.config();
+        config.mise = fake_mise(fx.dir.path());
+        let runner = fx.runner_with(config, "env > \"$STATE/env\"; echo needs_input");
+        let mut spec = fx.spec("r1");
+        spec.role = role;
+
+        run_to_end(&runner, &fx.artifacts, spec).await;
+
+        assert!(
+            !fx.dir.path().join("mise.log").exists(),
+            "{role:?} ran mise"
+        );
+        let env = fx.read_state("r1", "env").await;
+        let from_mise: Vec<_> = env
+            .lines()
+            .filter(|l| l.starts_with("MISE_") || l.starts_with("FROM_MISE="))
+            .collect();
+        assert_eq!(from_mise, [] as [&str; 0], "{role:?}");
+    }
+}
+
+#[tokio::test]
+async fn installs_the_tools_of_the_released_repository_for_the_releaser() {
+    let fx = Fixture::with_files(&[MISE_ENV]);
+    let mut config = fx.config();
+    config.mise = fake_mise(fx.dir.path());
+    let runner = fx.runner_with(
+        config,
+        "echo \"$FROM_MISE\" > \"$STATE/mise\"; echo release_failed",
+    );
+
+    runner.release(release_spec(&fx)).await.unwrap();
+
+    assert_eq!(fx.read_state("rel1", "mise").await, "yes");
 }
 
 #[tokio::test]

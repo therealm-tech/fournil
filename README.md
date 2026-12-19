@@ -32,7 +32,7 @@ fournil runs that loop. The human work is deciding what to build.
 ### Prerequisites
 
 - Git, and [mise](https://mise.jdx.dev/getting-started.html), which installs each managed
-  repository's own tools from its `mise.toml` before an agent runs.
+  repository's own tools from its `mise.toml` before an author or a releaser runs.
 - The [pi](https://github.com/earendil-works/pi) coding agent, `pi`, which needs Node.js ≥ 22.19,
   at the version fournil is tested with:
 

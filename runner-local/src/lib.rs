@@ -123,10 +123,11 @@ impl Shared {
         env::passed_through(&self.config.pass_env)
     }
 
-    /// The run as laid out in `run_dir`.
+    /// The run of `role` as laid out in `run_dir`.
     fn layout(
         &self,
         run: &RunId,
+        role: Role,
         run_dir: &Path,
         workspace: PathBuf,
         mirrors: Option<PathBuf>,
@@ -140,7 +141,18 @@ impl Shared {
             mirrors,
             engine_state,
             home: self.config.home.clone(),
+            tools: gets_tools(role),
         }
+    }
+}
+
+/// Whether a run of `role` gets its workspace's tools from mise, and their environment. The
+/// spec check and the reviewer run no command, and read a branch agents wrote: its `mise.toml`
+/// would set their engine's variables, `NODE_OPTIONS` among them, and so run code in it.
+fn gets_tools(role: Role) -> bool {
+    match role {
+        Role::Author | Role::Releaser => true,
+        Role::SpecCheck | Role::Reviewer => false,
     }
 }
 
@@ -438,7 +450,14 @@ where
             .await?;
         let mirrors = shared.mirrors(run_dir, &spec.workspace.mirrors).await?;
         let broker = self.open_broker(spec).await?;
-        let layout = shared.layout(&spec.run, run_dir, workspace, Some(mirrors), engine_state);
+        let layout = shared.layout(
+            &spec.run,
+            spec.role,
+            run_dir,
+            workspace,
+            Some(mirrors),
+            engine_state,
+        );
         let invocation = self
             .engine
             .invocation(spec, &self.host.dirs(&layout), broker.as_ref());

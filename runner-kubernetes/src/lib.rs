@@ -332,6 +332,12 @@ impl Pods {
     }
 }
 
+/// Whether mise installs the workspace's tools in the pod of the run laid out as `layout`, and
+/// gives the engine their environment.
+fn installs_tools(layout: &Layout) -> bool {
+    layout.tools && host::has_mise_config(&layout.workspace)
+}
+
 /// The variables of the run's Secret: its home, then `env`, then the invocation's own.
 fn secret_env(env: Env, invocation: &Invocation) -> BTreeMap<String, String> {
     std::iter::once(("HOME".to_owned(), pod::HOME.to_owned()))
@@ -384,7 +390,7 @@ impl Host for Pods {
             .await
             .map_err(|e| prepare(e.into()))?;
         let _ = tokio::fs::remove_file(&archive).await;
-        let tools = if host::has_mise_config(&layout.workspace) {
+        let tools = if installs_tools(layout) {
             place::mise(&shell, &names)
                 .await
                 .map_err(|e| prepare(e.into()))?
@@ -499,6 +505,47 @@ mod tests {
         let policy = policy(&[("app", "other")], &["Ingress", "Egress"]);
 
         assert!(!isolates_runs(&policy));
+    }
+
+    /// A run laid out in `dir`, whose workspace's `mise.toml` sets a variable.
+    fn layout_with_mise_env(dir: &Path, tools: bool) -> Layout {
+        let workspace = dir.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(
+            workspace.join("mise.toml"),
+            "[env]\nNODE_OPTIONS = \"--require ./x.js\"\n",
+        )
+        .unwrap();
+        Layout {
+            run: RunId("r1".into()),
+            run_dir: dir.to_owned(),
+            origin: dir.join("origin.git"),
+            workspace,
+            mirrors: None,
+            engine_state: dir.join("engine"),
+            home: None,
+            tools,
+        }
+    }
+
+    #[test]
+    fn runs_no_mise_in_the_pod_of_a_run_without_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_with_mise_env(dir.path(), false);
+
+        let installs = installs_tools(&layout);
+
+        assert!(!installs);
+    }
+
+    #[test]
+    fn runs_mise_in_the_pod_of_a_run_with_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = layout_with_mise_env(dir.path(), true);
+
+        let installs = installs_tools(&layout);
+
+        assert!(installs);
     }
 
     #[test]

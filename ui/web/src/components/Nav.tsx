@@ -24,6 +24,8 @@ interface Item {
   counter?: Counter;
   /** Hidden from viewers, who do not read broker messages. */
   freeText?: boolean;
+  /** In the workspace section, shown to members and viewers too. */
+  everyone?: boolean;
 }
 
 const ITEMS: readonly Item[] = [
@@ -45,6 +47,9 @@ const ITEMS: readonly Item[] = [
 const SETTINGS: readonly Item[] = [
   { label: "Members", path: "/members", icon: "members", matches: [] },
   { label: "Repositories", path: "/repositories", icon: "repositories", matches: [] },
+  { label: "Model providers", path: "/providers", icon: "providers", matches: [] },
+  { label: "Profiles", path: "/profiles", icon: "profiles", matches: [] },
+  { label: "Budget", path: "/budget", icon: "budget", matches: [], everyone: true },
   { label: "Settings", path: "/settings", icon: "settings", matches: [] },
 ];
 
@@ -188,6 +193,7 @@ function WorkspaceNav({ workspace }: { workspace: WorkspaceResponse }) {
   const counters = useCounters(project?.name);
   const chosen = get("project");
   const items = ITEMS.filter((item) => !item.freeText || readsTranscripts(workspace.role));
+  const settings = SETTINGS.filter((item) => item.everyone || managesWorkspace(workspace.role));
   return (
     <>
       <WorkspaceLink
@@ -199,12 +205,10 @@ function WorkspaceNav({ workspace }: { workspace: WorkspaceResponse }) {
       </WorkspaceLink>
       <WorkspaceSwitcher key={workspace.slug} current={workspace} />
       <NavLinks slug={workspace.slug} items={items} label="Main" counters={counters} />
-      {managesWorkspace(workspace.role) ? (
-        <div className="nav-section">
-          <span className="nav-heading">Workspace</span>
-          <NavLinks slug={workspace.slug} items={SETTINGS} label="Workspace" />
-        </div>
-      ) : null}
+      <div className="nav-section">
+        <span className="nav-heading">Workspace</span>
+        <NavLinks slug={workspace.slug} items={settings} label="Workspace" />
+      </div>
     </>
   );
 }

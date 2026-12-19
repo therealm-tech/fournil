@@ -80,7 +80,11 @@ pub(crate) async fn invitation(
     url.split_once('#').unwrap().1.to_owned()
 }
 
-async fn join(ui: &Instance, browser: &mut Browser, secret: &str) -> (StatusCode, Value) {
+pub(crate) async fn join(
+    ui: &Instance,
+    browser: &mut Browser,
+    secret: &str,
+) -> (StatusCode, Value) {
     let answer = browser
         .send(
             ui,
@@ -93,7 +97,7 @@ async fn join(ui: &Instance, browser: &mut Browser, secret: &str) -> (StatusCode
 }
 
 /// An owner's browser in `acme`, and an account that joined it as a `role`.
-async fn team(ui: &Instance, role: &str) -> (Browser, uuid::Uuid, Browser) {
+pub(crate) async fn team(ui: &Instance, role: &str) -> (Browser, uuid::Uuid, Browser) {
     let mut owner = ui.root().await;
     workspace(ui, &mut owner, "acme").await;
     let (id, mut member) = ui.account("bob@acme.example").await;

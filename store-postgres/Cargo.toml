@@ -6,8 +6,11 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+aes-gcm = "=0.11.1"
 domain = { path = "../domain" }
+hkdf = "=0.13.0"
 jiff.workspace = true
+sha2 = "=0.11.3"
 sqlx = { workspace = true, features = ["time", "uuid"] }
 thiserror.workspace = true
 tokio.workspace = true

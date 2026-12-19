@@ -1,11 +1,15 @@
-//! How often a password may fail: per account from one client address, per account, and
-//! per client address, each over a sliding window. Held in memory: a restart forgets it, and each `fournil ui` process counts alone.
+//! How often something may happen over a sliding window: a password fail, per account from
+//! one client address, per account, and per client address; a model provider be checked, per
+//! account and per workspace. Held in memory: a restart forgets it, and each `fournil ui`
+//! process counts alone.
 
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::net::IpAddr;
 use std::sync::{Mutex, PoisonError};
 
 use jiff::{SignedDuration, Timestamp};
+use uuid::Uuid;
 
 /// The failures an account takes from one client address within [`WINDOW`] before its logins
 /// from there wait.
@@ -17,7 +21,7 @@ pub const PER_ACCOUNT: usize = 50;
 /// logins wait.
 pub const PER_ADDRESS: usize = 20;
 pub const WINDOW: SignedDuration = SignedDuration::from_mins(15);
-/// Past this many keys, those with no failure left in the window are dropped.
+/// Past this many keys, those with nothing left in the window are dropped.
 const PRUNE_ABOVE: usize = 10_000;
 
 /// An email lowercased as the database compares it, ASCII letters only, so that no spelling
@@ -55,6 +59,52 @@ fn keys(email: &str, ip: Option<IpAddr>) -> Vec<(Key, usize)> {
     keys
 }
 
+/// When each key last acted, within a sliding window of `length`.
+#[derive(Debug)]
+pub struct Window<K> {
+    length: SignedDuration,
+    times: Mutex<HashMap<K, VecDeque<Timestamp>>>,
+}
+
+impl<K: Eq + Hash + Clone> Window<K> {
+    #[must_use]
+    pub fn new(length: SignedDuration) -> Self {
+        Self {
+            length,
+            times: Mutex::default(),
+        }
+    }
+
+    /// Counts one more for every key, or, when one of them already holds its limit within the
+    /// window, counts nothing and says how long until it has room.
+    ///
+    /// # Errors
+    ///
+    /// The longest wait among the keys at their limit.
+    pub fn count(&self, keys: &[(K, usize)], now: Timestamp) -> Result<(), SignedDuration> {
+        let length = self.length;
+        let mut times = self.times.lock().unwrap_or_else(PoisonError::into_inner);
+        if times.len() > PRUNE_ABOVE {
+            times.retain(|_, times| times.back().is_some_and(|at| *at + length > now));
+        }
+        let wait = keys
+            .iter()
+            .filter_map(|(key, limit)| {
+                let times = times.get_mut(key)?;
+                times.retain(|at| *at + length > now);
+                (times.len() >= *limit).then(|| times[times.len() - limit] + length - now)
+            })
+            .max();
+        if let Some(wait) = wait {
+            return Err(wait);
+        }
+        for (key, _) in keys {
+            times.entry(key.clone()).or_default().push_back(now);
+        }
+        Ok(())
+    }
+}
+
 /// A login let through, counted as a failure until [`Limiter::succeed`] says otherwise: so
 /// that logins checked at once cannot all go past the limit.
 #[derive(Debug)]
@@ -63,9 +113,17 @@ pub struct Attempt {
     at: Timestamp,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Limiter {
-    failures: Mutex<HashMap<Key, VecDeque<Timestamp>>>,
+    failures: Window<Key>,
+}
+
+impl Default for Limiter {
+    fn default() -> Self {
+        Self {
+            failures: Window::new(WINDOW),
+        }
+    }
 }
 
 impl Limiter {
@@ -81,30 +139,17 @@ impl Limiter {
         now: Timestamp,
     ) -> Result<Attempt, SignedDuration> {
         let keys = keys(email, ip);
-        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        if failures.len() > PRUNE_ABOVE {
-            failures.retain(|_, times| times.back().is_some_and(|at| *at + WINDOW > now));
-        }
-        let wait = keys
-            .iter()
-            .filter_map(|(key, limit)| {
-                let times = failures.get_mut(key)?;
-                times.retain(|at| *at + WINDOW > now);
-                (times.len() >= *limit).then(|| times[times.len() - limit] + WINDOW - now)
-            })
-            .max();
-        if let Some(wait) = wait {
-            return Err(wait);
-        }
-        for (key, _) in &keys {
-            failures.entry(key.clone()).or_default().push_back(now);
-        }
+        self.failures.count(&keys, now)?;
         Ok(Attempt { keys, at: now })
     }
 
     /// Takes back a login proved right: from where it came, the account's failures go.
     pub fn succeed(&self, attempt: Attempt) {
-        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut failures = self
+            .failures
+            .times
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         for (key, _) in attempt.keys {
             if matches!(key, Key::AccountAndAddress(..)) {
                 failures.remove(&key);
@@ -114,6 +159,54 @@ impl Limiter {
                 times.remove(i);
             }
         }
+    }
+}
+
+/// The checks of model providers one account asks for within [`CHECK_WINDOW`], in any
+/// workspace, before its next one waits.
+pub const CHECKS_PER_ACCOUNT: usize = 10;
+/// The checks of model providers one workspace's admins ask for within [`CHECK_WINDOW`],
+/// together, before the next one waits.
+pub const CHECKS_PER_WORKSPACE: usize = 20;
+pub const CHECK_WINDOW: SignedDuration = SignedDuration::from_mins(10);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Checker {
+    Account(Uuid),
+    Workspace(Uuid),
+}
+
+/// How often model providers are checked, each check a call from the server's address with a
+/// key someone typed: so that the instance is no oracle for trying keys in bulk.
+#[derive(Debug)]
+pub struct ProviderChecks(Window<Checker>);
+
+impl Default for ProviderChecks {
+    fn default() -> Self {
+        Self(Window::new(CHECK_WINDOW))
+    }
+}
+
+impl ProviderChecks {
+    /// Lets `account` check a provider of `workspace`, counting it, or says how long it must
+    /// wait.
+    ///
+    /// # Errors
+    ///
+    /// The wait, when the account or the workspace holds its limit within [`CHECK_WINDOW`].
+    pub fn check(
+        &self,
+        account: Uuid,
+        workspace: Uuid,
+        now: Timestamp,
+    ) -> Result<(), SignedDuration> {
+        self.0.count(
+            &[
+                (Checker::Account(account), CHECKS_PER_ACCOUNT),
+                (Checker::Workspace(workspace), CHECKS_PER_WORKSPACE),
+            ],
+            now,
+        )
     }
 }
 
@@ -276,5 +369,51 @@ mod tests {
             .map(|_| limiter.attempt("ada@acme.example", ip("192.0.2.1"), now()))
             .collect::<Vec<_>>();
         assert!(next.iter().all(Result::is_ok));
+    }
+
+    fn checked(checks: &ProviderChecks, account: Uuid, workspace: Uuid, times: usize) {
+        for _ in 0..times {
+            checks.check(account, workspace, now()).unwrap();
+        }
+    }
+
+    #[test]
+    fn makes_an_account_wait_after_ten_checks_across_workspaces() {
+        let checks = ProviderChecks::default();
+        let account = Uuid::now_v7();
+        checked(&checks, account, Uuid::now_v7(), CHECKS_PER_ACCOUNT / 2);
+        checked(&checks, account, Uuid::now_v7(), CHECKS_PER_ACCOUNT / 2);
+
+        let waited = checks.check(account, Uuid::now_v7(), now());
+
+        assert_eq!(waited, Err(CHECK_WINDOW));
+    }
+
+    #[test]
+    fn makes_a_workspace_wait_after_twenty_checks_across_accounts() {
+        let checks = ProviderChecks::default();
+        let workspace = Uuid::now_v7();
+        checked(&checks, Uuid::now_v7(), workspace, CHECKS_PER_ACCOUNT);
+        checked(
+            &checks,
+            Uuid::now_v7(),
+            workspace,
+            CHECKS_PER_WORKSPACE - CHECKS_PER_ACCOUNT,
+        );
+
+        let waited = checks.check(Uuid::now_v7(), workspace, now());
+
+        assert_eq!(waited, Err(CHECK_WINDOW));
+    }
+
+    #[test]
+    fn lets_an_account_check_again_once_its_checks_leave_the_window() {
+        let checks = ProviderChecks::default();
+        let (account, workspace) = (Uuid::now_v7(), Uuid::now_v7());
+        checked(&checks, account, workspace, CHECKS_PER_ACCOUNT);
+
+        let next = checks.check(account, workspace, now() + CHECK_WINDOW);
+
+        assert_eq!(next, Ok(()));
     }
 }

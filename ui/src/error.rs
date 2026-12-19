@@ -25,6 +25,8 @@ pub enum ApiError {
     WrongCredentials,
     #[error("too many failed logins: try again later")]
     TooManyAttempts(jiff::SignedDuration),
+    #[error("too many model provider checks: try again later")]
+    TooManyChecks(jiff::SignedDuration),
     /// An invitation or a reset link unknown, used or expired.
     #[error("this link no longer works")]
     InvalidLink,
@@ -55,6 +57,22 @@ pub enum ApiError {
     LastOwner,
     #[error("another workspace holds this repository")]
     HeldElsewhere,
+    /// The operator set no `model_providers.key_file`.
+    #[error("the operator has set no key for model credentials")]
+    NoCredentialsKey,
+    #[error("another one of the workspace has this name")]
+    NameTaken,
+    /// What uses it, by name: `defaults`, or a profile's name.
+    #[error("the defaults or a profile use this provider")]
+    ProviderInUse(Vec<String>),
+    /// The dollar profiles a change would leave on a model with no price, by name.
+    #[error("dollar profiles would follow a model with no price")]
+    UnpricedProfiles(Vec<String>),
+    /// A stored credential that the key file no longer opens: it was replaced.
+    #[error("the stored credential does not open with the current key: enter it again")]
+    CredentialUnreadable,
+    #[error("the model provider did not answer")]
+    ProviderUnavailable,
 }
 
 /// The body of every error.
@@ -80,15 +98,20 @@ impl ApiError {
             }
             Self::Unauthenticated | Self::WrongCredentials => StatusCode::UNAUTHORIZED,
             Self::Forbidden | Self::CrossSite | Self::SessionRequired => StatusCode::FORBIDDEN,
-            Self::TooManyAttempts(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::TooManyAttempts(_) | Self::TooManyChecks(_) => StatusCode::TOO_MANY_REQUESTS,
             Self::EmailTaken
             | Self::LastSignInMethod
             | Self::SlugTaken
             | Self::LastOwner
-            | Self::HeldElsewhere => StatusCode::CONFLICT,
+            | Self::HeldElsewhere
+            | Self::NoCredentialsKey
+            | Self::NameTaken
+            | Self::ProviderInUse(_)
+            | Self::UnpricedProfiles(_)
+            | Self::CredentialUnreadable => StatusCode::CONFLICT,
             Self::Moved(_) => StatusCode::PERMANENT_REDIRECT,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
-            Self::Forge => StatusCode::BAD_GATEWAY,
+            Self::Forge | Self::ProviderUnavailable => StatusCode::BAD_GATEWAY,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -102,6 +125,7 @@ impl ApiError {
             Self::Forbidden => "forbidden",
             Self::WrongCredentials => "wrong-credentials",
             Self::TooManyAttempts(_) => "too-many-attempts",
+            Self::TooManyChecks(_) => "too-many-checks",
             Self::InvalidLink => "invalid-link",
             Self::EmailTaken => "email-taken",
             Self::LastSignInMethod => "last-sign-in-method",
@@ -114,6 +138,59 @@ impl ApiError {
             Self::SlugTaken => "slug-taken",
             Self::LastOwner => "last-owner",
             Self::HeldElsewhere => "held-elsewhere",
+            Self::NoCredentialsKey => "no-credentials-key",
+            Self::NameTaken => "name-taken",
+            Self::ProviderInUse(_) => "provider-in-use",
+            Self::UnpricedProfiles(_) => "unpriced-profiles",
+            Self::CredentialUnreadable => "credential-unreadable",
+            Self::ProviderUnavailable => "provider-unavailable",
+        }
+    }
+}
+
+impl ApiError {
+    /// 422 for the one field `field` of the body, saying why.
+    pub fn field(field: &'static str, message: impl Into<String>) -> Self {
+        let mut errors = validator::ValidationErrors::new();
+        errors.add(
+            field,
+            validator::ValidationError::new("invalid").with_message(message.into().into()),
+        );
+        Self::Invalid(errors)
+    }
+
+    fn detail(&self) -> Option<String> {
+        match self {
+            Self::Invalid(errors) => {
+                let mut errors = errors.clone();
+                drop_values(&mut errors);
+                Some(errors.to_string())
+            }
+            Self::InvalidBody(detail) => Some(detail.clone()),
+            Self::ProviderInUse(names) | Self::UnpricedProfiles(names) if !names.is_empty() => {
+                Some(names.join(", "))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Takes out the values the errors refused, which a rule with no message of its own would
+/// print: a refused password or key never comes back in an answer.
+fn drop_values(errors: &mut validator::ValidationErrors) {
+    for kind in errors.errors_mut().values_mut() {
+        match kind {
+            validator::ValidationErrorsKind::Field(list) => {
+                for error in list {
+                    error.params.remove("value");
+                }
+            }
+            validator::ValidationErrorsKind::Struct(inner) => drop_values(inner),
+            validator::ValidationErrorsKind::List(items) => {
+                for inner in items.values_mut() {
+                    drop_values(inner);
+                }
+            }
         }
     }
 }
@@ -121,11 +198,7 @@ impl ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = self.status();
-        let detail = match &self {
-            Self::Invalid(errors) => Some(errors.to_string()),
-            Self::InvalidBody(detail) => Some(detail.clone()),
-            _ => None,
-        };
+        let detail = self.detail();
         let body = ProblemResponse {
             kind: self.kind(),
             title: self.to_string(),
@@ -144,7 +217,7 @@ impl IntoResponse for ApiError {
                 .headers_mut()
                 .insert(axum::http::header::LOCATION, value);
         }
-        if let Self::TooManyAttempts(wait) = &self {
+        if let Self::TooManyAttempts(wait) | Self::TooManyChecks(wait) = &self {
             let seconds = wait.as_secs().max(1).to_string();
             if let Ok(value) = axum::http::HeaderValue::from_str(&seconds) {
                 response
@@ -194,4 +267,23 @@ impl From<store_postgres::workspaces::AttachError> for ApiError {
 
 impl aide::OperationOutput for ApiError {
     type Inner = ();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_a_refused_value_out_of_the_detail() {
+        let mut refused = validator::ValidationError::new("length");
+        refused.add_param("max".into(), &4096);
+        refused.add_param("value".into(), &"hunter2-secret");
+        let mut errors = validator::ValidationErrors::new();
+        errors.add("password", refused);
+
+        let detail = ApiError::Invalid(errors).detail().unwrap();
+
+        assert!(detail.starts_with("password: "), "{detail}");
+        assert!(!detail.contains("hunter2"), "the detail echoes the value");
+    }
 }

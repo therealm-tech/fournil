@@ -129,6 +129,7 @@ async fn leaves_the_api_routes_to_the_api() {
         crate::testing::config(dir.path()),
         crate::access::Gate::As(None),
         artifact_store_local::LocalArtifactStore::new(dir.path().join("artifacts")).unwrap(),
+        crate::models::Models::none(),
         tokio_util::sync::CancellationToken::new(),
     );
 

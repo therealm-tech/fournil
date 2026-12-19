@@ -394,6 +394,44 @@ The last owner can neither leave nor be demoted. An instance admin attaches repo
 workspace, and reads none it is not a member of. `fournil run` works every repository of the configuration, whichever workspace holds
 it.
 
+A workspace's owners and admins add its model providers under *Model providers*: an Anthropic
+API key, a Claude subscription token as `claude setup-token` makes, or an endpoint speaking the
+OpenAI API with the models it serves and, optionally, their prices. Fournil proves a credential
+with one call listing the provider's models, which costs nothing, before it saves it; it stores
+it encrypted and never shows it again, in the UI or the API. An account makes 10 such checks
+in 10 minutes, and a workspace's admins 20 together; past that, adding a provider or changing
+its credential or base URL waits, and the answer says how long. A new base URL takes the
+endpoint's key again. A provider's credential is sealed with a key of the operator's, without
+which no provider can be added or changed:
+
+```toml
+[model_providers]
+# 32 random bytes or more, distinct from the session key.
+key_file = "/run/secrets/fournil-model-credentials.key"
+# Where an OpenAI-compatible endpoint may be: `host` on 443, or `host:port`, over https only.
+openai_compatible_hosts = ["llm.internal.example", "gpu.internal.example:8443"]
+```
+
+```sh
+openssl rand -out /run/secrets/fournil-model-credentials.key 32
+```
+
+Replacing the key file makes the stored credentials unreadable: their owners enter them again.
+
+Under *Profiles*, owners and admins set the workspace defaults: the model of each role, the
+spec check, the author, the reviewer and the releaser, among their providers' models, and the
+default budget: per ticket, attempts, per day, per milestone and per release. A workspace starts
+from Haiku for the spec check, Opus to write and review, Sonnet to release, $10 a ticket over 4
+attempts and $80 a day. Below them, they create profiles: each changes the model of some roles,
+never the releaser's, and has a budget of its own, the defaults' unless they set another. A
+profile's name is fixed once created and gives it the label `fournil::profile::<name>`. A budget
+in dollars refuses a model with no price, its own or one it follows from the defaults. *Budget*
+shows every member and viewer the budget of the defaults and of each profile, and which models
+without a price keep a profile in tokens.
+
+`fournil run` takes its models and budgets from `[roles]` and `[budgets]`: what *Model
+providers* and *Profiles* set does not reach its runs.
+
 A login lasts eight hours. Draw a session key so that a restart keeps people logged in:
 
 ```sh

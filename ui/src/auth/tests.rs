@@ -37,6 +37,7 @@ struct Setup {
     providers: Vec<LoginProvider>,
     allowlist: Vec<String>,
     hasher: Hasher,
+    models: crate::models::Models,
 }
 
 impl Default for Setup {
@@ -45,13 +46,29 @@ impl Default for Setup {
             providers: Vec::new(),
             allowlist: Vec::new(),
             hasher: Hasher::new(cheap()),
+            models: crate::models::Models::none(),
         }
     }
 }
 
+/// The one host an OpenAI-compatible provider may point at in an [`Instance`].
+pub(crate) const MODEL_HOST: &str = "llm.internal.example";
+
 impl Instance {
     pub(crate) async fn new(pool: PgPool) -> Self {
         Self::with(pool, Setup::default()).await
+    }
+
+    /// A UI whose model providers run on `models`.
+    pub(crate) async fn with_models(pool: PgPool, models: crate::models::Models) -> Self {
+        Self::with(
+            pool,
+            Setup {
+                models,
+                ..Setup::default()
+            },
+        )
+        .await
     }
 
     async fn with(pool: PgPool, setup: Setup) -> Self {
@@ -67,6 +84,7 @@ impl Instance {
             login_providers: setup.providers,
             email_allowlist: setup.allowlist,
         };
+        config.model_providers.openai_compatible_hosts = vec![MODEL_HOST.to_owned()];
         let settings = Settings {
             public_url: PUBLIC_URL,
             allowed_origins: &BTreeSet::new(),
@@ -84,6 +102,7 @@ impl Instance {
             config,
             Gate::Accounts(Arc::clone(&auth)),
             artifacts,
+            setup.models,
             tokio_util::sync::CancellationToken::new(),
         );
         Self {

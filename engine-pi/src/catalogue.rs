@@ -1,5 +1,5 @@
-//! The models pi reaches with the credentials it is given, and which of them have a price,
-//! asked of pi in RPC mode.
+//! The models pi reaches with the credentials it is given, and their prices, asked of pi in RPC
+//! mode.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -53,11 +53,59 @@ struct Prices {
     output: f64,
 }
 
+/// A model pi lists, with its prices in US dollars per million tokens: zero for none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedModel {
+    pub id: String,
+    pub input_usd_per_mtok: f64,
+    pub output_usd_per_mtok: f64,
+}
+
 /// The `provider/id` of every model with a price that pi reaches with `env` alone.
 pub(crate) fn priced_models(
     program: &Path,
     env: &[(String, String)],
 ) -> Result<HashSet<String>, CatalogueError> {
+    Ok(priced(listed(program, env)?))
+}
+
+fn priced(listings: Vec<Listing>) -> HashSet<String> {
+    listings
+        .into_iter()
+        .filter(|model| model.cost.input > 0.0 || model.cost.output > 0.0)
+        .map(|model| format!("{}/{}", model.provider, model.id))
+        .collect()
+}
+
+/// Every model of `provider` that pi reaches with `env` alone, by id. With `PI_OFFLINE` set,
+/// pi reads its own catalogue and sends `env`'s credentials nowhere.
+///
+/// # Errors
+///
+/// pi does not start, or answers no list of models.
+pub fn provider_models(
+    program: &Path,
+    env: &[(String, String)],
+    provider: &str,
+) -> Result<Vec<ListedModel>, CatalogueError> {
+    Ok(of_provider(listed(program, env)?, provider))
+}
+
+fn of_provider(listings: Vec<Listing>, provider: &str) -> Vec<ListedModel> {
+    let mut models: Vec<ListedModel> = listings
+        .into_iter()
+        .filter(|model| model.provider == provider)
+        .map(|model| ListedModel {
+            id: model.id,
+            input_usd_per_mtok: model.cost.input,
+            output_usd_per_mtok: model.cost.output,
+        })
+        .collect();
+    models.sort_by(|a, b| a.id.cmp(&b.id));
+    models
+}
+
+fn listed(program: &Path, env: &[(String, String)]) -> Result<Vec<Listing>, CatalogueError> {
     let run_error = |source| CatalogueError::Run {
         program: program.to_owned(),
         source,
@@ -85,27 +133,20 @@ pub(crate) fn priced_models(
         .map_err(run_error)?;
     }
     let output = child.wait_with_output().map_err(run_error)?;
-    priced(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| {
+    listings(&String::from_utf8_lossy(&output.stdout)).ok_or_else(|| {
         let stderr = String::from_utf8_lossy(&output.stderr);
         CatalogueError::NoAnswer(stderr.trim().lines().last().unwrap_or_default().to_owned())
     })
 }
 
-/// The priced models of pi's answer, among the lines it prints.
-fn priced(stdout: &str) -> Option<HashSet<String>> {
+/// The models of pi's answer, among the lines it prints.
+fn listings(stdout: &str) -> Option<Vec<Listing>> {
     let listed = stdout
         .lines()
         .filter_map(|line| serde_json::from_str::<Answer>(line).ok())
         .find(|answer| answer.id.as_deref() == Some(ANSWER) && answer.success)?
         .data?;
-    Some(
-        listed
-            .models
-            .into_iter()
-            .filter(|model| model.cost.input > 0.0 || model.cost.output > 0.0)
-            .map(|model| format!("{}/{}", model.provider, model.id))
-            .collect(),
-    )
+    Some(listed.models)
 }
 
 #[cfg(test)]
@@ -120,7 +161,7 @@ mod tests {
         ]}}"#
             .replace('\n', "");
 
-        let priced = priced(&stdout);
+        let priced = listings(&stdout).map(priced);
 
         assert_eq!(
             priced,
@@ -129,19 +170,48 @@ mod tests {
     }
 
     #[test]
+    fn lists_the_models_of_one_provider_with_their_prices() {
+        let stdout = r#"{"type":"response","id":"models","success":true,"data":{"models":[
+            {"provider":"anthropic","id":"claude-opus-5-5","cost":{"input":4,"output":20}},
+            {"provider":"openai","id":"gpt-5","cost":{"input":1,"output":8}},
+            {"provider":"anthropic","id":"claude-haiku-5-5","cost":{"input":0.1,"output":0.5}}
+        ]}}"#
+            .replace('\n', "");
+        let listed = listings(&stdout).unwrap();
+
+        let models = of_provider(listed, "anthropic");
+
+        assert_eq!(
+            models,
+            [
+                ListedModel {
+                    id: "claude-haiku-5-5".into(),
+                    input_usd_per_mtok: 0.1,
+                    output_usd_per_mtok: 0.5,
+                },
+                ListedModel {
+                    id: "claude-opus-5-5".into(),
+                    input_usd_per_mtok: 4.0,
+                    output_usd_per_mtok: 20.0,
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn reads_the_answer_among_other_lines() {
         let stdout = "Warning: No models available.\n\
             {\"type\":\"response\",\"id\":\"models\",\"success\":true,\"data\":{\"models\":[]}}\n";
 
-        let priced = priced(stdout);
+        let priced = listings(stdout).map(priced);
 
         assert_eq!(priced, Some(HashSet::new()));
     }
 
     #[test]
     fn has_nothing_without_an_answer() {
-        let priced = priced("{\"type\":\"response\",\"id\":\"models\",\"success\":false}\n");
+        let listed = listings("{\"type\":\"response\",\"id\":\"models\",\"success\":false}\n");
 
-        assert_eq!(priced, None);
+        assert!(listed.is_none());
     }
 }

@@ -56,7 +56,8 @@ export function isInvalidLink(error: unknown): boolean {
   return error instanceof ApiError && error.kind === "invalid-link";
 }
 
-function minutes(seconds: number | undefined): string {
+/** A wait in whole minutes, one at least. */
+export function minutes(seconds: number | undefined): string {
   const count = Math.max(1, Math.ceil((seconds ?? 60) / 60));
   return count === 1 ? "1 minute" : `${count} minutes`;
 }

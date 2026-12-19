@@ -1,0 +1,14 @@
+SELECT
+    id,
+    profile_name,
+    budget_unit,
+    attempts,
+    created_at,
+    updated_at,
+    per_ticket::text AS per_ticket,
+    daily::text AS daily,
+    per_milestone::text AS per_milestone,
+    per_release::text AS per_release,
+    1::bigint AS total
+FROM profiles
+WHERE workspace_id = $1 AND profile_name = $2

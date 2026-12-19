@@ -30,6 +30,8 @@ pub struct OperatorConfig {
     pub webhooks: Vec<Webhook>,
     #[serde(default)]
     pub auth: AuthConfig,
+    #[serde(default)]
+    pub model_providers: ModelProvidersConfig,
     /// Holds the artifact store, the event log and the workspaces.
     pub state_dir: PathBuf,
     pub database: DatabaseConfig,
@@ -267,6 +269,8 @@ pub enum ConfigError {
          it: drop `runner.kubernetes.kubeconfig`"
     )]
     BrokerOutsideTheCluster,
+    #[error("`{0}` in `model_providers.openai_compatible_hosts` is not `host` or `host:port`")]
+    OpenaiCompatibleHost(String),
 }
 
 impl OperatorConfig {
@@ -315,6 +319,7 @@ impl OperatorConfig {
         {
             return Err(ConfigError::BrokerOutsideTheCluster);
         }
+        self.model_providers.validate()?;
         self.auth.validate()
     }
 
@@ -785,6 +790,66 @@ pub struct Webhook {
     pub url_file: PathBuf,
 }
 
+/// The workspaces' model providers: the key their credentials are sealed under, and where an
+/// OpenAI-compatible one may point.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelProvidersConfig {
+    /// 32 bytes or more, read as they are. Without it, no provider can be created or changed;
+    /// replacing it leaves every stored credential unreadable.
+    #[serde(default)]
+    pub key_file: Option<PathBuf>,
+    /// The hosts an OpenAI-compatible provider may point at, over `https` only: `host` for its
+    /// port 443, `host:port` for another, an IPv6 address in brackets. Empty, none.
+    #[serde(default)]
+    pub openai_compatible_hosts: Vec<String>,
+}
+
+impl ModelProvidersConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        for entry in &self.openai_compatible_hosts {
+            if host_and_port(entry).is_none() {
+                return Err(ConfigError::OpenaiCompatibleHost(entry.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether an OpenAI-compatible provider may point at `host` on `port`.
+    #[must_use]
+    pub fn allows(&self, host: &str, port: u16) -> bool {
+        self.openai_compatible_hosts.iter().any(|entry| {
+            host_and_port(entry).is_some_and(|(allowed, allowed_port)| {
+                allowed.eq_ignore_ascii_case(host) && allowed_port == port
+            })
+        })
+    }
+}
+
+/// The host and the port of an entry of `openai_compatible_hosts`, 443 when it names none.
+fn host_and_port(entry: &str) -> Option<(&str, u16)> {
+    const HTTPS: u16 = 443;
+    let (host, port) = if let Some(rest) = entry.strip_prefix('[') {
+        let (address, after) = rest.split_once(']')?;
+        let host = &entry[..address.len() + 2];
+        match after.strip_prefix(':') {
+            Some(port) => (host, port.parse().ok()?),
+            None if after.is_empty() => (host, HTTPS),
+            None => return None,
+        }
+    } else {
+        match entry.split_once(':') {
+            Some((host, port)) => (host, port.parse().ok()?),
+            None => (entry, HTTPS),
+        }
+    };
+    let shaped = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'));
+    (shaped && port != 0).then_some((host, port))
+}
+
 /// Who signs in to `fournil ui`, and how. Local accounts need nothing here: an instance admin
 /// invites them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1250,6 +1315,49 @@ mod tests {
                 checked,
                 Err(ConfigError::EmailPattern(pattern.into())),
                 "{pattern}"
+            );
+        }
+    }
+
+    fn hosts(entries: &[&str]) -> ModelProvidersConfig {
+        ModelProvidersConfig {
+            key_file: None,
+            openai_compatible_hosts: entries.iter().map(|&e| e.to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn allows_a_host_listed_without_a_port_on_443_only() {
+        let providers = hosts(&["llm.internal.example"]);
+
+        let allowed = [443, 8443].map(|port| providers.allows("llm.internal.example", port));
+
+        assert_eq!(allowed, [true, false]);
+    }
+
+    #[test]
+    fn allows_a_host_on_the_port_it_is_listed_with() {
+        let providers = hosts(&["llm.internal.example:8443", "[fd00::1]:9000"]);
+
+        assert!(providers.allows("LLM.internal.example", 8443));
+        assert!(providers.allows("[fd00::1]", 9000));
+        assert!(!providers.allows("other.example", 8443));
+    }
+
+    #[test]
+    fn refuses_a_host_entry_with_a_scheme_or_a_path() {
+        for entry in [
+            "https://llm.example",
+            "llm.example/v1",
+            "llm.example:port",
+            "",
+        ] {
+            let checked = hosts(&[entry]).validate();
+
+            assert_eq!(
+                checked,
+                Err(ConfigError::OpenaiCompatibleHost(entry.into())),
+                "{entry}"
             );
         }
     }

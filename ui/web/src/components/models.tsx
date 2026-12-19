@@ -41,17 +41,27 @@ interface ModelSelectProps {
   value: ModelChoiceRequest | undefined;
   /** The option that leaves the role on the workspace default, when there is one. */
   followsDefault?: string;
+  hint?: string;
   onChange: (choice: ModelChoiceRequest | undefined) => void;
 }
 
-export function ModelSelect({ label, choices, value, followsDefault, onChange }: ModelSelectProps) {
+export function ModelSelect({
+  label,
+  choices,
+  value,
+  followsDefault,
+  hint,
+  onChange,
+}: ModelSelectProps) {
   const id = useId();
+  const hintId = useId();
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
       <select
         id={id}
         required={followsDefault === undefined}
+        aria-describedby={hint ? hintId : undefined}
         value={value ? choiceKey(value) : ""}
         onChange={(event) => {
           const picked = choices.find(
@@ -76,6 +86,11 @@ export function ModelSelect({ label, choices, value, followsDefault, onChange }:
           </option>
         ))}
       </select>
+      {hint ? (
+        <span id={hintId} className="meta">
+          {hint}
+        </span>
+      ) : null}
     </div>
   );
 }

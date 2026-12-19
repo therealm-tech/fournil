@@ -21,6 +21,7 @@ import type {
   ModelResponse,
   Page,
   ProblemResponse,
+  ProfileBudgetResponse,
   ProfileResponse,
   ProjectResponse,
   ReleaseResponse,
@@ -157,10 +158,16 @@ export function createHandlers(data: FakeData) {
     };
   };
 
-  const usedBy = (seat: WorkspaceResponse, providerId: string): string[] => {
+  /** What uses a model of `providerId` that `affected` picks, any of them by default. */
+  const usedBy = (
+    seat: WorkspaceResponse,
+    providerId: string,
+    affected: (model: string) => boolean = () => true,
+  ): string[] => {
     const uses = (models: object) =>
       Object.values(models).some(
-        (choice: ModelChoiceResponse | null | undefined) => choice?.providerId === providerId,
+        (choice: ModelChoiceResponse | null | undefined) =>
+          choice?.providerId === providerId && affected(choice.model),
       );
     const defaults = data.defaults[seat.id];
     return [
@@ -332,7 +339,18 @@ export function createHandlers(data: FakeData) {
       if (body.credential === "refused") {
         return problem(422, "invalid", "credential: the provider refused this credential");
       }
+      if (body.models) {
+        const kept = new Set(body.models.map((model) => model.id));
+        const users = usedBy(found, provider.id, (model) => !kept.has(model));
+        if (users.length > 0) return problem(409, "provider-in-use", users.join(", "));
+        provider.models = body.models.map((model) => ({
+          id: model.id,
+          inputUsdPerMtok: model.inputUsdPerMtok ?? null,
+          outputUsdPerMtok: model.outputUsdPerMtok ?? null,
+        }));
+      }
       if (body.name) provider.name = body.name;
+      if (body.baseUrl) provider.baseUrl = body.baseUrl;
       if (body.credential) provider.credentialStored = true;
       provider.updatedAt = new Date().toISOString();
       return HttpResponse.json(provider);
@@ -360,9 +378,54 @@ export function createHandlers(data: FakeData) {
       );
     }),
 
+    http.get(`${W}/budgets`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      const defaults = data.defaults[found.id];
+      const unpricedOnce = (choices: (ModelChoiceResponse | null | undefined)[]) =>
+        choices.flatMap((choice) => {
+          const provider = providersOf(found.id).find((p) => p.id === choice?.providerId);
+          const model = provider && offered(provider).find((m) => m.id === choice?.model);
+          return provider &&
+            model &&
+            (model.inputUsdPerMtok == null || model.outputUsdPerMtok == null)
+            ? [{ providerName: provider.name, model: model.id }]
+            : [];
+        });
+      const unpriced = (choices: (ModelChoiceResponse | null | undefined)[]) =>
+        unpricedOnce(choices).filter(
+          (found, index, all) =>
+            all.findIndex(
+              (other) => other.providerName === found.providerName && other.model === found.model,
+            ) === index,
+        );
+      const rows: ProfileBudgetResponse[] = [
+        ...(defaults?.budget
+          ? [
+              {
+                profileName: null,
+                budget: defaults.budget,
+                unpriced: unpriced(Object.values(defaults.models)),
+              },
+            ]
+          : []),
+        ...profilesOf(found.id).map((profile) => ({
+          profileName: profile.name,
+          budget: profile.budget,
+          unpriced: unpriced(
+            (["specCheck", "author", "reviewer"] as const).map(
+              (role) => profile.models[role] ?? defaults?.models[role],
+            ),
+          ),
+        })),
+      ];
+      return HttpResponse.json<Page<ProfileBudgetResponse>>(paginate(rows, new URL(request.url)));
+    }),
+
     http.get(`${W}/defaults`, ({ params }) => {
       const found = workspace(params);
       if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
       return HttpResponse.json<DefaultsResponse>(
         data.defaults[found.id] ?? {
           models: { specCheck: null, author: null, reviewer: null, releaser: null },

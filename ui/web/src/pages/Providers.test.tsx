@@ -124,4 +124,67 @@ describe("Providers", () => {
     );
     expect(screen.getByRole("rowheader", { name: /^anthropic/ })).toBeInTheDocument();
   });
+
+  it("changes an endpoint's name, base URL and model prices", async () => {
+    let sent: unknown;
+    server.use(
+      http.patch("/api/v1/workspaces/:slug/model-providers/:providerId", async ({ request }) => {
+        sent = await request.json();
+        return HttpResponse.json({}, { status: 500 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderAt(PROVIDERS);
+    await user.click((await row("acme-llm")).getByRole("button", { name: "Edit" }));
+    const form = within(screen.getByRole("region", { name: "Edit provider" }));
+    await user.clear(form.getByLabelText("Name"));
+    await user.type(form.getByLabelText("Name"), "gpu");
+    await user.clear(form.getByLabelText("Base URL"));
+    await user.type(form.getByLabelText("Base URL"), "https://gpu.acme.example/v1");
+    await user.type(form.getByLabelText("Input"), "0.2");
+    await user.type(form.getByLabelText("Output"), "0.8");
+
+    await user.click(form.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(sent).toEqual({
+        name: "gpu",
+        baseUrl: "https://gpu.acme.example/v1",
+        models: [{ id: "qwen3-coder-30b", inputUsdPerMtok: 0.2, outputUsdPerMtok: 0.8 }],
+      }),
+    );
+  });
+
+  it("changes an Anthropic provider's name alone", async () => {
+    let sent: unknown;
+    server.use(
+      http.patch("/api/v1/workspaces/:slug/model-providers/:providerId", async ({ request }) => {
+        sent = await request.json();
+        return HttpResponse.json({}, { status: 500 });
+      }),
+    );
+    const user = userEvent.setup();
+    renderAt(PROVIDERS);
+    await user.click((await row("anthropic")).getByRole("button", { name: "Edit" }));
+    const form = within(screen.getByRole("region", { name: "Edit provider" }));
+
+    await user.click(form.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(sent).toEqual({ name: "anthropic" }));
+    expect(form.queryByLabelText("Base URL")).not.toBeInTheDocument();
+  });
+
+  it("says what still uses a model it removes", async () => {
+    const user = userEvent.setup();
+    renderAt(PROVIDERS);
+    await user.click((await row("acme-llm")).getByRole("button", { name: "Edit" }));
+    const form = within(screen.getByRole("region", { name: "Edit provider" }));
+    await user.click(form.getByRole("button", { name: "Add a model" }));
+    await user.type(form.getByLabelText("Model 2"), "qwen3-32b");
+    await user.click(form.getByRole("button", { name: "Remove qwen3-coder-30b" }));
+
+    await user.click(form.getByRole("button", { name: "Save" }));
+
+    expect(await form.findByRole("alert")).toHaveTextContent("In use by local");
+  });
 });

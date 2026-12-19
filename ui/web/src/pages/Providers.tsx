@@ -9,7 +9,7 @@ import type { DeclaredModelRequest, ModelProviderKind, ModelProviderResponse } f
 import { Confirm } from "../components/Confirm";
 import { ModelFailure } from "../components/models";
 import { Empty, Loaded } from "../components/states";
-import { amount, KIND_LABELS } from "../models";
+import { amount, draftAmount, KIND_LABELS } from "../models";
 
 const KINDS: readonly ModelProviderKind[] = [
   "anthropicApiKey",
@@ -74,6 +74,7 @@ function DeclaredModels({
 }) {
   const set = (index: number, field: keyof ModelDraft, value: string) =>
     onChange(models.map((model, at) => (at === index ? { ...model, [field]: value } : model)));
+  const name = (index: number) => (index === 0 ? "" : ` ${index + 1}`);
   return (
     <fieldset className="stack-l">
       <legend>Models</legend>
@@ -81,7 +82,7 @@ function DeclaredModels({
       {models.map((model, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity until typed
         <div key={index} className="filters">
-          <Field label="Model">
+          <Field label={`Model${name(index)}`}>
             {(id) => (
               <input
                 id={id}
@@ -92,7 +93,7 @@ function DeclaredModels({
               />
             )}
           </Field>
-          <Field label="Input">
+          <Field label={`Input${name(index)}`}>
             {(id) => (
               <input
                 id={id}
@@ -104,7 +105,7 @@ function DeclaredModels({
               />
             )}
           </Field>
-          <Field label="Output">
+          <Field label={`Output${name(index)}`}>
             {(id) => (
               <input
                 id={id}
@@ -116,6 +117,16 @@ function DeclaredModels({
               />
             )}
           </Field>
+          {models.length > 1 ? (
+            <button
+              type="button"
+              className="button small"
+              aria-label={`Remove ${model.id || `model${name(index)}`}`}
+              onClick={() => onChange(models.filter((_, at) => at !== index))}
+            >
+              Remove
+            </button>
+          ) : null}
         </div>
       ))}
       <button
@@ -232,6 +243,85 @@ function AddProvider({ onDone }: { onDone: () => void }) {
   );
 }
 
+function draftOf(model: ModelProviderResponse["models"][number]): ModelDraft {
+  return {
+    id: model.id,
+    input: draftAmount(model.inputUsdPerMtok),
+    output: draftAmount(model.outputUsdPerMtok),
+  };
+}
+
+/** A provider's name and, for an endpoint, its base URL and declared models. */
+function EditProvider({
+  provider,
+  onDone,
+}: {
+  provider: ModelProviderResponse;
+  onDone: () => void;
+}) {
+  const update = useUpdateModelProvider(provider.id);
+  const [name, setName] = useState(provider.name);
+  const [baseUrl, setBaseUrl] = useState(provider.baseUrl ?? "");
+  const [models, setModels] = useState<ModelDraft[]>(() => provider.models.map(draftOf));
+  const openai = provider.kind === "openaiCompatible";
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const movedTo = baseUrl.trim();
+    update.mutate(
+      {
+        name: name.trim(),
+        ...(openai && movedTo !== provider.baseUrl ? { baseUrl: movedTo } : {}),
+        ...(openai ? { models: declared(models) } : {}),
+      },
+      { onSuccess: onDone },
+    );
+  };
+
+  return (
+    <form className="stack-l" onSubmit={submit}>
+      <Field label="Name">
+        {(id) => (
+          <input
+            id={id}
+            required
+            maxLength={80}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        )}
+      </Field>
+      {openai ? (
+        <>
+          <Field label="Base URL" hint="A new one is checked before it is saved.">
+            {(id, describedBy) => (
+              <input
+                id={id}
+                type="url"
+                required
+                className="mono"
+                aria-describedby={describedBy}
+                value={baseUrl}
+                onChange={(event) => setBaseUrl(event.target.value)}
+              />
+            )}
+          </Field>
+          <DeclaredModels models={models} onChange={setModels} />
+        </>
+      ) : null}
+      <span className="row">
+        <button type="submit" className="button primary" disabled={update.isPending}>
+          Save
+        </button>
+        <button type="button" className="button" onClick={onDone}>
+          Cancel
+        </button>
+      </span>
+      {update.error ? <ModelFailure error={update.error} /> : null}
+    </form>
+  );
+}
+
 function ReplaceCredential({ provider }: { provider: ModelProviderResponse }) {
   const update = useUpdateModelProvider(provider.id);
   const [open, setOpen] = useState(false);
@@ -280,7 +370,13 @@ function ReplaceCredential({ provider }: { provider: ModelProviderResponse }) {
   );
 }
 
-function ProviderRow({ provider }: { provider: ModelProviderResponse }) {
+function ProviderRow({
+  provider,
+  onEdit,
+}: {
+  provider: ModelProviderResponse;
+  onEdit: () => void;
+}) {
   const remove = useDeleteModelProvider();
   return (
     <tr>
@@ -306,20 +402,31 @@ function ProviderRow({ provider }: { provider: ModelProviderResponse }) {
         </span>
       </td>
       <td className="right">
-        <Confirm
-          label="Delete"
-          question={`Delete ${provider.name}?`}
-          pending={remove.isPending}
-          onConfirm={() => remove.mutate(provider.id)}
-        >
-          <p className="meta">Its credential goes with it.</p>
-        </Confirm>
+        <span className="row">
+          <button type="button" className="button small" onClick={onEdit}>
+            Edit
+          </button>
+          <Confirm
+            label="Delete"
+            question={`Delete ${provider.name}?`}
+            pending={remove.isPending}
+            onConfirm={() => remove.mutate(provider.id)}
+          >
+            <p className="meta">Its credential goes with it.</p>
+          </Confirm>
+        </span>
       </td>
     </tr>
   );
 }
 
-function ProviderList({ providers }: { providers: ModelProviderResponse[] }) {
+function ProviderList({
+  providers,
+  onEdit,
+}: {
+  providers: ModelProviderResponse[];
+  onEdit: (provider: ModelProviderResponse) => void;
+}) {
   if (providers.length === 0) return <Empty>No model providers. Agents need one to run.</Empty>;
   return (
     <section className="section" aria-label="Model providers">
@@ -337,7 +444,7 @@ function ProviderList({ providers }: { providers: ModelProviderResponse[] }) {
           </thead>
           <tbody>
             {providers.map((provider) => (
-              <ProviderRow key={provider.id} provider={provider} />
+              <ProviderRow key={provider.id} provider={provider} onEdit={() => onEdit(provider)} />
             ))}
           </tbody>
         </table>
@@ -346,10 +453,13 @@ function ProviderList({ providers }: { providers: ModelProviderResponse[] }) {
   );
 }
 
+type Editing = { kind: "new" } | { kind: "edit"; provider: ModelProviderResponse } | undefined;
+
 /** The accounts agents call models with: owners and admins only. */
 export function Providers() {
   const providers = useModelProviders();
-  const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<Editing>(undefined);
+  const done = () => setEditing(undefined);
   return (
     <main className="page">
       <div className="page-head">
@@ -357,17 +467,33 @@ export function Providers() {
           <h1>Model providers</h1>
         </div>
       </div>
-      {adding ? (
+      {editing?.kind === "new" ? (
         <section className="box" aria-label="Add a provider">
           <h2>Add a provider</h2>
-          <AddProvider onDone={() => setAdding(false)} />
+          <AddProvider onDone={done} />
+        </section>
+      ) : editing?.kind === "edit" ? (
+        <section className="box" aria-label="Edit provider">
+          <h2>Edit {editing.provider.name}</h2>
+          <EditProvider key={editing.provider.id} provider={editing.provider} onDone={done} />
         </section>
       ) : (
-        <button type="button" className="button primary" onClick={() => setAdding(true)}>
+        <button
+          type="button"
+          className="button primary"
+          onClick={() => setEditing({ kind: "new" })}
+        >
           Add a provider
         </button>
       )}
-      <Loaded query={providers}>{(list) => <ProviderList providers={list} />}</Loaded>
+      <Loaded query={providers}>
+        {(list) => (
+          <ProviderList
+            providers={list}
+            onEdit={(provider) => setEditing({ kind: "edit", provider })}
+          />
+        )}
+      </Loaded>
     </main>
   );
 }

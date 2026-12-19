@@ -1,6 +1,6 @@
 //! The cookies the UI sets, each signed with HMAC-SHA256 under a key of its own derived from
-//! the session key, as API tokens are. They are signed, not encrypted: they hold nothing their
-//! browser's person may not read.
+//! the session key. They are signed, not encrypted: they hold nothing their browser's person
+//! may not read.
 
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue};
@@ -26,12 +26,11 @@ pub enum KeyError {
     Random,
 }
 
-/// One key per cookie and one for API tokens, so that none of them passes for another.
+/// One key per cookie, so that neither passes for the other.
 #[derive(Clone)]
 pub struct Keys {
     pub session: Key,
     pub login: Key,
-    pub token: Key,
 }
 
 #[derive(Clone)]
@@ -63,7 +62,6 @@ impl Keys {
         Ok(Self {
             session: expand(b"fournil ui session cookie"),
             login: expand(b"fournil ui login cookie"),
-            token: expand(b"fournil api token"),
         })
     }
 
@@ -88,7 +86,7 @@ pub fn random_token(count: usize) -> String {
     URL_SAFE_NO_PAD.encode(bytes)
 }
 
-pub(super) fn mac(key: &Key, body: &str) -> Hmac<Sha256> {
+fn mac(key: &Key, body: &str) -> Hmac<Sha256> {
     let mut mac = Hmac::<Sha256>::new_from_slice(&key.0).expect("HMAC takes a key of any length");
     mac.update(body.as_bytes());
     mac

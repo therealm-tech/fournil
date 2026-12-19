@@ -111,13 +111,24 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Serves the UI from what `fournil run` keeps in the state directory, until `shutdown`.
+/// Serves the UI from what `fournil run` keeps in the state directory and the accounts of the
+/// database, until `shutdown`.
 async fn serve_ui(
     config_file: &Path,
     args: ui::Args,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Box<dyn Error>> {
     let config = config::load(config_file)?;
+    let database = store_postgres::Database::connect(&config.database).await?;
+    serve_ui_with(config, database.accounts(), args, shutdown).await
+}
+
+async fn serve_ui_with(
+    config: domain::config::OperatorConfig,
+    accounts: store_postgres::accounts::Accounts,
+    args: ui::Args,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), Box<dyn Error>> {
     let forges = forges::Forges::from_config(&config)?;
     let artifacts_dir = config.state_dir.join("artifacts");
     let artifacts = LocalArtifactStore::new(&artifacts_dir).map_err(|error| {
@@ -126,7 +137,7 @@ async fn serve_ui(
             artifacts_dir.display()
         )
     })?;
-    ui::serve(args, config, forges, artifacts, shutdown).await?;
+    ui::serve(args, config, forges, artifacts, accounts, shutdown).await?;
     Ok(())
 }
 
@@ -145,6 +156,8 @@ fn fail(error: &dyn Error) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use store_postgres::accounts::Accounts;
+
     use super::*;
 
     #[test]
@@ -189,8 +202,8 @@ mod tests {
             "ui",
             "--listen",
             "0.0.0.0:9000",
-            "--auth",
-            "none",
+            "--public-url",
+            "https://fournil.acme.example",
         ];
 
         let cli = Cli::try_parse_from(args).unwrap();
@@ -199,48 +212,46 @@ mod tests {
             panic!("not the ui subcommand: {:?}", cli.command);
         };
         assert_eq!(ui.listen.port(), 9000);
-        assert_eq!(ui.auth, ui::AuthMode::None);
+        assert_eq!(
+            ui.public_url.as_deref(),
+            Some("https://fournil.acme.example")
+        );
     }
 
     #[test]
-    fn parses_the_ui_subcommand_without_logins_on_its_default_address() {
-        let cli = Cli::try_parse_from(["fournil", "ui", "--auth", "none"]).unwrap();
+    fn parses_the_ui_subcommand_on_its_default_loopback_address() {
+        let cli = Cli::try_parse_from(["fournil", "ui"]).unwrap();
 
         let Command::Ui(ui) = cli.command else {
             panic!("not the ui subcommand: {:?}", cli.command);
         };
-        assert_eq!(ui.auth, ui::AuthMode::None);
         assert!(ui.listen.ip().is_loopback());
     }
 
-    #[tokio::test]
-    async fn serves_the_ui_on_the_loopback_until_shutdown() {
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn serves_the_ui_on_the_loopback_until_shutdown(pool: sqlx::PgPool) {
         let dir = tempfile::tempdir().unwrap();
-        let config_file = dir.path().join("fournil.toml");
-        std::fs::write(
-            &config_file,
-            testing::minimal_config(dir.path(), "postgres://fournil@localhost/fournil"),
-        )
-        .unwrap();
+        let password_file = dir.path().join("admin.password");
+        std::fs::write(&password_file, "correct horse battery staple").unwrap();
+        let mut config = testing::parse(&testing::minimal_config(
+            dir.path(),
+            "postgres://fournil@localhost/fournil",
+        ));
+        config.auth.super_admin = Some(domain::config::SuperAdmin {
+            email: "root@acme.example".into(),
+            password_file,
+        });
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = free.local_addr().unwrap();
         drop(free);
-        let cli = Cli::try_parse_from([
-            "fournil",
-            "ui",
-            "--auth",
-            "none",
-            "--listen",
-            &address.to_string(),
-        ])
-        .unwrap();
+        let cli = Cli::try_parse_from(["fournil", "ui", "--listen", &address.to_string()]).unwrap();
         let Command::Ui(args) = cli.command else {
             panic!("not the ui subcommand: {:?}", cli.command);
         };
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
 
         let ask = async {
-            let url = format!("http://{address}/api/v1/projects");
+            let url = format!("http://{address}/api/v1/session");
             let mut answer = None;
             for _ in 0..100 {
                 if let Ok(response) = reqwest::get(&url).await {
@@ -253,7 +264,7 @@ mod tests {
             answer
         };
         let (served, answer) = tokio::join!(
-            serve_ui(&config_file, args, async {
+            serve_ui_with(config, Accounts::new(pool), args, async {
                 stopped.await.ok();
             }),
             ask

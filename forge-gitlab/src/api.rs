@@ -6,7 +6,7 @@ use domain::ports::{PortError, PortResult};
 use serde::de::DeserializeOwned;
 use tracing::debug;
 
-use crate::transport::{Method, PersonalRequest, Request, Response, Transport};
+use crate::transport::{Method, Request, Response, Transport};
 
 /// An error of the GitLab adapter itself, boxed into a [`PortError`].
 #[derive(Debug, thiserror::Error)]
@@ -196,20 +196,6 @@ impl<T: Transport> Api<T> {
             .map_err(PortError::Transient)?;
         debug!(%target, status = response.status, "GitLab answered");
         sort(target, response)
-    }
-
-    /// A call made for a person. Its answer is never cached, and never logged: it may hold
-    /// the person's token.
-    pub async fn personal(&self, request: PersonalRequest) -> PortResult<Response> {
-        let target = request.target();
-        debug!(target, "calling GitLab for a person");
-        let response = self
-            .transport
-            .send_personal(request)
-            .await
-            .map_err(PortError::Transient)?;
-        debug!(target, status = response.status, "GitLab answered");
-        sort(target.to_owned(), response)
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Cached>> {

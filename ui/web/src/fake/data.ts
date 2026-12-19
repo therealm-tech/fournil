@@ -1,5 +1,6 @@
 import type {
   EventResponse,
+  InvitationResponse,
   MessageResponse,
   MilestoneResponse,
   ProjectResponse,
@@ -8,11 +9,16 @@ import type {
   RunResponse,
   SessionResponse,
   TicketResponse,
+  TokenResponse,
   TranscriptEntryResponse,
+  UserResponse,
 } from "../api/types";
 
 export interface FakeData {
   session: SessionResponse;
+  users: UserResponse[];
+  tokens: TokenResponse[];
+  invitations: InvitationResponse[];
   projects: ProjectResponse[];
   repositories: RepositoryResponse[];
   milestones: MilestoneResponse[];
@@ -25,6 +31,17 @@ export interface FakeData {
 }
 
 const PROJECT = "shop";
+
+const MARA: UserResponse = {
+  id: "0193c4e2-0000-7000-8000-000000000002",
+  email: "mara@acme.example",
+  instanceRole: "admin",
+  active: true,
+  hasPassword: true,
+  identities: [
+    { id: "0193c4e2-0000-7000-8000-0000000000b1", providerId: "github", handle: "mara" },
+  ],
+};
 const NOW = Date.now();
 
 export function minutesAgo(minutes: number): string {
@@ -451,24 +468,56 @@ export function sampleData(): FakeData {
 
   return {
     session: {
-      auth: "forge",
-      identities: [{ forgeId: "github", accountId: "583231", login: "mara" }],
-      canCreateTokens: true,
+      user: MARA,
+      providers: [
+        { id: "github", kind: "github", name: "GitHub", loginUrl: "/auth/github/login" },
+        { id: "sso", kind: "oidc", name: "SSO", loginUrl: "/auth/sso/login" },
+      ],
       forges: [
-        { id: "github", kind: "github", url: "https://github.com", loginUrl: "/auth/github/login" },
-        {
-          id: "gitlab",
-          kind: "gitlab",
-          url: "https://gitlab.example.com",
-          loginUrl: "/auth/gitlab/login",
-        },
+        { id: "github", kind: "github", url: "https://github.com" },
+        { id: "gitlab", kind: "gitlab", url: "https://gitlab.example.com" },
       ],
     },
+    users: [
+      {
+        id: "0193c4e2-0000-7000-8000-000000000001",
+        email: "root@acme.example",
+        instanceRole: "super_admin",
+        active: true,
+        hasPassword: true,
+        identities: [],
+      },
+      MARA,
+      {
+        id: "0193c4e2-0000-7000-8000-000000000003",
+        email: "jo@acme.example",
+        instanceRole: null,
+        active: false,
+        hasPassword: true,
+        identities: [],
+      },
+    ],
+    tokens: [
+      {
+        id: "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f",
+        name: "ci",
+        createdAt: minutesAgo(9 * 24 * 60),
+        expiresAt: minutesAgo(-21 * 24 * 60),
+        lastUsedAt: minutesAgo(12),
+      },
+    ],
+    invitations: [
+      {
+        id: "0193c4e2-0000-7000-8000-0000000000a1",
+        creatorId: MARA.id,
+        createdAt: minutesAgo(2 * 24 * 60),
+        expiresAt: minutesAgo(-5 * 24 * 60),
+      },
+    ],
     projects: [
       {
         name: PROJECT,
         repositories: 3,
-        loginNeeded: [],
         budgets: {
           unit: "usd",
           perTicket: { usd: 10 },

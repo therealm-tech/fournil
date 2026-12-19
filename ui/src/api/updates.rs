@@ -126,8 +126,7 @@ impl Follower {
     /// Sends the events the index gained, up to a batch; `None` once the client left, else
     /// whether a whole batch went out, so that more may wait.
     async fn send_events(&mut self) -> Option<bool> {
-        self.state.learn_mirrors_of_messages(&self.viewer).await;
-        let (updates, next, last) = self.state.with_view(&self.viewer, |view| {
+        let (updates, next, last) = self.state.with_view(|view| {
             let events = view.index.events();
             let end = events.len().min(self.next + BATCH);
             let updates: Vec<_> = events
@@ -212,11 +211,9 @@ impl Follower {
     async fn follow(mut self) {
         let mut log = self.state.subscribe();
         let mut heartbeat = Instant::now() + HEARTBEAT;
-        let expiry = self.viewer.expires().map(|until| {
-            let left = Duration::try_from(until.duration_since(jiff::Timestamp::now()))
-                .unwrap_or_default();
-            Instant::now() + left
-        });
+        let left = Duration::try_from(self.viewer.expires().duration_since(jiff::Timestamp::now()))
+            .unwrap_or_default();
+        let expiry = Instant::now() + left;
         loop {
             let Some(more) = self.send_events().await else {
                 return;
@@ -231,7 +228,7 @@ impl Follower {
             tokio::select! {
                 () = self.state.stopping().cancelled() => return,
                 () = self.sender.closed() => return,
-                () = sleep_until_some(expiry) => {
+                () = tokio::time::sleep_until(expiry) => {
                     tracing::debug!("update stream ended for its viewer to be authorized again");
                     return;
                 }
@@ -247,14 +244,6 @@ impl Follower {
                 }
             }
         }
-    }
-}
-
-/// Sleeps until `deadline`, or forever without one.
-async fn sleep_until_some(deadline: Option<Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
     }
 }
 
@@ -284,7 +273,7 @@ async fn stream_updates(
     Query(query): Query<UpdatesQuery>,
 ) -> Result<axum::response::Response, ApiError> {
     if let Some(run) = &query.run_id {
-        runs::with_work(&state, &viewer, run).await?;
+        runs::visible(&state, run)?;
     }
     let resumed = headers
         .get("last-event-id")

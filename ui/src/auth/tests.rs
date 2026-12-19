@@ -1,1123 +1,1082 @@
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::io::Write as _;
 
+use argon2::Params;
 use axum::body::Body;
-use axum::http::header::{LOCATION, SET_COOKIE};
-use axum::http::{Request, Response, StatusCode};
-use domain::config::{ForgeConfig, OAuthClient, ProjectConfig, RepositoryConfig};
-use domain::ports::artifacts::ArtifactStore as _;
-use domain::ports::forge::RepositoryInfo;
+use axum::http::{Method, Request};
+use domain::config::{LoginProvider, LoginProviderKind, SuperAdmin};
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use tower::ServiceExt as _;
+use wiremock::matchers::{body_string_contains, header, method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
-use crate::AuthMode;
 use crate::access::Gate;
-use crate::forge::tests::MockForge;
 use crate::state::AppState;
 
-const PUBLIC_URL: &str = "https://ui.example";
-const MASTER_KEY: [u8; 32] = [9; 32];
-const TOKEN: &str = "ghu_person_token";
-const CODE: &str = "the-forge-code";
-const CLIENT_SECRET: &str = "the-client-secret";
+const PUBLIC_URL: &str = "http://ui.example";
+const ROOT: &str = "root@acme.example";
+const ROOT_PASSWORD: &str = "correct horse battery staple";
+const PASSWORD: &str = "a long enough password";
 
-fn ada() -> ForgeAccount {
-    ForgeAccount {
-        forge: ForgeId("github".into()),
-        id: 42,
-        login: "ada".into(),
-    }
+/// The cheapest parameters Argon2 takes, so that the tests run fast.
+fn cheap() -> Params {
+    Params::new(Params::MIN_M_COST, Params::MIN_T_COST, 1, None).unwrap()
 }
 
-fn shop() -> RepoRef {
-    RepoRef::new("github", "acme/shop")
-}
-
-/// The UI under `--auth forge`, with OAuth clients on `github` and on `corp`, a GitLab forge
-/// holding the project `infra`.
-struct Ui {
-    dir: tempfile::TempDir,
-    app: axum::Router,
-    auth: Arc<ForgeAuth<MockForge>>,
+/// A UI over a database of its own, its super admin written.
+struct Instance {
+    _dir: tempfile::TempDir,
     state: AppState,
+    auth: Arc<Auth>,
 }
 
-impl Ui {
-    fn new(accounts: MockForge) -> Self {
-        Self::allowing(accounts, &[])
-    }
+struct Setup {
+    providers: Vec<LoginProvider>,
+    allowlist: Vec<String>,
+    hasher: Hasher,
+}
 
-    fn allowing(accounts: MockForge, origins: &[&str]) -> Self {
-        Self::at(accounts, origins, PUBLIC_URL)
-    }
-
-    fn at(accounts: MockForge, origins: &[&str], public_url: &str) -> Self {
-        Self::reading_context(
-            naming_as_asked(accounts),
-            origins,
-            public_url,
-            "acme/shop",
-            Vec::new(),
-        )
-    }
-
-    /// The UI, the project `shop` reading `context` besides its repositories, the first of
-    /// which the configuration names `shop`.
-    fn reading_context(
-        accounts: MockForge,
-        origins: &[&str],
-        public_url: &str,
-        shop: &str,
-        context: Vec<RepoPattern>,
-    ) -> Self {
-        Self::built(
-            accounts,
-            origins,
-            public_url,
-            shop,
-            context,
-            Some(MASTER_KEY.as_slice()),
-            |_| {},
-        )
-    }
-
-    /// The UI, its session key `master` or one drawn at start-up, its configuration changed by
-    /// `configure` last.
-    fn built(
-        accounts: MockForge,
-        origins: &[&str],
-        public_url: &str,
-        shop: &str,
-        context: Vec<RepoPattern>,
-        master: Option<&[u8]>,
-        configure: impl FnOnce(&mut domain::config::OperatorConfig),
-    ) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let secret = dir.path().join("client-secret");
-        std::fs::write(&secret, format!("{CLIENT_SECRET}\n")).unwrap();
-        let key = master.map(|master| {
-            let key = dir.path().join("session.key");
-            std::fs::write(&key, master).unwrap();
-            key
-        });
-        let mut config = crate::testing::config(dir.path());
-        config.projects[0].context = context;
-        config.projects[0].repositories[0] =
-            serde_json::from_value(json!({"forge": "github", "path": shop})).unwrap();
-        config.forges.insert(
-            ForgeId("corp".into()),
-            ForgeConfig::Gitlab {
-                url: "https://gitlab.corp.example".into(),
-                token_file: "/t".into(),
-            },
-        );
-        config.projects.push(ProjectConfig {
-            name: "infra".into(),
-            repositories: vec![
-                serde_json::from_value::<RepositoryConfig>(
-                    json!({"forge": "corp", "path": "ops/infra"}),
-                )
-                .unwrap(),
-            ],
-            context: Vec::new(),
-            broker: false,
-        });
-        for forge in ["github", "corp"] {
-            config.ui.oauth.insert(
-                ForgeId(forge.into()),
-                OAuthClient {
-                    client_id: format!("{forge}-client"),
-                    client_secret_file: secret.clone(),
-                },
-            );
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            providers: Vec::new(),
+            allowlist: Vec::new(),
+            hasher: Hasher::new(cheap()),
         }
-        configure(&mut config);
-        let origins: BTreeSet<String> = origins.iter().map(|o| (*o).to_owned()).collect();
+    }
+}
+
+impl Instance {
+    async fn new(pool: PgPool) -> Self {
+        Self::with(pool, Setup::default()).await
+    }
+
+    async fn with(pool: PgPool, setup: Setup) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let password_file = dir.path().join("root.password");
+        std::fs::write(&password_file, format!("{ROOT_PASSWORD}\n")).unwrap();
+        let mut config = crate::testing::config(dir.path());
+        config.auth = AuthConfig {
+            super_admin: Some(SuperAdmin {
+                email: ROOT.into(),
+                password_file,
+            }),
+            login_providers: setup.providers,
+            email_allowlist: setup.allowlist,
+        };
+        let settings = Settings {
+            public_url: PUBLIC_URL,
+            allowed_origins: &BTreeSet::new(),
+            session_key_file: None,
+            client_ip_header: Some(HeaderName::from_static("x-forwarded-for")),
+            https_only: false,
+        };
         let auth = Arc::new(
-            ForgeAuth::new(
-                Arc::new(accounts),
-                &config,
-                public_url,
-                &origins,
-                key.as_deref(),
-            )
-            .unwrap(),
+            Auth::new(&settings, &config.auth, Accounts::new(pool), setup.hasher).unwrap(),
         );
+        auth.upsert_super_admin().await.unwrap();
         let artifacts =
             artifact_store_local::LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
         let state = AppState::new(
             config,
-            AuthMode::Forge,
-            Gate::Forge(auth.site()),
+            Gate::Accounts(Arc::clone(&auth)),
             artifacts,
             tokio_util::sync::CancellationToken::new(),
         );
-        let app = crate::app(
-            state.clone(),
-            Some(Arc::clone(&auth)),
-            crate::cors(&origins),
-        );
         Self {
-            dir,
-            app,
-            auth,
+            _dir: dir,
             state,
+            auth,
         }
     }
 
-    async fn send(&self, request: Request<Body>) -> Response<Body> {
-        self.app.clone().oneshot(request).await.unwrap()
+    async fn root(&self) -> Browser {
+        self.signed_in(ROOT, ROOT_PASSWORD).await
     }
 
-    async fn get(&self, uri: &str, cookie: Option<&str>) -> Response<Body> {
-        let mut request = Request::get(uri);
-        if let Some(cookie) = cookie {
-            request = request.header("cookie", cookie);
-        }
-        self.send(request.body(Body::empty()).unwrap()).await
+    async fn signed_in(&self, email: &str, password: &str) -> Browser {
+        let mut browser = Browser::default();
+        let answer = browser.log_in(self, email, password).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT, "{:?}", answer.body);
+        browser
     }
 
-    async fn log_out(&self, origin: &str) -> Response<Body> {
-        let request = Request::delete("/api/v1/session")
-            .header("origin", origin)
-            .header("cookie", session_of(&[ada()]))
-            .body(Body::empty())
-            .unwrap();
-        self.send(request).await
+    /// A link's secret, from an admin's browser.
+    async fn link(&self, admin: &mut Browser, uri: &str) -> String {
+        let answer = admin.send(self, Method::POST, uri, None).await;
+        assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
+        let url = answer.body["url"].as_str().unwrap();
+        url.split_once('#').unwrap().1.to_owned()
     }
 
-    /// Starts a login, and answers the login cookie and the `state` the forge was sent.
-    async fn start_login(&self) -> (String, String) {
-        let response = self
-            .get("/auth/github/login?returnTo=/projects/shop", None)
+    async fn invitation(&self) -> String {
+        self.link(&mut self.root().await, "/api/v1/invitations")
+            .await
+    }
+
+    /// An account made from an invitation, and the browser it signed in.
+    async fn account(&self, email: &str) -> (Uuid, Browser) {
+        let invitation = self.invitation().await;
+        let mut browser = Browser::default();
+        let answer = browser
+            .send(
+                self,
+                Method::POST,
+                "/api/v1/users",
+                Some(json!({"invitation": invitation, "email": email, "password": PASSWORD})),
+            )
             .await;
-        let location = header(&response, LOCATION);
-        let state = query_param(&location, "state");
-        let login = set_cookie(&response, SECURE_LOGIN_COOKIE).unwrap();
-        (format!("{SECURE_LOGIN_COOKIE}={login}"), state)
+        assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
+        let id = answer.body["id"].as_str().unwrap().parse().unwrap();
+        (id, browser)
     }
 
-    async fn callback(&self, cookie: &str, state: &str) -> Response<Body> {
-        self.get(
-            &format!("/auth/github/callback?code={CODE}&state={state}"),
-            Some(cookie),
+    async fn token(&self, browser: &mut Browser) -> String {
+        let answer = browser
+            .send(
+                self,
+                Method::POST,
+                "/api/v1/tokens",
+                Some(json!({"name": "ci", "expiresInDays": 30})),
+            )
+            .await;
+        assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
+        answer.body["token"].as_str().unwrap().to_owned()
+    }
+}
+
+#[derive(Debug)]
+struct Answer {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Value,
+}
+
+/// A browser on a page of the UI: it keeps its cookies, and sends the UI's `Origin` with
+/// whatever changes something.
+#[derive(Debug, Clone)]
+struct Browser {
+    cookies: BTreeMap<String, String>,
+    origin: Option<&'static str>,
+    bearer: Option<String>,
+    ip: &'static str,
+}
+
+impl Default for Browser {
+    fn default() -> Self {
+        Self {
+            cookies: BTreeMap::new(),
+            origin: Some(PUBLIC_URL),
+            bearer: None,
+            ip: "203.0.113.7",
+        }
+    }
+}
+
+impl Browser {
+    fn script(token: &str) -> Self {
+        Self {
+            origin: None,
+            bearer: Some(token.to_owned()),
+            ..Self::default()
+        }
+    }
+
+    async fn send(
+        &mut self,
+        ui: &Instance,
+        method: Method,
+        uri: &str,
+        body: Option<Value>,
+    ) -> Answer {
+        let mut request = Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header("host", "ui.example")
+            .header("x-forwarded-for", self.ip);
+        if let Some(origin) = self.origin {
+            let site = if origin == PUBLIC_URL {
+                "same-origin"
+            } else {
+                "cross-site"
+            };
+            request = request.header("sec-fetch-site", site);
+            if method != Method::GET {
+                request = request.header("origin", origin);
+            }
+        }
+        if !self.cookies.is_empty() {
+            let cookies: Vec<_> = self
+                .cookies
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect();
+            request = request.header("cookie", cookies.join("; "));
+        }
+        if let Some(token) = &self.bearer {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let request = match body {
+            Some(body) => request
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string())),
+            None => request.body(Body::empty()),
+        };
+        let response = crate::app(ui.state.clone(), None)
+            .oneshot(request.unwrap())
+            .await
+            .unwrap();
+        for set in response.headers().get_all("set-cookie") {
+            let set = set.to_str().unwrap();
+            let (pair, attributes) = set.split_once(';').unwrap_or((set, ""));
+            let (name, value) = pair.split_once('=').unwrap();
+            if attributes.contains("Max-Age=0") {
+                self.cookies.remove(name);
+            } else {
+                self.cookies.insert(name.to_owned(), value.to_owned());
+            }
+        }
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        Answer {
+            status,
+            headers,
+            body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        }
+    }
+
+    async fn log_in(&mut self, ui: &Instance, email: &str, password: &str) -> Answer {
+        self.send(
+            ui,
+            Method::POST,
+            "/api/v1/session",
+            Some(json!({"email": email, "password": password})),
         )
         .await
     }
-}
 
-fn header(response: &Response<Body>, name: axum::http::HeaderName) -> String {
-    response.headers()[name].to_str().unwrap().to_owned()
-}
-
-fn set_cookies(response: &Response<Body>) -> Vec<String> {
-    response
-        .headers()
-        .get_all(SET_COOKIE)
-        .iter()
-        .map(|v| v.to_str().unwrap().to_owned())
-        .collect()
-}
-
-/// The value the response sets the cookie `name` to.
-fn set_cookie(response: &Response<Body>, name: &str) -> Option<String> {
-    set_cookies(response).into_iter().find_map(|c| {
-        c.strip_prefix(&format!("{name}="))
-            .and_then(|rest| rest.split(';').next())
-            .map(str::to_owned)
-    })
-}
-
-fn query_param(url: &str, name: &str) -> String {
-    Url::parse(url)
-        .unwrap()
-        .query_pairs()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v.into_owned())
-        .unwrap()
-}
-
-fn urlencode(value: &str) -> String {
-    url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
-}
-
-async fn json_of(response: Response<Body>) -> Value {
-    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
-        .await
-        .unwrap();
-    serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-}
-
-fn keys() -> Keys {
-    Keys::derive(&MASTER_KEY).unwrap()
-}
-
-fn sealed_session(accounts: &[ForgeAccount], until: i64) -> String {
-    sealed_session_named("s1", accounts, until)
-}
-
-fn sealed_session_named(id: &str, accounts: &[ForgeAccount], until: i64) -> String {
-    let session = SessionCookie {
-        id: id.into(),
-        identities: accounts
-            .iter()
-            .map(|a| SessionIdentity {
-                forge: a.forge.0.clone(),
-                id: a.id,
-                login: a.login.clone(),
-                until,
-            })
-            .collect(),
-    };
-    format!(
-        "{SECURE_SESSION_COOKIE}={}",
-        cookie::seal(&keys().session, &session)
-    )
-}
-
-/// A session cookie of `accounts`, valid for an hour.
-fn session_of(accounts: &[ForgeAccount]) -> String {
-    sealed_session(
-        accounts,
-        (Timestamp::now() + SignedDuration::from_hours(1)).as_second(),
-    )
-}
-
-/// Ada's token, and her reading `acme/shop` only.
-fn reading_shop(mut accounts: MockForge) -> MockForge {
-    accounts
-        .expect_identify()
-        .withf(|_, token| token.expose() == TOKEN)
-        .returning(|_, _| Box::pin(async { Ok(ada()) }));
-    accounts
-        .expect_readable()
-        .returning(|_, _| Box::pin(async { Ok(vec![shop()]) }));
-    accounts
-}
-
-fn reading() -> MockForge {
-    reading_shop(MockForge::new())
-}
-
-/// The forge's side of a login whose code trades for [`TOKEN`]: its authorization page
-/// carries the request's `state`.
-fn forge_logging_in() -> MockForge {
-    let mut accounts = MockForge::new();
-    accounts.expect_authorization_url().returning(|_, request| {
-        Ok(format!(
-            "https://github.com/login/oauth/authorize?state={}",
-            request.state
-        ))
-    });
-    accounts
-        .expect_redeem()
-        .returning(|_, _| Box::pin(async { Ok(Secret::new(TOKEN)) }));
-    reading_shop(accounts)
-}
-
-fn repository_ids(page: &Value) -> Vec<&str> {
-    page["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["id"].as_str().unwrap())
-        .collect()
-}
-
-struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
-
-/// Every log line of this thread, at every level, until the guard drops.
-fn capture_logs() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
-    let logs = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let writer = Arc::clone(&logs);
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || CapturedLogs(Arc::clone(&writer)))
-        .finish();
-    (logs, tracing::subscriber::set_default(subscriber))
-}
-
-/// Forgets what was captured, once every call site the scenario reaches has registered.
-///
-/// A call site that a concurrent test registers, with no subscriber of its own, while this
-/// thread installs its subscriber can keep tracing's cached answer that nobody listens: the
-/// capture then misses its lines. Rebuilding the cache after a first pass over the scenario
-/// makes every one of them ask again.
-fn listen_afresh(logs: &Mutex<Vec<u8>>) {
-    tracing_core::callsite::rebuild_interest_cache();
-    logs.lock().unwrap().clear();
-}
-
-impl std::io::Write for CapturedLogs {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().write(buf)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+    /// Whether the browser reads what fournil observed.
+    async fn reads(&mut self, ui: &Instance) -> StatusCode {
+        self.send(ui, Method::GET, "/api/v1/projects", None)
+            .await
+            .status
     }
 }
 
-async fn preflight(ui: &Ui, uri: &str, origin: &str) -> Response<Body> {
-    let request = Request::options(uri)
-        .header("origin", origin)
-        .header("access-control-request-method", "GET")
-        .body(Body::empty())
-        .unwrap();
-    ui.send(request).await
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn signs_in_with_the_super_admins_password_from_its_file(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut browser = Browser::default();
+
+    let answer = browser.log_in(&ui, ROOT, ROOT_PASSWORD).await;
+
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(browser.reads(&ui).await, StatusCode::OK);
+    let session = browser
+        .send(&ui, Method::GET, "/api/v1/session", None)
+        .await;
+    assert_eq!(session.body["user"]["instanceRole"], "super_admin");
 }
 
-mod tokens;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reads_nothing_without_signing_in(pool: PgPool) {
+    let ui = Instance::new(pool).await;
 
-#[test]
-fn takes_a_path_of_the_ui_to_return_to() {
-    let path = return_path(Some("/projects/shop?tab=runs#top"));
+    let status = Browser::default().reads(&ui).await;
 
-    assert_eq!(path.unwrap(), "/projects/shop?tab=runs#top");
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
 
-#[tokio::test]
-async fn refuses_to_return_anywhere_but_a_path_of_the_ui() {
-    let ui = Ui::new(MockForge::new());
-    let elsewhere = [
-        "https://evil.example/",
-        "//evil.example",
-        "/\\evil.example",
-        "evil.example",
-        "@evil.example",
-        "/a\r\nSet-Cookie:x",
-        "/a b",
-    ];
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_wrong_password_as_it_refuses_an_unknown_email(pool: PgPool) {
+    let ui = Instance::new(pool).await;
 
-    for target in elsewhere {
-        let uri = format!("/auth/github/login?returnTo={}", urlencode(target));
-
-        let response = ui.get(&uri, None).await;
-
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{target}");
-    }
-}
-
-#[tokio::test]
-async fn starts_a_login_with_a_short_lived_cookie_scripts_cannot_read() {
-    let ui = Ui::new(forge_logging_in());
-
-    let response = ui
-        .get("/auth/github/login?returnTo=/projects/shop", None)
+    let wrong = Browser::default()
+        .log_in(&ui, ROOT, "not the password")
+        .await;
+    let unknown = Browser::default()
+        .log_in(&ui, "nobody@acme.example", ROOT_PASSWORD)
         .await;
 
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
-    assert!(header(&response, LOCATION).starts_with("https://github.com/login/oauth/authorize"));
-    let cookie = set_cookies(&response).pop().unwrap();
-    assert!(cookie.starts_with("__Host-fournil_login="), "{cookie}");
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(wrong.body, unknown.body);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_login_from_another_site(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut browser = Browser {
+        origin: Some("https://evil.example"),
+        ..Browser::default()
+    };
+
+    let answer = browser.log_in(&ui, ROOT, ROOT_PASSWORD).await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(answer.body["type"], "cross-site");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_even_the_right_password_after_five_failures_for_one_account(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    for _ in 0..5 {
+        Browser::default()
+            .log_in(&ui, ROOT, "not the password")
+            .await;
+    }
+
+    let answer = Browser {
+        ip: "198.51.100.1",
+        ..Browser::default()
+    }
+    .log_in(&ui, ROOT, ROOT_PASSWORD)
+    .await;
+
+    assert_eq!(answer.status, StatusCode::TOO_MANY_REQUESTS);
+    let retry: u64 = answer.headers["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=900).contains(&retry), "{retry}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_logins_from_an_address_after_twenty_failures_there(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    for n in 0..20 {
+        Browser::default()
+            .log_in(&ui, &format!("guess{n}@acme.example"), "not the password")
+            .await;
+    }
+
+    let blocked = Browser::default().log_in(&ui, ROOT, ROOT_PASSWORD).await;
+    let elsewhere = Browser {
+        ip: "198.51.100.1",
+        ..Browser::default()
+    }
+    .log_in(&ui, ROOT, ROOT_PASSWORD)
+    .await;
+
+    assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(elsewhere.status, StatusCode::NO_CONTENT);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn rehashes_a_password_made_with_other_parameters_on_login(pool: PgPool) {
+    let ui = Instance::new(pool.clone()).await;
+    let (id, _) = ui.account("ada@acme.example").await;
+    let stronger = Params::new(Params::MIN_M_COST * 2, 1, 1, None).unwrap();
+    let later = Instance::with(
+        pool,
+        Setup {
+            hasher: Hasher::new(stronger),
+            ..Setup::default()
+        },
+    )
+    .await;
+
+    later.signed_in("ada@acme.example", PASSWORD).await;
+
+    let stored = later.auth.accounts().user(id).await.unwrap().unwrap();
+    let hash = stored.password_hash.unwrap();
     assert!(
-        cookie.ends_with("; Path=/; Max-Age=600; HttpOnly; SameSite=Lax; Secure"),
-        "{cookie}"
+        hash.contains(&format!("m={}", Params::MIN_M_COST * 2)),
+        "{hash}"
     );
 }
 
-#[tokio::test]
-async fn names_the_login_cookie_without_the_host_prefix_over_plain_http() {
-    let ui = Ui::at(forge_logging_in(), &[], "http://localhost:8080/fournil");
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn drops_every_session_of_an_account_whose_password_is_reset(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (id, mut first) = ui.account("ada@acme.example").await;
+    let mut second = ui.signed_in("ada@acme.example", PASSWORD).await;
+    let reset = ui
+        .link(
+            &mut ui.root().await,
+            &format!("/api/v1/users/{id}/password-resets"),
+        )
+        .await;
+    let mut resetting = Browser::default();
 
-    let response = ui.get("/auth/github/login", None).await;
+    let answer = resetting
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/password-changes",
+            Some(json!({"resetToken": reset, "password": "another long password"})),
+        )
+        .await;
 
-    let cookie = set_cookies(&response).pop().unwrap();
-    assert!(cookie.starts_with("fournil_login="), "{cookie}");
-    assert!(
-        cookie.ends_with("; Path=/; Max-Age=600; HttpOnly; SameSite=Lax"),
-        "{cookie}"
-    );
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{:?}", answer.body);
+    assert_eq!(first.reads(&ui).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(second.reads(&ui).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(resetting.reads(&ui).await, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn answers_not_found_for_a_forge_without_an_oauth_client() {
-    let ui = Ui::new(MockForge::new());
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn drops_every_other_session_of_an_account_that_changes_its_password(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (_, mut changing) = ui.account("ada@acme.example").await;
+    let mut other = ui.signed_in("ada@acme.example", PASSWORD).await;
 
-    let response = ui.get("/auth/elsewhere/login", None).await;
+    let answer = changing
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/password-changes",
+            Some(json!({"currentPassword": PASSWORD, "password": "another long password"})),
+        )
+        .await;
 
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{:?}", answer.body);
+    assert_eq!(other.reads(&ui).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(changing.reads(&ui).await, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn logs_in_and_returns_to_the_page_asked_for() {
-    let ui = Ui::new(forge_logging_in());
-    let (login, state) = ui.start_login().await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn drops_every_session_and_token_of_a_deactivated_account(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (id, mut browser) = ui.account("ada@acme.example").await;
+    let mut script = Browser::script(&ui.token(&mut browser).await);
 
-    let response = ui.callback(&login, &state).await;
+    let answer = ui
+        .root()
+        .await
+        .send(
+            &ui,
+            Method::PATCH,
+            &format!("/api/v1/users/{id}"),
+            Some(json!({"active": false})),
+        )
+        .await;
 
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
+    assert_eq!(browser.reads(&ui).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(script.reads(&ui).await, StatusCode::UNAUTHORIZED);
+    let again = Browser::default()
+        .log_in(&ui, "ada@acme.example", PASSWORD)
+        .await;
+    assert_eq!(again.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_api_tokens_working_after_a_password_change(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (_, mut browser) = ui.account("ada@acme.example").await;
+    let mut script = Browser::script(&ui.token(&mut browser).await);
+
+    browser
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/password-changes",
+            Some(json!({"currentPassword": PASSWORD, "password": "another long password"})),
+        )
+        .await;
+
+    assert_eq!(script.reads(&ui).await, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_session_logged_out_of_wherever_its_cookie_is_replayed(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut browser = ui.root().await;
+    let mut copy = browser.clone();
+
+    let answer = browser
+        .send(&ui, Method::DELETE, "/api/v1/session", None)
+        .await;
+
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    assert_eq!(copy.reads(&ui).await, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reads_with_an_api_token_its_owner_created(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (_, mut browser) = ui.account("ada@acme.example").await;
+
+    let token = ui.token(&mut browser).await;
+
+    let encoded = token.strip_prefix("fournil_").unwrap();
+    assert_eq!(encoded.len(), 43);
+    assert_eq!(Browser::script(&token).reads(&ui).await, StatusCode::OK);
+    let listed = browser.send(&ui, Method::GET, "/api/v1/tokens", None).await;
+    assert_eq!(listed.body["total"], 1);
+    assert_eq!(listed.body["items"][0]["name"], "ci");
+    assert!(!listed.body.to_string().contains(encoded));
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_create_a_token_with_a_token(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (_, mut browser) = ui.account("ada@acme.example").await;
+    let mut script = Browser::script(&ui.token(&mut browser).await);
+
+    let answer = script
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/tokens",
+            Some(json!({"name": "more", "expiresInDays": 90})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(answer.body["type"], "session-required");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_create_a_token_for_a_page_of_another_site(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut browser = ui.root().await;
+    browser.origin = Some("https://evil.example");
+
+    let answer = browser
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/tokens",
+            Some(json!({"name": "stolen", "expiresInDays": 90})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    assert_eq!(answer.body["type"], "cross-site");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_token_lifetime_outside_one_to_ninety_days(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut browser = ui.root().await;
+
+    let mut statuses = Vec::new();
+    for days in [0, 91] {
+        let answer = browser
+            .send(
+                &ui,
+                Method::POST,
+                "/api/v1/tokens",
+                Some(json!({"name": "ci", "expiresInDays": days})),
+            )
+            .await;
+        statuses.push(answer.status);
+    }
+
+    assert_eq!(statuses, [StatusCode::UNPROCESSABLE_ENTITY; 2]);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_revoked_token(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut browser = ui.root().await;
+    let token = ui.token(&mut browser).await;
+    let listed = browser.send(&ui, Method::GET, "/api/v1/tokens", None).await;
+    let id = listed.body["items"][0]["id"].as_str().unwrap().to_owned();
+
+    let answer = browser
+        .send(&ui, Method::DELETE, &format!("/api/v1/tokens/{id}"), None)
+        .await;
+
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
     assert_eq!(
-        header(&response, LOCATION),
-        "https://ui.example/projects/shop"
-    );
-    let cookies = set_cookies(&response);
-    assert!(
-        cookies
-            .iter()
-            .any(|c| c.starts_with("__Host-fournil_session=")
-                && c.ends_with("; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax; Secure")),
-        "{cookies:?}"
-    );
-    assert!(
-        cookies
-            .iter()
-            .any(|c| c.starts_with("__Host-fournil_login=; Path=/; Max-Age=0")),
-        "{cookies:?}"
+        Browser::script(&token).reads(&ui).await,
+        StatusCode::UNAUTHORIZED
     );
 }
 
-#[tokio::test]
-async fn trades_the_code_with_the_verifier_of_the_challenge_sent() {
-    let challenges: Arc<Mutex<Vec<String>>> = Arc::default();
-    let mut accounts = MockForge::new();
-    let kept = Arc::clone(&challenges);
-    accounts
-        .expect_authorization_url()
-        .returning(move |_, request| {
-            kept.lock().unwrap().push(request.code_challenge.clone());
-            Ok(format!(
-                "https://github.com/login/oauth/authorize?state={}",
-                request.state
-            ))
-        });
-    let sent = Arc::clone(&challenges);
-    accounts
-        .expect_redeem()
-        .withf(move |_, grant| {
-            sent.lock().unwrap().first() == Some(&challenge(grant.code_verifier.expose()))
-                && grant.code.expose() == CODE
-                && grant.client_secret.expose() == CLIENT_SECRET
-                && grant.redirect_uri == "https://ui.example/auth/github/callback"
-        })
-        .times(1)
-        .returning(|_, _| Box::pin(async { Ok(Secret::new(TOKEN)) }));
-    let ui = Ui::new(reading_shop(accounts));
-    let (login, state) = ui.start_login().await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn uses_an_invitation_once(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let invitation = ui.invitation().await;
+    let create =
+        |email: &str| json!({"invitation": invitation, "email": email, "password": PASSWORD});
+    let first = Browser::default()
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/users",
+            Some(create("ada@acme.example")),
+        )
+        .await;
 
-    let response = ui.callback(&login, &state).await;
+    let second = Browser::default()
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/users",
+            Some(create("bob@acme.example")),
+        )
+        .await;
 
-    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(first.status, StatusCode::CREATED);
+    assert_eq!(second.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(second.body["type"], "invalid-link");
 }
 
-#[tokio::test]
-async fn refuses_a_callback_whose_state_does_not_match() {
-    let mut accounts = MockForge::new();
-    accounts
-        .expect_authorization_url()
-        .returning(|_, r| Ok(format!("https://github.com/?state={}", r.state)));
-    accounts.expect_redeem().never();
-    let ui = Ui::new(accounts);
-    let (login, _) = ui.start_login().await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_password_shorter_than_twelve_characters(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let invitation = ui.invitation().await;
 
-    let response = ui.callback(&login, "forged-state").await;
+    let answer = Browser::default()
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/users",
+            Some(json!({"invitation": invitation, "email": "ada@acme.example", "password": "elevenchars"})),
+        )
+        .await;
 
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(set_cookie(&response, SECURE_SESSION_COOKIE), None);
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
-#[tokio::test]
-async fn refuses_a_callback_in_a_browser_that_did_not_start_the_login() {
-    let ui = Ui::new(forge_logging_in());
-    let (_, state) = ui.start_login().await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_an_invitation_usable_after_an_email_already_taken(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let invitation = ui.invitation().await;
+    let create =
+        |email: &str| json!({"invitation": invitation, "email": email, "password": PASSWORD});
 
-    let response = ui
-        .get(
-            &format!("/auth/github/callback?code={CODE}&state={state}"),
+    let taken = Browser::default()
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/users",
+            Some(create("ROOT@acme.example")),
+        )
+        .await;
+    let free = Browser::default()
+        .send(
+            &ui,
+            Method::POST,
+            "/api/v1/users",
+            Some(create("ada@acme.example")),
+        )
+        .await;
+
+    assert_eq!(taken.status, StatusCode::CONFLICT);
+    assert_eq!(free.status, StatusCode::CREATED);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn lists_the_accounts_to_instance_admins_only(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (_, mut browser) = ui.account("ada@acme.example").await;
+
+    let refused = browser.send(&ui, Method::GET, "/api/v1/users", None).await;
+    let listed = ui
+        .root()
+        .await
+        .send(&ui, Method::GET, "/api/v1/users", None)
+        .await;
+
+    assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    assert_eq!(listed.body["total"], 2);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn lets_only_the_super_admin_change_who_is_an_admin(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (ada, _) = ui.account("ada@acme.example").await;
+    let (bob, _) = ui.account("bob@acme.example").await;
+    let mut root = ui.root().await;
+    root.send(
+        &ui,
+        Method::PATCH,
+        &format!("/api/v1/users/{ada}"),
+        Some(json!({"admin": true})),
+    )
+    .await;
+    let mut admin = ui.signed_in("ada@acme.example", PASSWORD).await;
+
+    let answer = admin
+        .send(
+            &ui,
+            Method::PATCH,
+            &format!("/api/v1/users/{bob}"),
+            Some(json!({"admin": true})),
+        )
+        .await;
+
+    assert_eq!(answer.status, StatusCode::FORBIDDEN);
+    let invited = admin
+        .send(&ui, Method::POST, "/api/v1/invitations", None)
+        .await;
+    assert_eq!(invited.status, StatusCode::CREATED);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn leaves_the_super_admin_to_the_configuration(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let root_id = ui
+        .auth
+        .accounts()
+        .user_by_email(ROOT)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let (ada, _) = ui.account("ada@acme.example").await;
+    ui.root()
+        .await
+        .send(
+            &ui,
+            Method::PATCH,
+            &format!("/api/v1/users/{ada}"),
+            Some(json!({"admin": true})),
+        )
+        .await;
+    let mut admin = ui.signed_in("ada@acme.example", PASSWORD).await;
+
+    let deactivated = admin
+        .send(
+            &ui,
+            Method::PATCH,
+            &format!("/api/v1/users/{root_id}"),
+            Some(json!({"active": false})),
+        )
+        .await;
+    let reset = admin
+        .send(
+            &ui,
+            Method::POST,
+            &format!("/api/v1/users/{root_id}/password-resets"),
             None,
         )
         .await;
 
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(deactivated.status, StatusCode::FORBIDDEN);
+    assert_eq!(reset.status, StatusCode::FORBIDDEN);
 }
 
-#[tokio::test]
-async fn refuses_an_expired_login_cookie() {
-    let ui = Ui::new(MockForge::new());
-    let login = LoginCookie {
-        forge: "github".into(),
-        state: "s".into(),
-        verifier: "v".into(),
-        return_to: "/".into(),
-        until: (Timestamp::now() - SignedDuration::from_mins(1)).as_second(),
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn drops_the_super_admins_sessions_when_its_password_file_changes(pool: PgPool) {
+    let ui = Instance::new(pool.clone()).await;
+    let mut browser = ui.root().await;
+    let dir = tempfile::tempdir().unwrap();
+    let password_file = dir.path().join("root.password");
+    std::fs::write(&password_file, "a brand new root password").unwrap();
+    let config = AuthConfig {
+        super_admin: Some(SuperAdmin {
+            email: ROOT.into(),
+            password_file,
+        }),
+        ..AuthConfig::default()
     };
-    let cookie = format!(
-        "{SECURE_LOGIN_COOKIE}={}",
-        cookie::seal(&keys().login, &login)
-    );
-
-    let response = ui.callback(&cookie, "s").await;
-
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
-async fn keeps_the_token_out_of_the_logs_and_the_cookies() {
-    let (logs, _guard) = capture_logs();
-    let ui = Ui::new(forge_logging_in());
-    let (login, state) = ui.start_login().await;
-    ui.callback(&login, &state).await;
-    listen_afresh(&logs);
-    let (login, state) = ui.start_login().await;
-
-    let response = ui.callback(&login, &state).await;
-
-    let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
-    assert!(logs.contains("logged in"), "{logs}");
-    for (name, value) in [
-        ("token", TOKEN),
-        ("code", CODE),
-        ("client secret", CLIENT_SECRET),
-        ("state", &state),
-    ] {
-        assert!(!logs.contains(value), "the {name} was logged");
-    }
-    let session = set_cookie(&response, SECURE_SESSION_COOKIE).unwrap();
-    let payload = URL_SAFE_NO_PAD
-        .decode(session.split_once('.').unwrap().0)
-        .unwrap();
-    let payload = String::from_utf8(payload).unwrap();
-    assert!(payload.contains("\"login\":\"ada\""), "{payload}");
-    assert!(!format!("{:?}{payload}", set_cookies(&response)).contains(TOKEN));
-}
-
-#[tokio::test]
-async fn reads_only_what_the_forge_lets_the_session_read() {
-    let ui = Ui::new(reading());
-
-    let response = ui
-        .get("/api/v1/repositories", Some(&session_of(&[ada()])))
-        .await;
-
-    assert_eq!(
-        repository_ids(&json_of(response).await),
-        ["github:acme/shop"]
-    );
-}
-
-#[tokio::test]
-async fn answers_not_found_for_a_repository_the_forge_does_not_let_the_session_read() {
-    let ui = Ui::new(reading());
-
-    let response = ui
-        .get(
-            "/api/v1/repositories/github%3Aacme%2Fbilling",
-            Some(&session_of(&[ada()])),
-        )
-        .await;
-
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn shows_nothing_of_a_forge_that_cannot_tell_what_the_account_reads() {
-    let mut accounts = MockForge::new();
-    accounts
-        .expect_readable()
-        .returning(|_, _| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
-    let ui = Ui::new(accounts);
-
-    let response = ui
-        .get("/api/v1/repositories", Some(&session_of(&[ada()])))
-        .await;
-
-    assert_eq!(repository_ids(&json_of(response).await), Vec::<&str>::new());
-}
-
-#[tokio::test]
-async fn asks_a_forge_that_failed_no_more_for_a_while_and_shows_nothing_of_it_meanwhile() {
-    let mut accounts = MockForge::new();
-    accounts
-        .expect_readable()
-        .times(1)
-        .returning(|_, _| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
-    let ui = Ui::new(accounts);
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert("cookie", session_of(&[ada()]).parse().unwrap());
-    let first = Timestamp::now();
-    ui.auth.caller(&headers, first).await;
-
-    let caller = ui
-        .auth
-        .caller(&headers, first + SignedDuration::from_secs(20))
-        .await;
-
-    assert!(!caller.viewer.can_read(&shop()));
-    assert_eq!(
-        caller.viewer.expires(),
-        Some(first + SignedDuration::from_secs(30))
-    );
-}
-
-#[tokio::test]
-async fn refuses_a_read_with_no_identity() {
-    let ui = Ui::new(MockForge::new());
-
-    let response = ui.get("/api/v1/repositories", None).await;
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn refuses_a_tampered_session_cookie() {
-    let ui = Ui::new(MockForge::new());
-    let genuine = session_of(&[ada()]);
-    let (body, tag) = genuine.split_once('.').unwrap();
-    let tampered = format!("{body}A.{tag}");
-
-    let response = ui.get("/api/v1/repositories", Some(&tampered)).await;
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn refuses_a_session_cookie_signed_with_another_key() {
-    let ui = Ui::new(MockForge::new());
-    let session = SessionCookie {
-        id: "s1".into(),
-        identities: vec![SessionIdentity {
-            forge: "github".into(),
-            id: 42,
-            login: "ada".into(),
-            until: i64::MAX,
-        }],
-    };
-    let foreign = Keys::derive(&[1; 32]).unwrap();
-    let cookie = format!(
-        "{SECURE_SESSION_COOKIE}={}",
-        cookie::seal(&foreign.session, &session)
-    );
-
-    let response = ui.get("/api/v1/repositories", Some(&cookie)).await;
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn refuses_an_expired_session_cookie() {
-    let ui = Ui::new(MockForge::new());
-    let expired = sealed_session(
-        &[ada()],
-        (Timestamp::now() - SignedDuration::from_secs(1)).as_second(),
-    );
-
-    let response = ui.get("/api/v1/repositories", Some(&expired)).await;
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn leaves_out_a_project_held_only_on_a_forge_the_caller_has_not_logged_in_to() {
-    let ui = Ui::new(reading());
-
-    let response = ui
-        .get("/api/v1/projects", Some(&session_of(&[ada()])))
-        .await;
-
-    let names: Vec<_> = json_of(response).await["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["name"].clone())
-        .collect();
-    assert!(!names.contains(&json!("infra")), "{names:?}");
-}
-
-#[tokio::test]
-async fn answers_not_found_for_a_project_held_only_on_a_forge_the_caller_has_not_logged_in_to() {
-    let ui = Ui::new(reading());
-
-    let response = ui
-        .get("/api/v1/projects/infra", Some(&session_of(&[ada()])))
-        .await;
-
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn tells_who_the_caller_is_and_where_to_log_in() {
-    let ui = Ui::new(reading());
-
-    let response = ui.get("/api/v1/session", Some(&session_of(&[ada()]))).await;
-
-    let session = json_of(response).await;
-    assert_eq!(session["auth"], "forge");
-    assert_eq!(
-        session["identities"],
-        json!([{"forgeId": "github", "accountId": "42", "login": "ada"}])
-    );
-    assert_eq!(
-        session["forges"][0]["loginUrl"],
-        "https://ui.example/auth/corp/login"
-    );
-}
-
-#[tokio::test]
-async fn logs_out_when_the_ui_asks() {
-    let ui = Ui::new(reading());
-
-    let response = ui.log_out(PUBLIC_URL).await;
-
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    assert_eq!(
-        set_cookie(&response, SECURE_SESSION_COOKIE).as_deref(),
-        Some("")
-    );
-}
-
-#[tokio::test]
-async fn refuses_a_logout_a_page_of_another_site_asks_for() {
-    let ui = Ui::new(reading());
-
-    let response = ui.log_out("https://evil.example").await;
-
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
-    assert_eq!(set_cookie(&response, SECURE_SESSION_COOKIE), None);
-}
-
-#[tokio::test]
-async fn opens_the_api_to_an_allowed_origin_with_credentials() {
-    let ui = Ui::allowing(MockForge::new(), &["https://dash.example"]);
-
-    let response = preflight(&ui, "/api/v1/projects", "https://dash.example").await;
-
-    let headers = response.headers();
-    assert_eq!(
-        headers["access-control-allow-origin"],
-        "https://dash.example"
-    );
-    assert_eq!(headers["access-control-allow-credentials"], "true");
-    assert!(
-        headers
-            .get_all("vary")
-            .iter()
-            .any(|v| v.to_str().unwrap().contains("origin")),
-        "{headers:?}"
-    );
-}
-
-#[tokio::test]
-async fn keeps_the_api_closed_to_another_origin() {
-    let ui = Ui::allowing(MockForge::new(), &["https://dash.example"]);
-
-    let response = preflight(&ui, "/api/v1/projects", "https://evil.example").await;
-
-    assert_eq!(response.headers().get("access-control-allow-origin"), None);
-}
-
-#[tokio::test]
-async fn keeps_the_login_flow_out_of_cors() {
-    let ui = Ui::allowing(MockForge::new(), &["https://dash.example"]);
-
-    let response = preflight(&ui, "/auth/github/login", "https://dash.example").await;
-
-    assert_eq!(response.headers().get("access-control-allow-origin"), None);
-}
-
-#[tokio::test]
-async fn keeps_the_api_closed_to_every_origin_by_default() {
-    let ui = Ui::new(MockForge::new());
-
-    let response = preflight(&ui, "/api/v1/projects", PUBLIC_URL).await;
-
-    assert_eq!(response.headers().get("access-control-allow-origin"), None);
-}
-
-/// Whether the body ends within `limit`, whatever it sent before.
-async fn ends_within(response: Response<Body>, limit: std::time::Duration) -> bool {
-    use tokio_stream::StreamExt as _;
-    let mut body = response.into_body().into_data_stream();
-    tokio::time::timeout(limit, async { while body.next().await.is_some() {} })
-        .await
-        .is_ok()
-}
-
-#[tokio::test]
-async fn ends_the_update_stream_once_the_session_expires() {
-    let ui = Ui::new(reading());
-    let session = sealed_session(&[ada()], Timestamp::now().as_second() + 2);
-
-    let response = ui.get("/api/v1/updates", Some(&session)).await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(ends_within(response, std::time::Duration::from_secs(10)).await);
-}
-
-#[tokio::test]
-async fn refuses_a_session_once_logged_out_of() {
-    let ui = Ui::new(reading());
-    ui.log_out(PUBLIC_URL).await;
-
-    let response = ui
-        .get("/api/v1/repositories", Some(&session_of(&[ada()])))
-        .await;
-
-    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-}
-
-#[tokio::test]
-async fn keeps_another_session_of_the_same_person_after_a_logout() {
-    let ui = Ui::new(reading());
-    ui.log_out(PUBLIC_URL).await;
-    let until = (Timestamp::now() + SignedDuration::from_hours(1)).as_second();
-    let other = sealed_session_named("s2", &[ada()], until);
-
-    let response = ui.get("/api/v1/repositories", Some(&other)).await;
-
-    assert_eq!(response.status(), StatusCode::OK);
-}
-
-#[tokio::test]
-async fn gives_a_new_session_a_random_id() {
-    let ui = Ui::new(forge_logging_in());
-    let (login, state) = ui.start_login().await;
-
-    let response = ui.callback(&login, &state).await;
-
-    let session = set_cookie(&response, SECURE_SESSION_COOKIE).unwrap();
-    let payload = URL_SAFE_NO_PAD
-        .decode(session.split_once('.').unwrap().0)
-        .unwrap();
-    let payload: Value = serde_json::from_slice(&payload).unwrap();
-    assert_eq!(payload["id"].as_str().map(str::len), Some(43), "{payload}");
-}
-
-#[tokio::test]
-async fn asks_again_when_the_access_it_was_shown_expires() {
-    let ui = Ui::new(reading());
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert("cookie", session_of(&[ada()]).parse().unwrap());
-    let first = Timestamp::now();
-    ui.auth.caller(&headers, first).await;
-
-    let caller = ui
-        .auth
-        .caller(&headers, first + SignedDuration::from_mins(4))
-        .await;
-
-    assert_eq!(
-        caller.viewer.expires(),
-        Some(first + SignedDuration::from_mins(5))
-    );
-}
-
-fn specs() -> RepoRef {
-    RepoRef::new("github", "acme/specs")
-}
-
-fn libs() -> RepoRef {
-    RepoRef::new("corp", "platform/libs")
-}
-
-fn grace() -> ForgeAccount {
-    ForgeAccount {
-        forge: ForgeId("corp".into()),
-        id: 7,
-        login: "grace".into(),
-    }
-}
-
-fn repository_info(repo: RepoRef) -> RepositoryInfo {
-    RepositoryInfo {
-        repo,
-        description: None,
-        default_branch: "main".into(),
-        default_head: domain::run::CommitId("abc123".into()),
-        required_check: false,
-    }
-}
-
-/// The forge, giving each repository the name it is asked by.
-fn naming_as_asked(mut forge: MockForge) -> MockForge {
-    forge
-        .expect_repository()
-        .returning(|repo| Box::pin(std::future::ready(Ok(repository_info(repo.clone())))));
-    forge
-}
-
-/// A forge whose accounts read, of what they are asked, only `readable`; on `corp`, the
-/// group `platform` holds `platform/libs`.
-fn forge_reading(readable: &[RepoRef]) -> MockForge {
-    naming_as_asked(forge_reading_named(readable))
-}
-
-/// A forge whose accounts read, of what they are asked, only `readable`, with no
-/// repository named yet; on `corp`, the group `platform` holds `platform/libs`.
-fn forge_reading_named(readable: &[RepoRef]) -> MockForge {
-    let readable = readable.to_vec();
-    let mut forge = MockForge::new();
-    forge.expect_readable().returning(move |_, asked| {
-        let answer = asked
-            .iter()
-            .filter(|r| readable.contains(r))
-            .cloned()
-            .collect();
-        Box::pin(async move { Ok(answer) })
-    });
-    forge
-        .expect_repositories()
-        .withf(|forge, namespace| forge.0 == "corp" && namespace == "platform")
-        .returning(|_, _| Box::pin(async { Ok(vec![repository_info(libs())]) }));
-    forge
-}
-
-/// The UI, `shop` reading `context`, with a run `r1` on `acme/shop` whose agent read
-/// `mirrors` and wrote a transcript.
-async fn ui_with_a_run(forge: MockForge, context: Vec<RepoPattern>, mirrors: &[RepoRef]) -> Ui {
-    ui_with_a_run_on("acme/shop", forge, context, mirrors).await
-}
-
-/// The same, the configuration naming the run's repository `shop`.
-async fn ui_with_a_run_on(
-    shop: &str,
-    forge: MockForge,
-    context: Vec<RepoPattern>,
-    mirrors: &[RepoRef],
-) -> Ui {
-    let ui = Ui::reading_context(forge, &[], PUBLIC_URL, shop, context);
-    ui.state.ingest(
-        crate::index::Gained {
-            restarted: false,
-            events: vec![crate::testing::event(
-                "e1",
-                "run.started",
-                "2026-12-13T10:00:00Z",
-                &crate::testing::about(
-                    shop,
-                    1,
-                    &json!({"runId": "r1", "role": "author", "model": "m", "base": "abc123", "resumedSession": null}),
-                ),
-            )],
+    let restarted = Auth::new(
+        &Settings {
+            public_url: PUBLIC_URL,
+            allowed_origins: &BTreeSet::new(),
+            session_key_file: None,
+            client_ip_header: None,
+            https_only: false,
         },
-        Timestamp::now(),
-    );
-    let manifest = crate::testing::manifest("r1", Some("s-1"), mirrors);
-    ui.state.artifacts().save_manifest(&manifest).await.unwrap();
-    let transcript = ui
-        .dir
-        .path()
-        .join("artifacts/runs/r1/engine/projects/-workspace");
-    std::fs::create_dir_all(&transcript).unwrap();
-    std::fs::write(
-        transcript.join("s-1.jsonl"),
-        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "Done."}]}})
-            .to_string()
-            + "\n",
+        &config,
+        Accounts::new(pool),
+        Hasher::new(cheap()),
     )
     .unwrap();
-    ui
+
+    restarted.upsert_super_admin().await.unwrap();
+
+    assert_eq!(browser.reads(&ui).await, StatusCode::UNAUTHORIZED);
+    ui.signed_in(ROOT, "a brand new root password").await;
 }
 
-fn exact(forge: &str, path: &str) -> RepoPattern {
-    RepoPattern {
-        forge: ForgeId(forge.into()),
-        path: path.into(),
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_the_super_admins_sessions_when_its_password_file_is_unchanged(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let mut browser = ui.root().await;
+
+    ui.auth.upsert_super_admin().await.unwrap();
+
+    assert_eq!(browser.reads(&ui).await, StatusCode::OK);
+}
+
+/// An `OpenID` provider whose people sign in with the code `code`.
+struct Provider {
+    server: MockServer,
+    secret: tempfile::NamedTempFile,
+}
+
+impl Provider {
+    async fn start() -> Self {
+        let server = MockServer::start().await;
+        let base = server.uri();
+        Mock::given(method("GET"))
+            .and(path("/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "issuer": base,
+                "authorization_endpoint": format!("{base}/authorize"),
+                "token_endpoint": format!("{base}/token"),
+                "userinfo_endpoint": format!("{base}/userinfo"),
+            })))
+            .mount(&server)
+            .await;
+        let mut secret = tempfile::NamedTempFile::new().unwrap();
+        writeln!(secret, "s3cr3t").unwrap();
+        Self { server, secret }
+    }
+
+    fn config(&self) -> LoginProvider {
+        LoginProvider {
+            id: "sso".into(),
+            kind: LoginProviderKind::Oidc,
+            name: None,
+            issuer: Some(self.server.uri()),
+            url: None,
+            api_url: None,
+            client_id: "fournil".into(),
+            client_secret_file: self.secret.path().to_owned(),
+        }
+    }
+
+    /// Whoever signs in with `code` is the provider's `subject`, with `email` verified.
+    async fn person(&self, code: &str, subject: &str, email: &str) {
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .and(body_string_contains(format!("code={code}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"access_token": format!("at-{code}")})),
+            )
+            .mount(&self.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/userinfo"))
+            .and(header(
+                "authorization",
+                format!("Bearer at-{code}").as_str(),
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "sub": subject, "email": email, "email_verified": true,
+                "preferred_username": subject,
+            })))
+            .mount(&self.server)
+            .await;
     }
 }
 
-#[tokio::test]
-async fn hides_the_transcript_of_a_run_on_a_public_repository_that_read_a_private_context() {
-    let ui = ui_with_a_run(
-        forge_reading(&[shop()]),
-        vec![exact("github", "acme/specs")],
-        &[shop(), specs()],
+async fn provider_instance(pool: PgPool, provider: &Provider) -> Instance {
+    Instance::with(
+        pool,
+        Setup {
+            providers: vec![provider.config()],
+            allowlist: vec!["@acme.example".into()],
+            ..Setup::default()
+        },
     )
-    .await;
-
-    let response = ui
-        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
-        .await;
-
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    .await
 }
 
-#[tokio::test]
-async fn shows_the_transcript_of_a_run_to_a_person_who_reads_its_context() {
-    let ui = ui_with_a_run(
-        forge_reading(&[shop(), specs()]),
-        vec![exact("github", "acme/specs")],
-        &[shop(), specs()],
-    )
-    .await;
-
-    let response = ui
-        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
+/// Goes through the provider's login with `code`, linking when `link`: the page fournil sends
+/// the browser to in the end.
+async fn through_provider(ui: &Instance, browser: &mut Browser, code: &str, link: bool) -> String {
+    let start = if link {
+        "/auth/sso/login?link=true&returnTo=/account"
+    } else {
+        "/auth/sso/login"
+    };
+    let started = browser.send(ui, Method::GET, start, None).await;
+    assert_eq!(started.status, StatusCode::SEE_OTHER, "{:?}", started.body);
+    let authorize = Url::parse(started.headers["location"].to_str().unwrap()).unwrap();
+    let state = authorize
+        .query_pairs()
+        .find_map(|(k, v)| (k == "state").then(|| v.into_owned()))
+        .unwrap_or_default();
+    let back = browser
+        .send(
+            ui,
+            Method::GET,
+            &format!("/auth/sso/callback?code={code}&state={state}"),
+            None,
+        )
         .await;
-
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(back.status, StatusCode::SEE_OTHER);
+    back.headers["location"].to_str().unwrap().to_owned()
 }
 
-#[tokio::test]
-async fn hides_the_transcript_of_a_run_that_read_a_context_on_a_forge_the_person_is_not_logged_in_to()
- {
-    let ui = ui_with_a_run(
-        forge_reading(&[shop(), libs()]),
-        vec![exact("corp", "platform/**")],
-        &[shop(), libs()],
-    )
-    .await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn signs_up_through_a_provider_with_an_allowed_verified_email(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider.person("c1", "u-1", "ada@acme.example").await;
+    let ui = provider_instance(pool, &provider).await;
+    let mut browser = Browser {
+        origin: None,
+        ..Browser::default()
+    };
 
-    let response = ui
-        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
-        .await;
+    let landed = through_provider(&ui, &mut browser, "c1", false).await;
 
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(landed, format!("{PUBLIC_URL}/"));
+    assert_eq!(browser.reads(&ui).await, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn shows_the_transcript_of_a_run_that_read_two_forges_to_a_person_who_reads_both() {
-    let ui = ui_with_a_run(
-        forge_reading(&[shop(), libs()]),
-        vec![exact("corp", "platform/**")],
-        &[shop(), libs()],
-    )
-    .await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_sign_up_through_a_provider_whose_email_is_not_allowed(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider.person("c1", "u-1", "eve@elsewhere.example").await;
+    let ui = provider_instance(pool, &provider).await;
+    let mut browser = Browser::default();
 
-    let response = ui
-        .get(
-            "/api/v1/runs/r1/transcript",
-            Some(&session_of(&[ada(), grace()])),
+    let landed = through_provider(&ui, &mut browser, "c1", false).await;
+
+    assert_eq!(landed, format!("{PUBLIC_URL}/login?error=not-allowed"));
+    assert_eq!(browser.reads(&ui).await, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_sign_up_through_a_provider_whose_email_has_an_account(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider.person("c1", "u-1", ROOT).await;
+    let ui = provider_instance(pool, &provider).await;
+
+    let landed = through_provider(&ui, &mut Browser::default(), "c1", false).await;
+
+    assert_eq!(landed, format!("{PUBLIC_URL}/login?error=email-taken"));
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn signs_in_with_a_provider_account_once_linked(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider
+        .person("c1", "root-on-sso", "someone@else.example")
+        .await;
+    let ui = provider_instance(pool, &provider).await;
+    let mut root = ui.root().await;
+
+    let linked = through_provider(&ui, &mut root, "c1", true).await;
+    let mut later = Browser::default();
+    let landed = through_provider(&ui, &mut later, "c1", false).await;
+
+    assert_eq!(linked, format!("{PUBLIC_URL}/account"));
+    assert_eq!(landed, format!("{PUBLIC_URL}/"));
+    let session = later.send(&ui, Method::GET, "/api/v1/session", None).await;
+    assert_eq!(session.body["user"]["email"], ROOT);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_link_a_provider_account_linked_to_another_account(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider.person("c1", "u-1", "ada@acme.example").await;
+    let ui = provider_instance(pool, &provider).await;
+    through_provider(&ui, &mut Browser::default(), "c1", false).await;
+    let mut root = ui.root().await;
+
+    let landed = through_provider(&ui, &mut root, "c1", true).await;
+
+    assert_eq!(landed, format!("{PUBLIC_URL}/account?error=identity-taken"));
+    let session = root.send(&ui, Method::GET, "/api/v1/session", None).await;
+    assert_eq!(session.body["user"]["identities"], json!([]));
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_start_a_link_without_a_session(pool: PgPool) {
+    let provider = Provider::start().await;
+    let ui = provider_instance(pool, &provider).await;
+
+    let started = Browser::default()
+        .send(&ui, Method::GET, "/auth/sso/login?link=true", None)
+        .await;
+
+    assert_eq!(
+        started.headers["location"],
+        format!("{PUBLIC_URL}/account?error=session-required").as_str()
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_callback_whose_state_does_not_match(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider.person("c1", "u-1", "ada@acme.example").await;
+    let ui = provider_instance(pool, &provider).await;
+    let mut browser = Browser::default();
+    browser
+        .send(&ui, Method::GET, "/auth/sso/login", None)
+        .await;
+
+    let back = browser
+        .send(
+            &ui,
+            Method::GET,
+            "/auth/sso/callback?code=c1&state=forged",
+            None,
         )
         .await;
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        back.headers["location"],
+        format!("{PUBLIC_URL}/login?error=start-again").as_str()
+    );
+    assert_eq!(browser.reads(&ui).await, StatusCode::UNAUTHORIZED);
 }
 
-#[tokio::test]
-async fn shows_the_transcript_of_a_run_whose_manifest_names_a_repository_in_another_case() {
-    let ui = ui_with_a_run_on(
-        "Acme/Shop",
-        forge_reading(&[RepoRef::new("github", "Acme/Shop")]),
-        Vec::new(),
-        &[shop()],
-    )
-    .await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_unlink_the_last_way_an_account_signs_in(pool: PgPool) {
+    let provider = Provider::start().await;
+    provider.person("c1", "u-1", "ada@acme.example").await;
+    let ui = provider_instance(pool, &provider).await;
+    let mut browser = Browser::default();
+    through_provider(&ui, &mut browser, "c1", false).await;
+    let session = browser
+        .send(&ui, Method::GET, "/api/v1/session", None)
+        .await;
+    let identity = session.body["user"]["identities"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
 
-    let response = ui
-        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
+    let answer = browser
+        .send(
+            &ui,
+            Method::DELETE,
+            &format!("/api/v1/identities/{identity}"),
+            None,
+        )
         .await;
 
-    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(answer.status, StatusCode::CONFLICT);
+    assert_eq!(answer.body["type"], "last-sign-in-method");
 }
 
-#[tokio::test]
-async fn shows_the_transcript_of_a_run_on_a_repository_renamed_since_the_configuration_named_it() {
-    let old = RepoRef::new("github", "acme/old-shop");
-    let mut forge = forge_reading_named(&[old.clone(), shop()]);
-    forge.expect_repository().returning(|repo| {
-        let canonical = if repo.path == "acme/old-shop" {
-            shop()
-        } else {
-            repo.clone()
-        };
-        Box::pin(std::future::ready(Ok(repository_info(canonical))))
-    });
-    let ui = ui_with_a_run_on("acme/old-shop", forge, Vec::new(), &[shop()]).await;
+#[test]
+fn takes_a_path_of_the_ui_to_return_to() {
+    let path = return_path(Some("/tickets?state=open"));
 
-    let response = ui
-        .get("/api/v1/runs/r1/transcript", Some(&session_of(&[ada()])))
-        .await;
+    assert_eq!(path.as_deref(), Some("/tickets?state=open"));
+}
 
-    assert_eq!(response.status(), StatusCode::OK);
+#[test]
+fn refuses_to_return_to_another_site() {
+    let refused: Vec<_> = [
+        "//evil.example",
+        "https://evil.example",
+        "/\\evil.example",
+        "tickets",
+    ]
+    .into_iter()
+    .filter(|p| return_path(Some(p)).is_none())
+    .collect();
+
+    assert_eq!(refused.len(), 4, "{refused:?}");
+}
+
+#[test]
+fn leaves_a_bearer_that_is_no_fournil_token_to_the_cookie() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        AUTHORIZATION,
+        HeaderValue::from_static("Bearer proxy-token"),
+    );
+
+    let token = bearer_token(&headers);
+
+    assert_eq!(token, None);
 }

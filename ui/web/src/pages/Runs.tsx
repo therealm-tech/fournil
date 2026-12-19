@@ -21,7 +21,6 @@ import type {
 import { useNow } from "../clock";
 import { RoleChip } from "../components/chips";
 import { Cost } from "../components/cost";
-import { LoginNeeded } from "../components/LoginNeeded";
 import { RepoPicker } from "../components/RepoPicker";
 import { RunLink, ticketPath } from "../components/refs";
 import { Empty, Failure, Loading } from "../components/states";
@@ -430,7 +429,6 @@ export function Runs() {
 
   return (
     <main className="page">
-      <LoginNeeded project={project} />
       <div className="page-head">
         <div className="page-title">
           {project && <span className="meta">{project.name}</span>}

@@ -49,26 +49,6 @@ impl Request {
     }
 }
 
-/// A call made for a person rather than with the operator's token.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PersonalRequest {
-    /// `POST /oauth/token`: trades an authorization code for the person's token.
-    Redeem(Vec<(&'static str, Secret)>),
-    /// `GET /api/v4/user` with the person's own token.
-    CurrentUser(Secret),
-}
-
-impl PersonalRequest {
-    /// What identifies the request in logs: never a value it carries.
-    #[must_use]
-    pub fn target(&self) -> &'static str {
-        match self {
-            Self::Redeem(_) => "POST oauth/token",
-            Self::CurrentUser(_) => "GET user",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Response {
     pub status: u16,
@@ -83,11 +63,6 @@ pub struct Response {
 #[cfg_attr(test, mockall::automock)]
 pub trait Transport: Send + Sync {
     fn send(&self, request: Request) -> impl Future<Output = Result<Response, BoxError>> + Send;
-
-    fn send_personal(
-        &self,
-        request: PersonalRequest,
-    ) -> impl Future<Output = Result<Response, BoxError>> + Send;
 }
 
 const API_PATH: &str = "/api/v4";
@@ -150,26 +125,6 @@ impl Transport for HttpTransport {
         if let Some(body) = &request.body {
             builder = builder.json(body);
         }
-        into_response(builder.send().await?).await
-    }
-
-    async fn send_personal(&self, request: PersonalRequest) -> Result<Response, BoxError> {
-        let builder = match request {
-            PersonalRequest::Redeem(form) => {
-                let form: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.expose())).collect();
-                self.client
-                    .post(format!(
-                        "{}/oauth/token",
-                        self.api_url.trim_end_matches(API_PATH)
-                    ))
-                    .header(reqwest::header::ACCEPT, "application/json")
-                    .form(&form)
-            }
-            PersonalRequest::CurrentUser(token) => self
-                .client
-                .get(format!("{}/user", self.api_url))
-                .bearer_auth(token.expose()),
-        };
         into_response(builder.send().await?).await
     }
 }

@@ -12,46 +12,7 @@ pub struct User {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Member {
     pub access_level: u32,
-    /// The user's account: `active`, `blocked`, `deactivated`, `banned`…
-    #[serde(default)]
-    pub state: Option<String>,
-    /// The membership: `active`, or `awaiting` an approval. Premium and Ultimate only: absent
-    /// elsewhere, where every member listed is active.
-    #[serde(default)]
-    pub membership_state: Option<String>,
 }
-
-impl Member {
-    pub fn is_active(&self) -> bool {
-        let active = |state: &Option<String>| state.as_deref().is_none_or(|s| s == "active");
-        active(&self.state) && active(&self.membership_state)
-    }
-}
-
-/// Who sees a project, and its parts the UI shows. An absent field counts as restricted.
-#[derive(Debug, Clone, Deserialize)]
-pub struct ProjectVisibility {
-    pub visibility: Option<String>,
-    pub issues_access_level: Option<String>,
-    pub repository_access_level: Option<String>,
-    pub merge_requests_access_level: Option<String>,
-}
-
-impl ProjectVisibility {
-    /// Whether anyone, logged in or not, sees its issues, code and merge requests.
-    #[must_use]
-    pub fn is_public(&self) -> bool {
-        let enabled = |level: &Option<String>| level.as_deref() == Some("enabled");
-        self.visibility.as_deref() == Some("public")
-            && enabled(&self.issues_access_level)
-            && enabled(&self.repository_access_level)
-            && enabled(&self.merge_requests_access_level)
-    }
-}
-
-/// The lowest role that reads a private project's code and merge requests: a guest reads
-/// neither.
-pub const REPORTER: u32 = 20;
 
 /// GitLab's roles mapped onto fournil's access levels: a reporter can label issues like a
 /// GitHub triager, a developer pushes like a writer. A planner is not trusted: the role exists

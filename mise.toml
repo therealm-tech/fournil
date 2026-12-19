@@ -6,7 +6,9 @@ min_version = "2026.12.3"
 # The web UI's toolchain; npm ships with it.
 node = "26.15.1"
 pre-commit = "4.7.0"
-# No Python code here: pre-commit builds its hook environments with it.
+"pypi:sqlfluff" = "4.6.1"
+# No Python code here: pre-commit builds its hook environments with it, and uv
+# installs sqlfluff.
 python = "3.15.3"
 rust = { version = "1.100.1", components = [
   "rustfmt",
@@ -15,6 +17,7 @@ rust = { version = "1.100.1", components = [
 ], profile = "minimal" }
 task = "3.55.0"
 trivy = "0.77.0"
+uv = "0.14.0"
 zizmor = "1.33.1"
 
 [settings]

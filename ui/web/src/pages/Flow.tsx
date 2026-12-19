@@ -13,7 +13,6 @@ import { useUpdates } from "../api/updates";
 import { attentionLabel, countByGroup } from "../board";
 import { useNow } from "../clock";
 import { Cost } from "../components/cost";
-import { LoginNeeded } from "../components/LoginNeeded";
 import { LOGO_VIEW_BOX, LogoArt } from "../components/logo";
 import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
 import { NoOpenMilestone } from "../components/NoOpenMilestone";
@@ -639,7 +638,6 @@ export function Flow() {
   if (open.data && title === undefined) {
     return (
       <main className="page">
-        <LoginNeeded project={project} />
         <h1>Live flow</h1>
         <NoOpenMilestone project={project} />
       </main>
@@ -652,7 +650,6 @@ export function Flow() {
     : undefined;
   return (
     <main className="page">
-      <LoginNeeded project={project} />
       <div className="page-head">
         <div className="page-title">
           <span className="meta">

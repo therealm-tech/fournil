@@ -1,6 +1,5 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
-use std::collections::BTreeSet;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -22,11 +21,7 @@ use crate::view::View;
 #[serde(rename_all = "camelCase")]
 pub struct ProjectResponse {
     pub name: String,
-    /// The repositories of the project the caller can read.
     pub repositories: u32,
-    /// The forges holding repositories of the project that the caller has not logged in to:
-    /// those repositories stay hidden until they do.
-    pub login_needed: Vec<String>,
     pub budgets: BudgetsResponse,
 }
 
@@ -64,24 +59,12 @@ pub struct ProjectPath {
     pub project_name: String,
 }
 
-/// The project, when the caller can read one of its repositories.
-fn project(view: &View<'_>, project: &ProjectConfig) -> Option<ProjectResponse> {
-    let readable = view.repositories_of(project).count();
-    if readable == 0 {
-        return None;
-    }
-    let login_needed: BTreeSet<_> = project
-        .repositories
-        .iter()
-        .map(|r| &r.forge)
-        .filter(|f| view.viewer.needs_login(f))
-        .map(|f| f.0.clone())
-        .collect();
+fn project(view: &View<'_>, project: &ProjectConfig) -> ProjectResponse {
+    let readable = crate::view::repositories_of(project).count();
     let budgets = &view.config.budgets;
-    Some(ProjectResponse {
+    ProjectResponse {
         name: project.name.clone(),
         repositories: u32::try_from(readable).unwrap_or(u32::MAX),
-        login_needed: login_needed.into_iter().collect(),
         budgets: BudgetsResponse {
             unit: budgets.unit.into(),
             per_ticket: budgets.per_ticket.into(),
@@ -89,20 +72,20 @@ fn project(view: &View<'_>, project: &ProjectConfig) -> Option<ProjectResponse> 
             daily: budgets.daily.map(Into::into),
             per_milestone: budgets.per_milestone.map(Into::into),
         },
-    })
+    }
 }
 
 async fn list_projects(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<ProjectResponse>>, ApiError> {
     page.validate()?;
-    let projects = state.with_view(&viewer, |view| {
+    let projects = state.with_view(|view| {
         view.config
             .projects
             .iter()
-            .filter_map(|p| project(view, p))
+            .map(|p| project(view, p))
             .collect()
     });
     Ok(Json(page.page(projects, |p| p)))
@@ -110,16 +93,16 @@ async fn list_projects(
 
 async fn get_project(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Path(path): Path<ProjectPath>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
     state
-        .with_view(&viewer, |view| {
+        .with_view(|view| {
             view.config
                 .projects
                 .iter()
                 .find(|p| p.name == path.project_name)
-                .and_then(|p| project(view, p))
+                .map(|p| project(view, p))
         })
         .map(Json)
         .ok_or_else(|| ApiError::NotFound(format!("project {}", path.project_name)))

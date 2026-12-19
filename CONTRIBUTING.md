@@ -78,6 +78,8 @@ task db
 [store-postgres/migrations](store-postgres/migrations), named `<version>_<description>.sql`. A
 migration that has been merged never changes: sqlx refuses to start on a database where an applied
 migration's checksum differs from the binary's.
+A query is a file under [store-postgres/queries](store-postgres/queries), which the code loads
+with `include_str!` so that sqlfluff lints it too.
 
 `task build` builds the UI into `ui/web/dist`, then the binary with it embedded, and fails if the
 UI is missing. A plain `cargo build` without `ui/web/dist` still compiles: its UI is a page saying
@@ -208,6 +210,7 @@ pre-commit run cargo-clippy --all-files
 | `biome` | the web UI's formatting and lint rules | `npm --prefix ui/web run lint -- --write` |
 | `tsc` | the web UI's types | the reported errors |
 | `web-types` | that the web UI's generated types match the API | commit the files it regenerated |
+| `sqlfluff-lint` | the style of the migrations and queries, per [.sqlfluff](.sqlfluff) | `sqlfluff fix <file>` |
 
 `--no-verify` and `SKIP=` are not the fix: a red hook is a real finding. If a rule is wrong for this
 repository, change its configuration in the same pull request and say why.

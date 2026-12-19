@@ -1,156 +1,168 @@
-//! Who is asking, and which repositories they may read. Every handler takes a [`Viewer`] and
-//! answers only with what it may read; the [`Gate`] chosen by `--auth` turns a request into
-//! one.
+//! Who is asking, as handlers take it: [`authenticate`] reads the request's API token or
+//! session cookie once, and the extractors below refuse what the caller may not do. Every
+//! signed-in account reads everything the UI shows.
 
-use std::collections::BTreeSet;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, Request, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Request, State};
 use axum::http::request::Parts;
 use axum::middleware::Next;
-use axum::response::Response;
-use domain::ports::forge::ForgeAccount;
-use domain::repo::{ForgeId, RepoRef};
+use axum::response::{IntoResponse as _, Response};
 use jiff::Timestamp;
+use store_postgres::accounts::{InstanceRole, User};
 
-use crate::auth::{AccessForge, ForgeAuth, SessionId, Site};
+use crate::auth::{Auth, SessionId};
 use crate::error::ApiError;
 use crate::state::AppState;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Viewer {
-    readable: Readable,
-    /// When what the viewer may read must be asked again.
-    until: Option<Timestamp>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Readable {
-    /// `--auth none`: everything shows.
-    Everything,
-    /// The forges the caller proved an identity on, and the repositories each lets them read:
-    /// managed ones, and those of a project's context.
-    Only {
-        forges: BTreeSet<ForgeId>,
-        repositories: BTreeSet<RepoRef>,
-        /// The forges a person can log in to.
-        logins: BTreeSet<ForgeId>,
-    },
-}
-
-impl Viewer {
-    #[must_use]
-    pub fn everything() -> Self {
-        Self {
-            readable: Readable::Everything,
-            until: None,
-        }
-    }
-
-    /// A caller with an identity on each of `forges`, who may read `repositories` there, and
-    /// could log in to `logins`.
-    #[must_use]
-    pub fn only(
-        forges: BTreeSet<ForgeId>,
-        repositories: BTreeSet<RepoRef>,
-        logins: BTreeSet<ForgeId>,
-    ) -> Self {
-        Self {
-            readable: Readable::Only {
-                forges,
-                repositories,
-                logins,
-            },
-            until: None,
-        }
-    }
-
-    /// The same viewer, to be asked again at `until`.
-    #[must_use]
-    pub fn until(self, until: Timestamp) -> Self {
-        Self {
-            until: Some(until),
-            ..self
-        }
-    }
-
-    /// When what the viewer may read must be asked again: a stream that serves them ends then.
-    #[must_use]
-    pub fn expires(&self) -> Option<Timestamp> {
-        self.until
-    }
-
-    #[must_use]
-    pub fn can_read(&self, repo: &RepoRef) -> bool {
-        match &self.readable {
-            Readable::Everything => true,
-            Readable::Only { repositories, .. } => repositories.contains(repo),
-        }
-    }
-
-    /// Whether the caller reads `repo` as a run's manifest names it. GitHub and GitLab both
-    /// find a repository by its path whatever its case, so the case is ignored.
-    #[must_use]
-    pub fn can_read_mirror(&self, repo: &RepoRef) -> bool {
-        match &self.readable {
-            Readable::Everything => true,
-            Readable::Only { repositories, .. } => repositories
-                .iter()
-                .any(|r| r.forge == repo.forge && r.path.eq_ignore_ascii_case(&repo.path)),
-        }
-    }
-
-    /// Whether the caller reads everything, operator-wide data included: `--auth none` only.
-    #[must_use]
-    pub fn reads_everything(&self) -> bool {
-        matches!(self.readable, Readable::Everything)
-    }
-
-    /// Whether the repositories of `forge` stay hidden until the caller logs in to it: a
-    /// forge with an OAuth client the caller has no identity on.
-    #[must_use]
-    pub fn needs_login(&self, forge: &ForgeId) -> bool {
-        match &self.readable {
-            Readable::Everything => false,
-            Readable::Only { forges, logins, .. } => {
-                logins.contains(forge) && !forges.contains(forge)
-            }
-        }
-    }
-}
-
-/// How a request becomes a [`Viewer`].
-#[derive(Debug, Clone)]
-pub enum Gate {
-    /// `--auth none`, on loopback only: every request reads everything.
-    Open,
-    /// `--auth forge`: [`authenticate`] reads who the request proves to be.
-    Forge(Arc<Site>),
-    /// Every request reads as this viewer.
-    #[cfg(test)]
-    As(Viewer),
-}
-
-/// Who a request proved to be under `--auth forge`, and what they may read.
+/// Who a request proved to be.
 #[derive(Debug, Clone)]
 pub struct Caller {
-    pub identities: Vec<ForgeAccount>,
-    pub viewer: Viewer,
+    pub user: User,
     /// The session of the request's cookie, which logging out revokes.
     pub session: Option<SessionId>,
-    /// The id of the request's API token.
-    pub token: Option<uuid::Uuid>,
+    /// When the caller must be checked again: a stream that serves them ends then.
+    pub until: Timestamp,
 }
 
-/// Reads the API token or the session cookie of an API request into a [`Caller`].
-pub async fn authenticate<F: AccessForge + 'static>(
-    State(auth): State<Arc<ForgeAuth<F>>>,
+impl Caller {
+    #[must_use]
+    pub fn is_instance_admin(&self) -> bool {
+        self.user.instance_role.is_some()
+    }
+
+    #[must_use]
+    pub fn is_super_admin(&self) -> bool {
+        self.user.instance_role == Some(InstanceRole::SuperAdmin)
+    }
+}
+
+/// How a request becomes a [`Caller`].
+#[derive(Debug, Clone)]
+pub enum Gate {
+    /// [`authenticate`] reads the request's credential against the accounts.
+    Accounts(Arc<Auth>),
+    /// Every request is this caller, or nobody.
+    #[cfg(test)]
+    As(Option<Caller>),
+}
+
+/// The address the request comes from, as [`Auth::client_ip`] reads it.
+#[derive(Debug, Clone, Copy)]
+pub struct ClientIp(pub Option<IpAddr>);
+
+/// Reads the API token or the session cookie of a request into a [`Caller`], and its client's
+/// address. A database that cannot answer fails the request with 503 rather than treat its
+/// caller as nobody.
+pub async fn authenticate(
+    State(auth): State<Arc<Auth>>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let caller = auth.caller(request.headers(), jiff::Timestamp::now()).await;
-    request.extensions_mut().insert(caller);
+    let peer = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| *addr);
+    let ip = auth.client_ip(request.headers(), peer);
+    request.extensions_mut().insert(ClientIp(ip));
+    match auth.caller(request.headers(), Timestamp::now()).await {
+        Ok(Some(caller)) => {
+            request.extensions_mut().insert(caller);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            tracing::warn!(%error, "cannot read who the request proves to be");
+            return ApiError::Unavailable.into_response();
+        }
+    }
     next.run(request).await
+}
+
+fn caller(parts: &Parts, state: &AppState) -> Option<Caller> {
+    match state.gate() {
+        Gate::Accounts(_) => parts.extensions.get::<Caller>().cloned(),
+        #[cfg(test)]
+        Gate::As(caller) => caller.clone(),
+    }
+}
+
+/// Anyone, signed in or not.
+#[derive(Debug, Clone)]
+pub struct MaybeCaller(pub Option<Caller>);
+
+impl FromRequestParts<AppState> for MaybeCaller {
+    type Rejection = std::convert::Infallible;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        std::future::ready(Ok(Self(caller(parts, state))))
+    }
+}
+
+impl aide::OperationInput for MaybeCaller {}
+
+/// A signed-in account proven by its browser session, not an API token: what manages accounts
+/// and credentials. 401 for nobody, 403 `session-required` for a token.
+#[derive(Debug, Clone)]
+pub struct Browser(pub Caller);
+
+impl FromRequestParts<AppState> for Browser {
+    type Rejection = ApiError;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> impl Future<Output = Result<Self, ApiError>> + Send {
+        let browser = match caller(parts, state) {
+            Some(caller) if caller.session.is_some() => Ok(Self(caller)),
+            Some(_) => Err(ApiError::SessionRequired),
+            None => Err(ApiError::Unauthenticated),
+        };
+        std::future::ready(browser)
+    }
+}
+
+impl aide::OperationInput for Browser {}
+
+/// The super admin or an instance admin with their browser session; 403 for any other
+/// account, and for an API token.
+#[derive(Debug, Clone)]
+pub struct InstanceAdmin(pub Caller);
+
+impl FromRequestParts<AppState> for InstanceAdmin {
+    type Rejection = ApiError;
+
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> impl Future<Output = Result<Self, ApiError>> + Send {
+        let admin = match caller(parts, state) {
+            Some(caller) if caller.session.is_none() => Err(ApiError::SessionRequired),
+            Some(caller) if caller.is_instance_admin() => Ok(Self(caller)),
+            Some(_) => Err(ApiError::Forbidden),
+            None => Err(ApiError::Unauthenticated),
+        };
+        std::future::ready(admin)
+    }
+}
+
+impl aide::OperationInput for InstanceAdmin {}
+
+/// What the read handlers answer for: a signed-in account, until it must be checked again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Viewer {
+    until: Timestamp,
+}
+
+impl Viewer {
+    /// When the viewer must be checked again: a stream that serves them ends then.
+    #[must_use]
+    pub fn expires(&self) -> Timestamp {
+        self.until
+    }
 }
 
 impl FromRequestParts<AppState> for Viewer {
@@ -160,110 +172,29 @@ impl FromRequestParts<AppState> for Viewer {
         parts: &mut Parts,
         state: &AppState,
     ) -> impl Future<Output = Result<Self, ApiError>> + Send {
-        let viewer = match state.gate() {
-            Gate::Open => Ok(Self::everything()),
-            Gate::Forge(_) => parts
-                .extensions
-                .get::<Caller>()
-                .filter(|c| !c.identities.is_empty())
-                .map(|c| c.viewer.clone())
-                .ok_or(ApiError::Unauthenticated),
-            #[cfg(test)]
-            Gate::As(viewer) => Ok(viewer.clone()),
-        };
+        let viewer = caller(parts, state)
+            .map(|c| Self { until: c.until })
+            .ok_or(ApiError::Unauthenticated);
         std::future::ready(viewer)
     }
 }
 
 impl aide::OperationInput for Viewer {}
 
-/// The identities a request proved, none at all included.
-#[derive(Debug, Clone, Default)]
-pub struct Identities(pub Vec<ForgeAccount>);
-
-impl<S: Send + Sync> FromRequestParts<S> for Identities {
+impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
     type Rejection = std::convert::Infallible;
 
     fn from_request_parts(
         parts: &mut Parts,
         _state: &S,
     ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let identities = parts
+        let ip = parts
             .extensions
-            .get::<Caller>()
-            .map_or_else(Self::default, |c| Self(c.identities.clone()));
-        std::future::ready(Ok(identities))
+            .get::<Self>()
+            .copied()
+            .unwrap_or(Self(None));
+        std::future::ready(Ok(ip))
     }
 }
 
-impl aide::OperationInput for Identities {}
-
-/// The session of the request's cookie, if any.
-#[derive(Debug, Clone, Default)]
-pub struct Session(pub Option<SessionId>);
-
-impl<S: Send + Sync> FromRequestParts<S> for Session {
-    type Rejection = std::convert::Infallible;
-
-    fn from_request_parts(
-        parts: &mut Parts,
-        _state: &S,
-    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let session = parts
-            .extensions
-            .get::<Caller>()
-            .and_then(|c| c.session.clone());
-        std::future::ready(Ok(Self(session)))
-    }
-}
-
-impl aide::OperationInput for Session {}
-
-/// The id of the request's API token, if it proved one.
-#[derive(Debug, Clone, Default)]
-pub struct Token(pub Option<uuid::Uuid>);
-
-impl<S: Send + Sync> FromRequestParts<S> for Token {
-    type Rejection = std::convert::Infallible;
-
-    fn from_request_parts(
-        parts: &mut Parts,
-        _state: &S,
-    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let token = parts.extensions.get::<Caller>().and_then(|c| c.token);
-        std::future::ready(Ok(Self(token)))
-    }
-}
-
-impl aide::OperationInput for Token {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn forges(ids: &[&str]) -> BTreeSet<ForgeId> {
-        ids.iter().map(|f| ForgeId((*f).to_owned())).collect()
-    }
-
-    #[test]
-    fn asks_to_log_in_to_a_forge_with_an_oauth_client() {
-        let viewer = Viewer::only(
-            forges(&["github"]),
-            BTreeSet::new(),
-            forges(&["github", "corp"]),
-        );
-
-        let needed = viewer.needs_login(&ForgeId("corp".into()));
-
-        assert!(needed);
-    }
-
-    #[test]
-    fn asks_no_login_to_a_forge_without_an_oauth_client() {
-        let viewer = Viewer::only(forges(&["github"]), BTreeSet::new(), forges(&["github"]));
-
-        let needed = viewer.needs_login(&ForgeId("corp".into()));
-
-        assert!(!needed);
-    }
-}
+impl aide::OperationInput for ClientIp {}

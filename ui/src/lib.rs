@@ -9,7 +9,6 @@ mod docs;
 #[allow(dead_code)]
 mod error;
 mod forge;
-mod host;
 mod index;
 mod state;
 #[cfg(test)]
@@ -29,12 +28,13 @@ use artifact_store_local::LocalArtifactStore;
 use axum::http::{HeaderName, HeaderValue, Method};
 use domain::config::OperatorConfig;
 use event_log_jsonl::JsonlEventLog;
+use store_postgres::accounts::Accounts;
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::access::Gate;
 pub use crate::api::openapi;
-use crate::auth::{AccessForge, ForgeAuth, SiteError};
+use crate::auth::{Auth, Settings, SiteError, password::Hasher};
 pub use crate::forge::ForgeReader;
 use crate::index::LogFile;
 use crate::state::AppState;
@@ -42,27 +42,16 @@ use crate::state::AppState;
 /// How often the UI looks for the lines the event log gained.
 const LOG_POLL: Duration = Duration::from_millis(500);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
-pub enum AuthMode {
-    /// People log in on their forge, and see the repositories they can read there
-    Forge,
-    /// Anyone who reaches the UI sees everything: only allowed on a loopback address
-    None,
-}
-
 #[derive(Debug, Clone, clap::Args)]
 pub struct Args {
     /// The address the UI listens on
     #[arg(long, env = "FOURNIL_UI_LISTEN", default_value_t = SocketAddr::from(([127, 0, 0, 1], 8080)))]
     pub listen: SocketAddr,
 
-    /// The URL people reach the UI at, which the forges send them back to after they log in
+    /// The URL people reach the UI at, which login providers send them back to and links
+    /// point at; `http://` and the listen address by default, on a loopback address only
     #[arg(long, env = "FOURNIL_UI_PUBLIC_URL")]
     pub public_url: Option<String>,
-
-    /// How people prove who they are
-    #[arg(long, env = "FOURNIL_UI_AUTH", value_enum, default_value_t = AuthMode::Forge)]
-    pub auth: AuthMode,
 
     /// The key that signs session cookies, at least 32 random bytes; without it, a key drawn
     /// at start-up, so that a restart logs everyone out
@@ -76,14 +65,20 @@ pub struct Args {
         value_delimiter = ','
     )]
     pub allowed_origins: Vec<String>,
+
+    /// The header the reverse proxy in front writes the client's address in, such as
+    /// `X-Forwarded-For`, its last entry read; without it, the connection's address. The
+    /// failed-login limits count per address
+    #[arg(long, env = "FOURNIL_UI_CLIENT_IP_HEADER")]
+    pub client_ip_header: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServeError {
-    #[error("--auth none is only allowed on a loopback address, not {0}")]
-    OpenWithoutAuth(SocketAddr),
-    #[error("--auth forge needs --public-url, where the forges send people back after login")]
-    NoPublicUrl,
+    #[error("--public-url is needed on {0}, which is no loopback address")]
+    NoPublicUrl(SocketAddr),
+    #[error("--client-ip-header `{0}` is no header name")]
+    ClientIpHeader(String),
     #[error("--allowed-origin `{0}` is not an origin such as https://ui.example")]
     AllowedOrigin(String),
     #[error(transparent)]
@@ -105,18 +100,27 @@ pub enum ServeError {
 }
 
 impl Args {
+    /// The public URL, `http://` and the listen address on a loopback address.
+    ///
     /// # Errors
     ///
-    /// No authentication on an address other than loopback, or forge logins with no public
-    /// URL to come back to.
-    pub fn check(&self) -> Result<(), ServeError> {
-        match self.auth {
-            AuthMode::None if !self.listen.ip().is_loopback() => {
-                Err(ServeError::OpenWithoutAuth(self.listen))
-            }
-            AuthMode::Forge if self.public_url.is_none() => Err(ServeError::NoPublicUrl),
-            _ => Ok(()),
+    /// No public URL on any other address.
+    pub fn public_url(&self) -> Result<String, ServeError> {
+        match &self.public_url {
+            Some(url) => Ok(url.clone()),
+            None if self.listen.ip().is_loopback() => Ok(format!("http://{}", self.listen)),
+            None => Err(ServeError::NoPublicUrl(self.listen)),
         }
+    }
+
+    fn client_ip_header(&self) -> Result<Option<HeaderName>, ServeError> {
+        self.client_ip_header
+            .as_deref()
+            .map(|name| {
+                HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_| ServeError::ClientIpHeader(name.to_owned()))
+            })
+            .transpose()
     }
 }
 
@@ -157,21 +161,21 @@ fn cors(origins: &BTreeSet<String>) -> Option<CorsLayer> {
     )
 }
 
-/// The UI's whole HTTP surface: the API under `/api/v1` behind the gate and CORS, its
-/// reference, the login flow under `--auth forge`, and the single-page app; under
-/// `--auth none`, for loopback hosts only.
-fn app<F: AccessForge + 'static>(
-    state: AppState,
-    auth: Option<Arc<ForgeAuth<F>>>,
-    cors: Option<CorsLayer>,
-) -> axum::Router {
-    let mode = state.auth();
+/// The UI's whole HTTP surface: the API under `/api/v1` behind CORS and, with accounts, the
+/// reading of who is asking, its reference, the providers' login flow, and the single-page
+/// app.
+fn app(state: AppState, cors: Option<CorsLayer>) -> axum::Router {
+    let auth = match state.gate() {
+        Gate::Accounts(auth) => Some(Arc::clone(auth)),
+        #[cfg(test)]
+        Gate::As(_) => None,
+    };
     let login = auth.clone().map_or_else(axum::Router::new, auth::routes);
     let api = api::surface(state, |routes| {
         let routes = match auth {
             Some(auth) => routes.layer(axum::middleware::from_fn_with_state(
                 auth,
-                access::authenticate::<F>,
+                access::authenticate,
             )),
             None => routes,
         };
@@ -180,55 +184,51 @@ fn app<F: AccessForge + 'static>(
             None => routes,
         }
     });
-    let app = api.merge(login).merge(web::routes());
-    match mode {
-        AuthMode::None => app.layer(axum::middleware::from_fn(host::loopback_only)),
-        AuthMode::Forge => app,
-    }
+    api.merge(login).merge(web::routes())
 }
 
-/// Serves the UI and its API until `shutdown` completes: indexes the event log in the
-/// configuration's state directory, follows it, and polls `forges` for the tickets' state.
-/// Under `--auth forge`, `forges` also tells who people are and what they may read.
+/// Serves the UI and its API until `shutdown` completes: writes the configuration's super
+/// admin to `accounts`, indexes the event log in the configuration's state directory, follows
+/// it, and polls `forges` for the tickets' state.
 ///
 /// # Errors
 ///
-/// Settings [`Args::check`] refuses, an allowed origin that is no origin, a session key or an
-/// OAuth client secret it cannot read, an event log it cannot read, an address it cannot
-/// listen on, or a server failure.
+/// No public URL off loopback, an allowed origin that is no origin, a session key, a login
+/// provider's secret or the super admin's password it cannot read, a database that fails, an
+/// event log it cannot read, an address it cannot listen on, or a server failure.
 pub async fn serve<F: ForgeReader>(
     args: Args,
     config: OperatorConfig,
     forges: F,
     artifacts: LocalArtifactStore,
+    accounts: Accounts,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
-    args.check()?;
+    let public_url = args.public_url()?;
     let origins = allowed_origins(&args.allowed_origins)?;
-    let forges = Arc::new(forges);
-    let auth = match (args.auth, args.public_url.as_deref()) {
-        (AuthMode::Forge, Some(public_url)) => {
-            if public_url.starts_with("http://") && !args.listen.ip().is_loopback() {
-                tracing::warn!(
-                    public_url,
-                    "the public URL is not https: session cookies travel unencrypted"
-                );
-            }
-            Some(Arc::new(ForgeAuth::new(
-                Arc::clone(&forges),
-                &config,
-                public_url,
-                &origins,
-                args.session_key_file.as_deref(),
-            )?))
-        }
-        (AuthMode::Forge, None) => return Err(ServeError::NoPublicUrl),
-        (AuthMode::None, _) => None,
+    if public_url.starts_with("http://") && !args.listen.ip().is_loopback() {
+        tracing::warn!(
+            public_url,
+            "the public URL is not https: passwords and session cookies travel unencrypted"
+        );
+    }
+    let settings = Settings {
+        public_url: &public_url,
+        allowed_origins: &origins,
+        session_key_file: args.session_key_file.as_deref(),
+        client_ip_header: args.client_ip_header()?,
+        https_only: true,
     };
-    let gate = auth.as_ref().map_or(Gate::Open, |a| Gate::Forge(a.site()));
+    let auth = Arc::new(Auth::new(
+        &settings,
+        &config.auth,
+        accounts,
+        Hasher::default(),
+    )?);
+    auth.upsert_super_admin().await?;
     let stopping = CancellationToken::new();
     let log = LogFile::new(config.state_dir.join(JsonlEventLog::FILE_NAME));
-    let state = AppState::new(config, args.auth, gate, artifacts, stopping.clone());
+    let state = AppState::new(config, Gate::Accounts(auth), artifacts, stopping.clone());
     let (log, read) = read_log(&state, log).await;
     read.map_err(|source| ServeError::EventLog {
         path: log.path().to_owned(),
@@ -242,23 +242,28 @@ pub async fn serve<F: ForgeReader>(
         })?;
     tracing::info!(
         listen = %args.listen,
-        auth = ?args.auth,
+        public_url,
         allowed_origins = origins.len(),
         projects = state.config().projects.len(),
         events = state.index().events().len(),
         "serving the UI"
     );
+    let forges = Arc::new(forges);
     let following = tokio::spawn(follow_log(state.clone(), log));
     let polling = tokio::spawn(poll_forges(state.clone(), forges));
     let stop = stopping.clone();
-    let served = axum::serve(listener, app(state.clone(), auth, cors(&origins)))
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            tracing::info!("stopping the UI");
-            // Ends the update streams, which would otherwise keep the server draining.
-            stop.cancel();
-        })
-        .await;
+    let app = app(state.clone(), cors(&origins));
+    let served = axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        shutdown.await;
+        tracing::info!("stopping the UI");
+        // Ends the update streams, which would otherwise keep the server draining.
+        stop.cancel();
+    })
+    .await;
     stopping.cancel();
     for task in [following, polling] {
         if let Err(error) = task.await {
@@ -317,111 +322,4 @@ async fn poll_forges(state: AppState, forges: Arc<impl ForgeReader>) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(listen: &str, auth: AuthMode, public_url: Option<&str>) -> Args {
-        Args {
-            listen: listen.parse().unwrap(),
-            public_url: public_url.map(str::to_owned),
-            auth,
-            session_key_file: None,
-            allowed_origins: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn allows_no_authentication_on_loopback() {
-        let args = args("127.0.0.1:8080", AuthMode::None, None);
-
-        let checked = args.check();
-
-        assert!(checked.is_ok(), "{checked:?}");
-    }
-
-    #[test]
-    fn refuses_no_authentication_on_a_routable_address() {
-        let args = args("0.0.0.0:8080", AuthMode::None, None);
-
-        let checked = args.check();
-
-        assert!(matches!(checked, Err(ServeError::OpenWithoutAuth(_))));
-    }
-
-    fn store(dir: &tempfile::TempDir) -> LocalArtifactStore {
-        LocalArtifactStore::new(dir.path().join("artifacts")).unwrap()
-    }
-
-    #[tokio::test]
-    async fn refuses_a_session_key_shorter_than_32_bytes() {
-        let dir = tempfile::tempdir().unwrap();
-        let key = dir.path().join("session.key");
-        std::fs::write(&key, [7; 16]).unwrap();
-        let mut args = args("127.0.0.1:0", AuthMode::Forge, Some("https://ui.example"));
-        args.session_key_file = Some(key);
-
-        let served = serve(
-            args,
-            testing::config(dir.path()),
-            forge::tests::forge_tracking(Vec::new()),
-            store(&dir),
-            std::future::pending(),
-        )
-        .await;
-
-        assert!(
-            matches!(
-                served,
-                Err(ServeError::Auth(SiteError::SessionKey {
-                    source: auth::cookie::KeyError::TooShort(16),
-                    ..
-                }))
-            ),
-            "{served:?}"
-        );
-    }
-
-    #[test]
-    fn refuses_an_allowed_origin_that_is_more_than_an_origin() {
-        let values = ["https://ui.example/app".to_owned()];
-
-        let origins = allowed_origins(&values);
-
-        assert!(matches!(origins, Err(ServeError::AllowedOrigin(_))));
-    }
-
-    #[test]
-    fn refuses_a_wildcard_allowed_origin() {
-        let values = ["*".to_owned()];
-
-        let origins = allowed_origins(&values);
-
-        assert!(matches!(origins, Err(ServeError::AllowedOrigin(_))));
-    }
-
-    #[tokio::test]
-    async fn stops_once_shutdown_completes() {
-        let dir = tempfile::tempdir().unwrap();
-        let args = args("127.0.0.1:0", AuthMode::None, None);
-
-        let served = serve(
-            args,
-            testing::config(dir.path()),
-            forge::tests::forge_tracking(Vec::new()),
-            store(&dir),
-            std::future::ready(()),
-        )
-        .await;
-
-        assert!(served.is_ok(), "{served:?}");
-    }
-
-    #[test]
-    fn refuses_forge_logins_without_a_public_url() {
-        let args = args("0.0.0.0:8080", AuthMode::Forge, None);
-
-        let checked = args.check();
-
-        assert!(matches!(checked, Err(ServeError::NoPublicUrl)));
-    }
-}
+mod tests;

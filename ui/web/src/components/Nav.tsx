@@ -1,6 +1,5 @@
-import { useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router";
-import { deleteSession } from "../api/client";
+import { useLogOut } from "../api/accounts";
 import { useReleases, useRunCount, useSession, useTicketCount } from "../api/queries";
 import { useUpdates } from "../api/updates";
 import { useNow } from "../clock";
@@ -69,26 +68,17 @@ function Freshness() {
 
 function Identity() {
   const { data: session } = useSession();
-  const queryClient = useQueryClient();
-  if (session === undefined || session.auth === "none" || session.identities.length === 0) {
-    return null;
-  }
-  const logOut = async () => {
-    await deleteSession();
-    await queryClient.invalidateQueries();
-  };
+  const logOut = useLogOut();
+  const user = session?.user;
+  if (!user) return null;
   return (
     <div className="identity">
+      <span className="row">{user.email}</span>
       <span className="row">
-        {session.identities.map((identity) => (
-          <span key={identity.forgeId} title={identity.forgeId}>
-            @{identity.login ?? identity.accountId}
-          </span>
-        ))}
-      </span>
-      <span className="row">
-        {session.canCreateTokens ? <Link to="/tokens">API tokens</Link> : null}
-        <button type="button" className="link-button" onClick={logOut}>
+        <Link to="/account">Account</Link>
+        <Link to="/tokens">API tokens</Link>
+        {user.instanceRole ? <Link to="/admin">Admin</Link> : null}
+        <button type="button" className="link-button" onClick={() => logOut.mutate()}>
           Log out
         </button>
       </span>

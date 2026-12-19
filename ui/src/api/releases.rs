@@ -160,7 +160,7 @@ fn releases<'a>(view: &View<'a>) -> Vec<Found<'a>> {
         })
         .collect();
     for project in &view.config.projects {
-        for repo in view.repositories_of(project) {
+        for repo in crate::view::repositories_of(project) {
             if !view.forge.releases_read(&repo) {
                 continue;
             }
@@ -258,14 +258,14 @@ fn order(a: &ReleaseResponse, b: &ReleaseResponse) -> std::cmp::Ordering {
 
 async fn list_releases(
     State(state): State<AppState>,
-    viewer: Viewer,
+    _: Viewer,
     Query(query): Query<ReleasesQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<ReleaseResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
     let states = list(query.state.as_deref());
-    let answer = state.with_view(&viewer, |view| {
+    let answer = state.with_view(|view| {
         let mut releases: Vec<_> = releases(view)
             .iter()
             .filter(|f| {

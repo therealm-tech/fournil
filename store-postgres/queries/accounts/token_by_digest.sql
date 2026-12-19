@@ -1,0 +1,13 @@
+SELECT
+    api_tokens.id AS token_id,
+    api_tokens.expires_at AS token_expires_at,
+    users.id,
+    users.email,
+    users.password_hash,
+    users.instance_role,
+    users.active,
+    users.session_epoch,
+    users.created_at
+FROM api_tokens
+INNER JOIN users ON api_tokens.user_id = users.id
+WHERE api_tokens.digest = $1 AND api_tokens.expires_at > $2 AND users.active

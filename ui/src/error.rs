@@ -16,24 +16,36 @@ pub enum ApiError {
     /// unknown.
     #[error("the body does not have the shape the operation takes")]
     InvalidBody(String),
-    #[error("log in on a forge first")]
+    #[error("sign in first")]
     Unauthenticated,
+    /// Signed in, without the role the operation needs.
+    #[error("your account may not do this")]
+    Forbidden,
+    #[error("wrong email or password")]
+    WrongCredentials,
+    #[error("too many failed logins: try again later")]
+    TooManyAttempts(jiff::SignedDuration),
+    /// An invitation or a reset link unknown, used or expired.
+    #[error("this link no longer works")]
+    InvalidLink,
+    #[error("an account already has this email")]
+    EmailTaken,
+    #[error("the account would have no way left to sign in")]
+    LastSignInMethod,
     /// A change to the session from a page of another site.
     #[error("refused a request from another site")]
     CrossSite,
-    #[error("API tokens need the UI's --session-key-file")]
-    TokensDisabled,
-    /// A token asked for another, which could otherwise outlive every session.
-    #[error("create API tokens from a browser session")]
+    /// An API token asked to manage accounts or credentials, which takes a browser session.
+    #[error("sign in from a browser to do this")]
     SessionRequired,
+    #[error("the database did not answer")]
+    Unavailable,
     /// Also what a resource the caller may not read answers, so that its existence stays
     /// hidden.
     #[error("{0} not found")]
     NotFound(String),
     #[error("the forge did not answer")]
     Forge,
-    #[error("without authentication, this UI answers only at localhost, 127.0.0.1 or [::1]")]
-    Misdirected,
 }
 
 /// The body of every error.
@@ -54,12 +66,16 @@ impl ApiError {
         match self {
             Self::NotImplemented => StatusCode::NOT_IMPLEMENTED,
             Self::BadRequest(_) => StatusCode::BAD_REQUEST,
-            Self::Invalid(_) | Self::InvalidBody(_) => StatusCode::UNPROCESSABLE_ENTITY,
-            Self::Unauthenticated => StatusCode::UNAUTHORIZED,
-            Self::CrossSite | Self::TokensDisabled | Self::SessionRequired => StatusCode::FORBIDDEN,
+            Self::Invalid(_) | Self::InvalidBody(_) | Self::InvalidLink => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
+            Self::Unauthenticated | Self::WrongCredentials => StatusCode::UNAUTHORIZED,
+            Self::Forbidden | Self::CrossSite | Self::SessionRequired => StatusCode::FORBIDDEN,
+            Self::TooManyAttempts(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::EmailTaken | Self::LastSignInMethod => StatusCode::CONFLICT,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Forge => StatusCode::BAD_GATEWAY,
-            Self::Misdirected => StatusCode::MISDIRECTED_REQUEST,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -69,12 +85,17 @@ impl ApiError {
             Self::BadRequest(_) => "bad-request",
             Self::Invalid(_) | Self::InvalidBody(_) => "invalid",
             Self::Unauthenticated => "unauthenticated",
+            Self::Forbidden => "forbidden",
+            Self::WrongCredentials => "wrong-credentials",
+            Self::TooManyAttempts(_) => "too-many-attempts",
+            Self::InvalidLink => "invalid-link",
+            Self::EmailTaken => "email-taken",
+            Self::LastSignInMethod => "last-sign-in-method",
             Self::CrossSite => "cross-site",
-            Self::TokensDisabled => "tokens-disabled",
             Self::SessionRequired => "session-required",
             Self::NotFound(_) => "not-found",
             Self::Forge => "forge-unavailable",
-            Self::Misdirected => "misdirected",
+            Self::Unavailable => "unavailable",
         }
     }
 }
@@ -98,7 +119,22 @@ impl IntoResponse for ApiError {
             axum::http::header::CONTENT_TYPE,
             axum::http::HeaderValue::from_static("application/problem+json"),
         );
+        if let Self::TooManyAttempts(wait) = &self {
+            let seconds = wait.as_secs().max(1).to_string();
+            if let Ok(value) = axum::http::HeaderValue::from_str(&seconds) {
+                response
+                    .headers_mut()
+                    .insert(axum::http::header::RETRY_AFTER, value);
+            }
+        }
         response
+    }
+}
+
+impl From<store_postgres::accounts::StoreError> for ApiError {
+    fn from(error: store_postgres::accounts::StoreError) -> Self {
+        tracing::warn!(%error, "the accounts database failed");
+        Self::Unavailable
     }
 }
 

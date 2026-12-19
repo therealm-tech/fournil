@@ -1,42 +1,42 @@
-//! Who is asking: the browser's login on each forge (OAuth with `state` and PKCE), the session
-//! cookie it leaves, the API tokens a session signs for scripts, and what each identity may
-//! read. The login flow redirects instead of answering JSON, so it stays out of the API's
-//! reference.
+//! Who is asking: the accounts of the database, signed in with their email and password or
+//! through a login provider (OAuth with `state` and PKCE), the session cookie that follows,
+//! and the API tokens their owners create. The provider flow redirects instead of answering
+//! JSON, so it stays out of the API's reference.
 
-pub mod cache;
 pub mod cookie;
+pub mod limiter;
+pub mod oauth;
+pub mod password;
 pub mod token;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, LOCATION, ORIGIN};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use domain::config::OperatorConfig;
-use domain::ports::PortError;
-use domain::ports::forge::{
-    Accounts, AuthorizationGrant, AuthorizationRequest, ForgeAccount, Repositories,
-};
-use domain::repo::{ForgeId, RepoPattern, RepoRef};
+use domain::config::AuthConfig;
 use domain::secret::Secret;
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use store_postgres::accounts::{Accounts, CreateError, StoreError, User};
 use subtle::ConstantTimeEq as _;
 use tracing::{debug, info, warn};
 use url::Url;
+use uuid::Uuid;
 
-use self::cache::{Cache, Miss};
 use self::cookie::{Keys, Scope};
-use self::token::{Refused, Tokens};
-use crate::access::{Caller, Viewer};
+use self::oauth::{ProviderAccount, Providers};
+use self::password::{Hasher, Verdict};
+use crate::access::Caller;
 use crate::error::ApiError;
 
 /// The session cookie's name when the public URL is `http`.
@@ -48,62 +48,25 @@ pub const SECURE_SESSION_COOKIE: &str = "__Host-fournil_session";
 const LOGIN_COOKIE: &str = "fournil_login";
 const SECURE_LOGIN_COOKIE: &str = "__Host-fournil_login";
 
-/// How long a login lasts before the person logs in again.
+/// How long a session lasts before its person signs in again.
 const SESSION_LIFETIME: SignedDuration = SignedDuration::from_hours(8);
-/// How long the forge's authorization page may take.
+/// How long the provider's authorization page may take.
 const LOGIN_LIFETIME: SignedDuration = SignedDuration::from_mins(10);
-/// How long a forge's answer about an account's access holds: a person removed
-/// from a repository stops seeing it within this delay.
-const CACHE_LIFETIME: SignedDuration = SignedDuration::from_mins(5);
-/// How long a forge that failed to answer is not asked again: what it would have told stays
-/// hidden meanwhile.
-const FAILURE_LIFETIME: SignedDuration = SignedDuration::from_secs(30);
+/// How long an update stream serves its caller before they are checked again: a session
+/// dropped meanwhile stops reading within this delay.
+pub const RECHECK: SignedDuration = SignedDuration::from_mins(5);
+/// How long an invitation or a reset link works.
+pub const LINK_LIFETIME: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// The longest `returnTo` taken.
 const RETURN_TO_LIMIT: usize = 2048;
 
-/// Where the UI is served, and what of it does not depend on the forges' adapters.
+/// Where the UI is served, and which pages may call it.
 #[derive(Debug)]
 pub struct Site {
     public_url: Url,
     secure: bool,
     /// The public URL's origin and those of `--allowed-origin`.
     origins: BTreeSet<String>,
-    /// The forges with an OAuth client, which a person can log in to.
-    logins: BTreeSet<ForgeId>,
-    revoked: Revoked,
-    /// Absent without `--session-key-file`: a key drawn at start-up would void every token at
-    /// the next restart.
-    tokens: Option<Tokens>,
-}
-
-/// The sessions logged out of, by id, each until its cookie would have expired anyway. Held in
-/// memory: a restart forgets it.
-#[derive(Debug, Default)]
-struct Revoked(std::sync::Mutex<BTreeMap<String, i64>>);
-
-impl Revoked {
-    fn add(&self, session: &SessionId, now: Timestamp) {
-        let mut revoked = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        revoked.retain(|_, until| *until > now.as_second());
-        revoked.insert(session.id.clone(), session.until);
-    }
-
-    fn contains(&self, id: &str) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(id)
-    }
-}
-
-/// The session a request's cookie carries, and when its last identity expires.
-#[derive(Debug, Clone)]
-pub struct SessionId {
-    id: String,
-    until: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -124,25 +87,31 @@ pub enum SiteError {
     },
     #[error("cannot draw a session key")]
     RandomKey(#[source] cookie::KeyError),
-    #[error("cannot read the OAuth client secret of the forge `{forge}` from {path}")]
-    ClientSecret {
-        forge: ForgeId,
+    #[error(transparent)]
+    Providers(#[from] oauth::OAuthError),
+    #[error("`auth.super_admin` is missing: the UI needs an account to start from")]
+    NoSuperAdmin,
+    #[error("cannot read the super admin's password from {path}")]
+    SuperAdminPasswordFile {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
+    #[error("the super admin's password in {path} is unusable")]
+    SuperAdminPassword {
+        path: PathBuf,
+        #[source]
+        source: password::Weak,
+    },
+    #[error("cannot write the super admin to the database")]
+    Store(#[from] StoreError),
 }
 
 impl Site {
     /// # Errors
     ///
     /// A public URL that is not a plain `http` or `https` URL.
-    pub fn new(
-        public_url: &str,
-        allowed_origins: &BTreeSet<String>,
-        logins: BTreeSet<ForgeId>,
-        tokens: Option<Tokens>,
-    ) -> Result<Self, SiteError> {
+    pub fn new(public_url: &str, allowed_origins: &BTreeSet<String>) -> Result<Self, SiteError> {
         let invalid = || SiteError::PublicUrl(public_url.to_owned());
         let url = Url::parse(public_url).map_err(|_| invalid())?;
         if !matches!(url.scheme(), "http" | "https")
@@ -159,22 +128,7 @@ impl Site {
             secure: url.scheme() == "https",
             public_url: url,
             origins,
-            logins,
-            revoked: Revoked::default(),
-            tokens,
         })
-    }
-
-    /// What signs API tokens, `None` when the UI creates none.
-    #[must_use]
-    pub fn tokens(&self) -> Option<&Tokens> {
-        self.tokens.as_ref()
-    }
-
-    /// Refuses the session from now on, wherever its cookie is still held.
-    pub fn revoke(&self, session: &SessionId) {
-        self.revoked.add(session, Timestamp::now());
-        debug!("revoked a session");
     }
 
     /// The public URL with `segments` appended to its path.
@@ -186,20 +140,19 @@ impl Site {
         url.into()
     }
 
-    /// Where a browser starts the login on `forge`, `None` with no OAuth client for it.
+    /// Where a browser starts signing in with `provider`.
     #[must_use]
-    pub fn login_url(&self, forge: &ForgeId) -> Option<String> {
-        self.logins
-            .contains(forge)
-            .then(|| self.url(&["auth", &forge.0, "login"]))
+    pub fn login_url(&self, provider: &str) -> String {
+        self.url(&["auth", provider, "login"])
     }
 
-    fn callback_url(&self, forge: &ForgeId) -> String {
-        self.url(&["auth", &forge.0, "callback"])
+    fn callback_url(&self, provider: &str) -> String {
+        self.url(&["auth", provider, "callback"])
     }
 
-    /// `path`, a path of the UI checked by [`return_path`], under the public URL.
-    fn page(&self, path: &str) -> String {
+    /// `path`, a path of the UI, under the public URL.
+    #[must_use]
+    pub fn page(&self, path: &str) -> String {
         format!("{}{path}", self.public_url.as_str().trim_end_matches('/'))
     }
 
@@ -231,7 +184,8 @@ impl Site {
 
     /// Whether a request comes from a page of the UI itself: its `Origin` is exactly the public
     /// URL's, or without one, its `Sec-Fetch-Site` is `same-origin`. Stricter than
-    /// [`Site::same_site`], for what an allowed origin's page must not get, such as a token.
+    /// [`Site::same_site`], for what an allowed origin's page must not do, such as signing in
+    /// or getting a credential.
     #[must_use]
     pub fn same_origin(&self, headers: &HeaderMap) -> bool {
         if let Some(origin) = headers.get(ORIGIN) {
@@ -240,9 +194,9 @@ impl Site {
         headers.get("sec-fetch-site").map(HeaderValue::as_bytes) == Some(b"same-origin")
     }
 
-    /// Whether a request that changes the session comes from the UI or an allowed origin:
-    /// its `Origin` when the browser sent one, else its `Sec-Fetch-Site`. A client sending
-    /// neither is no browser, and no other site can make it send a cookie.
+    /// Whether a request that changes something comes from the UI or an allowed origin: its
+    /// `Origin` when the browser sent one, else its `Sec-Fetch-Site`. A client sending neither
+    /// is no browser, and no other site can make it send a cookie.
     #[must_use]
     pub fn same_site(&self, headers: &HeaderMap) -> bool {
         if let Some(origin) = headers.get(ORIGIN) {
@@ -252,6 +206,379 @@ impl Site {
             headers.get("sec-fetch-site").map(HeaderValue::as_bytes),
             Some(b"cross-site" | b"same-site")
         )
+    }
+}
+
+/// The sessions logged out of, by id, each until its cookie would have expired anyway. Held in
+/// memory: a restart forgets it.
+#[derive(Debug, Default)]
+struct Revoked(std::sync::Mutex<BTreeMap<String, i64>>);
+
+impl Revoked {
+    fn add(&self, session: &SessionId, now: Timestamp) {
+        let mut revoked = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        revoked.retain(|_, until| *until > now.as_second());
+        revoked.insert(session.id.clone(), session.until);
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(id)
+    }
+}
+
+/// The session a request's cookie carries, and when it expires.
+#[derive(Debug, Clone)]
+pub struct SessionId {
+    id: String,
+    until: i64,
+}
+
+/// The session cookie: whose it is, and the account's `session_epoch` when it was made. A
+/// reset, a password change or a deactivation raises the account's epoch, and every cookie
+/// made before stops proving anything.
+#[derive(Debug, Serialize, Deserialize)]
+struct SessionCookie {
+    /// Random, so that logging out revokes this session and no other.
+    id: String,
+    user: Uuid,
+    epoch: i64,
+    until: i64,
+}
+
+/// The login in progress, bound to the browser that started it.
+#[derive(Serialize, Deserialize)]
+struct LoginCookie {
+    provider: String,
+    state: String,
+    verifier: String,
+    return_to: String,
+    /// The account the identity is linked to, when the login links one rather than signing
+    /// in.
+    link: Option<Uuid>,
+    until: i64,
+}
+
+/// What the instance's settings give the UI to prove who people are.
+#[derive(Debug)]
+pub struct Settings<'a> {
+    pub public_url: &'a str,
+    pub allowed_origins: &'a BTreeSet<String>,
+    pub session_key_file: Option<&'a std::path::Path>,
+    /// The header a reverse proxy writes the client's address in; without it, the address
+    /// the connection comes from.
+    pub client_ip_header: Option<HeaderName>,
+    /// Refuses every provider URL but `https://`: off in tests only.
+    pub https_only: bool,
+}
+
+/// Why signing in with a password failed. The caller learns only that it did.
+#[derive(Debug, thiserror::Error)]
+pub enum LoginError {
+    #[error("wrong email or password")]
+    Wrong,
+    #[error("too many failed logins")]
+    Wait(SignedDuration),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// The accounts, their sessions and the login providers.
+pub struct Auth {
+    site: Site,
+    keys: Keys,
+    accounts: Accounts,
+    providers: Providers,
+    limiter: limiter::Limiter,
+    revoked: Revoked,
+    config: AuthConfig,
+    hasher: Hasher,
+    client_ip_header: Option<HeaderName>,
+}
+
+impl std::fmt::Debug for Auth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Auth")
+            .field("site", &self.site)
+            .field("providers", &self.providers)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Auth {
+    /// Reads the session key and the providers' client secrets.
+    ///
+    /// # Errors
+    ///
+    /// A public URL [`Site::new`] refuses, a session key file that cannot be read or is too
+    /// short, a client secret file that cannot be read.
+    pub fn new(
+        settings: &Settings<'_>,
+        config: &AuthConfig,
+        accounts: Accounts,
+        hasher: Hasher,
+    ) -> Result<Self, SiteError> {
+        let keys = match settings.session_key_file {
+            Some(path) => {
+                let master = std::fs::read(path).map_err(|source| SiteError::SessionKeyFile {
+                    path: path.to_owned(),
+                    source,
+                })?;
+                Keys::derive(&master).map_err(|source| SiteError::SessionKey {
+                    path: path.to_owned(),
+                    source,
+                })?
+            }
+            None => Keys::random().map_err(SiteError::RandomKey)?,
+        };
+        Ok(Self {
+            site: Site::new(settings.public_url, settings.allowed_origins)?,
+            keys,
+            accounts,
+            providers: Providers::new(&config.login_providers, settings.https_only)?,
+            limiter: limiter::Limiter::default(),
+            revoked: Revoked::default(),
+            config: config.clone(),
+            hasher,
+            client_ip_header: settings.client_ip_header.clone(),
+        })
+    }
+
+    #[must_use]
+    pub fn site(&self) -> &Site {
+        &self.site
+    }
+
+    #[must_use]
+    pub fn accounts(&self) -> &Accounts {
+        &self.accounts
+    }
+
+    #[must_use]
+    pub fn providers(&self) -> &Providers {
+        &self.providers
+    }
+
+    /// Writes the configuration's super admin to the database: its email, its role, and the
+    /// password of its file, which replaces any other and then drops its sessions.
+    ///
+    /// # Errors
+    ///
+    /// No super admin configured, a password file that cannot be read or holds a password
+    /// too short, or the database's.
+    pub async fn upsert_super_admin(&self) -> Result<User, SiteError> {
+        let admin = self
+            .config
+            .super_admin
+            .as_ref()
+            .ok_or(SiteError::NoSuperAdmin)?;
+        let text = std::fs::read_to_string(&admin.password_file).map_err(|source| {
+            SiteError::SuperAdminPasswordFile {
+                path: admin.password_file.clone(),
+                source,
+            }
+        })?;
+        let password = text.trim_end_matches(['\r', '\n']);
+        password::check(password).map_err(|source| SiteError::SuperAdminPassword {
+            path: admin.password_file.clone(),
+            source,
+        })?;
+        let existing = self.accounts.user_by_email(&admin.email).await?;
+        let current = match existing.and_then(|u| u.password_hash) {
+            Some(stored) => matches!(
+                self.verify(password, &stored).await,
+                Verdict::Valid { rehash: false }
+            ),
+            None => false,
+        };
+        let hash = self.hash(password).await;
+        let user = self
+            .accounts
+            .make_super_admin(&admin.email, &hash, !current)
+            .await?;
+        info!(user = %user.id, password_replaced = !current, "super admin written");
+        Ok(user)
+    }
+
+    /// `password`'s hash, computed off the async runtime.
+    pub async fn hash(&self, password: &str) -> String {
+        let hasher = self.hasher.clone();
+        let password = password.to_owned();
+        tokio::task::spawn_blocking(move || hasher.hash(&password))
+            .await
+            .expect("hashing a password does not panic")
+    }
+
+    async fn verify(&self, password: &str, stored: &str) -> Verdict {
+        let hasher = self.hasher.clone();
+        let password = password.to_owned();
+        let stored = stored.to_owned();
+        tokio::task::spawn_blocking(move || hasher.verify(&password, &stored))
+            .await
+            .unwrap_or(Verdict::Invalid)
+    }
+
+    async fn verify_decoy(&self, password: &str) {
+        let hasher = self.hasher.clone();
+        let password = password.to_owned();
+        let _ = tokio::task::spawn_blocking(move || hasher.verify_decoy(&password)).await;
+    }
+
+    /// Checks an email and a password, at most as often as the limiter lets the account and
+    /// the address try. An email of no account, an account with no password or a
+    /// deactivated one fail like a wrong password, and take as long. A hash made with
+    /// other parameters than today's is replaced.
+    ///
+    /// # Errors
+    ///
+    /// [`LoginError::Wait`] while the limiter refuses, [`LoginError::Wrong`] for anything that
+    /// proves nothing, or the database's.
+    pub async fn log_in(
+        &self,
+        email: &str,
+        password: &str,
+        ip: Option<IpAddr>,
+        now: Timestamp,
+    ) -> Result<User, LoginError> {
+        if let Some(wait) = self.limiter.wait(email, ip, now) {
+            info!(?ip, "refused a login: too many failures");
+            return Err(LoginError::Wait(wait));
+        }
+        let user = self.accounts.user_by_email(email).await?;
+        let verdict = if let Some(stored) = user.as_ref().and_then(|u| u.password_hash.as_deref()) {
+            self.verify(password, stored).await
+        } else {
+            self.verify_decoy(password).await;
+            Verdict::Invalid
+        };
+        match (user, verdict) {
+            (Some(user), Verdict::Valid { rehash }) if user.active => {
+                self.limiter.succeed(email);
+                if rehash && let Some(old) = &user.password_hash {
+                    let new = self.hash(password).await;
+                    self.accounts.rehash_password(user.id, old, &new).await?;
+                    debug!(user = %user.id, "rehashed a password made with other parameters");
+                }
+                info!(user = %user.id, "signed in with a password");
+                Ok(user)
+            }
+            _ => {
+                self.limiter.fail(email, ip, now);
+                info!(?ip, "refused a login: wrong email or password");
+                Err(LoginError::Wrong)
+            }
+        }
+    }
+
+    /// The client's address: the last entry of the configured header, which the reverse
+    /// proxy in front appends, or the connection's.
+    #[must_use]
+    pub fn client_ip(&self, headers: &HeaderMap, peer: Option<SocketAddr>) -> Option<IpAddr> {
+        match &self.client_ip_header {
+            Some(name) => headers
+                .get_all(name)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .flat_map(|v| v.split(','))
+                .next_back()
+                .and_then(|v| {
+                    let v = v.trim();
+                    v.parse::<IpAddr>()
+                        .ok()
+                        .or_else(|| v.parse::<SocketAddr>().ok().map(|a| a.ip()))
+                }),
+            None => peer.map(|a| a.ip()),
+        }
+    }
+
+    /// Who the request proves to be: from its API token when it carries one as
+    /// `Authorization: Bearer fournil_…`, whatever its cookie says, else from its session
+    /// cookie, whose account must be active and on the epoch the cookie was made in.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn caller(
+        &self,
+        headers: &HeaderMap,
+        now: Timestamp,
+    ) -> Result<Option<Caller>, StoreError> {
+        if let Some(token) = bearer_token(headers) {
+            let Some(digest) = token::digest(token::PREFIX, token) else {
+                debug!("refused a malformed API token");
+                return Ok(None);
+            };
+            let Some((id, expires, user)) = self.accounts.authenticate_token(&digest, now).await?
+            else {
+                debug!(
+                    "refused an API token: unknown, expired, revoked or of a deactivated account"
+                );
+                return Ok(None);
+            };
+            debug!(token_id = %id, user = %user.id, "authenticated an API token");
+            return Ok(Some(Caller {
+                user,
+                session: None,
+                until: expires.min(now + RECHECK),
+            }));
+        }
+        let Some(session) = self.session(headers, now) else {
+            return Ok(None);
+        };
+        let user = self.accounts.user(session.user).await?;
+        match user {
+            Some(user) if user.active && user.session_epoch == session.epoch => {
+                let until = Timestamp::from_second(session.until)
+                    .unwrap_or(now)
+                    .min(now + RECHECK);
+                Ok(Some(Caller {
+                    user,
+                    session: Some(SessionId {
+                        id: session.id,
+                        until: session.until,
+                    }),
+                    until,
+                }))
+            }
+            _ => {
+                debug!(user = %session.user, "refused a session: its account is gone, deactivated or on another epoch");
+                Ok(None)
+            }
+        }
+    }
+
+    /// The request's session cookie, unexpired and not logged out of.
+    fn session(&self, headers: &HeaderMap, now: Timestamp) -> Option<SessionCookie> {
+        cookie::values(headers, self.site.session_scope().name)
+            .filter_map(|value| cookie::open::<SessionCookie>(&self.keys.session, value))
+            .find(|s| s.until > now.as_second() && !self.revoked.contains(&s.id))
+    }
+
+    /// Adds the cookie of a new session of `user` to `headers`.
+    pub fn start_session(&self, headers: &mut HeaderMap, user: &User, now: Timestamp) {
+        let session = SessionCookie {
+            id: cookie::random_token(32),
+            user: user.id,
+            epoch: user.session_epoch,
+            until: (now + SESSION_LIFETIME).as_second(),
+        };
+        cookie::set(
+            headers,
+            self.site.session_scope(),
+            &cookie::seal(&self.keys.session, &session),
+            SESSION_LIFETIME.as_secs(),
+        );
+    }
+
+    /// Refuses the session from now on, wherever its cookie is still held.
+    pub fn end_session(&self, session: &SessionId) {
+        self.revoked.add(session, Timestamp::now());
+        debug!("revoked a session");
     }
 }
 
@@ -265,77 +592,18 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<&str> {
     (scheme.eq_ignore_ascii_case("bearer") && token.starts_with(token::PREFIX)).then_some(token)
 }
 
-/// One identity of the session cookie.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct SessionIdentity {
-    forge: String,
-    id: u64,
-    login: String,
-    /// When it expires, in seconds since the epoch.
-    until: i64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct SessionCookie {
-    /// Random, so that logging out revokes this session and no other.
-    id: String,
-    identities: Vec<SessionIdentity>,
-}
-
-/// The login in progress, bound to the browser that started it.
-#[derive(Serialize, Deserialize)]
-struct LoginCookie {
-    forge: String,
-    state: String,
-    verifier: String,
-    return_to: String,
-    until: i64,
-}
-
-/// The session of the request's cookie, and its identities still valid at `now`, one per
-/// forge; `None` without a valid cookie, or for a session logged out of.
-fn session(
-    headers: &HeaderMap,
-    keys: &Keys,
-    site: &Site,
-    now: Timestamp,
-) -> Option<(SessionId, BTreeMap<ForgeId, SessionIdentity>)> {
-    let session = cookie::values(headers, site.session_scope().name)
-        .find_map(|value| cookie::open::<SessionCookie>(&keys.session, value))
-        .filter(|session| !site.revoked.contains(&session.id))?;
-    let until = session.identities.iter().map(|i| i.until).max()?;
-    let identities = session
-        .identities
-        .into_iter()
-        .filter(|i| i.until > now.as_second())
-        .map(|i| (ForgeId(i.forge.clone()), i))
-        .collect();
-    Some((
-        SessionId {
-            id: session.id,
-            until,
-        },
-        identities,
-    ))
-}
-
 /// `returnTo` when it is a path of the UI: one leading `/`, then visible ASCII with no
 /// backslash, which browsers read as a slash. Anything else could send the browser to another
-/// site once logged in.
-fn return_path(value: Option<&str>) -> Result<String, ApiError> {
+/// site once signed in.
+fn return_path(value: Option<&str>) -> Option<String> {
     let Some(path) = value else {
-        return Ok("/".to_owned());
+        return Some("/".to_owned());
     };
-    if !path.starts_with('/')
-        || path.starts_with("//")
-        || path.len() > RETURN_TO_LIMIT
-        || !path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
-    {
-        return Err(ApiError::BadRequest(
-            "`returnTo` must be a path of the UI".into(),
-        ));
-    }
-    Ok(path.to_owned())
+    let valid = path.starts_with('/')
+        && !path.starts_with("//")
+        && path.len() <= RETURN_TO_LIMIT
+        && path.bytes().all(|b| b.is_ascii_graphic() && b != b'\\');
+    valid.then(|| path.to_owned())
 }
 
 /// The PKCE `S256` challenge of `verifier` (RFC 7636 §4.2).
@@ -347,342 +615,41 @@ fn same(a: &str, b: &str) -> bool {
     a.as_bytes().ct_eq(b.as_bytes()).into()
 }
 
-struct Client {
-    id: String,
-    secret: Secret,
+/// Why a provider login ends on the login page or the account page, as its `error` query
+/// parameter names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginFailure {
+    /// The login expired, did not start in this browser, or its `state` does not match.
+    StartAgain,
+    /// The provider refused, failed, or the person did not authorize fournil.
+    Provider,
+    /// The provider verified no email, so no account can be made from it.
+    NoVerifiedEmail,
+    /// The email is not on the instance's allowlist.
+    NotAllowed,
+    /// An account has the email already: its person signs in, then links the identity.
+    EmailTaken,
+    /// The identity is linked to another account.
+    IdentityTaken,
+    Deactivated,
+    /// A link was asked without the session of the account it links to.
+    SessionRequired,
+    Unavailable,
 }
 
-/// What the gate asks a forge, with fournil's own credentials but for the token a person's
-/// login trades: who people are, what they may read, and which repositories a project's
-/// context names.
-pub trait AccessForge: Accounts + Repositories {}
-
-impl<T: Accounts + Repositories> AccessForge for T {}
-
-/// The `--auth forge` gate: the login flow, the session cookie, and what each identity may
-/// read, asked of `F` with fournil's own credentials and cached a few minutes.
-pub struct ForgeAuth<F> {
-    forge_api: Arc<F>,
-    site: Arc<Site>,
-    keys: Keys,
-    clients: BTreeMap<ForgeId, Client>,
-    forges: BTreeSet<ForgeId>,
-    /// The managed repositories of each forge: all a person may be shown.
-    repositories: BTreeMap<ForgeId, Vec<RepoRef>>,
-    /// The patterns of the projects' context on each forge: what their agents read besides.
-    context: BTreeMap<ForgeId, Vec<RepoPattern>>,
-    /// What the runs of each forge's projects read, under the names the forge gives them.
-    mirrored: Cache<ForgeId, Vec<RepoRef>>,
-    access: Cache<(ForgeId, u64), BTreeSet<RepoRef>>,
-}
-
-impl<F: AccessForge> ForgeAuth<F> {
-    /// Reads the session key and the OAuth client secrets the configuration names.
-    ///
-    /// # Errors
-    ///
-    /// A public URL [`Site::new`] refuses, a session key file that cannot be read or is too
-    /// short, a client secret file that cannot be read.
-    pub fn new(
-        forge_api: Arc<F>,
-        config: &OperatorConfig,
-        public_url: &str,
-        allowed_origins: &BTreeSet<String>,
-        session_key_file: Option<&std::path::Path>,
-    ) -> Result<Self, SiteError> {
-        let keys = match session_key_file {
-            Some(path) => {
-                let master = std::fs::read(path).map_err(|source| SiteError::SessionKeyFile {
-                    path: path.to_owned(),
-                    source,
-                })?;
-                Keys::derive(&master).map_err(|source| SiteError::SessionKey {
-                    path: path.to_owned(),
-                    source,
-                })?
-            }
-            None => Keys::random().map_err(SiteError::RandomKey)?,
-        };
-        let mut clients = BTreeMap::new();
-        for (forge, client) in &config.ui.oauth {
-            let secret = std::fs::read_to_string(&client.client_secret_file).map_err(|source| {
-                SiteError::ClientSecret {
-                    forge: forge.clone(),
-                    path: client.client_secret_file.clone(),
-                    source,
-                }
-            })?;
-            clients.insert(
-                forge.clone(),
-                Client {
-                    id: client.client_id.clone(),
-                    secret: Secret::new(secret.trim()),
-                },
-            );
+impl LoginFailure {
+    fn code(self) -> &'static str {
+        match self {
+            Self::StartAgain => "start-again",
+            Self::Provider => "provider-failed",
+            Self::NoVerifiedEmail => "no-verified-email",
+            Self::NotAllowed => "not-allowed",
+            Self::EmailTaken => "email-taken",
+            Self::IdentityTaken => "identity-taken",
+            Self::Deactivated => "deactivated",
+            Self::SessionRequired => "session-required",
+            Self::Unavailable => "unavailable",
         }
-        let mut repositories: BTreeMap<ForgeId, Vec<RepoRef>> = BTreeMap::new();
-        for repo in config
-            .projects
-            .iter()
-            .flat_map(|p| &p.repositories)
-            .map(domain::config::RepositoryConfig::repo)
-        {
-            repositories
-                .entry(repo.forge.clone())
-                .or_default()
-                .push(repo);
-        }
-        let mut context: BTreeMap<ForgeId, Vec<RepoPattern>> = BTreeMap::new();
-        for pattern in config.projects.iter().flat_map(|p| &p.context) {
-            context
-                .entry(pattern.forge.clone())
-                .or_default()
-                .push(pattern.clone());
-        }
-        let tokens = if session_key_file.is_some() {
-            Some(Tokens::new(
-                keys.token.clone(),
-                config.ui.revoked_tokens.clone(),
-            ))
-        } else {
-            info!("API tokens are off: they need --session-key-file");
-            None
-        };
-        let site = Site::new(
-            public_url,
-            allowed_origins,
-            clients.keys().cloned().collect(),
-            tokens,
-        )?;
-        Ok(Self {
-            forge_api,
-            site: Arc::new(site),
-            keys,
-            clients,
-            forges: config.forges.keys().cloned().collect(),
-            repositories,
-            context,
-            mirrored: Cache::new(CACHE_LIFETIME, FAILURE_LIFETIME),
-            access: Cache::new(CACHE_LIFETIME, FAILURE_LIFETIME),
-        })
-    }
-
-    #[must_use]
-    pub fn site(&self) -> Arc<Site> {
-        Arc::clone(&self.site)
-    }
-
-    /// Who the request proves to be, and what they may read: from its API token when it
-    /// carries one as `Authorization: Bearer fournil_…`, whatever its cookie says, else from
-    /// its session cookie.
-    pub async fn caller(&self, headers: &HeaderMap, now: Timestamp) -> Caller {
-        if let Some(token) = bearer_token(headers) {
-            let Some((token, identities, expires)) = self.bearer(token, now) else {
-                return self.caller_of(BTreeMap::new(), now, now, None, None).await;
-            };
-            return self
-                .caller_of(identities, expires, now, None, Some(token))
-                .await;
-        }
-        let (session_id, session) = session(headers, &self.keys, &self.site, now).unzip();
-        let session: BTreeMap<_, _> = session
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|(forge, _)| self.forges.contains(forge))
-            .collect();
-        let until = session
-            .values()
-            .filter_map(|i| Timestamp::from_second(i.until).ok())
-            .fold(now + CACHE_LIFETIME, Timestamp::min);
-        let identities: BTreeMap<ForgeId, ForgeAccount> = session
-            .into_iter()
-            .map(|(forge, i)| {
-                let account = ForgeAccount {
-                    forge: forge.clone(),
-                    id: i.id,
-                    login: i.login,
-                };
-                (forge, account)
-            })
-            .collect();
-        self.caller_of(identities, until, now, session_id, None)
-            .await
-    }
-
-    /// The identities of a bearer API token on the forges still configured, its id and when it
-    /// expires; `None` for any token that proves nothing, or with no such identity left. Asks
-    /// no forge: a flood of bad tokens costs them nothing.
-    fn bearer(
-        &self,
-        token: &str,
-        now: Timestamp,
-    ) -> Option<(uuid::Uuid, BTreeMap<ForgeId, ForgeAccount>, Timestamp)> {
-        let Some(tokens) = &self.site.tokens else {
-            debug!("refused an API token: this UI creates none");
-            return None;
-        };
-        let verified = match tokens.verify(token, now) {
-            Ok(verified) => verified,
-            Err(Refused::Revoked(id)) => {
-                debug!(token_id = %id, "refused a revoked API token");
-                return None;
-            }
-            Err(refused) => {
-                debug!(?refused, "refused an API token");
-                return None;
-            }
-        };
-        let identities: BTreeMap<ForgeId, ForgeAccount> = verified
-            .identities
-            .into_iter()
-            .filter(|(forge, _)| self.forges.contains(forge))
-            .map(|(forge, id)| {
-                let account = ForgeAccount {
-                    forge: forge.clone(),
-                    id,
-                    login: String::new(),
-                };
-                (forge, account)
-            })
-            .collect();
-        if identities.is_empty() {
-            debug!(token_id = %verified.id, "refused an API token with no identity on a configured forge");
-            return None;
-        }
-        debug!(token_id = %verified.id, "authenticated an API token");
-        Some((verified.id, identities, verified.expires))
-    }
-
-    /// The caller of `identities`, valid until `until` at the latest, with what they may read.
-    async fn caller_of(
-        &self,
-        identities: BTreeMap<ForgeId, ForgeAccount>,
-        until: Timestamp,
-        now: Timestamp,
-        session: Option<SessionId>,
-        token: Option<uuid::Uuid>,
-    ) -> Caller {
-        let mut until = until.min(now + CACHE_LIFETIME);
-        let mut readable = BTreeSet::new();
-        for account in identities.values() {
-            let (reads, expires) = self.readable(account, now).await;
-            readable.extend(reads);
-            until = until.min(expires);
-        }
-        let viewer = Viewer::only(
-            identities.keys().cloned().collect(),
-            readable,
-            self.site.logins.clone(),
-        )
-        .until(until);
-        Caller {
-            identities: identities.into_values().collect(),
-            viewer,
-            session,
-            token,
-        }
-    }
-
-    /// The managed and context repositories `account` may read on its forge, under the
-    /// configuration's names and the forge's own, and when that answer expires. When the forge cannot tell, none, and it is not asked again for a while.
-    async fn readable(
-        &self,
-        account: &ForgeAccount,
-        now: Timestamp,
-    ) -> (BTreeSet<RepoRef>, Timestamp) {
-        let managed = self
-            .repositories
-            .get(&account.forge)
-            .map_or(&[][..], Vec::as_slice);
-        if managed.is_empty() && !self.context.contains_key(&account.forge) {
-            return (BTreeSet::new(), now + CACHE_LIFETIME);
-        }
-        let key = (account.forge.clone(), account.id);
-        let readable = self
-            .access
-            .get_or_try(key, now, || async {
-                let mut asked: BTreeSet<RepoRef> = managed.iter().cloned().collect();
-                asked.extend(self.mirrored(&account.forge, managed, now).await?);
-                let asked: Vec<RepoRef> = asked.into_iter().collect();
-                let readable = self.forge_api.readable(account, &asked).await?;
-                Ok::<_, PortError>(readable.into_iter().filter(|r| asked.contains(r)).collect())
-            })
-            .await;
-        readable.unwrap_or_else(|miss| match miss {
-            Miss::Failed(error) => {
-                warn!(
-                    forge = %account.forge,
-                    account = account.id,
-                    %error,
-                    "cannot read an account's access, showing nothing of its forge"
-                );
-                (BTreeSet::new(), now + FAILURE_LIFETIME)
-            }
-            Miss::Recently { until } => {
-                debug!(forge = %account.forge, account = account.id, "the forge failed moments ago, showing nothing of it");
-                (BTreeSet::new(), until)
-            }
-        })
-    }
-
-    /// The repositories a run of a project on `forge` reads, `managed` and the context, as
-    /// the run's manifest names them: resolved as a run resolves them, with fournil's
-    /// credential, under the forge's canonical names. A repository the forge no longer has
-    /// is left out.
-    async fn mirrored(
-        &self,
-        forge: &ForgeId,
-        managed: &[RepoRef],
-        now: Timestamp,
-    ) -> Result<Vec<RepoRef>, PortError> {
-        let patterns = self.context.get(forge).map_or(&[][..], Vec::as_slice);
-        let canonical = async |repo: &RepoRef| match self.forge_api.repository(repo).await {
-            Ok(info) => Ok(Some(info.repo)),
-            Err(PortError::NotFound(_)) => Ok(None),
-            Err(error) => Err(error),
-        };
-        let (repositories, _) = self
-            .mirrored
-            .get_or_try(forge.clone(), now, || async {
-                let mut repositories = BTreeSet::new();
-                for repo in managed {
-                    repositories.extend(canonical(repo).await?);
-                }
-                for pattern in patterns {
-                    let namespace = pattern
-                        .path
-                        .strip_suffix("/**")
-                        .or_else(|| pattern.path.strip_suffix("/*"));
-                    let Some(namespace) = namespace else {
-                        let repo = RepoRef {
-                            forge: forge.clone(),
-                            path: pattern.path.clone(),
-                        };
-                        repositories.extend(canonical(&repo).await?);
-                        continue;
-                    };
-                    for info in self.forge_api.repositories(forge, namespace).await? {
-                        if pattern.matches(&info.repo) {
-                            repositories.insert(info.repo);
-                        }
-                    }
-                }
-                Ok::<_, PortError>(repositories.into_iter().collect())
-            })
-            .await
-            .map_err(|miss| match miss {
-                Miss::Failed(error) => error,
-                Miss::Recently { .. } => {
-                    PortError::Transient("naming the mirrors failed moments ago".into())
-                }
-            })?;
-        Ok(repositories)
-    }
-
-    fn client(&self, forge: &ForgeId) -> Result<&Client, ApiError> {
-        self.clients
-            .get(forge)
-            .ok_or_else(|| ApiError::NotFound(format!("forge {forge}")))
     }
 }
 
@@ -691,6 +658,9 @@ impl<F: AccessForge> ForgeAuth<F> {
 struct LoginQuery {
     /// A path of the UI to come back to, never another origin.
     return_to: Option<String>,
+    /// Links the identity to the signed-in account instead of signing in with it.
+    #[serde(default)]
+    link: bool,
 }
 
 #[derive(Deserialize)]
@@ -711,38 +681,72 @@ fn redirect(to: &str, headers: HeaderMap) -> Response {
     response
 }
 
-/// Redirects to the forge's authorization page, the login's `state` and PKCE verifier kept in
-/// a signed cookie of the browser.
-async fn log_in<F: AccessForge>(
-    State(auth): State<Arc<ForgeAuth<F>>>,
-    Path(forge): Path<String>,
+/// Sends the browser back to the login page, or to the account page for a link, naming what
+/// went wrong.
+fn fail(auth: &Auth, linking: bool, failure: LoginFailure) -> Response {
+    let page = if linking { "/account" } else { "/login" };
+    redirect(
+        &auth.site.page(&format!("{page}?error={}", failure.code())),
+        HeaderMap::new(),
+    )
+}
+
+/// Redirects to the provider's authorization page, the login's `state` and PKCE verifier kept
+/// in a signed cookie of the browser. A link starts only from a page of the UI, with the
+/// session of the account it links to: another site cannot have a browser link an identity.
+async fn log_in(
+    State(auth): State<Arc<Auth>>,
+    Path(provider): Path<String>,
     Query(query): Query<LoginQuery>,
-) -> Result<Response, ApiError> {
-    let forge = ForgeId(forge);
-    let client = auth.client(&forge)?;
-    let return_to = return_path(query.return_to.as_deref())?;
+    headers: HeaderMap,
+) -> Response {
+    let Some(provider) = auth.providers.get(&provider) else {
+        return ApiError::NotFound(format!("login provider {provider}")).into_response();
+    };
+    let Some(return_to) = return_path(query.return_to.as_deref()) else {
+        return ApiError::BadRequest("`returnTo` must be a path of the UI".into()).into_response();
+    };
+    let link = if query.link {
+        match auth.caller(&headers, Timestamp::now()).await {
+            Ok(Some(caller)) if caller.session.is_some() && auth.site.same_origin(&headers) => {
+                Some(caller.user.id)
+            }
+            Ok(_) => {
+                info!(provider = %provider.id, "refused a link without a session from the UI");
+                return fail(&auth, true, LoginFailure::SessionRequired);
+            }
+            Err(error) => {
+                warn!(%error, "cannot read the session of a link");
+                return fail(&auth, true, LoginFailure::Unavailable);
+            }
+        }
+    } else {
+        None
+    };
     let state = cookie::random_token(32);
     let verifier = cookie::random_token(32);
     let url = auth
-        .forge_api
+        .providers
         .authorization_url(
-            &forge,
-            &AuthorizationRequest {
-                client_id: client.id.clone(),
-                redirect_uri: auth.site.callback_url(&forge),
-                state: state.clone(),
-                code_challenge: challenge(&verifier),
-            },
+            provider,
+            &auth.site.callback_url(&provider.id),
+            &state,
+            &challenge(&verifier),
         )
-        .map_err(|error| {
-            warn!(%forge, %error, "cannot build the forge's authorization page");
-            ApiError::Forge
-        })?;
+        .await;
+    let url = match url {
+        Ok(url) => url,
+        Err(error) => {
+            warn!(provider = %provider.id, %error, "cannot build the provider's authorization page");
+            return fail(&auth, link.is_some(), LoginFailure::Provider);
+        }
+    };
     let login = LoginCookie {
-        forge: forge.0.clone(),
+        provider: provider.id.clone(),
         state,
         verifier,
         return_to,
+        link,
         until: (Timestamp::now() + LOGIN_LIFETIME).as_second(),
     };
     let mut headers = HeaderMap::new();
@@ -752,129 +756,212 @@ async fn log_in<F: AccessForge>(
         &cookie::seal(&auth.keys.login, &login),
         LOGIN_LIFETIME.as_secs(),
     );
-    info!(%forge, "login started");
-    Ok(redirect(&url, headers))
+    info!(provider = %provider.id, link = login.link.is_some(), "login started");
+    redirect(&url, headers)
 }
 
-/// Where the forge sends the browser back: checks the `state`, trades the code with the PKCE
-/// verifier, reads whose token it is and drops the token, adds the identity to the session
-/// cookie, then redirects to `returnTo`. The login cookie goes, whatever the outcome.
-async fn callback<F: AccessForge>(
-    State(auth): State<Arc<ForgeAuth<F>>>,
-    Path(forge): Path<String>,
+/// Where the provider sends the browser back: checks the `state`, trades the code with the
+/// PKCE verifier and reads who signed in, then links the identity or signs in with it, an
+/// account made for it when its verified email is allowed. The login cookie goes, whatever
+/// the outcome.
+async fn callback(
+    State(auth): State<Arc<Auth>>,
+    Path(provider): Path<String>,
     Query(query): Query<CallbackQuery>,
     headers: HeaderMap,
 ) -> Response {
-    let forge = ForgeId(forge);
-    let mut response = match complete(&auth, &forge, query, &headers).await {
-        Ok((account, return_to)) => {
-            let now = Timestamp::now();
-            let (id, mut identities) = session(&headers, &auth.keys, &auth.site, now).map_or_else(
-                || (cookie::random_token(32), BTreeMap::new()),
-                |(s, i)| (s.id, i),
-            );
-            identities.insert(
-                forge.clone(),
-                SessionIdentity {
-                    forge: forge.0.clone(),
-                    id: account.id,
-                    login: account.login.clone(),
-                    until: (now + SESSION_LIFETIME).as_second(),
-                },
-            );
-            let max_age = identities
-                .values()
-                .map(|i| i.until - now.as_second())
-                .max()
-                .unwrap_or_default();
-            let session = SessionCookie {
-                id,
-                identities: identities.into_values().collect(),
-            };
-            let mut set = HeaderMap::new();
-            cookie::set(
-                &mut set,
-                auth.site.session_scope(),
-                &cookie::seal(&auth.keys.session, &session),
-                max_age,
-            );
-            info!(%forge, login = %account.login, "logged in");
-            redirect(&auth.site.page(&return_to), set)
-        }
-        Err(error) => error.into_response(),
+    let now = Timestamp::now();
+    let login = cookie::values(&headers, auth.site.login_scope().name)
+        .filter_map(|value| cookie::open::<LoginCookie>(&auth.keys.login, value))
+        .find(|l| l.provider == provider && l.until > now.as_second());
+    let mut response = if let Some(login) = login {
+        complete(&auth, login, query, &headers, now).await
+    } else {
+        info!(
+            provider,
+            "login refused: it expired or did not start in this browser"
+        );
+        fail(&auth, false, LoginFailure::StartAgain)
     };
     cookie::clear(response.headers_mut(), auth.site.login_scope());
     response
 }
 
-const START_AGAIN: &str = "the login expired or did not start in this browser: start again";
-
-async fn complete<F: AccessForge>(
-    auth: &ForgeAuth<F>,
-    forge: &ForgeId,
+async fn complete(
+    auth: &Auth,
+    login: LoginCookie,
     query: CallbackQuery,
     headers: &HeaderMap,
-) -> Result<(ForgeAccount, String), ApiError> {
-    let client = auth.client(forge)?;
-    let now = Timestamp::now().as_second();
-    let login = cookie::values(headers, auth.site.login_scope().name)
-        .filter_map(|value| cookie::open::<LoginCookie>(&auth.keys.login, value))
-        .find(|l| l.forge == forge.0 && l.until > now);
-    let Some(login) = login else {
-        info!(%forge, "login refused: it expired or did not start in this browser");
-        return Err(ApiError::BadRequest(START_AGAIN.into()));
+    now: Timestamp,
+) -> Response {
+    let linking = login.link.is_some();
+    let account = match identify(auth, &login, query).await {
+        Ok(account) => account,
+        Err(failure) => return fail(auth, linking, failure),
     };
+    let outcome = match login.link {
+        Some(user) => link(auth, &login.provider, user, &account, headers, now).await,
+        None => sign_in(auth, &login.provider, &account).await,
+    };
+    match outcome {
+        Ok(user) => {
+            let mut set = HeaderMap::new();
+            if !linking {
+                auth.start_session(&mut set, &user, now);
+            }
+            redirect(&auth.site.page(&login.return_to), set)
+        }
+        Err(failure) => fail(auth, linking, failure),
+    }
+}
+
+async fn identify(
+    auth: &Auth,
+    login: &LoginCookie,
+    query: CallbackQuery,
+) -> Result<ProviderAccount, LoginFailure> {
+    let provider = auth
+        .providers
+        .get(&login.provider)
+        .ok_or(LoginFailure::StartAgain)?;
     if let Some(error) = query.error {
-        info!(%forge, error, "the forge did not authorize the login");
-        return Err(ApiError::BadRequest(
-            "the forge did not authorize the login".into(),
-        ));
+        info!(provider = %provider.id, error, "the provider did not authorize the login");
+        return Err(LoginFailure::Provider);
     }
     if !query
         .state
         .as_deref()
         .is_some_and(|s| same(s, &login.state))
     {
-        info!(%forge, "login refused: its state does not match");
-        return Err(ApiError::BadRequest(START_AGAIN.into()));
+        info!(provider = %provider.id, "login refused: its state does not match");
+        return Err(LoginFailure::StartAgain);
     }
-    let Some(code) = query.code else {
-        return Err(ApiError::BadRequest("the forge sent no code".into()));
-    };
-    let grant = AuthorizationGrant {
-        client_id: client.id.clone(),
-        client_secret: client.secret.clone(),
-        code: Secret::new(code),
-        redirect_uri: auth.site.callback_url(forge),
-        code_verifier: Secret::new(login.verifier),
-    };
-    let token = auth
-        .forge_api
-        .redeem(forge, &grant)
+    let code = query.code.ok_or(LoginFailure::Provider)?;
+    auth.providers
+        .identify(
+            provider,
+            &Secret::new(code),
+            &auth.site.callback_url(&provider.id),
+            &Secret::new(login.verifier.clone()),
+        )
         .await
         .map_err(|error| {
-            warn!(%forge, %error, "the forge did not trade the login's code");
-            match error {
-                PortError::Denied(_) => ApiError::BadRequest("the forge refused the login".into()),
-                _ => ApiError::Forge,
-            }
-        })?;
-    let account = auth.forge_api.identify(forge, &token).await;
-    drop(token);
-    let account = account.map_err(|error| {
-        warn!(%forge, %error, "cannot read whose token the login gave");
-        ApiError::Forge
-    })?;
-    if account.forge != *forge {
-        return Err(ApiError::Forge);
-    }
-    Ok((account, login.return_to))
+            warn!(provider = %provider.id, %error, "cannot read who signed in");
+            LoginFailure::Provider
+        })
 }
 
-pub fn routes<F: AccessForge + 'static>(auth: Arc<ForgeAuth<F>>) -> Router {
+/// Links the identity to the account whose session started the login, if the request still
+/// carries that session.
+async fn link(
+    auth: &Auth,
+    provider: &str,
+    user: Uuid,
+    account: &ProviderAccount,
+    headers: &HeaderMap,
+    now: Timestamp,
+) -> Result<User, LoginFailure> {
+    let caller = auth
+        .caller(headers, now)
+        .await
+        .map_err(|_| LoginFailure::Unavailable)?
+        .filter(|c| c.user.id == user && c.session.is_some())
+        .ok_or(LoginFailure::SessionRequired)?;
+    match auth
+        .accounts
+        .link_identity(user, provider, &account.subject, &account.handle)
+        .await
+    {
+        Ok(_) => {
+            info!(%user, provider, "linked an identity");
+            Ok(caller.user)
+        }
+        Err(CreateError::IdentityTaken) => {
+            let owner = auth
+                .accounts
+                .identity(provider, &account.subject)
+                .await
+                .map_err(|_| LoginFailure::Unavailable)?;
+            if owner.is_some_and(|i| i.user_id == user) {
+                Ok(caller.user)
+            } else {
+                info!(%user, provider, "refused to link an identity linked to another account");
+                Err(LoginFailure::IdentityTaken)
+            }
+        }
+        Err(error) => {
+            warn!(%error, "cannot link an identity");
+            Err(LoginFailure::Unavailable)
+        }
+    }
+}
+
+/// The account the identity signs in to, made for it when no account has it yet and its
+/// email, verified by the provider, is on the allowlist.
+async fn sign_in(
+    auth: &Auth,
+    provider: &str,
+    account: &ProviderAccount,
+) -> Result<User, LoginFailure> {
+    let unavailable = |error: StoreError| {
+        warn!(%error, "cannot read the accounts");
+        LoginFailure::Unavailable
+    };
+    if let Some(identity) = auth
+        .accounts
+        .identity(provider, &account.subject)
+        .await
+        .map_err(unavailable)?
+    {
+        let user = auth
+            .accounts
+            .user(identity.user_id)
+            .await
+            .map_err(unavailable)?
+            .filter(|u| u.active)
+            .ok_or(LoginFailure::Deactivated)?;
+        if identity.handle != account.handle {
+            auth.accounts
+                .rename_identity(identity.id, &account.handle)
+                .await
+                .map_err(unavailable)?;
+        }
+        info!(user = %user.id, provider, "signed in with a provider");
+        return Ok(user);
+    }
+    let email = account
+        .verified_email
+        .as_deref()
+        .ok_or(LoginFailure::NoVerifiedEmail)?;
+    if !auth.config.allows(email) {
+        info!(provider, "refused a sign-up: its email is not allowed");
+        return Err(LoginFailure::NotAllowed);
+    }
+    match auth
+        .accounts
+        .create_user_with_identity(email, provider, &account.subject, &account.handle)
+        .await
+    {
+        Ok(user) => {
+            info!(user = %user.id, provider, "signed up with a provider");
+            Ok(user)
+        }
+        Err(CreateError::EmailTaken) => {
+            info!(provider, "refused a sign-up: its email has an account");
+            Err(LoginFailure::EmailTaken)
+        }
+        Err(CreateError::IdentityTaken) => Err(LoginFailure::StartAgain),
+        Err(error) => {
+            warn!(%error, "cannot create an account");
+            Err(LoginFailure::Unavailable)
+        }
+    }
+}
+
+pub fn routes(auth: Arc<Auth>) -> Router {
     Router::new()
-        .route("/auth/{forgeId}/login", get(log_in::<F>))
-        .route("/auth/{forgeId}/callback", get(callback::<F>))
+        .route("/auth/{providerId}/login", get(log_in))
+        .route("/auth/{providerId}/callback", get(callback))
         .with_state(auth)
 }
 

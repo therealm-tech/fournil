@@ -28,7 +28,7 @@ pub struct OperatorConfig {
     #[serde(default)]
     pub webhooks: Vec<Webhook>,
     #[serde(default)]
-    pub ui: UiConfig,
+    pub auth: AuthConfig,
     /// Holds the artifact store, the event log and the workspaces.
     pub state_dir: PathBuf,
     pub database: DatabaseConfig,
@@ -248,6 +248,12 @@ pub enum ConfigError {
         model.0
     )]
     UnpricedModel { role: Role, model: Model },
+    #[error("the login provider `{0}` is defined twice")]
+    DuplicateLoginProvider(String),
+    #[error("the login provider `{id}`: {reason}")]
+    LoginProvider { id: String, reason: &'static str },
+    #[error("`{0}` in `auth.email_allowlist` is neither an email address nor `@` and a domain")]
+    EmailPattern(String),
 }
 
 impl OperatorConfig {
@@ -279,10 +285,7 @@ impl OperatorConfig {
                 })?;
             }
         }
-        for forge in self.ui.oauth.keys() {
-            self.check_forge(forge, || "`ui.oauth`".to_owned())?;
-        }
-        Ok(())
+        self.auth.validate()
     }
 
     fn check_forge(&self, forge: &ForgeId, what: impl Fn() -> String) -> Result<(), ConfigError> {
@@ -661,25 +664,151 @@ pub struct Webhook {
     pub url_file: PathBuf,
 }
 
-/// What `fournil ui` needs beyond its flags: the structured settings with no flat form.
+/// Who signs in to `fournil ui`, and how. Local accounts need nothing here: an instance admin
+/// invites them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct UiConfig {
-    /// The OAuth client each forge's people log in with, for their identity only. A forge
-    /// with none cannot be logged in to, so its repositories stay hidden in the UI.
+pub struct AuthConfig {
+    /// The instance's first admin, written to the database at every start of `fournil ui`.
     #[serde(default)]
-    pub oauth: BTreeMap<ForgeId, OAuthClient>,
-    /// The ids of the API tokens refused before they expire, as each token's payload names it.
+    pub super_admin: Option<SuperAdmin>,
+    /// Where people sign in besides their email and password. None by default.
     #[serde(default)]
-    pub revoked_tokens: BTreeSet<uuid::Uuid>,
+    pub login_providers: Vec<LoginProvider>,
+    /// The emails a first sign-in through a login provider may create an account for: an
+    /// address, or `@` and a domain for every address there. Empty, nobody signs up that way.
+    #[serde(default)]
+    pub email_allowlist: Vec<String>,
 }
 
-/// On GitHub, the client of fournil's own App; on GitLab, an OAuth application of the instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct OAuthClient {
+pub struct SuperAdmin {
+    pub email: String,
+    /// Its password: the file wins over any change made from the UI.
+    pub password_file: PathBuf,
+}
+
+/// An OAuth client fournil signs people in with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginProvider {
+    /// In its URLs, `/auth/<id>/login`, and in each identity it links: never renamed.
+    pub id: String,
+    pub kind: LoginProviderKind,
+    /// What the login page shows; the kind's name by default.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `oidc` only: the issuer, whose `/.well-known/openid-configuration` describes it.
+    #[serde(default)]
+    pub issuer: Option<String>,
+    /// `github` and `gitlab`: the instance, `https://github.com` or `https://gitlab.com` by
+    /// default.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// `github` only: its REST API, `https://api.github.com` by default.
+    #[serde(default)]
+    pub api_url: Option<String>,
     pub client_id: String,
     pub client_secret_file: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoginProviderKind {
+    /// Any `OpenID` Connect provider, found by discovery.
+    Oidc,
+    /// GitHub's OAuth, through an OAuth App or a GitHub App.
+    Github,
+    /// GitLab, through its `OpenID` Connect.
+    Gitlab,
+}
+
+impl AuthConfig {
+    /// # Errors
+    ///
+    /// A provider id used twice or that is no lowercase slug, an issuer or URL that does not
+    /// fit the provider's kind, an allowlist entry that is no email or domain.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let mut ids = BTreeSet::new();
+        for provider in &self.login_providers {
+            if !ids.insert(provider.id.as_str()) {
+                return Err(ConfigError::DuplicateLoginProvider(provider.id.clone()));
+            }
+            provider.validate()?;
+        }
+        for pattern in &self.email_allowlist {
+            let (local, domain) = pattern
+                .split_once('@')
+                .ok_or_else(|| ConfigError::EmailPattern(pattern.clone()))?;
+            if domain.is_empty() || domain.contains('@') || local.contains('*') {
+                return Err(ConfigError::EmailPattern(pattern.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `email`, verified by a login provider, may create an account.
+    #[must_use]
+    pub fn allows(&self, email: &str) -> bool {
+        let email = email.to_lowercase();
+        let Some((_, domain)) = email.rsplit_once('@') else {
+            return false;
+        };
+        self.email_allowlist.iter().any(|pattern| {
+            let pattern = pattern.to_lowercase();
+            match pattern.strip_prefix('@') {
+                Some(allowed) => allowed == domain,
+                None => pattern == email,
+            }
+        })
+    }
+}
+
+impl LoginProvider {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let refuse = |reason| {
+            Err(ConfigError::LoginProvider {
+                id: self.id.clone(),
+                reason,
+            })
+        };
+        let slug = !self.id.is_empty()
+            && self
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !slug {
+            return refuse("its id must be lowercase letters, digits and `-`");
+        }
+        let https = |url: &Option<String>| url.as_deref().is_none_or(|u| u.starts_with("https://"));
+        match self.kind {
+            LoginProviderKind::Oidc if self.issuer.is_none() => refuse("`oidc` needs `issuer`"),
+            LoginProviderKind::Oidc if self.url.is_some() || self.api_url.is_some() => {
+                refuse("`oidc` takes `issuer`, not `url` or `api_url`")
+            }
+            LoginProviderKind::Github | LoginProviderKind::Gitlab if self.issuer.is_some() => {
+                refuse("only `oidc` takes `issuer`")
+            }
+            LoginProviderKind::Gitlab if self.api_url.is_some() => {
+                refuse("only `github` takes `api_url`")
+            }
+            _ if !https(&self.issuer) || !https(&self.url) || !https(&self.api_url) => {
+                refuse("its URLs must be https://")
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What the login page calls it.
+    #[must_use]
+    pub fn display_name(&self) -> &str {
+        self.name.as_deref().unwrap_or(match self.kind {
+            LoginProviderKind::Oidc => "SSO",
+            LoginProviderKind::Github => "GitHub",
+            LoginProviderKind::Gitlab => "GitLab",
+        })
+    }
 }
 
 #[cfg(test)]
@@ -826,47 +955,117 @@ mod tests {
         assert_eq!(checked, Ok(()));
     }
 
-    #[test]
-    fn refuses_an_oauth_client_for_a_forge_it_does_not_define() {
-        let mut json = minimal();
-        json["ui"] = serde_json::json!(
-            {"oauth": {"corp": {"client_id": "abc", "client_secret_file": "/run/secrets/oauth"}}}
-        );
-        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+    fn provider(kind: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": "sso",
+            "kind": kind,
+            "client_id": "abc",
+            "client_secret_file": "/run/secrets/oauth",
+        })
+    }
 
-        let checked = config.validate();
+    fn with_providers(providers: &serde_json::Value) -> OperatorConfig {
+        let mut json = minimal();
+        json["auth"] = serde_json::json!({"login_providers": providers});
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn has_no_login_provider_by_default() {
+        let config: OperatorConfig = serde_json::from_value(minimal()).unwrap();
+
+        assert_eq!(config.auth.login_providers.len(), 0);
+        assert_eq!(config.auth.email_allowlist.len(), 0);
+    }
+
+    #[test]
+    fn accepts_an_oidc_provider_with_its_issuer() {
+        let mut oidc = provider("oidc");
+        oidc["issuer"] = "https://sso.example".into();
+
+        let checked = with_providers(&serde_json::json!([oidc])).validate();
+
+        assert_eq!(checked, Ok(()));
+    }
+
+    #[test]
+    fn refuses_an_oidc_provider_without_its_issuer() {
+        let checked = with_providers(&serde_json::json!([provider("oidc")])).validate();
+
+        assert!(matches!(checked, Err(ConfigError::LoginProvider { .. })));
+    }
+
+    #[test]
+    fn refuses_a_provider_url_over_plain_http() {
+        let mut gitlab = provider("gitlab");
+        gitlab["url"] = "http://gitlab.corp.example".into();
+
+        let checked = with_providers(&serde_json::json!([gitlab])).validate();
+
+        assert!(matches!(checked, Err(ConfigError::LoginProvider { .. })));
+    }
+
+    #[test]
+    fn refuses_a_provider_id_that_is_no_slug() {
+        let mut github = provider("github");
+        github["id"] = "Git Hub".into();
+
+        let checked = with_providers(&serde_json::json!([github])).validate();
+
+        assert!(matches!(checked, Err(ConfigError::LoginProvider { .. })));
+    }
+
+    #[test]
+    fn refuses_two_providers_with_one_id() {
+        let checked =
+            with_providers(&serde_json::json!([provider("github"), provider("gitlab")])).validate();
 
         assert_eq!(
             checked,
-            Err(ConfigError::UnknownForge(
-                "`ui.oauth`".into(),
-                ForgeId("corp".into())
-            ))
+            Err(ConfigError::DuplicateLoginProvider("sso".into()))
         );
     }
 
-    #[test]
-    fn reads_the_api_tokens_the_operator_revoked() {
-        let mut json = minimal();
-        json["ui"] =
-            serde_json::json!({"revoked_tokens": ["0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f"]});
-
-        let config: OperatorConfig = serde_json::from_value(json).unwrap();
-
-        assert_eq!(
-            config.ui.revoked_tokens,
-            BTreeSet::from(["0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f".parse().unwrap()])
-        );
+    fn allowlist(patterns: &[&str]) -> AuthConfig {
+        AuthConfig {
+            email_allowlist: patterns.iter().map(|p| (*p).to_owned()).collect(),
+            ..AuthConfig::default()
+        }
     }
 
     #[test]
-    fn refuses_a_revoked_token_id_that_is_no_uuid() {
-        let mut json = minimal();
-        json["ui"] = serde_json::json!({"revoked_tokens": ["fournil_abc"]});
+    fn allows_every_address_of_a_listed_domain_whatever_its_case() {
+        let auth = allowlist(&["@acme.example"]);
 
-        let config = serde_json::from_value::<OperatorConfig>(json);
+        assert!(auth.allows("Ada@ACME.example"));
+        assert!(!auth.allows("ada@acme.example.evil"));
+        assert!(!auth.allows("ada@sub.acme.example"));
+    }
 
-        assert!(config.is_err());
+    #[test]
+    fn allows_a_listed_address_and_no_other_of_its_domain() {
+        let auth = allowlist(&["kim@oss.example"]);
+
+        assert!(auth.allows("kim@oss.example"));
+        assert!(!auth.allows("lin@oss.example"));
+    }
+
+    #[test]
+    fn allows_nobody_with_an_empty_allowlist() {
+        assert!(!AuthConfig::default().allows("ada@acme.example"));
+    }
+
+    #[test]
+    fn refuses_an_allowlist_entry_that_is_no_address_or_domain() {
+        for pattern in ["acme.example", "@", "*@acme.example"] {
+            let checked = allowlist(&[pattern]).validate();
+
+            assert_eq!(
+                checked,
+                Err(ConfigError::EmailPattern(pattern.into())),
+                "{pattern}"
+            );
+        }
     }
 
     #[test]

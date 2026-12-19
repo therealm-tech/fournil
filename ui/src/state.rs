@@ -1,22 +1,18 @@
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
+use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
 use artifact_store_local::LocalArtifactStore;
 use domain::config::OperatorConfig;
 use domain::ports::artifacts::ArtifactStore as _;
-use domain::repo::RepoRef;
 use domain::run::{Manifest, RunId};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::AuthMode;
-use crate::access::{Gate, Viewer};
+use crate::access::Gate;
+use crate::auth::Auth;
+use crate::error::ApiError;
 use crate::forge::ForgeSnapshot;
 use crate::index::{EventIndex, Gained};
 use crate::view::View;
-
-/// How long a run whose mirrors could not be told is not asked of the artifact store again.
-const UNTOLD_LIFETIME: jiff::SignedDuration = jiff::SignedDuration::from_secs(30);
 
 /// What every handler reads: the operator's settings, the indexed log, the forges' snapshot
 /// and the artifact store.
@@ -26,15 +22,10 @@ pub struct AppState(Arc<Shared>);
 #[derive(Debug)]
 struct Shared {
     config: OperatorConfig,
-    auth: AuthMode,
     gate: Gate,
     index: RwLock<EventIndex>,
     forge: RwLock<ForgeSnapshot>,
     artifacts: LocalArtifactStore,
-    /// The repositories each run's agent could read, from the manifests read so far.
-    mirrors: RwLock<HashMap<String, Vec<RepoRef>>>,
-    /// The runs whose mirrors could not be told, and until when they are not asked again.
-    untold: Mutex<HashMap<String, jiff::Timestamp>>,
     /// How many events the index holds, for the update streams to wake on.
     events: watch::Sender<usize>,
     stopping: CancellationToken,
@@ -44,20 +35,16 @@ impl AppState {
     #[must_use]
     pub fn new(
         config: OperatorConfig,
-        auth: AuthMode,
         gate: Gate,
         artifacts: LocalArtifactStore,
         stopping: CancellationToken,
     ) -> Self {
         Self(Arc::new(Shared {
             config,
-            auth,
             gate,
             index: RwLock::default(),
             forge: RwLock::default(),
             artifacts,
-            mirrors: RwLock::default(),
-            untold: Mutex::default(),
             events: watch::Sender::new(0),
             stopping,
         }))
@@ -69,13 +56,28 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn auth(&self) -> AuthMode {
-        self.0.auth
-    }
-
-    #[must_use]
     pub fn gate(&self) -> &Gate {
         &self.0.gate
+    }
+
+    /// The accounts, which a test's fixed caller has none of.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::Unavailable`] behind such a gate.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "only a test's gate lacks the accounts, and the handlers answer it like any error"
+        )
+    )]
+    pub fn auth(&self) -> Result<&Arc<Auth>, ApiError> {
+        match &self.0.gate {
+            Gate::Accounts(auth) => Ok(auth),
+            #[cfg(test)]
+            Gate::As(_) => Err(ApiError::Unavailable),
+        }
     }
 
     #[must_use]
@@ -94,107 +96,6 @@ impl AppState {
         }
     }
 
-    /// Reads the mirrors of those of `runs` not known yet, as [`Self::work_mirrors`] finds
-    /// them. A run they cannot be told of shows no work, and is not asked again for
-    /// [`UNTOLD_LIFETIME`], so that a missing manifest is not read by every request.
-    pub async fn learn_mirrors(
-        &self,
-        runs: impl IntoIterator<Item = String>,
-        now: jiff::Timestamp,
-    ) {
-        let unknown: BTreeSet<String> = {
-            let known = self
-                .0
-                .mirrors
-                .read()
-                .unwrap_or_else(PoisonError::into_inner);
-            let mut untold = self.0.untold.lock().unwrap_or_else(PoisonError::into_inner);
-            untold.retain(|_, until| *until > now);
-            runs.into_iter()
-                .filter(|r| !known.contains_key(r) && !untold.contains_key(r))
-                .collect()
-        };
-        for run in unknown {
-            match self.work_mirrors(&run).await {
-                Some(mirrors) => {
-                    self.0
-                        .mirrors
-                        .write()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(run, mirrors);
-                }
-                None => {
-                    self.0
-                        .untold
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(run, now + UNTOLD_LIFETIME);
-                }
-            }
-        }
-    }
-
-    /// Every repository the work of `run` may quote: those its manifest lists and, when it
-    /// resumed a session, those of every earlier run of its ticket, as the ticket's manifests
-    /// list them for the runner: it starts from the engine state of one of them, which may
-    /// hold what the others read. `None` when the index does not know the run, the manifests
-    /// cannot be read, or an earlier run the index knows has no manifest.
-    async fn work_mirrors(&self, run: &str) -> Option<Vec<RepoRef>> {
-        let resumed = self.index().run(run)?.resumed_session.is_some();
-        let own = self.manifest(run).await?;
-        let mut mirrors: BTreeSet<RepoRef> = own.mirrors.iter().map(|m| m.repo.clone()).collect();
-        if !resumed {
-            return Some(mirrors.into_iter().collect());
-        }
-        let manifests = match self.0.artifacts.manifests(&own.ticket).await {
-            Ok(manifests) => manifests,
-            Err(error) => {
-                tracing::warn!(run, %error, "cannot read the manifests of a resumed run's ticket");
-                return None;
-            }
-        };
-        let before = |at: jiff::Timestamp, id: &str| (at, id) < (own.started_at, run);
-        let earlier: Vec<_> = manifests
-            .into_iter()
-            .filter(|m| before(m.started_at, &m.run.0))
-            .collect();
-        {
-            let index = self.index();
-            let without_manifest = index
-                .ticket(&own.ticket)
-                .into_iter()
-                .flat_map(|h| &h.runs)
-                .filter_map(|id| index.run(id))
-                .find(|r| before(r.started_at, &r.id) && !earlier.iter().any(|m| m.run.0 == r.id));
-            if let Some(earlier) = without_manifest {
-                tracing::debug!(
-                    run,
-                    earlier = earlier.id,
-                    "an earlier run of a resumed run has no manifest"
-                );
-                return None;
-            }
-        }
-        for manifest in earlier {
-            mirrors.extend(manifest.mirrors.into_iter().map(|m| m.repo));
-        }
-        Some(mirrors.into_iter().collect())
-    }
-
-    /// Reads the mirrors of the runs that posted a message, for a viewer who does not read
-    /// everything to be shown only the messages of the runs whose work they may see.
-    pub async fn learn_mirrors_of_messages(&self, viewer: &Viewer) {
-        if viewer.reads_everything() {
-            return;
-        }
-        let runs: Vec<String> = self
-            .index()
-            .messages()
-            .filter_map(|m| m.run_id.clone())
-            .collect();
-        self.learn_mirrors(runs, jiff::Timestamp::now()).await;
-    }
-
     pub fn index(&self) -> RwLockReadGuard<'_, EventIndex> {
         self.0.index.read().unwrap_or_else(PoisonError::into_inner)
     }
@@ -203,17 +104,12 @@ impl AppState {
         self.0.forge.read().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Reads the index, the forges' snapshot and the runs' mirrors together, as `viewer` may
-    /// see them. Takes them in that order, as every reader of several does.
-    pub fn with_view<T>(&self, viewer: &Viewer, read: impl FnOnce(&View<'_>) -> T) -> T {
+    /// Reads the index and the forges' snapshot together, in that order, as every reader of
+    /// both does.
+    pub fn with_view<T>(&self, read: impl FnOnce(&View<'_>) -> T) -> T {
         let index = self.index();
         let forge = self.forge();
-        let mirrors = self
-            .0
-            .mirrors
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        read(&View::new(&self.0.config, &index, &forge, &mirrors, viewer))
+        read(&View::new(&self.0.config, &index, &forge))
     }
 
     #[must_use]

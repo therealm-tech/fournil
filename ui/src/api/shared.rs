@@ -1,9 +1,26 @@
 use std::borrow::Cow;
 
+use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use domain::budget::Amount;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use validator::Validate;
+
+/// The request's JSON body, validated: 422 for a body of the wrong shape or values outside
+/// their rules, 400 for anything that is not JSON.
+pub fn body<T: Validate>(
+    body: Result<Json<T>, JsonRejection>,
+) -> Result<T, crate::error::ApiError> {
+    let Json(value) = body.map_err(|rejection| match rejection {
+        JsonRejection::JsonDataError(error) => {
+            crate::error::ApiError::InvalidBody(error.body_text())
+        }
+        other => crate::error::ApiError::BadRequest(other.body_text()),
+    })?;
+    value.validate()?;
+    Ok(value)
+}
 
 /// Which page of a collection to return. A handler takes it as a query of its own, beside its
 /// filters: `serde_urlencoded` cannot read numbers through `#[serde(flatten)]`.
@@ -21,6 +38,30 @@ pub struct PageQuery {
 const DEFAULT_PER_PAGE: u32 = 50;
 
 impl PageQuery {
+    /// The page as the database reads it.
+    #[must_use]
+    pub fn window(self) -> store_postgres::accounts::Window {
+        let per_page = self.per_page.unwrap_or(DEFAULT_PER_PAGE);
+        store_postgres::accounts::Window {
+            limit: i64::from(per_page),
+            offset: i64::from(self.page.unwrap_or(1).saturating_sub(1)) * i64::from(per_page),
+        }
+    }
+
+    /// The page the database answered, each item turned into what the API answers.
+    pub fn answer<R, T>(
+        self,
+        page: store_postgres::accounts::Page<R>,
+        answer: impl FnMut(R) -> T,
+    ) -> Page<T> {
+        Page {
+            items: page.items.into_iter().map(answer).collect(),
+            page: self.page.unwrap_or(1),
+            per_page: self.per_page.unwrap_or(DEFAULT_PER_PAGE),
+            total: u64::try_from(page.total).unwrap_or(0),
+        }
+    }
+
     /// The page of `items` it asks for, each turned into what the API answers only once it
     /// is on the page.
     pub fn page<R, T>(self, items: Vec<R>, answer: impl FnMut(R) -> T) -> Page<T> {

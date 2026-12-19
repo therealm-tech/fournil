@@ -127,8 +127,7 @@ async fn leaves_the_api_routes_to_the_api() {
     let dir = tempfile::tempdir().unwrap();
     let state = crate::state::AppState::new(
         crate::testing::config(dir.path()),
-        crate::AuthMode::None,
-        crate::access::Gate::Open,
+        crate::access::Gate::As(None),
         artifact_store_local::LocalArtifactStore::new(dir.path().join("artifacts")).unwrap(),
         tokio_util::sync::CancellationToken::new(),
     );

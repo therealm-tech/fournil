@@ -138,10 +138,14 @@ stuck_after = "7d"
 [[webhooks]]
 kind = "slack" # or "discord", "teams"
 url_file = "/run/secrets/slack-webhook"
+
+# Where `fournil ui` signs people in: see "Watching from a browser".
+[auth]
+super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil-admin" }
 ```
 
 Only `state_dir`, `database.url`, `forges`, `projects`, `roles` and `budgets.per_ticket` are
-required; the example
+required, and `auth.super_admin` for `fournil ui`; the example
 shows the other settings at their defaults or with typical values. An unknown setting is refused.
 
 Budgets count in dollars or in tokens, never both. In tokens, every amount is a whole number and
@@ -239,29 +243,58 @@ Its API is public: the reference is at `/docs` on the UI's own address. It reads
 reads the forges with the same credentials, once every `timing.poll_interval`, which adds to
 what `fournil run` spends of their API quota.
 
-People log in on their forge, and see the repositories they can read there. What an agent wrote,
-its transcript and the messages it shared, shows only to people who can read every repository
-it could read: its project's context included, on any forge. Give each forge an
-OAuth client in the configuration file, its callback URL `<public URL>/auth/<forge>/callback`:
-
-- **GitHub**: fournil's own App. In its settings, add the callback URL under *Callback URL*, and
-  generate a client secret. The App asks for no scope and no extra permission: it reads who the
-  person is with their token, and what they may read with its own installation, as it already
-  does. *Request user authorization (OAuth) during installation* is not needed.
-- **GitLab**: an OAuth application of the instance (*Admin area > Applications*, or a group's or
-  a user's), confidential, with the callback URL as its redirect URI and the `read_user` scope
-  only. The bot whose token fournil uses must see the members of every managed and context
-project.
+Everyone who uses it has an account, and every account reads everything the UI shows. The
+first one is the super admin, set in the configuration file and written to the database at every
+start: its password is the file's content, which a restart restores.
 
 ```toml
-[ui.oauth.github]
-client_id = "Iv23li..."
-client_secret_file = "/run/secrets/github-oauth"
+[auth]
+super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil-admin" }
 ```
 
-A forge with no OAuth client cannot be logged in to, so its repositories stay hidden. Logins
-last eight hours. Draw a session key so that a restart keeps people logged in, and so that the UI
-creates API tokens, which need it:
+The super admin and the admins it names, under *Admin*, create invitation links: whoever opens
+one creates a local account, with any email and a password of 12 characters or more. The link
+works once, for 7 days. Fournil sends no mail and verifies no email: hand the link over yourself.
+An admin also disables an account, which logs it out everywhere and voids its API tokens, and
+creates a link to reset its password, which logs it out everywhere too.
+
+People can also sign in through a login provider: none by default. Its callback URL is
+`<public URL>/auth/<id>/callback`.
+
+```toml
+[[auth.login_providers]]
+id = "sso"
+kind = "oidc"
+name = "Acme SSO"
+issuer = "https://sso.example.com/realms/acme"
+client_id = "fournil"
+client_secret_file = "/run/secrets/sso-client"
+
+[[auth.login_providers]]
+id = "github"
+kind = "github" # an OAuth App, or a GitHub App with the Email addresses read permission
+client_id = "Iv23li..."
+client_secret_file = "/run/secrets/github-oauth"
+
+[[auth.login_providers]]
+id = "corp"
+kind = "gitlab" # an OAuth application with the openid, email and profile scopes
+url = "https://gitlab.example.com"
+client_id = "8f2c..."
+client_secret_file = "/run/secrets/gitlab-oauth"
+```
+
+A first sign-in through a provider creates an account only when the provider verified the
+email and the allowlist names it, or its domain. With no allowlist, nobody signs up that way.
+Someone who already has an account links the provider under *Account*, then signs in with
+either.
+
+```toml
+[auth]
+email_allowlist = ["ada@example.com", "@acme.example"]
+```
+
+A login lasts eight hours. Draw a session key so that a restart keeps people logged in:
 
 ```sh
 openssl rand -out /run/secrets/fournil-session.key 32
@@ -274,39 +307,26 @@ fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 | Flag | Variable | Default | |
 | --- | --- | --- | --- |
 | `--listen` | `FOURNIL_UI_LISTEN` | `127.0.0.1:8080` | The address it listens on |
-| `--public-url` | `FOURNIL_UI_PUBLIC_URL` | | The URL people reach it at; required with `--auth forge` |
-| `--auth` | `FOURNIL_UI_AUTH` | `forge` | `none` shows everything to anyone, on a loopback address only, to requests for `localhost`, `127.0.0.1` or `[::1]` |
-| `--session-key-file` | `FOURNIL_UI_SESSION_KEY_FILE` | a key drawn at start-up | The key signing session cookies and API tokens, at least 32 random bytes; without it, the UI creates no API token |
-| `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins, such as `https://dash.example.com`, whose pages may call the API with the person's session, but not create an API token |
+| `--public-url` | `FOURNIL_UI_PUBLIC_URL` | `http://` and the listen address, on a loopback address only | The URL people reach it at, which login providers and the links it creates point to |
+| `--session-key-file` | `FOURNIL_UI_SESSION_KEY_FILE` | a key drawn at start-up | The key signing session cookies, at least 32 random bytes |
+| `--allowed-origin` | `FOURNIL_UI_ALLOWED_ORIGINS` | | Origins, such as `https://dash.example.com`, whose pages may read the API with the person's session |
+| `--client-ip-header` | `FOURNIL_UI_CLIENT_IP_HEADER` | the connection's address | The header the reverse proxy in front writes the client's address in, such as `X-Forwarded-For`, its last entry read |
 
-Replacing the session key logs everyone out and voids every API token.
+Replacing the session key logs everyone out. Five wrong passwords for one account, or twenty from
+one address, refuse more tries for 15 minutes: behind a reverse proxy, set
+`--client-ip-header`, or every person counts as the proxy's address.
 
 ### Calling the API from a script
 
-A script proves who it acts for with an API token, which reads what its person reads. Create one
-in the UI, under *API tokens* next to your login: it covers the forges you are logged in to, so
-log in to each forge it must cover first. It is shown once, and expires after 7, 30 or 90 days.
-Send it in the `Authorization` header:
+A script calls the API with an API token. Create one in the UI, under *API tokens*: it is
+shown once, and expires after 1 to 90 days. Send it in the `Authorization` header:
 
 ```sh
 curl -H "Authorization: Bearer $FOURNIL_TOKEN" https://fournil.example.com/api/v1/repositories
 ```
 
-Only the UI's own page creates tokens, and logging out revokes none. fournil keeps no list of
-tokens. To refuse one before it expires, a leaked one for instance, read its id from the token
-itself:
-
-```sh
-printf %s "$FOURNIL_TOKEN" | python3 -c 'import base64, json, sys; p = sys.stdin.read().strip().removeprefix("fournil_").split(".")[0]; print(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))["id"])'
-```
-
-Then list it in the configuration file and restart `fournil ui`, which refuses to start on an
-id that is not a UUID:
-
-```toml
-[ui]
-revoked_tokens = ["0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e1f"]
-```
+A token reads what its account reads. It manages neither accounts nor tokens: that takes a
+browser session. Revoke it from the same page; changing the password keeps it working.
 
 ## Contributing
 

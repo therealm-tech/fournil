@@ -52,7 +52,9 @@ flowchart LR
   browser["browser or API client"] -->|"HTTPS"| ui["fournil ui<br/>read-only"]
   events -->|"index, follow"| ui
   artifacts -->|"transcripts"| ui
-  ui -->|"identity, read access, ticket state"| forge
+  ui -->|"ticket state"| forge
+  ui -->|"accounts, credentials"| database
+  ui -->|"OAuth, OpenID Connect"| providers["login providers"]
 ```
 
 ## Components
@@ -259,8 +261,10 @@ cannot drive the terminal; the filter is that of the
 **Database.** [store-postgres](store-postgres/) connects to the PostgreSQL database the
 operator's `[database]` section names, its password read from a file, never from the URL. The
 migrations are SQL files under [store-postgres/migrations](store-postgres/migrations), embedded in
-the binary; `fournil run` applies those the database lacks before anything else, and sqlx holds a
-lock of its own while it migrates, so two instances starting together migrate once.
+the binary; `fournil run` and `fournil ui` apply those the database lacks before anything else,
+and sqlx holds a lock of its own while it migrates, so two processes starting together migrate
+once. The `Accounts` store holds the UI's accounts and every credential proving one, each query a
+SQL file under [store-postgres/queries/accounts](store-postgres/queries/accounts).
 
 The instance lock is a PostgreSQL advisory lock, taken by `fournil run` right after the
 migrations, on a connection of its own outside the pool. The lock belongs to that connection's
@@ -337,12 +341,8 @@ last event it went past and the transcript entries it sent, so a client reconnec
 `Last-Event-ID` resumes where it left off; a heartbeat every 15 seconds says how recent the index
 is.
 
-Every handler answers for a viewer, which the authentication of the request builds: the
-repositories the viewer may read, and the forges they proved an identity on. A collection
-leaves out what the viewer may not read, and a resource they may not read answers 404 like one
-that does not exist; an event they may not read is no anchor for `untilId` either. An event about
-no repository, such as a spent daily budget, is operator-wide: only a viewer of everything sees
-it. `--auth none` makes every request a viewer of everything.
+Every handler answers for a signed-in account, and every account reads everything the UI
+shows: the API has no per-repository filter.
 
 The single-page app lives in [ui/web/](ui/web/): React and TypeScript, built by Vite into
 `ui/web/dist`, which [ui/build.rs](ui/build.rs) embeds in the crate and
@@ -360,120 +360,146 @@ only of an `http` or `https` URL: the few constructs a note uses, with no depend
 Files under `/assets/` are named after a hash of their content and cached for a year; `index.html`
 is revalidated on every load.
 
-People log in on their forge: GitHub through the user authorization flow of fournil's own App,
-GitLab through an OAuth application of the instance with the `read_user` scope. The login only
-says who the person is:
+#### Accounts and sign-in
+
+Everyone who uses the UI has an account in the database: an email, an optional password, an
+instance role (`super_admin`, `admin` or none), whether it is active, and a `session_epoch`. The
+email is a login name, never verified: fournil sends no mail, and a local account's email
+neither passes the allowlist nor links a provider. The super admin is the configuration's
+`auth.super_admin`, written at every start of `fournil ui`: the account of that email becomes the
+one super admin, the role leaving any other account, and its password is the file's. A file
+whose password still verifies against the stored hash leaves it alone; any other content
+replaces it and drops the super admin's sessions. Only the super admin promotes or demotes an
+admin; an admin manages the other accounts, never the super admin nor itself.
+
+A local account starts from an invitation link an admin creates, `<public URL>/invite#<secret>`,
+valid seven days and once: whoever opens it chooses the email and the password. A forgotten
+password goes through a reset link an admin creates for the account, `/reset#<secret>`, also
+valid seven days and once; creating one voids the account's earlier pending links. The secret
+sits after the `#`, which a browser never sends to a server nor in a `Referer`, and the page
+drops it from the address once read. Both secrets are `token::draw`'s 32 bytes from the operating
+system, and the database keeps their SHA-256 only: redeeming one is a single `UPDATE` on that
+digest, still unused and unexpired, so two concurrent redemptions cannot both succeed.
+
+Passwords are 12 characters or more and 1 KiB at most, hashed with Argon2id at the `argon2`
+crate's defaults (19 MiB, two passes, one lane) into a PHC string with a salt of its own, on a
+blocking thread. A login whose password verifies against a hash made with other parameters
+rehashes it in place, unless the hash changed meanwhile. `POST /api/v1/session` answers the same
+401 for an unknown email, a wrong password, an account without a password and a disabled
+account, and an unknown email still runs a decoy verification, so that neither the answer nor its
+time tells which accounts exist. Five failures for one email, or twenty from one address, an IPv6
+/64 counting as one, make the next try wait until the oldest failure leaves a 15-minute window:
+429 with `Retry-After`, the password not even checked. A success clears its email's failures,
+not the address's. The address is the connection's, or the last entry of `--client-ip-header`,
+which the reverse proxy in front appends.
+
+A login provider is a setting, none by default: `oidc`, which any OpenID Connect provider
+answers, found through its issuer's discovery document; `github`, an OAuth App or a GitHub App;
+and `gitlab`, through its OpenID Connect. Each asks for the identity and the email only:
 
 ```mermaid
 sequenceDiagram
     participant B as Browser
     participant U as fournil ui
-    participant F as Forge
-    B->>U: GET /auth/{forge}/login?returnTo=/path
-    U->>B: 303 to the forge, state and S256 challenge, login cookie
-    B->>F: authorize
-    F->>B: 303 to /auth/{forge}/callback with code and state
-    B->>U: GET /auth/{forge}/callback, login cookie
-    U->>F: code and PKCE verifier, client secret
-    F->>U: the person's token
-    U->>F: who is this token's account, with that token
+    participant P as Provider
+    B->>U: GET /auth/{provider}/login?returnTo=/path
+    U->>B: 303 to the provider, state and S256 challenge, login cookie
+    B->>P: authorize
+    P->>B: 303 to /auth/{provider}/callback with code and state
+    B->>U: GET /auth/{provider}/callback, login cookie
+    U->>P: code and PKCE verifier, client secret
+    P->>U: the person's token
+    U->>P: who is this token's account, and its verified email
     U->>B: 303 to /path, session cookie
 ```
 
-The login cookie holds the forge, a random `state`, the PKCE verifier and `returnTo`, signed and
-valid ten minutes; the callback refuses a `state` that does not
-match it, compared in constant time, and drops it whatever the outcome. `returnTo` is a path of
-the UI, one leading `/` and visible ASCII, which the callback puts after the public URL: the
-login never sends a browser to another site. The person's token is read once, for the account's
-id and login, and dropped: it is never stored, logged or put in a cookie. The session cookie
-holds one identity per forge, each the forge's id, the account's id and login,
-and when it expires, eight hours after that login: a person working on a mixed project logs in to
-each forge. Both cookies are `HttpOnly`, `SameSite=Lax` and `Path=/`, whatever path the public
-URL has. When the public URL is `https`, they are `Secure` and named `__Host-fournil_session` and
+The login cookie holds the provider, a random `state`, the PKCE verifier, `returnTo` and, for a
+link, the account asking, signed and valid ten minutes; the callback refuses a `state` that does
+not match it, compared in constant time, and drops it whatever the outcome. `returnTo` is a path
+of the UI, one leading `/` and visible ASCII, which the callback puts after the public URL: the
+login never sends a browser to another site. The person's token is used once, for the account's
+subject, handle and verified email, and dropped: never stored, logged or put in a cookie. An
+identity is the provider's id and the account's subject, linked to one account at most. Signing
+in with a linked identity opens its account. An unlinked one creates an account only when the
+provider verified its email, the allowlist names that email or its domain, and no account has
+it yet: an account is never taken over by its email, even a matching one. A signed-in person
+links an identity from *Account*, with `?link=true`: the request must come from the UI's own
+page, and the callback links it only to the account the session still proves; an identity
+linked elsewhere is refused. Unlinking keeps at least one way to sign in. A failure comes back
+as `?error=<code>` on `/login` or `/account`, never as the provider's own message.
+
+#### Sessions
+
+The session cookie holds a random id, the account's id, its `session_epoch` and when it expires,
+eight hours after the login, signed, not encrypted, since it holds nothing its person may not
+read. Every request reads the account again: a disabled account, or an epoch that is no longer
+the account's, proves nothing. Changing or resetting a password, and disabling an account, add
+one to the epoch, which drops every session of the account at once, on every instance and
+across restarts; a password change signs its own browser in again with the new epoch. An update
+stream is authorized for five minutes at most, then ends, and the browser reconnects with its
+`Last-Event-ID` to be checked again.
+
+Both cookies are `HttpOnly`, `SameSite=Lax` and `Path=/`, whatever path the public URL has. When
+the public URL is `https`, they are `Secure` and named `__Host-fournil_session` and
 `__Host-fournil_login`: the browser then refuses a cookie of that name set by a sibling
-subdomain, which could otherwise log a person in as someone else. Over plain `http` they are
-`fournil_session` and `fournil_login`. The session cookie is
-signed, not encrypted, since it holds nothing its person may not read. Each cookie is signed with
-HMAC-SHA256 under a key of its own, derived with HKDF-SHA256 from the session key: the
-`--session-key-file`, at least 32 bytes, or 32 bytes drawn from the operating system at start-up,
-so that a restart then logs everyone out. A tampered, foreign or expired cookie proves nothing.
-Each session carries a random id. `DELETE /api/v1/session` drops the session cookie and revokes
-its id, kept in memory until the cookie would have expired, so that a copy of the cookie proves
-nothing either; a restart forgets the revocations, and without `--session-key-file` it drops
-every session anyway. A browser on another site cannot log a person out, since the cookie is
-`SameSite=Lax` and the request's `Origin` must be the UI's or an allowed one.
+subdomain, which could otherwise sign a person in as someone else. Over plain `http` they are
+`fournil_session` and `fournil_login`. Each is signed with HMAC-SHA256 under a key of its own,
+derived with HKDF-SHA256 from the session key: the `--session-key-file`, at least 32 bytes, or 32
+bytes drawn from the operating system at start-up, so that a restart then logs everyone out. A
+tampered, foreign or expired cookie proves nothing. `DELETE /api/v1/session` drops the cookie and
+revokes its id in memory until the cookie would have expired, so that a copy of it proves nothing
+either.
 
-What an identity may read is asked of its forge with fournil's own credential, never with the
-person's, through the forge port's `Accounts`: the managed repositories, under the
-configuration's names and the forge's, and those the projects' context names, resolved as a run
-resolves them, under the names a run's manifest lists, and kept as long. The answer is kept
-five minutes per forge and account, so a person removed from a repository stops seeing it within
-that delay. An update stream ends when the answer it was authorized on expires, or sooner when
-the session does, and the browser reconnects with its `Last-Event-ID` to be authorized again. On GitHub, anyone reads a
-public repository; for a private or internal one, the App reads the account's current login from
-its id, then its permission on the repository, which must be `read` or above. On GitLab, anyone
-reads a public project whose issues, code and merge requests are public too; otherwise the bot
-reads the account's membership, direct or inherited, which must be at least Reporter, since a
-Guest reads neither the code nor the merge requests of a private project. The member's `state` is
-its account's, which must be active; `membership_state`, which only Premium and Ultimate return,
-must be active too, not awaiting an approval. An internal
-project counts as private: fournil cannot tell the instance's external users. A repository the
-forge hides from fournil's credential shows nothing; a forge that cannot answer shows nothing
-either, and is asked again after thirty seconds, so that a forge down is not asked by every
-request. Reading a repository shows its tickets, its pull requests, its runs with their
-state and cost, and the events about it, the questions and escalation reasons agents wrote
-included, since the forge's issue already shows them. What an agent wrote besides, its transcript
-and the messages it posted, may quote any repository it could read: it shows only to a person who
-reads the run's target and every mirror its manifest lists, its path compared whatever its case,
-as GitHub and GitLab both find a repository. A run that resumed a session starts
-from the engine state of an earlier run of its ticket, which may hold what runs before it read,
-so the mirrors of every earlier run of the ticket count too, as the ticket's manifests list them
-for the runner, whether or not the log saw them start. A run whose manifest cannot be read shows none
-of it, nor does a resumed run while an earlier run of its ticket has no manifest; such a run is
-asked of the artifact store again after thirty seconds, not by every request. A hidden transcript, its update stream included, answers 404 like one of
-a run that does not exist, and a hidden message is left out of the messages and of the events,
-while the run itself stays listed. A repository on
-a forge the person has not logged in to stays hidden, and so does a project with no repository
-the person reads, which answers 404 like one that does not exist. A project the person sees lists
-in `loginNeeded` the forges of its other repositories they could log in to, and `/session` gives
-the `loginUrl` of every forge with an OAuth client.
+#### API tokens
 
-A script proves who it acts for with an API token, `fournil_<payload>.<tag>`, which a person
-creates from a browser session with `POST /api/v1/tokens`, and only from one: a request carrying a
-bearer token is refused, so that no token renews itself, and so is any page but the UI's own. The
-request's `Origin` must be exactly the public URL's or, without one, its `Sec-Fetch-Site` must be
-`same-origin`: a page of an allowed origin reads the API with the person's session, but gets no
-credential that outlives it. The payload is JSON in URL-safe base64: the format's
-version, a UUIDv7 id, the session's identities, each a forge and an account id without the login,
-and when the token was created and when it expires, 1 to 90 days later, 30 by default. The tag is
-the full HMAC-SHA256 of `fournil_` and the payload, under a key derived from the session key with
-an HKDF info of its own, so that no cookie passes for a token and no token for a cookie. Like the
-cookies, a token is signed, not encrypted: it holds nothing its bearer may not read, and its prefix
-lets a secret scanner spot one that leaked. Tokens need `--session-key-file`, since a key drawn at
-start-up would void them at the next restart: without it, the UI creates none and accepts none.
-A request whose `Authorization` header is `Bearer fournil_…` is read from its token alone,
-whatever cookie it carries. Any other credential there, such as the bearer token or the `Basic`
-a reverse proxy passes along, is not fournil's: the request is read from its cookie, so the UI
-keeps working behind such a proxy. The UI checks the prefix and the shape, the tag in constant time before it decodes
-anything of the payload, then the version, the expiry and the operator's `revoked_tokens`, and
-drops the identities of a forge no longer configured. A token left with no identity, like any
-token failing a check, answers the same 401 with no detail. Its caller is then built as a
-session's: what its identities read is asked of the forge with fournil's credential and kept five
-minutes, so a person removed from a repository stops reading it with their tokens within that
-delay too, and a stream it opens ends when its token expires. Checking a token asks no forge, so a
-flood of forged tokens costs the forges nothing. A token is never logged; its id is, at the debug
-level, when it is used or refused as revoked. Logging out revokes no token created before, and
-since the sessions logged out of are kept in memory only, after a restart a cookie logged out of
-proves its session again for the rest of its eight hours, and can create tokens with it.
+A script calls the API with an API token, `fournil_` and 32 bytes from the operating system in
+URL-safe base64, whose prefix lets a secret scanner spot one that leaked. The database keeps its
+SHA-256, a name, when it expires, 1 to 90 days after its creation, and when it was last used. A
+person creates, lists and revokes their own tokens, from a browser session only: a request
+carrying a token gets 403 `session-required`, so that no token renews itself. A request whose
+`Authorization` header is `Bearer fournil_…` is read from its token alone, whatever cookie it
+carries: an unknown, expired or revoked token, or one whose account is disabled, answers the same
+401. Any other credential there, such as the `Basic` a reverse proxy passes along, is not
+fournil's: the request is read from its cookie, so the UI keeps working behind such a proxy. A
+token reads what its account reads, and manages nothing: accounts, invitations, resets, links
+and tokens all take a session. A password change keeps the tokens; disabling the account
+refuses them, until it is enabled again. A token is never logged; its id is, at the debug level.
 
-The API proves a caller by the session cookie or an API token: a request with neither answers
-401. Browsers
-on other origins may call `/api/v1` only from the exact origins of `--allowed-origin`, which get
-credentialed CORS and `Vary: Origin`; the login flow never answers CORS. `--auth none` shows
-everything to anyone, and is refused unless the UI listens on a loopback address. It then answers
-only requests whose `Host` is `localhost`, `127.0.0.1` or `[::1]`, with or without a port, and
-refuses any other with 421, so that a page whose domain an attacker points at 127.0.0.1 (DNS
-rebinding) reads nothing from the operator's browser.
+#### Browsers on other sites
+
+Browsers on other origins may call `/api/v1` only from the exact origins of `--allowed-origin`,
+which get credentialed CORS and `Vary: Origin`, to read; the login flow never answers CORS.
+Everything that signs in, creates or redeems a credential, or changes an account, a token or an
+identity, must come from the UI's own page: its `Origin` exactly the public URL's or, without
+one, its `Sec-Fetch-Site` `same-origin`, else 403 `cross-site`. A page of an allowed origin
+therefore reads with the person's session, but gets no credential that outlives it. Logging out
+takes the UI's page or an allowed origin.
+
+#### Threat model
+
+| Asset | Attack | What stops it |
+| --- | --- | --- |
+| passwords | a copy of the database | Argon2id with a salt per hash; no password, link or token is stored in a form that signs in |
+| passwords | guessing online | 5 failures per account and 20 per address in 15 minutes, a decoy verification, the same 401 for every refusal |
+| passwords | a person who knows the old one | a change or a reset drops every session of the account |
+| invitation and reset links | a copy of the database, or of the logs | only their SHA-256 is stored; neither the secret nor the URL is logged |
+| invitation and reset links | interception or replay | 256 bits, after the `#`, used once, valid seven days, a reset voiding the earlier ones |
+| invitation and reset links | an admin's session stolen | an admin cannot reset the super admin, whose password the configuration owns |
+| API tokens | a copy of the database | only their SHA-256 is stored |
+| API tokens | a token leaked | 1 to 90 days, revoked by its owner, refused once the account is disabled, spotted by its prefix |
+| API tokens | a stolen token escalating | no token creates a token, nor manages any account |
+| linked identities | a provider account claiming someone's email | sign-up only on a verified email the allowlist names, never onto an existing account |
+| linked identities | linking the attacker's identity to a victim's account | linking takes the victim's session and the UI's own page, and the `state` of the login cookie |
+| linked identities | one identity on two accounts | unique per provider and subject |
+| session cookies | forgery or tampering | HMAC-SHA256 under a key derived for cookies only |
+| session cookies | theft | `HttpOnly`, `Secure` and `__Host-` over https, eight hours, logout revocation, the epoch |
+| session cookies | another site acting as the person | `SameSite=Lax`, the origin check on every change, a CSP with no inline script |
+
+What it does not stop: a person who holds an admin's session invites anyone; a stolen cookie works
+until it expires, the account's epoch changes, or the person logs out on that instance. The
+failure counts and the logout revocations live in each process's memory, so a restart forgets
+them, and several instances of the UI each count their own.
+
 
 ## Ticket lifecycle
 
@@ -724,9 +750,9 @@ question moves its label on.
 | forges | each forge | issues, labels, milestones, dependencies, pull requests, CI, releases | the state of every ticket |
 | event log | fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
-| database | fournil | PostgreSQL: the migrations applied, and the instance lock, held by the session of `fournil run` | which instance is active |
+| database | fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil run`, and the UI's accounts, linked identities, API tokens, invitations and password resets | which instance is active, who signs in to the UI |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
-| operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's OAuth clients and the API tokens it refuses | what fournil may do |
+| operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, auto-release, budgets, sensitive paths, engines and models per role, the UI's super admin, login providers and email allowlist | what fournil may do |
 | repository | the project | conventions, test commands, skills, its release skill, `mise.toml` | how the work is done |
 
 The scheduler's memory holds only what it has already done once: a stuck milestone, a spent
@@ -812,18 +838,18 @@ way to change a ticket that the forge's permissions and history do not cover.
 **The API first, the UI its first client.** The single-page app reads only the public API, so
 anything it shows, another UI or a script can show too, and the API cannot fall behind it.
 
-**The forge says who you are and what you may read.** fournil has no users and no roles. The
-forge already knows who may read each repository, and a person's own token is the one credential
-fournil must not keep: it reads who the token belongs to, drops it, and asks the forge with its
-own credential. A repository readable on the forge is readable in the UI, and nothing more. An API
-token is signed rather than stored for the same reason a session is: the UI keeps no state of its
-own and has no datastore to keep tokens in, so the signature is the proof and the session key the
-only secret. The price is that a person can neither list nor revoke their own tokens: a token
-lives until it expires, at most 90 days after it was created, unless the forge takes its
-account's access away, the operator lists its id in `revoked_tokens` and restarts the UI, or
-replaces the session key, which voids every token and every session at once. A token carries
-several identities, one per forge, because a project can span two forges: one token then reads
-both halves of it, as one session does.
+**The UI has accounts of its own.** People sign in to fournil, not to a forge: a team adopts it
+without an OAuth client on each forge, and a login provider is a convenience on top of a local
+account rather than the only door. Credentials live in PostgreSQL, which fournil already needs,
+so that a token can be listed and revoked by its owner and every session of an account dropped
+at once; a signed token would need a key per instance and a revocation list in the
+configuration. Every secret is stored as a hash, so the database holds nothing that signs in.
+
+**Sessions are signed, and checked against the account.** A signed cookie keeps the UI free of a
+session table, yet a session is never longer-lived than its account's state: each request reads
+the account, and the epoch it carries makes "log this person out everywhere" one counter rather
+than a list of sessions to find. The price is a database read per request, which the API's reads
+already outweigh.
 
 **The forge holds the state, the event log holds the history.** Labels are visible to the people
 working on the issues and survive any crash of fournil. Event sourcing would give fournil a second
@@ -984,6 +1010,14 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 
 ## Limitations
 
+- **Every account reads everything the UI shows.** An account has an instance role and nothing
+  finer: no access control per project or repository, so an invitation is for someone who may
+  see the whole instance.
+- **fournil sends no mail.** Invitation and reset links reach a person through an admin, and an
+  email proves nothing about who holds it.
+- **Login failures and logouts are counted in memory**, per process: a restart forgets them,
+  and several UI processes behind one address each count their own. The epoch, in the database,
+  is what drops sessions everywhere.
 - **One milestone at a time per repository.** fournil works only on a repository's open milestone
   with the lowest version, and releases by tagging the default branch, so it cannot backport a fix
   to an earlier version or work on two versions at once. Lifting this takes maintenance branches

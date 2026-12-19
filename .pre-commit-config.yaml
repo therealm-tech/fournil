@@ -85,6 +85,13 @@ repos:
         language: system
         files: ^mise\.toml$
         pass_filenames: false
+      - id: sqlfluff-lint
+        name: sqlfluff lint
+        entry: sqlfluff lint --processes 0 --disable-progress-bar
+        language: system
+        types:
+          - sql
+        require_serial: true
       - id: zizmor
         name: zizmor
         entry: zizmor --offline --strict-collection --no-progress

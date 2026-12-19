@@ -581,6 +581,7 @@ takes the UI's page or an allowed origin.
 | member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
 | member invitations | a workspace admin letting in someone the allowlist refuses | a member invitation creates no account |
 | member invitations | an admin demoted or removed | a link works only while its creator still grants its role |
+| member invitations | the secret kept in the browser during a provider login, read by a script on the page or by the next person to sign in in that tab | kept in the tab's `sessionStorage` only when a login provider is chosen, for the login's 10 minutes, and dropped once read; a script running on the UI's origin can act as the signed-in person anyway |
 
 What it does not stop: a person who holds an admin's session invites anyone while it lasts; a
 stolen cookie works until it expires, the account's epoch changes, or the person logs out on that

@@ -71,8 +71,11 @@ function logInFailure(error: unknown): ReactNode {
   return <Failure error={error} />;
 }
 
-/** Where a person signs in: with their email and password, or through a login provider. */
-export function Login() {
+/**
+ * Where a person signs in: with their email and password, or through a login provider, which
+ * leaves the page; `onProvider` runs just before.
+ */
+export function Login({ onProvider }: { onProvider?: () => void } = {}) {
   const session = useSession();
   const location = useLocation();
   const navigate = useNavigate();
@@ -136,7 +139,11 @@ export function Login() {
         <ul className="plain-list stack" aria-label="Login providers">
           {providers.map((provider) => (
             <li key={provider.id}>
-              <a className="button" href={loginHref(provider.loginUrl, returnTo)}>
+              <a
+                className="button"
+                href={loginHref(provider.loginUrl, returnTo)}
+                onClick={onProvider}
+              >
                 Continue with {provider.name}
               </a>
             </li>

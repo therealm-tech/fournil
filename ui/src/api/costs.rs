@@ -11,7 +11,7 @@ use validator::Validate;
 
 use super::shared::{CostResponse, Page, PageQuery, Time};
 use super::{TAG_COSTS, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::Run;
 use crate::state::AppState;
@@ -70,13 +70,13 @@ fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
 
 async fn list_costs(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(query): Query<CostsQuery>,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<CostGroupResponse>>, ApiError> {
     page.validate()?;
     let repositories = list(query.repository_id.as_deref());
-    let answer = state.with_view(|view| {
+    let answer = state.with_view(&seat, |view| {
         let mut groups: HashMap<String, Spent> = HashMap::new();
         for run in view.runs() {
             let Some(repo) = &run.repository else {

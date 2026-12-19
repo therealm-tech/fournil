@@ -24,7 +24,7 @@ function withTwinOnGitLab(): FakeData {
 describe("RepositoryName", () => {
   it("tells apart two repositories of the same path on two forges", async () => {
     const user = userEvent.setup();
-    renderAt("/", withTwinOnGitLab());
+    renderAt("/w/acme", withTwinOnGitLab());
     await screen.findByText("Webhook delivery table");
 
     await user.click(screen.getByRole("combobox", { name: "Repositories" }));
@@ -35,7 +35,7 @@ describe("RepositoryName", () => {
 
   it("finds a repository in the picker by its forge", async () => {
     const user = userEvent.setup();
-    renderAt("/", withTwinOnGitLab());
+    renderAt("/w/acme", withTwinOnGitLab());
     await screen.findByText("Webhook delivery table");
 
     await user.type(screen.getByRole("combobox", { name: "Repositories" }), "gitlab");
@@ -46,7 +46,7 @@ describe("RepositoryName", () => {
   });
 
   it("names the forge's type and address on hover", async () => {
-    renderAt(`/runs/${runId("7f3a2c")}`);
+    renderAt(`/w/acme/runs/${runId("7f3a2c")}`);
 
     const forge = await screen.findByTitle("GitHub · https://github.com");
 

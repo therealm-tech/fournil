@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { Link } from "react-router";
 import {
   useAllTickets,
   useEventPages,
@@ -26,6 +25,7 @@ import { href, joinList, splitList, useFilters } from "../filters";
 import { type Flow as FlowModel, type Lane, liveFlow } from "../flow";
 import { between, duration, repositoryName } from "../format";
 import { useProject } from "../project";
+import { WorkspaceLink } from "../workspace";
 
 const QUEUE_SHOWN = 8;
 const LIST_SHOWN = 4;
@@ -106,7 +106,7 @@ function FlowTicket({
 }) {
   return (
     <li>
-      <Link
+      <WorkspaceLink
         to={to ?? ticketPath(ticket.id)}
         className={`flow-ticket ${tone ?? ""}`}
         title={ticket.title ?? undefined}
@@ -115,7 +115,7 @@ function FlowTicket({
           <b>#{ticket.issue}</b> <span className="clamp">{ticket.title ?? ""}</span>
         </span>{" "}
         {children}
-      </Link>
+      </WorkspaceLink>
     </li>
   );
 }
@@ -146,9 +146,9 @@ function Rest({ left, board, empty }: { left: number; board: string; empty: bool
   if (empty) return <span className="meta">None</span>;
   if (left <= 0) return null;
   return (
-    <Link className="meta" to={board}>
+    <WorkspaceLink className="meta" to={board}>
       {left} more on the board
-    </Link>
+    </WorkspaceLink>
   );
 }
 
@@ -519,12 +519,12 @@ function Latest({
     <section className="panel" aria-labelledby="flow-latest">
       <h2 id="flow-latest">
         Latest
-        <Link
+        <WorkspaceLink
           className="meta"
           to={href("/history", { project: project.name, milestone: milestone.title })}
         >
           History
-        </Link>
+        </WorkspaceLink>
       </h2>
       {pages.error ? (
         <Failure error={pages.error} />

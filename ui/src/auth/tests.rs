@@ -26,7 +26,7 @@ fn cheap() -> Params {
 }
 
 /// A UI over a database of its own, its super admin written.
-struct Instance {
+pub(crate) struct Instance {
     _dir: tempfile::TempDir,
     state: AppState,
     auth: Arc<Auth>,
@@ -49,7 +49,7 @@ impl Default for Setup {
 }
 
 impl Instance {
-    async fn new(pool: PgPool) -> Self {
+    pub(crate) async fn new(pool: PgPool) -> Self {
         Self::with(pool, Setup::default()).await
     }
 
@@ -92,7 +92,7 @@ impl Instance {
         }
     }
 
-    async fn root(&self) -> Browser {
+    pub(crate) async fn root(&self) -> Browser {
         self.signed_in(ROOT, ROOT_PASSWORD).await
     }
 
@@ -117,7 +117,7 @@ impl Instance {
     }
 
     /// An account made from an invitation, and the browser it signed in.
-    async fn account(&self, email: &str) -> (Uuid, Browser) {
+    pub(crate) async fn account(&self, email: &str) -> (Uuid, Browser) {
         let invitation = self.invitation().await;
         let mut browser = Browser::default();
         let answer = browser
@@ -133,7 +133,7 @@ impl Instance {
         (id, browser)
     }
 
-    async fn token(&self, browser: &mut Browser) -> String {
+    pub(crate) async fn token(&self, browser: &mut Browser) -> String {
         let answer = browser
             .send(
                 self,
@@ -148,16 +148,16 @@ impl Instance {
 }
 
 #[derive(Debug)]
-struct Answer {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Value,
+pub(crate) struct Answer {
+    pub(crate) status: StatusCode,
+    pub(crate) headers: HeaderMap,
+    pub(crate) body: Value,
 }
 
 /// A browser on a page of the UI: it keeps its cookies, and sends the UI's `Origin` with
 /// whatever changes something.
 #[derive(Debug, Clone)]
-struct Browser {
+pub(crate) struct Browser {
     cookies: BTreeMap<String, String>,
     origin: Option<&'static str>,
     bearer: Option<String>,
@@ -176,7 +176,7 @@ impl Default for Browser {
 }
 
 impl Browser {
-    fn script(token: &str) -> Self {
+    pub(crate) fn script(token: &str) -> Self {
         Self {
             origin: None,
             bearer: Some(token.to_owned()),
@@ -184,7 +184,7 @@ impl Browser {
         }
     }
 
-    async fn send(
+    pub(crate) async fn send(
         &mut self,
         ui: &Instance,
         method: Method,
@@ -260,9 +260,9 @@ impl Browser {
         .await
     }
 
-    /// Whether the browser reads what fournil observed.
+    /// Whether the browser reads what its account may.
     async fn reads(&mut self, ui: &Instance) -> StatusCode {
-        self.send(ui, Method::GET, "/api/v1/projects", None)
+        self.send(ui, Method::GET, "/api/v1/workspaces", None)
             .await
             .status
     }

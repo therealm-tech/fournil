@@ -997,4 +997,4 @@ pub fn routes(auth: Arc<Auth>) -> Router {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

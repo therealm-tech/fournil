@@ -168,7 +168,7 @@ fn app(state: AppState, cors: Option<CorsLayer>) -> axum::Router {
     let auth = match state.gate() {
         Gate::Accounts(auth) => Some(Arc::clone(auth)),
         #[cfg(test)]
-        Gate::As(_) => None,
+        Gate::As(_) | Gate::Seated(..) => None,
     };
     let login = auth.clone().map_or_else(axum::Router::new, auth::routes);
     let api = api::surface(state, |routes| {

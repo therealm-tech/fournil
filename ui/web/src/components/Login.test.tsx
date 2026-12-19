@@ -7,7 +7,7 @@ import { server } from "../../test/setup";
 
 function signedOut() {
   server.use(
-    http.get("/api/v1/projects", () =>
+    http.get("/api/v1/workspaces/:slug", () =>
       HttpResponse.json({ type: "unauthenticated", title: "log in", status: 401 }, { status: 401 }),
     ),
   );
@@ -24,10 +24,10 @@ describe("Login", () => {
   it("offers the login providers, coming back to the page asked for", async () => {
     signedOut();
 
-    renderAt("/runs");
+    renderAt("/w/acme/runs");
 
     const github = await screen.findByRole("link", { name: "Continue with GitHub" });
-    expect(github).toHaveAttribute("href", "/auth/github/login?returnTo=%2Fruns");
+    expect(github).toHaveAttribute("href", "/auth/github/login?returnTo=%2Fw%2Facme%2Fruns");
   });
 
   it("sends the email and password it was given", async () => {
@@ -39,7 +39,7 @@ describe("Login", () => {
         return new HttpResponse(null, { status: 204 });
       }),
     );
-    renderAt("/runs");
+    renderAt("/w/acme/runs");
 
     await logIn("correct horse battery");
 
@@ -57,7 +57,7 @@ describe("Login", () => {
         ),
       ),
     );
-    renderAt("/runs");
+    renderAt("/w/acme/runs");
 
     await logIn("not the password");
 
@@ -74,7 +74,7 @@ describe("Login", () => {
         ),
       ),
     );
-    renderAt("/runs");
+    renderAt("/w/acme/runs");
 
     await logIn("not the password");
 

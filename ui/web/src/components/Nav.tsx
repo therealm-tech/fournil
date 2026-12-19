@@ -1,15 +1,20 @@
 import { Link, useLocation } from "react-router";
 import { useLogOut } from "../api/accounts";
 import { useReleases, useRunCount, useSession, useTicketCount } from "../api/queries";
+import type { WorkspaceResponse } from "../api/types";
 import { useUpdates } from "../api/updates";
+import { useWorkspaces } from "../api/workspaces";
 import { useNow } from "../clock";
 import { useFilters } from "../filters";
 import { ago } from "../format";
 import { useProject } from "../project";
-import { ICONS, type IconName } from "./icons";
+import { managesWorkspace, readsTranscripts } from "../roles";
+import { NEW_WORKSPACE, useOptionalWorkspace, WorkspaceLink, workspaceHome } from "../workspace";
+import { Chevron, ICONS, type IconName } from "./icons";
 import { Logo } from "./logo";
 
 type Counter = "attention" | "liveRuns";
+type Counters = Record<Counter, number | undefined>;
 
 interface Item {
   label: string;
@@ -17,6 +22,8 @@ interface Item {
   icon: IconName;
   matches: readonly string[];
   counter?: Counter;
+  /** Hidden from viewers, who do not read broker messages. */
+  freeText?: boolean;
 }
 
 const ITEMS: readonly Item[] = [
@@ -30,12 +37,18 @@ const ITEMS: readonly Item[] = [
     counter: "attention",
   },
   { label: "Runs", path: "/runs", icon: "runs", matches: ["/runs/"], counter: "liveRuns" },
-  { label: "Messages", path: "/messages", icon: "messages", matches: [] },
+  { label: "Messages", path: "/messages", icon: "messages", matches: [], freeText: true },
   { label: "History", path: "/history", icon: "history", matches: [] },
   { label: "Releases", path: "/releases", icon: "releases", matches: [] },
 ];
 
-function useCounters(projectName: string | undefined): Record<Counter, number | undefined> {
+const SETTINGS: readonly Item[] = [
+  { label: "Members", path: "/members", icon: "members", matches: [] },
+  { label: "Repositories", path: "/repositories", icon: "repositories", matches: [] },
+  { label: "Settings", path: "/settings", icon: "settings", matches: [] },
+];
+
+function useCounters(projectName: string | undefined): Counters {
   const enabled = projectName !== undefined;
   const { data: tickets } = useTicketCount({ projectName, attention: true }, enabled);
   const { data: releases } = useReleases({ projectName, state: "awaiting_merge" }, enabled);
@@ -86,38 +99,133 @@ function Identity() {
   );
 }
 
-export function Nav() {
+function Initial({ name }: { name: string }) {
+  return (
+    <span aria-hidden="true" className="initial">
+      {name.trim().charAt(0).toUpperCase() || "?"}
+    </span>
+  );
+}
+
+/** The current workspace, opening the list of the others and the way to create one. */
+function WorkspaceSwitcher({ current }: { current: WorkspaceResponse | undefined }) {
+  const { data: workspaces } = useWorkspaces();
+  const others = workspaces?.filter((workspace) => workspace.slug !== current?.slug) ?? [];
+  if (current === undefined && others.length === 0) return null;
+  return (
+    <details className="switcher workspace-switcher">
+      <summary className="button">
+        {current ? (
+          <>
+            <Initial name={current.name} />
+            <span className="workspace-name">
+              <span>{current.name}</span> <span className="meta">{current.role}</span>
+            </span>
+          </>
+        ) : (
+          <span className="workspace-name">Workspaces</span>
+        )}
+        <Chevron />
+        <span className="visually-hidden">Switch workspace</span>
+      </summary>
+      <ul>
+        {others.map((workspace) => (
+          <li key={workspace.slug}>
+            <Link to={workspaceHome(workspace.slug)}>
+              <span>{workspace.name}</span> <span className="meta">{workspace.role}</span>
+            </Link>
+          </li>
+        ))}
+        <li>
+          <Link to={NEW_WORKSPACE}>Create a workspace</Link>
+        </li>
+      </ul>
+    </details>
+  );
+}
+
+function NavLinks({
+  slug,
+  items,
+  label,
+  counters,
+}: {
+  slug: string;
+  items: readonly Item[];
+  label: string;
+  counters?: Counters;
+}) {
   const { pathname } = useLocation();
+  const { get } = useFilters();
+  const chosen = get("project");
+  const here = pathname.slice(workspaceHome(slug).length) || "/";
+  const isActive = (item: Item) =>
+    here === item.path || item.matches.some((prefix) => here.startsWith(prefix));
+  const to = (path: string) => (chosen ? `${path}?project=${encodeURIComponent(chosen)}` : path);
+  return (
+    <nav aria-label={label} className="nav-list">
+      {items.map((item) => (
+        <WorkspaceLink
+          key={item.path}
+          to={to(item.path)}
+          className="nav-link"
+          aria-current={isActive(item) ? "page" : undefined}
+        >
+          {ICONS[item.icon]}
+          {item.label}{" "}
+          {item.counter && counters ? (
+            <Badge counter={item.counter} count={counters[item.counter]} />
+          ) : null}
+        </WorkspaceLink>
+      ))}
+    </nav>
+  );
+}
+
+function WorkspaceNav({ workspace }: { workspace: WorkspaceResponse }) {
   const { get } = useFilters();
   const { project } = useProject();
   const counters = useCounters(project?.name);
   const chosen = get("project");
-  const isActive = (item: Item) =>
-    pathname === item.path || item.matches.some((prefix) => pathname.startsWith(prefix));
-  const to = (path: string) => (chosen ? `${path}?project=${encodeURIComponent(chosen)}` : path);
-
+  const items = ITEMS.filter((item) => !item.freeText || readsTranscripts(workspace.role));
   return (
-    <aside className="side">
-      <Link to={to("/")} className="brand">
+    <>
+      <WorkspaceLink
+        to={chosen ? `/?project=${encodeURIComponent(chosen)}` : "/"}
+        className="brand"
+      >
         <Logo />
         Fournil {project ? <span className="project-tag">{project.name}</span> : null}
-      </Link>
-      <nav aria-label="Main" className="nav-list">
-        {ITEMS.map((item) => (
-          <Link
-            key={item.path}
-            to={to(item.path)}
-            className="nav-link"
-            aria-current={isActive(item) ? "page" : undefined}
-          >
-            {ICONS[item.icon]}
-            {item.label}{" "}
-            {item.counter ? <Badge counter={item.counter} count={counters[item.counter]} /> : null}
+      </WorkspaceLink>
+      <WorkspaceSwitcher key={workspace.slug} current={workspace} />
+      <NavLinks slug={workspace.slug} items={items} label="Main" counters={counters} />
+      {managesWorkspace(workspace.role) ? (
+        <div className="nav-section">
+          <span className="nav-heading">Workspace</span>
+          <NavLinks slug={workspace.slug} items={SETTINGS} label="Workspace" />
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export function Nav() {
+  const workspace = useOptionalWorkspace();
+  return (
+    <aside className="side">
+      {workspace ? (
+        <WorkspaceNav workspace={workspace} />
+      ) : (
+        <>
+          <Link to="/" className="brand">
+            <Logo />
+            Fournil
           </Link>
-        ))}
-      </nav>
+          <WorkspaceSwitcher current={undefined} />
+        </>
+      )}
       <div className="side-foot">
-        <Freshness />
+        {workspace ? <Freshness /> : null}
         <Identity />
       </div>
     </aside>

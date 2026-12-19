@@ -49,11 +49,11 @@ flowchart LR
   core -->|"append"| events[("event log")]
   core -->|"migrations, instance lock"| database[("PostgreSQL")]
 
-  browser["browser or API client"] -->|"HTTPS"| ui["fournil ui<br/>read-only"]
+  browser["browser or API client"] -->|"HTTPS"| ui["fournil ui"]
   events -->|"index, follow"| ui
   artifacts -->|"transcripts"| ui
   ui -->|"ticket state"| forge
-  ui -->|"accounts, credentials"| database
+  ui -->|"accounts, workspaces, credentials"| database
   ui -->|"OAuth, OpenID Connect"| providers["login providers"]
 ```
 
@@ -355,8 +355,9 @@ The skill is [skills/fournil-tickets/SKILL.md](skills/fournil-tickets/SKILL.md),
 the binary and sent as the server's instructions to every client, so an agent gets the format
 without installing anything; the README says how to install it as a skill as well.
 
-**Web UI (`fournil ui`).** A separate process that shows what fournil observed and did, and
-changes nothing: every action it offers is a link to the issue or the pull request on the forge.
+**Web UI (`fournil ui`).** A separate process that shows what fournil observed and did, per
+workspace, and changes no ticket: every action it offers on the work is a link to the issue or
+the pull request on the forge. What it changes is its own: accounts and workspaces.
 It serves a public JSON API under `/api/v1`, its OpenAPI document at `/openapi.json` and its
 reference at `/docs`, and a React single-page app, embedded in the binary, that reads only that
 API. Its sources are the event log, which it indexes in memory at start-up and then follows as it
@@ -405,18 +406,52 @@ last event it went past and the transcript entries it sent, so a client reconnec
 `Last-Event-ID` resumes where it left off; a heartbeat every 15 seconds says how recent the index
 is.
 
-Every handler answers for a signed-in account, and every account reads everything the UI
-shows: the API has no per-repository filter.
+#### Workspaces
+
+A workspace is where a team reads what fournil does: a name, a slug unique on the instance,
+its members each with a role, and the repositories it holds. An `owner` does everything,
+deleting the workspace and managing admins and owners included; an `admin` changes its
+settings and manages its members and viewers; a `member` reads everything it shows; a `viewer`
+reads its board, tickets, costs and history, without what agents wrote. The last owner can
+neither leave nor be demoted, checked under a lock on the workspace's row, so that two owners
+demoting each other at once cannot both succeed. An instance admin manages accounts, not
+workspaces: it reads none it is not a member of.
+
+Every read of what fournil observed sits under `/api/v1/workspaces/{slug}`, and the `Seat`
+extractor reads the caller's role there on every request. A workspace the caller is not a
+member of answers 404, like one that does not exist, so that a slug tells a stranger nothing. A
+renamed workspace keeps its earlier slugs, which no other workspace can take: one answers 308 to
+the same address under the current slug, after the membership check, and an old link never
+leads to another workspace. Removing a member takes effect at their next request, sessions and
+API tokens alike.
+
+A member invitation is a link an owner or admin creates for a role they manage,
+`<public URL>/join#<secret>`, valid seven days and once: the first signed-in account that
+redeems it joins with that role. It works only while its creator is active and still manages
+that role. It creates no account, so that no workspace admin goes around the allowlist, and its
+email is a label for whoever created it. Its secret is drawn and stored like an account
+invitation's, SHA-256 only, and redeemed by a single `UPDATE`; an account that is a member
+already gets its membership back and leaves the link unused.
+
+A workspace holds repositories of the configuration, one workspace at a time, and reads a
+repository's tickets, runs, messages, releases and events from the moment it attached it until
+it detached it: what happened before, or while another workspace held it, stays out. An event
+about no repository, such as the operator's daily spend, belongs to no workspace. For a viewer,
+the API itself withholds a ticket's questions and escalation reason, the free-text fields of
+events, broker messages and transcripts (403), and keeps the codes.
 
 The single-page app lives in [ui/web/](ui/web/): React and TypeScript, built by Vite into
 `ui/web/dist`, which [ui/build.rs](ui/build.rs) embeds in the crate and
 [ui/src/web.rs](ui/src/web.rs) serves for every path the API and the login flow do not answer,
 `index.html` standing in for the client-side routes. Its types and zod schemas are generated from
 the OpenAPI document, so every response is checked against the contract where it enters the app.
-TanStack Query caches the reads; one `EventSource` on `/api/v1/updates` invalidates them as events
-arrive and carries the transcript of the run a page follows. Filters live in the URL query, so a
-view is a link. The app's pages carry a strict Content Security Policy, `default-src 'self'` with no
-inline script, and its fonts are embedded, so it loads nothing from another origin. What agents and
+The pages of a workspace sit under `/w/<slug>`, and that slug, read once by the route, names the
+workspace of every read; an earlier slug of a renamed workspace answers under the current one,
+which replaces it in the address. `/` opens the workspace the browser used last, kept in its
+local storage. TanStack Query caches the reads; one `EventSource` on the workspace's
+`/api/v1/workspaces/<slug>/updates` invalidates them as events arrive and carries the transcript
+of the run a page follows. Filters live in the URL query, so a view is a link. The app's pages
+carry a strict Content Security Policy, `default-src 'self'` with no inline script, and its fonts are embedded, so it loads nothing from another origin. What agents and
 people wrote (transcripts, messages, questions, titles) is rendered as text only, never as markup.
 A release note is the one exception, read as Markdown by a renderer of the app's own that builds
 headings, lists, paragraphs, code, bold and links as React elements, never HTML, and makes a link
@@ -577,6 +612,14 @@ takes the UI's page or an allowed origin.
 | session cookies | forgery or tampering | HMAC-SHA256 under a key derived for cookies only |
 | session cookies | theft | `HttpOnly`, `Secure` and `__Host-` over https, eight hours, logout revocation, the epoch |
 | session cookies | another site acting as the person | `SameSite=Lax`, the origin check on every change, a CSP with no inline script |
+| workspace content | a stranger guessing slugs | 404 alike for a missing workspace and one the caller is not a member of, before any redirect |
+| workspace content | a removed member's session or API token | the membership read on every request |
+| workspace content | an admin raising themselves or a friend | admins manage members and viewers only; owners alone grant admin or owner |
+| workspace content | an old link leading to another workspace | a slug stays its workspace's for good |
+| what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
+| member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
+| member invitations | a workspace admin letting in someone the allowlist refuses | a member invitation creates no account |
+| member invitations | an admin demoted or removed | a link works only while its creator still grants its role |
 
 What it does not stop: a person who holds an admin's session invites anyone while it lasts; a
 stolen cookie works until it expires, the account's epoch changes, or the person logs out on that
@@ -1135,9 +1178,11 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
 
 ## Limitations
 
-- **Every account reads everything the UI shows.** An account has an instance role and nothing
-  finer: no access control per project or repository, so an invitation is for someone who may
-  see the whole instance.
+- **`fournil run` works every repository of the configuration.** A workspace chooses which of
+  them it reads, not which fournil works on.
+- **A transcript can quote any repository of its run's context.** Projects and their contexts
+  come from the configuration, so a run of one workspace's repository can read, and its
+  transcript quote, a context repository another workspace holds.
 - **fournil sends no mail.** Invitation and reset links reach a person through an admin, and an
   email proves nothing about who holds it.
 - **Login failures and logouts are counted in memory**, per process: a restart forgets them,

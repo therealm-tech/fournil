@@ -1,4 +1,5 @@
-import { Link, useLocation, useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
+import { WorkspaceLink } from "../workspace";
 
 /**
  * React Router's browser history numbers its entries in `history.state.idx`, from 0 where the
@@ -29,7 +30,7 @@ export function BackLink({ parent, parentLabel }: BackLinkProps) {
   useLocation();
   const back = cameFromThisApp();
   return (
-    <Link
+    <WorkspaceLink
       className="back"
       to={parent}
       onClick={(event) => {
@@ -52,6 +53,6 @@ export function BackLink({ parent, parentLabel }: BackLinkProps) {
         <path d="M7.5 2.5L4 6l3.5 3.5" />
       </svg>
       {back ? "Back" : parentLabel}
-    </Link>
+    </WorkspaceLink>
   );
 }

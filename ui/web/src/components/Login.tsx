@@ -36,10 +36,14 @@ export function useLinkSecret(): string {
 }
 
 /** What an invitation or reset link shows once used, expired or unknown. */
-export function InvalidLink() {
+export function InvalidLink({
+  children = <p>Ask an admin of this instance for a new one.</p>,
+}: {
+  children?: ReactNode;
+}) {
   return (
     <Gate title="This link no longer works">
-      <p>Ask an admin of this instance for a new one.</p>
+      {children}
       <Link className="button" to="/login">
         Go to log in
       </Link>

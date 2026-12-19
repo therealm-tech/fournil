@@ -11,7 +11,7 @@ use validator::Validate;
 
 use super::shared::{AmountResponse, Page, PageQuery};
 use super::{TAG_PROJECTS, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::view::View;
@@ -77,11 +77,11 @@ fn project(view: &View<'_>, project: &ProjectConfig) -> ProjectResponse {
 
 async fn list_projects(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<ProjectResponse>>, ApiError> {
     page.validate()?;
-    let projects = state.with_view(|view| {
+    let projects = state.with_view(&seat, |view| {
         view.config
             .projects
             .iter()
@@ -93,11 +93,11 @@ async fn list_projects(
 
 async fn get_project(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Path(path): Path<ProjectPath>,
 ) -> Result<Json<ProjectResponse>, ApiError> {
     state
-        .with_view(|view| {
+        .with_view(&seat, |view| {
             view.config
                 .projects
                 .iter()

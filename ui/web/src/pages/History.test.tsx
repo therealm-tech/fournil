@@ -5,7 +5,7 @@ import { renderAt } from "../../test/render";
 
 describe("History", () => {
   it("lists the events newest first", async () => {
-    renderAt("/history");
+    renderAt("/w/acme/history");
 
     await screen.findByText("message.posted");
 
@@ -23,7 +23,7 @@ describe("History", () => {
 
   it("keeps the events that need a person when that kind is picked", async () => {
     const user = userEvent.setup();
-    renderAt("/history");
+    renderAt("/w/acme/history");
     await screen.findByText("message.posted");
 
     await user.selectOptions(screen.getByLabelText("Event"), "Needs a person");
@@ -33,7 +33,7 @@ describe("History", () => {
   });
 
   it("reads its filters from the address", async () => {
-    renderAt("/history?event=runs");
+    renderAt("/w/acme/history?event=runs");
 
     expect(await screen.findByText("run.started")).toBeInTheDocument();
     expect(screen.getAllByRole("row")).toHaveLength(2);

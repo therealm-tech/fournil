@@ -1,9 +1,10 @@
 //! fournil's PostgreSQL database: the connection the operator configures, the migrations
-//! applied when it opens, the lock that keeps a single `fournil run` active, and the accounts
-//! of the people who sign in to `fournil ui`.
+//! applied when it opens, the lock that keeps a single `fournil run` active, the accounts
+//! of the people who sign in to `fournil ui`, and their workspaces.
 
 pub mod accounts;
 mod lock;
+pub mod workspaces;
 
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -85,6 +86,11 @@ impl Database {
     #[must_use]
     pub fn accounts(&self) -> accounts::Accounts {
         accounts::Accounts::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn workspaces(&self) -> workspaces::Workspaces {
+        workspaces::Workspaces::new(self.pool.clone())
     }
 
     /// Takes the instance lock on a connection of its own, kept apart from the pool.

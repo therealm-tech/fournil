@@ -901,6 +901,105 @@ button {
   right: 0;
 }
 
+/* Workspaces */
+
+.workspace-switcher summary {
+  justify-content: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1) var(--space-3);
+  text-align: left;
+}
+
+.workspace-switcher ul {
+  left: 0;
+  right: 0;
+}
+
+.workspace-name {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.initial {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-s);
+  background: var(--todo-bg);
+  color: var(--ink-2);
+  font-size: var(--text-s);
+  font-weight: 600;
+}
+
+.nav-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.nav-heading {
+  padding: 0 var(--space-3);
+  font-size: var(--text-s);
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.form {
+  max-width: 32rem;
+}
+
+.field input.mono {
+  font-family: var(--mono);
+}
+
+.confirm {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  text-align: right;
+}
+
+.confirm legend {
+  float: left;
+  padding: 0;
+  font-weight: 500;
+}
+
+.danger-zone {
+  max-width: 48rem;
+  border-color: var(--alert-line);
+}
+
+.danger-zone h2,
+.danger-zone p {
+  margin: 0;
+}
+
+.button.danger {
+  border-color: var(--alert-line);
+  color: var(--alert-ink);
+}
+
+.button.danger:hover {
+  border-color: var(--alert-ink);
+  color: var(--alert-ink);
+}
+
+.button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 /* Chips */
 
 .chip {
@@ -1788,6 +1887,20 @@ details.detail summary {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+}
+
+.table select {
+  min-height: 32px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--ink);
+  font: 400 var(--text-m) var(--sans);
+}
+
+.table tr.unavailable > * {
+  color: var(--faint);
 }
 
 .event-type {

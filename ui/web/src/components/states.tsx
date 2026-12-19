@@ -12,6 +12,8 @@ export function Loading() {
 function describe(error: unknown): string {
   if (error instanceof ApiError) {
     switch (error.status) {
+      case 403:
+        return "Your role does not allow this.";
       case 404:
         return "Not found, or not readable with your forge accounts.";
       case 502:

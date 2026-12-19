@@ -17,7 +17,7 @@ use validator::Validate;
 
 use super::shared::{AmountResponse, CostResponse, Page, PageQuery, Time};
 use super::{TAG_MILESTONES, read};
-use crate::access::Viewer;
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::view::{Spent, Standing, View, repository_id};
@@ -345,7 +345,7 @@ fn project<'a>(view: &View<'a>, name: &str) -> Result<&'a ProjectConfig, ApiErro
 
 async fn list_milestones(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Path(path): Path<ProjectMilestonesPath>,
     Query(query): Query<MilestonesQuery>,
     Query(page): Query<PageQuery>,
@@ -361,7 +361,7 @@ async fn list_milestones(
             )));
         }
     };
-    state.with_view(|view| {
+    state.with_view(&seat, |view| {
         let project = project(view, &path.project_name)?;
         let mut milestones: Vec<_> = titles(view, project)
             .into_iter()
@@ -375,10 +375,10 @@ async fn list_milestones(
 
 async fn get_milestone(
     State(state): State<AppState>,
-    _: Viewer,
+    seat: Seat,
     Path(path): Path<MilestonePath>,
 ) -> Result<Json<MilestoneResponse>, ApiError> {
-    state.with_view(|view| {
+    state.with_view(&seat, |view| {
         let project = project(view, &path.project_name)?;
         milestone(view, project, &path.milestone_title)
             .map(Json)

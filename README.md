@@ -245,8 +245,11 @@ NetworkPolicies.
    deployment:
 
    ```sh
-   kubectl apply --filename runner-kubernetes/manifests
+   kubectl apply --filename runner-kubernetes/manifests/namespace.yaml --filename runner-kubernetes/manifests
    ```
+
+   `kubectl` applies the files of a directory alphabetically, so the namespace is applied first on
+   its own: the other manifests need it to exist.
 
 3. With the broker on, give run pods a Service in front of fournil's pod on the broker's port,
    and set its URL in `runner.kubernetes.broker`.

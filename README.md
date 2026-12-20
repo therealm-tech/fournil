@@ -22,9 +22,9 @@ It works on GitHub and GitLab, runs its agents on the host, in containers or in 
 and has a web UI where each team, in a workspace of its own, follows its tickets and brings its
 own models and budget.
 
-The documentation is at **[fournil.therealm.tech](https://fournil.therealm.tech/)**: the guides,
+The documentation is at **[therealm-tech.github.io/fournil](https://therealm-tech.github.io/fournil/)**: the guides,
 the architecture, and the reference of every configuration key. A model reads it from
-[`llms.txt`](https://fournil.therealm.tech/llms.txt).
+[`llms.txt`](https://therealm-tech.github.io/fournil/llms.txt).
 
 ## The need
 
@@ -47,7 +47,7 @@ Fournil runs that loop. The human work is deciding what to build.
 
 - A GitHub App or a GitLab access token, a PostgreSQL database, and a Rust toolchain.
 
-[Deploy Fournil](https://fournil.therealm.tech/guides/deploy/) gives the details.
+[Deploy Fournil](https://therealm-tech.github.io/fournil/guides/deploy/) gives the details.
 
 ### Installation
 
@@ -86,7 +86,7 @@ super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil
 ```
 
 Every other key is in the
-[configuration reference](https://fournil.therealm.tech/reference/configuration/).
+[configuration reference](https://therealm-tech.github.io/fournil/reference/configuration/).
 
 ### Usage
 
@@ -102,7 +102,7 @@ fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 
 Sign in as the super admin, create a workspace, attach the repositories, add a model provider,
 then label an issue that has a milestone `fournil::ready`. The
-[guides](https://fournil.therealm.tech/guides/deploy/) take it from there.
+[guides](https://therealm-tech.github.io/fournil/guides/deploy/) take it from there.
 
 ## Contributing
 

@@ -1,14 +1,19 @@
 ---
 import Default from "@astrojs/starlight/components/SocialIcons.astro";
+import { underRoot } from "../site.ts";
 import { readSiteBuild } from "../versions.ts";
 
 const { versions, current } = readSiteBuild(process.env);
-const options = versions.map((v) => ({ label: v.label, value: v.path, selected: v === current }));
+const options = versions.map((v) => ({
+	label: v.label,
+	value: underRoot(v.path),
+	selected: v === current,
+}));
 ---
 
 {
 	versions.length > 1 && current && (
-		<label class="version-picker" data-base={current.path}>
+		<label class="version-picker" data-base={underRoot(current.path)}>
 			<span class="sr-only">Version</span>
 			<select autocomplete="off">
 				{options.map((o) => (

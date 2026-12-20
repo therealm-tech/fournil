@@ -1,5 +1,6 @@
 ---
 import Default from "@astrojs/starlight/components/Banner.astro";
+import { underRoot } from "../site.ts";
 import { readSiteBuild } from "../versions.ts";
 
 const { versions, current } = readSiteBuild(process.env);
@@ -15,7 +16,7 @@ const notice =
 {
 	notice && latest && (
 		<div class="sl-banner version-banner" data-pagefind-ignore>
-			This is the documentation of {notice}. <a href={latest.path}>Read the latest release's</a>.
+			This is the documentation of {notice}. <a href={underRoot(latest.path)}>Read the latest release's</a>.
 		</div>
 	)
 }

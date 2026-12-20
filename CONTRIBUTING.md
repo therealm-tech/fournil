@@ -66,7 +66,7 @@ task web:types
 
 ### The documentation site
 
-The site at [fournil.therealm.tech](https://fournil.therealm.tech/) is an
+The site at [therealm-tech.github.io/fournil](https://therealm-tech.github.io/fournil/) is an
 [Astro Starlight](https://starlight.astro.build/) project in [docs/](docs/), with its dependencies
 pinned in [package-lock.json](docs/package-lock.json); `task setup` installs them. It is the home
 of what Fournil does and how it is built: a change to the code updates its page in the same pull
@@ -262,7 +262,7 @@ reach the host, and that its commits come back. They download the Docker image, 
 the first run. `task test:docker` starts the host when it is missing, builds the run image and
 loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
 in it: the runs' network filtered by [runner-docker/firewall.sh](runner-docker/firewall.sh), as
-[the Docker runner guide](https://fournil.therealm.tech/guides/docker-runner/) sets it up, a
+[the Docker runner guide](https://therealm-tech.github.io/fournil/guides/docker-runner/) sets it up, a
 network left unfiltered, a database and services of the host to probe.
 The tests refuse a Docker host without that unfiltered network:
 

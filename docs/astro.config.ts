@@ -5,17 +5,17 @@ import starlightLinksValidator from "starlight-links-validator";
 import starlightLlmsTxt from "starlight-llms-txt";
 import { baseLinks } from "./src/plugins/base-links.ts";
 import { mermaidBlocks } from "./src/plugins/mermaid.ts";
+import { SITE_ORIGIN, underRoot } from "./src/site.ts";
 import { readSiteBuild } from "./src/versions.ts";
 
-const SITE = "https://fournil.therealm.tech";
 const build = readSiteBuild(process.env);
-const base = build.current?.path ?? "/";
+const base = underRoot(build.current?.path ?? "/");
 
 function llmsDetails(): string | undefined {
 	if (build.versions.length < 2 || !build.current) return undefined;
 	const others = build.versions
 		.filter((v) => v !== build.current)
-		.map((v) => `${v.label}: ${SITE}${v.path}llms.txt`)
+		.map((v) => `${v.label}: ${SITE_ORIGIN}${underRoot(v.path)}llms.txt`)
 		.join(", ");
 	return `This file covers Fournil ${build.current.label}. Other versions: ${others}.`;
 }
@@ -23,10 +23,13 @@ function llmsDetails(): string | undefined {
 const details = llmsDetails();
 
 export default defineConfig({
-	site: SITE,
+	site: SITE_ORIGIN,
 	base,
 	srcDir: build.srcDir,
 	trailingSlash: "always",
+	// The logo is the repository's own, in ../assets: without this, `astro dev` answers 403 for
+	// it, since Vite serves nothing outside docs/ by default. The build is unaffected.
+	vite: { server: { fs: { allow: [".."] } } },
 	markdown: {
 		processor: satteri({ mdastPlugins: [baseLinks(base), mermaidBlocks()] }),
 	},

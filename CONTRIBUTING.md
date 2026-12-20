@@ -64,6 +64,49 @@ DTO, regenerate them:
 task web:types
 ```
 
+### The documentation site
+
+The site at [fournil.therealm.tech](https://fournil.therealm.tech/) is an
+[Astro Starlight](https://starlight.astro.build/) project in [docs/](docs/), with its dependencies
+pinned in [package-lock.json](docs/package-lock.json); `task setup` installs them. It is the home
+of what Fournil does and how it is built: a change to the code updates its page in the same pull
+request. The pages are Markdown in [docs/src/content/docs/](docs/src/content/docs/): `guides/`
+for the people who run or use an instance, `architecture/` for its design, `reference/` for every
+configuration key and command-line option. A page orders itself in the sidebar with
+`sidebar.order` in its frontmatter.
+
+- Link another page by its root-absolute path, `/guides/deploy/`, never a relative one: the build
+  adds the version's path in front. A file of the repository is linked by its `https://` URL on
+  GitHub.
+- A diagram is a `mermaid` block; the site's tests parse each one.
+- A key the configuration reads, or an environment variable a command reads, has a row in
+  [reference/configuration.md](docs/src/content/docs/reference/configuration.md) or
+  [reference/command-line.md](docs/src/content/docs/reference/command-line.md): the Rust tests of
+  `domain` and `fournil` fail on a key or a variable one side has and the other lacks. A key's
+  row is the first backticked cell of a table row, with `.` between tables, `[]` after an array
+  of tables and `<name>` for an entry the operator names.
+
+The site serves the latest release at `/`, the default branch at `/next/`, and each older minor
+release at `/vX.Y/`, each version being the site of the default branch around the pages of its
+tag. With no release, the default branch is served at `/`.
+
+To work on it with hot reload, at `http://localhost:4321`:
+
+```sh
+task docs:dev
+```
+
+To build every version as the deployment does, into `docs/dist/`, with the release tags fetched
+first:
+
+```sh
+git fetch --tags
+```
+
+```sh
+task docs:build
+```
+
 ### The database
 
 [docker-compose.yaml](docker-compose.yaml) runs the PostgreSQL the tests and a development
@@ -114,6 +157,13 @@ whose name matches a filter:
 
 ```sh
 task web:test -- -t "partial"
+```
+
+It also runs the documentation site's tests, with Node's test runner: its version planning, its
+link and diagram plugins, and a parse of every diagram of its pages.
+
+```sh
+task docs:test
 ```
 
 The coverage, with the HTML reports in `target/llvm-cov/html/` and `ui/web/coverage/`:
@@ -247,6 +297,8 @@ pre-commit run cargo-clippy --all-files
 | `biome` | the web UI's formatting and lint rules | `npm --prefix ui/web run lint -- --write` |
 | `tsc` | the web UI's types | the reported errors |
 | `web-types` | that the web UI's generated types match the API | commit the files it regenerated |
+| `docs-biome` | the documentation site's formatting and lint rules | `npm --prefix docs run lint -- --write` |
+| `astro-check` | the documentation site's types and page frontmatter | the reported errors |
 | `sqlfluff-lint` | the style of the migrations and queries, per [.sqlfluff](.sqlfluff) | `sqlfluff fix <file>` |
 | `hadolint`, `trivy-dockerfile` | the run image's Dockerfile | the reported lines |
 
@@ -260,10 +312,12 @@ repository, change its configuration in the same pull request and say why.
 | [quality](.github/workflows/quality.yaml) | the hooks, the tests, and the binary built with its web UI | `task lint`, `task test`, `task build` |
 | [coverage](.github/workflows/coverage.yaml) | test coverage report, not required | `task coverage` |
 | [security](.github/workflows/security.yaml) | vulnerabilities and secrets in the code and the lockfiles, also daily | `trivy fs .` |
+| [docs](.github/workflows/docs.yaml) | builds every version of the site, checking its links, and deploys it to GitHub Pages from `main` | `task docs:build` |
 | [scorecard](.github/workflows/scorecard.yaml) | publishes the OpenSSF Scorecard results, never on a pull request | — |
 | [renovate](.github/workflows/renovate.yaml) | opens the dependency update pull requests | — |
 
-Merging requires every job of `quality` and `security`. A red scheduled `security` run means a
+Merging requires every job of `quality` and `security`. `docs` runs only when the site, the logo
+or its workflow changes, so it is never required. A red scheduled `security` run means a
 vulnerability was published against a dependency, with no change of anyone's. CodeQL runs from the
 repository's default setup, with no workflow file. The `renovate` workflow needs the `RENOVATE_TOKEN` secret: a pull request opened with
 `GITHUB_TOKEN` triggers no CI.

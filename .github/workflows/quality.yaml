@@ -36,6 +36,9 @@ jobs:
       - name: install the web UI's dependencies
         run: task web:install
 
+      - name: install the documentation site's dependencies
+        run: task docs:install
+
       - name: run pre-commit
         run: task lint -- --show-diff-on-failure
 

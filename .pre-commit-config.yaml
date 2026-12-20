@@ -73,6 +73,18 @@ repos:
         language: system
         files: ^ui/web/.*\.(ts|tsx|json)$
         pass_filenames: false
+      - id: docs-biome
+        name: biome (documentation site)
+        entry: npm --prefix docs run --silent lint
+        language: system
+        files: ^docs/
+        pass_filenames: false
+      - id: astro-check
+        name: astro check
+        entry: npm --prefix docs run --silent check
+        language: system
+        files: ^docs/
+        pass_filenames: false
       - id: web-types
         name: web UI types match the API
         entry: task web:types

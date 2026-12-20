@@ -14,7 +14,9 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::accounts::{Page, StoreError, StoreResult, Window, timestamp, violates};
-use crate::credentials::{CredentialError, Keyring, LegacySealed, Sealed, SealingKey, Stored};
+use crate::credentials::{
+    Binding, CredentialError, Keyring, LegacySealed, Sealed, SealingKey, Stored,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProviderKind {
@@ -36,7 +38,7 @@ impl ProviderKind {
         }
     }
 
-    fn parse(value: &str) -> Self {
+    pub(crate) fn parse(value: &str) -> Self {
         match value {
             "anthropic_api_key" => Self::AnthropicApiKey,
             "claude_subscription" => Self::ClaudeSubscription,
@@ -150,6 +152,7 @@ struct ModelRow {
 struct SealedRow {
     workspace_id: Uuid,
     id: Uuid,
+    provider_kind: String,
     base_url: Option<String>,
     nonce: Option<Vec<u8>>,
     recipient: Option<Vec<u8>>,
@@ -158,6 +161,19 @@ struct SealedRow {
 }
 
 impl SealedRow {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::parse(&self.provider_kind)
+    }
+
+    fn binding(&self) -> Binding<'_> {
+        Binding {
+            workspace: self.workspace_id,
+            provider: self.id,
+            kind: self.kind(),
+            base_url: self.base_url.as_deref(),
+        }
+    }
+
     fn stored(&self) -> Stored {
         match (&self.nonce, &self.recipient, &self.encapsulated_key) {
             (Some(nonce), _, _) => Stored::Legacy(LegacySealed {
@@ -171,6 +187,14 @@ impl SealedRow {
             }),
         }
     }
+}
+
+/// A provider's credential, opened, with the kind and the base URL it was sealed for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub kind: ProviderKind,
+    pub base_url: Option<String>,
+    pub credential: Secret,
 }
 
 /// A credential [`ModelProviders::reseal`] could not seal again.
@@ -213,9 +237,15 @@ impl ModelProviders {
         new: NewProvider<'_>,
     ) -> Result<Provider, ProviderError> {
         let id = Uuid::now_v7();
+        let binding = Binding {
+            workspace,
+            provider: id,
+            kind: new.kind,
+            base_url: new.base_url,
+        };
         let sealed = new
             .credential
-            .map(|credential| key.seal(workspace, id, new.base_url, credential))
+            .map(|credential| key.seal(binding, credential))
             .transpose()?;
         let mut tx = self.pool.begin().await.map_err(StoreError)?;
         sqlx::query(include_str!("../queries/providers/insert_provider.sql"))
@@ -286,8 +316,8 @@ impl ModelProviders {
         change: ProviderChange<'_>,
     ) -> Result<Option<Provider>, ProviderError> {
         let mut tx = self.pool.begin().await.map_err(StoreError)?;
-        let Some(stored_base_url): Option<Option<String>> =
-            sqlx::query_scalar(include_str!("../queries/providers/lock_provider.sql"))
+        let Some((kind, stored_base_url)): Option<(String, Option<String>)> =
+            sqlx::query_as(include_str!("../queries/providers/lock_provider.sql"))
                 .bind(workspace)
                 .bind(id)
                 .fetch_optional(&mut *tx)
@@ -295,10 +325,15 @@ impl ModelProviders {
         else {
             return Ok(None);
         };
-        let base_url = change.base_url.or(stored_base_url.as_deref());
+        let binding = Binding {
+            workspace,
+            provider: id,
+            kind: ProviderKind::parse(&kind),
+            base_url: change.base_url.or(stored_base_url.as_deref()),
+        };
         let sealed = change
             .credential
-            .map(|credential| key.seal(workspace, id, base_url, credential))
+            .map(|credential| key.seal(binding, credential))
             .transpose()?;
         let updated: Option<Uuid> =
             sqlx::query_scalar(include_str!("../queries/providers/update_provider.sql"))
@@ -325,19 +360,21 @@ impl ModelProviders {
         Ok(self.provider(workspace, id).await?)
     }
 
-    /// The provider's credential, opened with `keyring`; `None` for a provider the workspace
-    /// does not have, or that has none.
+    /// The provider's credential, opened with `keyring`, with the kind and the base URL read
+    /// alongside, which a run is to reach it with; `None` for a provider the workspace does not
+    /// have, or that has no credential.
     ///
     /// # Errors
     ///
     /// [`CredentialError::NoKey`] for one sealed under a key the keyring lacks,
-    /// [`CredentialError::Open`] for one sealed for another row, or the database's.
+    /// [`CredentialError::Open`] for one sealed for another row, kind or base URL, or the
+    /// database's.
     pub async fn credential(
         &self,
         keyring: &Keyring,
         workspace: Uuid,
         id: Uuid,
-    ) -> Result<Option<Secret>, ProviderError> {
+    ) -> Result<Option<Opened>, ProviderError> {
         let row = sqlx::query_as::<_, SealedRow>(include_str!(
             "../queries/providers/sealed_credential.sql"
         ))
@@ -346,9 +383,15 @@ impl ModelProviders {
         .fetch_optional(&self.pool)
         .await
         .map_err(StoreError)?;
-        row.map(|row| keyring.open(workspace, id, row.base_url.as_deref(), &row.stored()))
-            .transpose()
-            .map_err(ProviderError::from)
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let credential = keyring.open(row.binding(), &row.stored())?;
+        Ok(Some(Opened {
+            kind: row.kind(),
+            base_url: row.base_url,
+            credential,
+        }))
     }
 
     /// Seals again to the keyring's public key every credential sealed otherwise, which the
@@ -366,14 +409,9 @@ impl ModelProviders {
         .await?;
         let mut done = Resealed::default();
         for row in rows {
-            let base_url = row.base_url.as_deref();
             let sealed = keyring
-                .open(row.workspace_id, row.id, base_url, &row.stored())
-                .and_then(|credential| {
-                    keyring
-                        .sealing_key()
-                        .seal(row.workspace_id, row.id, base_url, &credential)
-                });
+                .open(row.binding(), &row.stored())
+                .and_then(|credential| keyring.sealing_key().seal(row.binding(), &credential));
             let sealed = match sealed {
                 Ok(sealed) => sealed,
                 Err(error) => {

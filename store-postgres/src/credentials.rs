@@ -1,8 +1,9 @@
 //! The model providers' credentials, sealed with HPKE (RFC 9180) to the operator's public key,
 //! in its base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM: whoever holds
 //! the public key seals, only the private key opens. Each ciphertext is bound to its row and to
-//! where it goes: its workspace, its provider and its base URL are the associated data, so that
-//! one copied to another row, or left on a row whose base URL changed, does not open.
+//! where it goes: its workspace, its provider, the provider's kind and its base URL are the
+//! associated data, so that one copied to another row, or left on a row whose kind or base URL
+//! changed, does not open.
 
 mod legacy;
 #[cfg(test)]
@@ -16,9 +17,11 @@ use std::path::{Path, PathBuf};
 use domain::secret::Secret;
 use hpke::{Deserializable as _, Kem as _, OpModeR, OpModeS, Serializable as _};
 use uuid::Uuid;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize as _, Zeroizing};
 
 pub use legacy::{LegacyKey, LegacySealed, MIN_KEY_LEN};
+
+use crate::providers::ProviderKind;
 
 type Kem = hpke::kem::X25519HkdfSha256;
 type Kdf = hpke::kdf::HkdfSha256;
@@ -75,6 +78,15 @@ pub enum CredentialError {
     Open,
 }
 
+/// The row a credential belongs to and where it goes, which its associated data names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Binding<'a> {
+    pub workspace: Uuid,
+    pub provider: Uuid,
+    pub kind: ProviderKind,
+    pub base_url: Option<&'a str>,
+}
+
 /// A credential sealed with HPKE, as the database keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sealed {
@@ -96,17 +108,23 @@ pub enum Stored {
 pub struct SealingKey(PublicKey);
 
 impl SealingKey {
-    /// The key in the PEM `SubjectPublicKeyInfo` at `path`.
+    /// The key in the PEM `SubjectPublicKeyInfo` at `path`, once it has sealed a test value:
+    /// a low-order point, which no key pair has, seals nothing.
     ///
     /// # Errors
     ///
     /// A file that cannot be read, or does not hold an X25519 public key in PEM.
+    ///
+    /// # Panics
+    ///
+    /// The system's random generator failed.
     pub fn read(path: &Path) -> Result<Self, KeyError> {
         let der = decoded(&read(path)?, PUBLIC_KEY_TAG);
         der.as_deref()
             .and_then(|der| der.strip_prefix(&PUBLIC_KEY_DER_PREFIX))
             .and_then(|bytes| PublicKey::from_bytes(bytes).ok())
             .map(Self)
+            .filter(Self::seals)
             .ok_or_else(|| KeyError::Format {
                 path: path.to_owned(),
                 expected: "public key",
@@ -120,8 +138,7 @@ impl SealingKey {
         encoded(PUBLIC_KEY_TAG, der)
     }
 
-    /// Seals `credential` for the provider `provider` of the workspace `workspace`, sent to
-    /// `base_url`, under a fresh ephemeral key.
+    /// Seals `credential` for `binding`, under a fresh ephemeral key.
     ///
     /// # Errors
     ///
@@ -132,12 +149,10 @@ impl SealingKey {
     /// The system's random generator failed.
     pub fn seal(
         &self,
-        workspace: Uuid,
-        provider: Uuid,
-        base_url: Option<&str>,
+        binding: Binding<'_>,
         credential: &Secret,
     ) -> Result<Sealed, CredentialError> {
-        let aad = associated_data(workspace, provider, base_url);
+        let aad = associated_data(binding);
         let (encapsulated_key, ciphertext) = hpke::single_shot_seal::<Aead, Kdf, Kem>(
             &OpModeS::Base,
             &self.0,
@@ -151,6 +166,10 @@ impl SealingKey {
             encapsulated_key: encapsulated_key.to_bytes().to_vec(),
             ciphertext,
         })
+    }
+
+    fn seals(&self) -> bool {
+        hpke::single_shot_seal::<Aead, Kdf, Kem>(&OpModeS::Base, &self.0, INFO, &[], &[]).is_ok()
     }
 
     /// The key's 32 bytes, as [`Sealed::recipient`] names it.
@@ -211,8 +230,10 @@ impl OpeningKey {
     /// The key as a PEM PKCS#8 `PrivateKeyInfo`.
     #[must_use]
     pub fn to_pem(&self) -> Zeroizing<String> {
-        let der = Zeroizing::new([&PRIVATE_KEY_DER_PREFIX[..], &self.private.to_bytes()].concat());
-        Zeroizing::new(encoded(PRIVATE_KEY_TAG, der.to_vec()))
+        let mut key = self.private.to_bytes();
+        let der = [&PRIVATE_KEY_DER_PREFIX[..], &key].concat();
+        key.zeroize();
+        Zeroizing::new(encoded(PRIVATE_KEY_TAG, der))
     }
 
     /// The public key that seals what this key opens.
@@ -221,26 +242,19 @@ impl OpeningKey {
         &self.public
     }
 
-    /// Opens a credential sealed for the provider `provider` of the workspace `workspace`,
-    /// sent to `base_url`.
+    /// Opens a credential sealed for `binding`.
     ///
     /// # Errors
     ///
     /// [`CredentialError::NoKey`] for one sealed to another public key,
-    /// [`CredentialError::Open`] for one sealed for another row or base URL, or altered.
-    pub fn open(
-        &self,
-        workspace: Uuid,
-        provider: Uuid,
-        base_url: Option<&str>,
-        sealed: &Sealed,
-    ) -> Result<Secret, CredentialError> {
+    /// [`CredentialError::Open`] for one sealed for another binding, or altered.
+    pub fn open(&self, binding: Binding<'_>, sealed: &Sealed) -> Result<Secret, CredentialError> {
         if sealed.recipient != self.public.to_bytes() {
             return Err(CredentialError::NoKey);
         }
         let encapsulated_key =
             EncappedKey::from_bytes(&sealed.encapsulated_key).map_err(|_| CredentialError::Open)?;
-        let aad = associated_data(workspace, provider, base_url);
+        let aad = associated_data(binding);
         let plaintext = hpke::single_shot_open::<Aead, Kdf, Kem>(
             &OpModeR::Base,
             &self.private,
@@ -310,25 +324,19 @@ impl Keyring {
     /// # Errors
     ///
     /// [`CredentialError::NoKey`] when the keyring lacks the key it is sealed under,
-    /// [`CredentialError::Open`] when that key does not open it for this row and base URL.
-    pub fn open(
-        &self,
-        workspace: Uuid,
-        provider: Uuid,
-        base_url: Option<&str>,
-        stored: &Stored,
-    ) -> Result<Secret, CredentialError> {
+    /// [`CredentialError::Open`] when that key does not open it for `binding`.
+    pub fn open(&self, binding: Binding<'_>, stored: &Stored) -> Result<Secret, CredentialError> {
         match stored {
             Stored::Sealed(sealed) => std::iter::once(&self.current)
                 .chain(&self.previous)
                 .find(|key| key.public.to_bytes() == sealed.recipient)
                 .ok_or(CredentialError::NoKey)?
-                .open(workspace, provider, base_url, sealed),
+                .open(binding, sealed),
             Stored::Legacy(sealed) => self
                 .legacy
                 .as_ref()
                 .ok_or(CredentialError::NoKey)?
-                .open(workspace, provider, base_url, sealed),
+                .open(binding, sealed),
         }
     }
 }
@@ -348,9 +356,13 @@ fn decoded(text: &str, tag: &str) -> Option<Zeroizing<Vec<u8>>> {
     (block.tag() == tag).then(|| Zeroizing::new(block.into_contents()))
 }
 
+/// The PEM block of `der`, which is zeroed once encoded.
 fn encoded(tag: &str, der: Vec<u8>) -> String {
     let config = pem::EncodeConfig::new().set_line_ending(pem::LineEnding::LF);
-    pem::encode_config(&pem::Pem::new(tag, der), config)
+    let block = pem::Pem::new(tag, der);
+    let text = pem::encode_config(&block, config);
+    Zeroizing::new(block.into_contents());
+    text
 }
 
 fn write_new(path: &Path, mode: u32, contents: &[u8]) -> Result<(), KeyError> {
@@ -364,23 +376,34 @@ fn write_new(path: &Path, mode: u32, contents: &[u8]) -> Result<(), KeyError> {
         .mode(mode)
         .open(path)
         .map_err(error)?;
-    file.write_all(contents).map_err(error)?;
-    file.sync_all().map_err(error)
+    file.write_all(contents)
+        .and_then(|()| file.sync_all())
+        .map_err(|source| {
+            std::fs::remove_file(path).ok();
+            error(source)
+        })
 }
 
-/// The base URL comes last, after a byte saying whether there is one, so that no two
-/// combinations make the same bytes.
-fn associated_data(workspace: Uuid, provider: Uuid, base_url: Option<&str>) -> Vec<u8> {
-    let (present, url): (&[u8], &[u8]) = match base_url {
-        Some(url) => (&[1], url.as_bytes()),
-        None => (&[0], &[]),
-    };
+/// The ids have a fixed length and the kind a length byte; the base URL comes last, after a
+/// byte saying whether there is one, so that no two bindings make the same bytes.
+fn associated_data(binding: Binding<'_>) -> Vec<u8> {
+    let kind = binding.kind.as_str().as_bytes();
+    let kind_len = u8::try_from(kind.len()).expect("a provider kind is a short name");
     [
         AAD_PREFIX,
-        workspace.as_bytes(),
-        provider.as_bytes(),
-        present,
-        url,
+        binding.workspace.as_bytes(),
+        binding.provider.as_bytes(),
+        &[kind_len],
+        kind,
+        &base_url_bytes(binding.base_url),
     ]
     .concat()
+}
+
+/// A byte saying whether there is a base URL, then the URL.
+fn base_url_bytes(base_url: Option<&str>) -> Vec<u8> {
+    match base_url {
+        Some(url) => [&[1], url.as_bytes()].concat(),
+        None => vec![0],
+    }
 }

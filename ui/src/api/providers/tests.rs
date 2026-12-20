@@ -113,7 +113,7 @@ async fn seals_a_credential_that_its_private_key_opens(pool: PgPool) {
         .credential(&keyring, workspace, id)
         .await
         .unwrap();
-    assert_eq!(opened.as_ref().map(Secret::expose), Some(API_KEY));
+    assert_eq!(opened.map(|o| o.credential), Some(Secret::new(API_KEY)));
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

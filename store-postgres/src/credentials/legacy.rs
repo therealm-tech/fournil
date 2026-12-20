@@ -12,7 +12,7 @@ use sha2::Sha256;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{CredentialError, KeyError, associated_data};
+use super::{AAD_PREFIX, Binding, CredentialError, KeyError, base_url_bytes};
 
 /// Below this many bytes, a symmetric key file is refused.
 pub const MIN_KEY_LEN: usize = 32;
@@ -72,8 +72,8 @@ impl LegacyKey {
         Self::derive(&master)
     }
 
-    /// Opens a credential sealed for the provider `provider` of the workspace `workspace`,
-    /// sent to `base_url`.
+    /// Opens a credential sealed for the workspace, the provider and the base URL of
+    /// `binding`, which named no kind.
     ///
     /// # Errors
     ///
@@ -81,14 +81,12 @@ impl LegacyKey {
     /// another base URL.
     pub fn open(
         &self,
-        workspace: Uuid,
-        provider: Uuid,
-        base_url: Option<&str>,
+        binding: Binding<'_>,
         sealed: &LegacySealed,
     ) -> Result<Secret, CredentialError> {
         let nonce = Nonce::<Aes256Gcm>::try_from(sealed.nonce.as_slice())
             .map_err(|_| CredentialError::Open)?;
-        let aad = associated_data(workspace, provider, base_url);
+        let aad = associated_data(binding.workspace, binding.provider, binding.base_url);
         let plaintext = self
             .0
             .decrypt(
@@ -103,4 +101,14 @@ impl LegacyKey {
             .map(Secret::new)
             .map_err(|_| CredentialError::Open)
     }
+}
+
+fn associated_data(workspace: Uuid, provider: Uuid, base_url: Option<&str>) -> Vec<u8> {
+    [
+        AAD_PREFIX,
+        workspace.as_bytes(),
+        provider.as_bytes(),
+        &base_url_bytes(base_url),
+    ]
+    .concat()
 }

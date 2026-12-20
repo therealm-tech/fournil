@@ -1,6 +1,7 @@
 SELECT
     workspace_id,
     id,
+    provider_kind,
     base_url,
     nonce,
     recipient,

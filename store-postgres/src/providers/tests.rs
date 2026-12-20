@@ -117,9 +117,25 @@ async fn opens_the_credential_it_stored(pool: PgPool) {
         .unwrap();
 
     assert_eq!(
-        credential.as_ref().map(Secret::expose),
+        credential.as_ref().map(|opened| opened.credential.expose()),
         Some("sk-ant-api03-secret")
     );
+}
+
+#[sqlx::test]
+async fn opens_a_credential_with_the_kind_and_base_url_it_reads_alongside(pool: PgPool) {
+    let (acme, owner) = workspace(&pool, "acme").await;
+    let providers = ModelProviders::new(pool);
+    let provider = internal(&providers, acme, owner).await;
+
+    let opened = providers
+        .credential(&keyring(), acme, provider.id)
+        .await
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(opened.kind, ProviderKind::OpenaiCompatible);
+    assert_eq!(opened.base_url, provider.base_url);
 }
 
 #[sqlx::test]
@@ -218,7 +234,7 @@ async fn keeps_the_credential_a_change_leaves_out(pool: PgPool) {
         .unwrap();
 
     assert_eq!(
-        credential.as_ref().map(Secret::expose),
+        credential.as_ref().map(|opened| opened.credential.expose()),
         Some("sk-ant-api03-secret")
     );
 }
@@ -302,7 +318,7 @@ async fn opens_a_credential_sent_with_a_new_base_url(pool: PgPool) {
         .unwrap();
 
     assert_eq!(
-        credential.as_ref().map(Secret::expose),
+        credential.as_ref().map(|opened| opened.credential.expose()),
         Some("sk-internal-v2")
     );
 }
@@ -331,7 +347,7 @@ async fn seals_a_new_credential_for_the_base_url_it_keeps(pool: PgPool) {
         .unwrap();
 
     assert_eq!(
-        credential.as_ref().map(Secret::expose),
+        credential.as_ref().map(|opened| opened.credential.expose()),
         Some("sk-internal-rotated")
     );
 }
@@ -491,7 +507,10 @@ async fn opens_without_the_symmetric_key_what_it_resealed(pool: PgPool) {
             .await;
 
         assert_eq!(
-            credential.unwrap().as_ref().map(Secret::expose),
+            credential
+                .unwrap()
+                .as_ref()
+                .map(|opened| opened.credential.expose()),
             Some(vector.credential),
             "provider {}",
             vector.provider
@@ -528,7 +547,7 @@ async fn reseals_to_the_current_key_what_the_previous_one_sealed(pool: PgPool) {
         .unwrap();
 
     assert_eq!(
-        credential.as_ref().map(Secret::expose),
+        credential.as_ref().map(|opened| opened.credential.expose()),
         Some("sk-ant-api03-secret")
     );
 }
@@ -574,7 +593,7 @@ async fn seals_to_the_public_key_a_credential_that_replaces_one_the_symmetric_ke
         .await
         .unwrap();
     assert_eq!(
-        credential.as_ref().map(Secret::expose),
+        credential.as_ref().map(|opened| opened.credential.expose()),
         Some("sk-ant-api03-new")
     );
 }

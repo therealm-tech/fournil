@@ -45,25 +45,50 @@ pub(crate) mod legacy_vectors {
     pub(crate) fn key() -> LegacyKey {
         LegacyKey::derive(&[7; 32]).unwrap()
     }
-
-    fn hex(text: &str) -> Vec<u8> {
-        (0..text.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-            .collect()
-    }
 }
+
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// RFC 7748 §6.1: Alice's private key, and her public key as `openssl pkey -pubout` writes it.
+const ALICE_PRIVATE_KEY: &str = "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a";
+const ALICE_PUBLIC_PEM: &str = "-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VuAyEAhSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=
+-----END PUBLIC KEY-----
+";
 
 const BASE_URL: Option<&str> = Some("https://llm.internal.example/v1");
 
-fn sealed(key: &SealingKey, workspace: Uuid, provider: Uuid) -> Sealed {
-    key.seal(
+/// An OpenAI-compatible provider at [`BASE_URL`].
+fn binding(workspace: Uuid, provider: Uuid) -> Binding<'static> {
+    Binding {
         workspace,
         provider,
-        BASE_URL,
+        kind: ProviderKind::OpenaiCompatible,
+        base_url: BASE_URL,
+    }
+}
+
+fn sealed(key: &SealingKey, workspace: Uuid, provider: Uuid) -> Sealed {
+    key.seal(
+        binding(workspace, provider),
         &Secret::new("sk-ant-api03-secret"),
     )
     .unwrap()
+}
+
+/// The binding of a credential of [`legacy_vectors`].
+fn legacy_binding(vector: &legacy_vectors::Vector, kind: ProviderKind) -> Binding<'static> {
+    Binding {
+        workspace: uuid(legacy_vectors::WORKSPACE),
+        provider: uuid(vector.provider),
+        kind,
+        base_url: vector.base_url,
+    }
 }
 
 fn uuid(text: &str) -> Uuid {
@@ -76,7 +101,7 @@ fn opens_what_its_public_key_sealed_for_the_same_row() {
     let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
     let sealed = sealed(key.sealing_key(), workspace, provider);
 
-    let opened = key.open(workspace, provider, BASE_URL, &sealed).unwrap();
+    let opened = key.open(binding(workspace, provider), &sealed).unwrap();
 
     assert_eq!(opened.expose(), "sk-ant-api03-secret");
 }
@@ -126,9 +151,33 @@ fn cannot_open_with_the_public_key_alone() {
         public: public.clone(),
     };
 
-    let opened = posing.open(workspace, provider, BASE_URL, &sealed);
+    let opened = posing.open(binding(workspace, provider), &sealed);
 
     assert!(matches!(opened, Err(CredentialError::Open)));
+}
+
+#[test]
+fn reads_the_public_key_openssl_writes_for_a_private_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("alice.pub");
+    std::fs::write(&path, ALICE_PUBLIC_PEM).unwrap();
+    let private = PrivateKey::from_bytes(&hex(ALICE_PRIVATE_KEY)).unwrap();
+
+    let read = SealingKey::read(&path).unwrap();
+
+    assert_eq!(read, SealingKey(Kem::sk_to_pk(&private)));
+}
+
+#[test]
+fn refuses_a_low_order_public_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("zero.pub");
+    let der = [&PUBLIC_KEY_DER_PREFIX[..], &[0; 32]].concat();
+    std::fs::write(&path, encoded(PUBLIC_KEY_TAG, der)).unwrap();
+
+    let read = SealingKey::read(&path);
+
+    assert!(matches!(read, Err(KeyError::Format { .. })));
 }
 
 #[test]
@@ -147,7 +196,7 @@ fn does_not_open_what_is_sealed_to_another_public_key() {
     let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
     let sealed = sealed(OpeningKey::generate().sealing_key(), workspace, provider);
 
-    let opened = OpeningKey::generate().open(workspace, provider, BASE_URL, &sealed);
+    let opened = OpeningKey::generate().open(binding(workspace, provider), &sealed);
 
     assert!(matches!(opened, Err(CredentialError::NoKey)));
 }
@@ -162,7 +211,7 @@ fn does_not_open_with_another_private_key_that_claims_the_recipient() {
         public: key.sealing_key().clone(),
     };
 
-    let opened = impostor.open(workspace, provider, BASE_URL, &sealed);
+    let opened = impostor.open(binding(workspace, provider), &sealed);
 
     assert!(matches!(opened, Err(CredentialError::Open)));
 }
@@ -173,7 +222,7 @@ fn does_not_open_for_another_workspace() {
     let provider = Uuid::now_v7();
     let sealed = sealed(key.sealing_key(), Uuid::now_v7(), provider);
 
-    let opened = key.open(Uuid::now_v7(), provider, BASE_URL, &sealed);
+    let opened = key.open(binding(Uuid::now_v7(), provider), &sealed);
 
     assert!(matches!(opened, Err(CredentialError::Open)));
 }
@@ -184,7 +233,7 @@ fn does_not_open_for_another_provider() {
     let workspace = Uuid::now_v7();
     let sealed = sealed(key.sealing_key(), workspace, Uuid::now_v7());
 
-    let opened = key.open(workspace, Uuid::now_v7(), BASE_URL, &sealed);
+    let opened = key.open(binding(workspace, Uuid::now_v7()), &sealed);
 
     assert!(matches!(opened, Err(CredentialError::Open)));
 }
@@ -196,9 +245,10 @@ fn does_not_open_for_another_base_url() {
     let sealed = sealed(key.sealing_key(), workspace, provider);
 
     let opened = key.open(
-        workspace,
-        provider,
-        Some("https://llm.internal.example/attacker/v1"),
+        Binding {
+            base_url: Some("https://llm.internal.example/attacker/v1"),
+            ..binding(workspace, provider)
+        },
         &sealed,
     );
 
@@ -211,7 +261,30 @@ fn does_not_open_without_the_base_url_it_was_sealed_for() {
     let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
     let sealed = sealed(key.sealing_key(), workspace, provider);
 
-    let opened = key.open(workspace, provider, None, &sealed);
+    let opened = key.open(
+        Binding {
+            base_url: None,
+            ..binding(workspace, provider)
+        },
+        &sealed,
+    );
+
+    assert!(matches!(opened, Err(CredentialError::Open)));
+}
+
+#[test]
+fn does_not_open_for_another_kind() {
+    let key = OpeningKey::generate();
+    let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
+    let sealed = sealed(key.sealing_key(), workspace, provider);
+
+    let opened = key.open(
+        Binding {
+            kind: ProviderKind::AnthropicApiKey,
+            ..binding(workspace, provider)
+        },
+        &sealed,
+    );
 
     assert!(matches!(opened, Err(CredentialError::Open)));
 }
@@ -223,7 +296,7 @@ fn does_not_open_an_altered_ciphertext() {
     let mut sealed = sealed(key.sealing_key(), workspace, provider);
     sealed.ciphertext[0] ^= 1;
 
-    let opened = key.open(workspace, provider, BASE_URL, &sealed);
+    let opened = key.open(binding(workspace, provider), &sealed);
 
     assert!(matches!(opened, Err(CredentialError::Open)));
 }
@@ -240,7 +313,7 @@ fn reads_back_the_key_pair_it_writes() {
 
     let opened = OpeningKey::read(&private)
         .unwrap()
-        .open(workspace, provider, BASE_URL, &sealed);
+        .open(binding(workspace, provider), &sealed);
     assert_eq!(opened.unwrap().expose(), "sk-ant-api03-secret");
 }
 
@@ -283,7 +356,7 @@ fn opens_with_the_previous_key_what_is_sealed_to_it() {
     let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
     let stored = Stored::Sealed(sealed(previous.sealing_key(), workspace, provider));
 
-    let opened = keyring.open(workspace, provider, BASE_URL, &stored);
+    let opened = keyring.open(binding(workspace, provider), &stored);
 
     assert_eq!(opened.unwrap().expose(), "sk-ant-api03-secret");
 }
@@ -326,9 +399,7 @@ fn opens_with_the_symmetric_key_what_it_sealed() {
     let vector = legacy_vectors::ENDPOINT;
 
     let opened = keyring.open(
-        uuid(legacy_vectors::WORKSPACE),
-        uuid(vector.provider),
-        vector.base_url,
+        legacy_binding(&vector, ProviderKind::OpenaiCompatible),
         &Stored::Legacy(vector.sealed()),
     );
 
@@ -341,9 +412,7 @@ fn does_not_open_what_the_symmetric_key_sealed_without_it() {
     let vector = legacy_vectors::ANTHROPIC;
 
     let opened = keyring.open(
-        uuid(legacy_vectors::WORKSPACE),
-        uuid(vector.provider),
-        vector.base_url,
+        legacy_binding(&vector, ProviderKind::AnthropicApiKey),
         &Stored::Legacy(vector.sealed()),
     );
 
@@ -355,9 +424,10 @@ fn does_not_open_with_the_symmetric_key_for_another_provider() {
     let vector = legacy_vectors::ANTHROPIC;
 
     let opened = legacy_vectors::key().open(
-        uuid(legacy_vectors::WORKSPACE),
-        Uuid::now_v7(),
-        vector.base_url,
+        Binding {
+            provider: Uuid::now_v7(),
+            ..legacy_binding(&vector, ProviderKind::AnthropicApiKey)
+        },
         &vector.sealed(),
     );
 

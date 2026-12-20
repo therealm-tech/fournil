@@ -128,20 +128,26 @@ impl scheduler::ports::Workspaces for Workspaces {
         else {
             return Ok(Err(Unavailable::NoProvider(choice.provider)));
         };
-        let credential = if provider.has_credential {
+        let opened = if provider.has_credential {
             let Some(keyring) = &self.keyring else {
                 return Ok(Err(Unavailable::NoKeyFile));
             };
             match providers.credential(keyring, workspace, provider.id).await {
-                Ok(credential) => credential,
+                Ok(opened) => opened,
                 Err(ProviderError::Credential(_)) => return Ok(Err(Unavailable::Unreadable)),
                 Err(error) => return Err(port(error)),
             }
         } else {
             None
         };
+        // The credential opens only for the kind and base URL its own row holds: reading them
+        // again from that row keeps a change between the two reads from sending it elsewhere.
+        let (kind, base_url, credential) = match opened {
+            Some(opened) => (opened.kind, opened.base_url, Some(opened.credential)),
+            None => (provider.kind, provider.base_url, None),
+        };
         let id = Model(choice.model.clone());
-        let model = match (provider.kind, credential) {
+        let model = match (kind, credential) {
             (ProviderKind::AnthropicApiKey, Some(key)) => RunModel {
                 prices: self.engine.prices(&id),
                 access: ModelAccess::AnthropicApiKey(key),
@@ -166,7 +172,7 @@ impl scheduler::ports::Workspaces for Workspaces {
                 RunModel {
                     prices,
                     access: ModelAccess::OpenaiCompatible {
-                        base_url: provider.base_url.unwrap_or_default(),
+                        base_url: base_url.unwrap_or_default(),
                         key,
                     },
                     id,
@@ -430,6 +436,9 @@ mod tests {
             .credential(&Keyring::new(current, Vec::new(), None), acme, provider)
             .await
             .unwrap();
-        assert_eq!(credential, Some(Secret::new("ep-secret")));
+        assert_eq!(
+            credential.map(|o| o.credential),
+            Some(Secret::new("ep-secret"))
+        );
     }
 }

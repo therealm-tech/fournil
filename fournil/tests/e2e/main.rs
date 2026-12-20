@@ -1,4 +1,4 @@
-//! `fournil run` against real forges and a real `pi`, ignored by default: `task test:e2e`
+//! `fournil standalone` against real forges and a real `pi`, ignored by default: `task test:e2e`
 //! runs them, one at a time. Each scenario walks a ticket through its lifecycle on a sandbox
 //! repository, then removes what it created, failed or not.
 

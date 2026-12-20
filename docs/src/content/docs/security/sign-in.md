@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-`fournil ui` has accounts of its own: people sign in to Fournil, not to a forge. Who may sign in,
+The web UI, served by `fournil standalone` or by `fournil ui`, has accounts of its own: people sign in to Fournil, not to a forge. Who may sign in,
 and through which providers, is the operator's [`[auth]`](/reference/configuration/#auth)
 section; [Accounts and sign-in](/operate/accounts/) says how to set it up.
 
@@ -33,7 +33,7 @@ neither passes the allowlist nor links a provider. Emails compare with their ASC
 lowercased and nothing else, in the database's unique index, its lookups and the login limits
 alike, so that no Unicode case folding makes two spellings one account in one place and two in
 another. The super admin is the configuration's `auth.super_admin`, written at every start of
-`fournil ui`: the account of that email becomes the one super admin, the role leaving any other
+the web UI: the account of that email becomes the one super admin, the role leaving any other
 account, and its password is the file's. A file whose password still verifies against the stored
 hash leaves it alone; any other content replaces it and drops the super admin's sessions. An
 account that had the email without being the super admin, which anyone holding an invitation
@@ -86,7 +86,7 @@ and `gitlab`, through its OpenID Connect. Each asks for the identity and the ema
 ```mermaid
 sequenceDiagram
     participant B as Browser
-    participant U as fournil ui
+    participant U as web UI
     participant P as Provider
     B->>U: POST /auth/{provider}/login, returnTo=/path, from a form of the UI
     U->>B: 303 to the provider, state and S256 challenge, login cookie

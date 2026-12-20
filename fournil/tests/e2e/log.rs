@@ -1,4 +1,4 @@
-//! What a `fournil run` recorded in its state directory: the event log and the manifests of its
+//! What a `fournil standalone` recorded in its state directory: the event log and the manifests of its
 //! runs. The waits and the checks of every scenario read them through here.
 
 use std::path::Path;

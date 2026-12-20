@@ -16,7 +16,7 @@ in 10 minutes, and a workspace's admins 20 together; past that, adding a provide
 its credential or base URL waits, and the answer says how long. A new base URL takes the
 endpoint's key again. A provider's credential is sealed with a key of the operator's, without
 which no provider can be added or changed, and no run on a provider with a credential can start:
-`fournil run` opens it at the start of each run, and hands it to that run's agent alone.
+`fournil standalone` opens it at the start of each run, and hands it to that run's agent alone.
 
 The operator sets the key in [`model_providers.key_file`](/reference/configuration/#model_providers),
 and the hosts an OpenAI-compatible endpoint may be on in `openai_compatible_hosts`.

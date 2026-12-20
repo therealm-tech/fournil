@@ -14,9 +14,11 @@ outside, on-premises included. The broker and the model gateway listen for the r
 started only: on the loopback, or on the pod network behind a NetworkPolicy that admits run pods
 alone, or on the run containers' network behind the host's firewall, on their ports.
 Conditional requests keep polling cheap. Webhooks would need an inbound endpoint and would still need polling to recover what was missed while Fournil was down.
-`fournil ui` is the one endpoint reachable from outside, as a process of its own that only
-browsers and API clients call: `fournil run` stays closed, and stopping the UI changes nothing to
-the work.
+The web UI is the one endpoint reachable from outside, on a listener of its own that only
+browsers and API clients call: the model gateway and the broker listen on the loopback or on the
+runs' network alone. `fournil standalone` serves it inside the process that holds the credentials,
+so a flaw in the UI is a flaw in that process; `fournil ui` serves it as a process of its own,
+with no engine and no run to start, and stopping it changes nothing to the work.
 
 ## The UI reads, the forge decides
 
@@ -113,11 +115,11 @@ call and a component to deploy for the run pods.
 
 `fournil gateway` takes the agents' traffic in a pod that holds no forge credential, no database
 and no key file, only the credentials of the runs under way, and it lives in the cluster, where a
-NetworkPolicy admits the run pods to it, whether `fournil run` runs there or drives the cluster
-through a kubeconfig. `fournil run` drives it through a control API rather than sharing a store
+NetworkPolicy admits the run pods to it, whether `fournil standalone` runs there or drives the cluster
+through a kubeconfig. `fournil standalone` drives it through a control API rather than sharing a store
 with it, so the gateway needs nothing of Fournil's configuration. Runs on Fournil's host reach a
-gateway inside `fournil run`: the local runner is no boundary, and a process more would guard
-nothing there. Run containers reach it there too, as they reach the broker: `fournil run` runs on
+gateway inside `fournil standalone`: the local runner is no boundary, and a process more would guard
+nothing there. Run containers reach it there too, as they reach the broker: `fournil standalone` runs on
 their host, which their firewall keeps them from but for those two ports, and a process more
 would draw no boundary the firewall does not already draw.
 
@@ -273,7 +275,7 @@ dollar value, and the ticket goes to a person.
 
 A team picks its
 providers, pays for its models and caps its spending; the operator's file says what Fournil may
-reach, never what a team spends. `fournil run` refuses a file that still sets `[roles]` or
+reach, never what a team spends. `fournil standalone` refuses a file that still sets `[roles]` or
 `[budgets]`, naming the workspace's *Profiles* page, rather than running on settings it would
 otherwise ignore.
 

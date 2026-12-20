@@ -1,4 +1,4 @@
-# The pod of `fournil run` takes connections from run pods alone, on the broker's port alone:
+# The pod of `fournil standalone` takes connections from run pods alone, on the broker's port alone:
 # it serves nothing else.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

@@ -53,7 +53,7 @@ needs. The [standalone](/modes/standalone/) and [Kubernetes](/modes/kubernetes/)
 
 Fournil reads its settings from `fournil.toml` in the current directory, or the file
 `--config-file` names. Only `state_dir`, `database.url`, `forges` and `projects` are required,
-and `auth.super_admin` for `fournil ui`:
+and `auth.super_admin`:
 
 ```toml
 state_dir = "/var/lib/fournil"
@@ -92,17 +92,17 @@ openssl rand -out /run/secrets/fournil-model-credentials.key 32
 ## Running Fournil
 
 ```sh
-fournil run
+fournil standalone
 ```
 
-It first applies the database migrations it lacks. Only one `fournil run` works on a database at
+It first applies the database migrations it lacks, then serves [the web UI](/operate/web-ui/) on `127.0.0.1:8080`. Only one `fournil standalone` works on a database at
 a time: a second one refuses to start. It then polls the forges every
 [`timing.poll_interval`](/reference/configuration/#timing) and moves each ticket a step further.
-`SIGTERM` or `SIGINT` stops it once the current tick has ended: it stops the agents still running,
-and the next `fournil run` resumes their sessions.
+`SIGTERM` or `SIGINT` stops the web UI and the loop together, once the current tick has ended: it stops the agents still running,
+and the next `fournil standalone` resumes their sessions.
 
 Fournil works the repositories a workspace holds, once that workspace's defaults set a model for
-every role, and leaves the others alone. So before the first ticket, start
+every role, and leaves the others alone. So before the first ticket, open
 [the web UI](/operate/web-ui/), create a [workspace](/use/workspaces/), attach the repositories
 to it, and give it a [model provider and its defaults](/use/models-and-budgets/).
 

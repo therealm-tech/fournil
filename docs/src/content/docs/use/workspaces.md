@@ -36,7 +36,7 @@ A role says what each member does:
 
 The last owner can neither leave nor be demoted. An instance admin reads no workspace it is not
 a member of. Deleting a workspace removes its members' access and its model credentials at once;
-`fournil run` then stops its runs and erases their mirrors, clones, artifacts and transcripts.
+`fournil standalone` then stops its runs and erases their mirrors, clones, artifacts and transcripts.
 
 How a workspace bounds what each person and each run reads is in
 [Workspaces](/workflow/workspaces/).

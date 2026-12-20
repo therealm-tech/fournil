@@ -57,12 +57,12 @@ from `model_providers.key_file` with the info `fournil model credentials v1`, so
 nothing with the session key. The associated data binds the ciphertext to its row and to where
 it goes: `fournil-provider`, the workspace's id, the provider's id and its base URL, so a
 ciphertext copied to another row or workspace, or left on a row whose base URL changed, does not
-open. Without the key file, `fournil ui` starts and every change to a
+open. Without the key file, the web UI starts and every change to a
 provider answers 409 `no-credentials-key`; a key file under 32 bytes stops it at start-up.
 
 ## Models and prices
 
-The Anthropic kinds offer pi's Anthropic models with their prices, which `fournil ui` reads once
+The Anthropic kinds offer pi's Anthropic models with their prices, which the web UI reads once
 at start-up with a placeholder key and pi offline, and keeps in memory: when pi cannot be read,
 it serves with none and says so in its log. An endpoint offers the models declared on it, with
 the prices given, if any.
@@ -121,7 +121,7 @@ The model of each attempt is opened at its start. A provider with a credential n
 `[model_providers] key_file`: without it, or when the credential does not open under it, the
 ticket goes to a person with `model_unavailable`, and the log says which. A budget in dollars
 needs the model's price at that moment: pi's catalogue for the Anthropic kinds, which
-`fournil run` reads at start-up as `fournil ui` does, the declared prices for an endpoint's model;
+`fournil standalone` reads at start-up as the web UI does, the declared prices for an endpoint's model;
 a model that lost its price sends the ticket to a person with `model_unpriced`.
 
 ## Where the credential goes

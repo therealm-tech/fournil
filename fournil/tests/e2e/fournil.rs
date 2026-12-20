@@ -1,4 +1,4 @@
-//! A `fournil run` started for one scenario, on a state directory of its own.
+//! A `fournil standalone` started for one scenario, on a state directory of its own.
 
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
@@ -19,7 +19,7 @@ pub struct Fournil {
 const STOP_DEADLINE: Duration = Duration::from_secs(60);
 
 impl Fournil {
-    /// Writes `config` under `dir`, then starts `fournil run` on it. The engine gets the model
+    /// Writes `config` under `dir`, then starts `fournil standalone` on it. The engine gets the model
     /// provider's credential from the workspace, never from the test's environment.
     pub fn start(dir: &Path, config: &OperatorConfig) -> Self {
         let state_dir = config.state_dir.clone();
@@ -27,7 +27,8 @@ impl Fournil {
         config::write(config, &config_file);
         let log = std::fs::File::create(dir.join("fournil.log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_fournil"))
-            .arg("run")
+            .arg("standalone")
+            .args(["--listen", "127.0.0.1:0"])
             .env("FOURNIL_CONFIG_FILE", &config_file)
             .env("FOURNIL_LOG_FORMAT", "json")
             .env(

@@ -1,4 +1,4 @@
-# Stands for the pod of `fournil run`, with its labels: it answers on the broker's port, and on
+# Stands for the pod of `fournil standalone`, with its labels: it answers on the broker's port, and on
 # another that nothing may reach.
 apiVersion: v1
 kind: Pod

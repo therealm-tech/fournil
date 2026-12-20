@@ -13,7 +13,7 @@ model it calls. What the agent can reach from there is the [run sandbox](/securi
 
 ```mermaid
 flowchart TB
-  subgraph operator["fournil run: holds the forge credentials"]
+  subgraph operator["fournil standalone: holds the forge credentials"]
     scheduler["scheduler"] -->|"start: role, ticket, model, budget, session"| runner["runner"]
     runner -->|"fetch before each run"| mirrors[("mirrors")]
     broker["broker"]

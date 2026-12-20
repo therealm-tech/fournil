@@ -1,6 +1,7 @@
-//! `fournil run`: builds every component from the operator's configuration, then reconciles
-//! the forges on every tick until a signal stops it.
+//! `fournil standalone`: builds every component from the operator's configuration, serves the
+//! web UI, then reconciles the forges on every tick until a signal stops them all.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +22,7 @@ use runner_kubernetes::{Pods, PodsConfig, PodsError};
 use runner_local::host::Host;
 use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
 use scheduler::{Ports, Scheduler};
+use store_postgres::accounts::Accounts;
 use store_postgres::credentials::{CredentialKey, KeyError};
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
@@ -30,10 +32,10 @@ use tracing::info;
 use crate::events::Events;
 use crate::forges::{Forges, ForgesError};
 use crate::purge::{EventLogReleases, Purger};
-use crate::{ports, workspaces};
+use crate::{ports, web, workspaces};
 
 #[derive(Debug, thiserror::Error)]
-pub enum RunError {
+pub enum StandaloneError {
     #[error("cannot prepare the state directory {path}")]
     StateDir {
         path: PathBuf,
@@ -60,6 +62,8 @@ pub enum RunError {
     GatewayClient(#[from] GatewayError),
     #[error(transparent)]
     GatewayToken(#[from] CommandError),
+    #[error("cannot serve the web UI")]
+    Ui(#[from] ui::ServeError),
     #[error("cannot start the runs in Kubernetes pods")]
     Pods(#[from] PodsError),
     #[error("cannot start the runs in containers")]
@@ -72,22 +76,27 @@ pub enum RunError {
     Prices(#[from] CatalogueError),
 }
 
-fn state_dir_error(path: &Path) -> impl FnOnce(std::io::Error) -> RunError {
+fn state_dir_error(path: &Path) -> impl FnOnce(std::io::Error) -> StandaloneError {
     let path = path.to_owned();
-    move |source| RunError::StateDir { path, source }
+    move |source| StandaloneError::StateDir { path, source }
 }
 
-/// Reconciles until `shutdown` is cancelled, then stops the runs still going: their manifests
-/// keep no end, and the next `fournil run` resumes their sessions. Before each tick, it
-/// purges what deleted workspaces left, and reads the workspaces again.
+/// Serves the web UI and reconciles until `shutdown` is cancelled, or until the UI stops on
+/// its own, then stops the runs still going: their manifests keep no end, and the next
+/// `fournil standalone` resumes their sessions. Before each tick, it purges what deleted
+/// workspaces left, and reads the workspaces again.
 ///
 /// # Errors
 ///
 /// What keeps fournil from starting: a database it cannot reach or migrate, an instance lock
-/// another `fournil run` holds, a state directory it cannot prepare, a credential or key file
-/// it cannot read, a pi binary that is not found or does not start, a pi that cannot list its
+/// another `fournil standalone` holds, a state directory it cannot prepare, a credential or key file
+/// it cannot read, a UI that cannot listen, a pi binary that is not found or does not start, a pi that cannot list its
 /// models.
-pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<(), RunError> {
+pub async fn standalone(
+    config: OperatorConfig,
+    ui: ui::Args,
+    shutdown: CancellationToken,
+) -> Result<(), StandaloneError> {
     let engine = Pi::start(&config.runner.local.pi.program)?.with_prices(&pricing_env(&config))?;
     let key = credential_key(&config)?;
     let database = Database::connect(&config.database).await?;
@@ -102,11 +111,11 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
     let log = Events::new(
         JsonlEventLog::in_state_dir(state_dir)
             .await
-            .map_err(RunError::EventLog)?,
+            .map_err(StandaloneError::EventLog)?,
         WebhookNotifier::load(&config.webhooks, config.forge_directory())?,
     );
-    let history =
-        read_events(&state_dir.join(JsonlEventLog::FILE_NAME)).map_err(RunError::EventLog)?;
+    let history = read_events(&state_dir.join(JsonlEventLog::FILE_NAME))
+        .map_err(StandaloneError::EventLog)?;
     let (events, broker_server) = start_broker(&config, log, history).await?;
     let settings = runner_config(&config)?;
     let started = Started {
@@ -114,12 +123,14 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
         shutdown: &shutdown,
         lock: &lock,
         database: &database,
+        ui,
         key,
         engine: engine.clone(),
         forges,
         artifacts,
         events,
     };
+    let outcome;
     if let Some(kubernetes) = &config.runner.kubernetes {
         let client = runner_kubernetes::client(kubernetes.kubeconfig.as_deref()).await?;
         let pods = Pods::connect(client, pods_config(kubernetes)).await?;
@@ -138,7 +149,7 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
             started.events.clone(),
             models,
         );
-        Box::pin(started.reconcile(runner)).await;
+        outcome = Box::pin(started.reconcile(runner)).await;
     } else if let Some(docker) = &config.runner.docker {
         let client = runner_docker::client(&docker.socket)?;
         let containers = containers_config(docker, database.address());
@@ -153,7 +164,7 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
             started.events.clone(),
             models,
         );
-        Box::pin(started.reconcile(runner)).await;
+        outcome = Box::pin(started.reconcile(runner)).await;
         stop_server("model gateway", server).await;
     } else {
         let (models, server) = start_gateway(None).await?;
@@ -164,14 +175,14 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
             started.events.clone(),
             models,
         );
-        Box::pin(started.reconcile(runner)).await;
+        outcome = Box::pin(started.reconcile(runner)).await;
         stop_server("model gateway", server).await;
     }
     if let Some(server) = broker_server {
         stop_server("broker", server).await;
     }
     lock.release().await;
-    Ok(())
+    outcome
 }
 
 type RunEvents = MessageBroker<Events<WebhookNotifier>>;
@@ -182,6 +193,7 @@ struct Started<'a> {
     shutdown: &'a CancellationToken,
     lock: &'a InstanceLock,
     database: &'a Database,
+    ui: ui::Args,
     key: Option<CredentialKey>,
     /// The engine as fournil's host runs it, which says which models have a price.
     engine: Pi,
@@ -196,12 +208,13 @@ impl Started<'_> {
     async fn reconcile<G: ModelGateway + 'static, H: Host>(
         self,
         runner: HostRunner<Pi, LocalArtifactStore, RunEvents, G, H>,
-    ) {
+    ) -> Result<(), StandaloneError> {
         let Self {
             config,
             shutdown,
             lock,
             database,
+            ui,
             key,
             engine,
             forges,
@@ -209,6 +222,14 @@ impl Started<'_> {
             events,
         } = self;
         let state_dir = &config.state_dir;
+        let web = serve_ui(
+            config.clone(),
+            forges.clone(),
+            artifacts.clone(),
+            database.accounts(),
+            ui,
+            shutdown,
+        );
         let leased = ports::Leased::new(runner.clone(), lock.lease());
         let publisher = Arc::new(publisher::Publisher::new(
             forges.clone(),
@@ -268,6 +289,43 @@ impl Started<'_> {
         .await;
         info!("stopping the runs still going");
         runner.shutdown().await;
+        web.await
+    }
+}
+
+/// Serves the UI in a task of its own, stopped by `shutdown` like the loop beside it. When it
+/// ends on its own, it stops the loop too, so that a UI that cannot listen never leaves a
+/// factory nobody can see. Awaiting the handle gives why the UI ended.
+fn serve_ui(
+    config: OperatorConfig,
+    forges: Forges,
+    artifacts: LocalArtifactStore,
+    accounts: Accounts,
+    args: ui::Args,
+    shutdown: &CancellationToken,
+) -> impl Future<Output = Result<(), StandaloneError>> {
+    let stop = shutdown.clone();
+    let task = tokio::spawn(async move {
+        let served = web::serve(
+            config,
+            forges,
+            artifacts,
+            accounts,
+            args,
+            stop.clone().cancelled_owned(),
+        )
+        .await;
+        stop.cancel();
+        served
+    });
+    async move {
+        match task.await {
+            Ok(outcome) => Ok(outcome?),
+            Err(error) => {
+                tracing::warn!(%error, "the web UI's task failed");
+                Ok(())
+            }
+        }
     }
 }
 
@@ -320,13 +378,13 @@ fn containers_config(docker: &DockerConfig, database: Option<(String, u16)>) -> 
 }
 
 /// The runner's settings: the operator's `[runner]` section and its `[runner.local]`, and where it keeps its runs.
-fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError> {
+fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, StandaloneError> {
     let runner = &config.runner;
     let local = &runner.local;
     if let Some(home) = &local.home
         && !home.is_dir()
     {
-        return Err(RunError::RunnerHome(home.clone()));
+        return Err(StandaloneError::RunnerHome(home.clone()));
     }
     Ok(LocalRunnerConfig {
         git: local.git.clone(),
@@ -353,13 +411,15 @@ async fn stop_server(name: &str, (stop, server): BrokerServer) {
 
 /// The model gateway of the runs fournil's host starts: where the runner's runs reach it, or on a
 /// free port of the loopback.
-async fn start_gateway(endpoint: Option<&Endpoint>) -> Result<(Gateway, BrokerServer), RunError> {
+async fn start_gateway(
+    endpoint: Option<&Endpoint>,
+) -> Result<(Gateway, BrokerServer), StandaloneError> {
     let listener = match endpoint {
         Some(endpoint) => tokio::net::TcpListener::bind(endpoint.listen).await,
         None => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
     }
-    .map_err(RunError::Gateway)?;
-    let address = listener.local_addr().map_err(RunError::Gateway)?;
+    .map_err(StandaloneError::Gateway)?;
+    let address = listener.local_addr().map_err(StandaloneError::Gateway)?;
     let url = endpoint.map_or_else(
         || format!("http://{address}"),
         |endpoint| endpoint.url.trim_end_matches('/').to_owned(),
@@ -381,7 +441,7 @@ async fn start_broker<L: EventLog + 'static>(
     config: &OperatorConfig,
     log: L,
     history: Vec<Event>,
-) -> Result<(MessageBroker<L>, Option<BrokerServer>), RunError> {
+) -> Result<(MessageBroker<L>, Option<BrokerServer>), StandaloneError> {
     if !config.projects.iter().any(|p| p.broker) {
         return Ok((MessageBroker::new(log, "", history), None));
     }
@@ -389,7 +449,7 @@ async fn start_broker<L: EventLog + 'static>(
         Some(endpoint) => broker::bind(endpoint.listen, &endpoint.url).await,
         None => broker::bind_loopback().await,
     }
-    .map_err(RunError::Broker)?;
+    .map_err(StandaloneError::Broker)?;
     info!(url, "broker listening");
     let broker = MessageBroker::new(log, url, history);
     let stop = CancellationToken::new();
@@ -482,6 +542,16 @@ mod tests {
         )
     }
 
+    fn ui_args(listen: &str) -> ui::Args {
+        ui::Args {
+            listen: listen.parse().unwrap(),
+            public_url: None,
+            session_key_file: None,
+            allowed_origins: Vec::new(),
+            client_ip_header: None,
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn ticks_at_once_then_every_interval() {
         let shutdown = CancellationToken::new();
@@ -552,10 +622,10 @@ mod tests {
             .await
             .unwrap();
 
-        let started = run(config, CancellationToken::new()).await;
+        let started = standalone(config, ui_args("127.0.0.1:0"), CancellationToken::new()).await;
 
         assert!(
-            matches!(started, Err(RunError::Lock(LockError::Held))),
+            matches!(started, Err(StandaloneError::Lock(LockError::Held))),
             "{started:?}"
         );
     }
@@ -568,6 +638,69 @@ mod tests {
 
         let runner = runner_config(&config);
 
-        assert!(matches!(runner, Err(RunError::RunnerHome(_))), "{runner:?}");
+        assert!(
+            matches!(runner, Err(StandaloneError::RunnerHome(_))),
+            "{runner:?}"
+        );
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn serves_the_ui_and_stops_it_with_the_loop_on_shutdown(pool: PgPool) {
+        let dir = tempfile::tempdir().unwrap();
+        let password_file = dir.path().join("admin.password");
+        std::fs::write(&password_file, "correct horse battery staple").unwrap();
+        let mut config = testing::parse(&testing::minimal_config(dir.path(), "unused"));
+        config.database = DatabaseConfig {
+            url: url_of(&pool),
+            password_file: None,
+        };
+        config.auth.super_admin = Some(domain::config::SuperAdmin {
+            email: "root@acme.example".into(),
+            password_file,
+        });
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = free.local_addr().unwrap();
+        drop(free);
+        let shutdown = CancellationToken::new();
+
+        let ask = async {
+            let url = format!("http://{address}/api/v1/session");
+            let mut answer = None;
+            for _ in 0..100 {
+                if let Ok(response) = reqwest::get(&url).await {
+                    answer = Some(response.status());
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            shutdown.cancel();
+            answer
+        };
+        let (stopped, answer) = tokio::join!(
+            standalone(config, ui_args(&address.to_string()), shutdown.clone()),
+            ask
+        );
+
+        assert!(stopped.is_ok(), "{stopped:?}");
+        assert_eq!(answer, Some(reqwest::StatusCode::OK));
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn stops_when_the_ui_cannot_listen(pool: PgPool) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = testing::parse(&testing::minimal_config(dir.path(), "unused"));
+        config.database = DatabaseConfig {
+            url: url_of(&pool),
+            password_file: None,
+        };
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = taken.local_addr().unwrap().to_string();
+
+        let stopped = standalone(config, ui_args(&address), CancellationToken::new()).await;
+
+        assert!(
+            matches!(stopped, Err(StandaloneError::Ui(_))),
+            "{stopped:?}"
+        );
     }
 }

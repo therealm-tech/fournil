@@ -1,4 +1,4 @@
-//! The purges a workspace's deletion leaves for `fournil run`: one per stay of a repository in
+//! The purges a workspace's deletion leaves for `fournil standalone`: one per stay of a repository in
 //! the workspace, until what its runs left on disk is erased.
 
 #[cfg(test)]

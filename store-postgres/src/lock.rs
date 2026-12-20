@@ -18,7 +18,7 @@ const KEY: i64 = 0x0066_6f75_726e_696c;
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
     #[error(
-        "another `fournil run` holds the instance lock on this database: only one may be active"
+        "another `fournil standalone` holds the instance lock on this database: only one may be active"
     )]
     Held,
     #[error("cannot take the instance lock")]

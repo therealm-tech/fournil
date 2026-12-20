@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-In this mode, Docker Compose runs `fournil run`, `fournil ui` and their PostgreSQL on one host, and
+In this mode, Docker Compose runs `fournil standalone`, which serves the web UI, and its PostgreSQL on one host, and
 Fournil starts each run in a container of its own there. A run container mounts nothing of the
 host, runs unprivileged on a read-only root filesystem within memory, CPU and process limits, on a
 network the host's firewall filters: it reaches DNS, the model gateway, the broker and the
@@ -19,7 +19,7 @@ in a clone of the repository.
 
 :::caution[Fournil holds the engine's socket]
 Fournil starts the runs through the engine's socket, and whoever holds a rootful Docker's socket
-is root on the host. A run that escapes its container gets the host as an unprivileged account,
+is root on the host. The web UI runs in that same process. A run that escapes its container gets the host as an unprivileged account,
 without the socket; a flaw in Fournil itself gets root. A sandboxing runtime, such as gVisor's
 `runsc` in [`runner.docker.runtime`](/reference/configuration/#runnerdocker), puts one more wall
 around each run.
@@ -72,10 +72,10 @@ sign in as the super admin, with the password in `secrets/super-admin-password`.
 Compose builds three images from the repository: Fournil's, the one every run starts from, and the
 firewall's, which filters the runs' network before Fournil starts, and again whenever the host
 restarts. The runs reach their model through the [model gateway](/architecture/model-gateway/)
-inside `fournil run`, at the runs' network gateway, `172.30.0.1`.
+inside `fournil standalone`, at the runs' network gateway, `172.30.0.1`.
 
 :::note[What Fournil checks]
-`fournil run` refuses to start when the image or the network is missing, when the network has
+`fournil standalone` refuses to start when the image or the network is missing, when the network has
 IPv6 addresses, or when a container it starts there has an IPv6 address or reaches the host on
 any of its addresses, the database, a cloud's metadata endpoint, or another container of the
 network. It checks every run's container the same way before the run starts. At start, it

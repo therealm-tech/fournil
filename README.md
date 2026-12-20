@@ -92,14 +92,10 @@ Every other key is in the
 
 ### Usage
 
-Start the factory, then the web UI:
+Start the factory and its web UI:
 
 ```sh
-fournil run
-```
-
-```sh
-fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
+fournil standalone --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 ```
 
 Sign in as the super admin, create a workspace, attach the repositories, add a model provider,

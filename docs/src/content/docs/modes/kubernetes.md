@@ -42,7 +42,7 @@ From a clone of the repository:
    `kubectl` applies the files of a directory alphabetically, so the namespace is applied first on
    its own: the other manifests need it to exist.
 
-3. Draw the control token `fournil run` drives the gateway with, and keep it in a Secret that
+3. Draw the control token `fournil standalone` drives the gateway with, and keep it in a Secret that
    both pods mount:
 
    ```sh
@@ -71,10 +71,10 @@ From a clone of the repository:
    and set its URL in `runner.kubernetes.broker`.
 
 6. Set [`[runner.kubernetes]`](/reference/configuration/#runnerkubernetes) in the configuration,
-   and start `fournil run` in the cluster, or beside it with `kubeconfig`.
+   and start `fournil standalone` in the cluster, or beside it with `kubeconfig`.
 
 :::note[What Fournil checks]
-`fournil run` refuses to start when no NetworkPolicy of the namespace isolates the run pods, or
+`fournil standalone` refuses to start when no NetworkPolicy of the namespace isolates the run pods, or
 when a run pod it starts there reaches the API server, its node or a cloud's metadata endpoint.
 A run namespace serves one Fournil instance: each deletes, at start, the run pods it finds there.
 :::

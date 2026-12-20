@@ -51,7 +51,7 @@ the signed-in account owns the workspace `acme` and views `labs`:
 task web:dev
 ```
 
-To work on it against a running `fournil ui`, at `FOURNIL_UI_URL` or `http://127.0.0.1:8080`:
+To work on it against a running `fournil standalone` or `fournil ui`, at `FOURNIL_UI_URL` or `http://127.0.0.1:8080`:
 
 ```sh
 task web:dev:proxy
@@ -119,7 +119,7 @@ task docs:build
 ### The database
 
 [docker-compose.yaml](docker-compose.yaml) runs the PostgreSQL the tests and a development
-`fournil run` use, on port 5435 of the loopback, with no password. `task test` starts it; to start
+`fournil standalone` use, on port 5435 of the loopback, with no password. `task test` starts it; to start
 it alone:
 
 ```sh
@@ -216,7 +216,7 @@ a budget of a few cents:
 task test:engine
 ```
 
-The end-to-end tests run `fournil run` on both sandboxes with `pi` on a real model, so they cost
+The end-to-end tests run `fournil standalone` on both sandboxes with `pi` on a real model, so they cost
 money too and `task test` leaves them out. Each one files a ticket in a milestone of its own,
 labels it `fournil::ready` as a person, and follows it: on each forge, a ticket goes through the
 spec check, the author, CI and the reviewer to a merged pull request, then its milestone is
@@ -266,7 +266,7 @@ task cluster:down
 
 The Docker runner's tests start real runs on a disposable Docker host, `fournil-test-docker`: a
 Docker in a privileged container of yours, its API published on `127.0.0.1:23750` alone. They
-check what a run container can see and reach, that `fournil run` refuses a network that lets it
+check what a run container can see and reach, that `fournil standalone` refuses a network that lets it
 reach the host, and that its commits come back. They download the Docker image, about 110 MB, on
 the first run. `task test:docker` starts the host when it is missing, builds the run image and
 loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)

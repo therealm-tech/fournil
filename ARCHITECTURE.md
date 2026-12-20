@@ -23,7 +23,7 @@ any of them can move to its own process without touching the others.
 | Crate | Role | Design |
 | --- | --- | --- |
 | [domain](domain/) | events, the ticket lifecycle, the ports, the configuration | [Ticket lifecycle](https://therealm-tech.github.io/fournil/workflow/ticket-lifecycle/), [State and events](https://therealm-tech.github.io/fournil/architecture/state-and-events/) |
-| [fournil](fournil/) | the binary: `run`, `ui`, `mcp`, `gateway`, `messages` | [Overview](https://therealm-tech.github.io/fournil/architecture/overview/) |
+| [fournil](fournil/) | the binary: `standalone`, `ui`, `mcp`, `gateway`, `messages` | [Overview](https://therealm-tech.github.io/fournil/architecture/overview/) |
 | [puller](puller/) | reads the forges into observations | [Components](https://therealm-tech.github.io/fournil/architecture/components/#puller) |
 | [scheduler](scheduler/) | decides each ticket's next step | [Components](https://therealm-tech.github.io/fournil/architecture/components/#scheduler) |
 | [publisher](publisher/) | pushes, opens and merges pull requests, publishes releases | [Components](https://therealm-tech.github.io/fournil/architecture/components/#publisher), [Releases](https://therealm-tech.github.io/fournil/workflow/releases/) |

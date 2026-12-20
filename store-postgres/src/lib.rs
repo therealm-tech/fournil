@@ -1,5 +1,5 @@
 //! fournil's PostgreSQL database: the connection the operator configures, the migrations
-//! applied when it opens, the lock that keeps a single `fournil run` active, the accounts
+//! applied when it opens, the lock that keeps a single `fournil standalone` active, the accounts
 //! of the people who sign in to `fournil ui`, their workspaces, each workspace's model
 //! providers, defaults and profiles, and the purges a deleted workspace leaves.
 

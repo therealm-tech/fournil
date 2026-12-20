@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-`fournil run` is a loop: each tick, the puller reads the forges, the scheduler decides, and the
+`fournil standalone` serves the [web UI](/architecture/web-ui/) and runs a loop: each tick, the puller reads the forges, the scheduler decides, and the
 other components act on what it decided. They talk only through events and ports, so any of them
 can move to a process of its own without touching the others. The runner and the engine, which
 start the agents, have a page of their own: [Runs](/architecture/runs/); so do the
@@ -66,7 +66,7 @@ skipped until the next tick.
 
 Owns the [ticket lifecycle](/workflow/ticket-lifecycle/). From the observations it computes the next
 transition of each ticket and performs it, within the concurrency limit of each repository.
-Exactly one scheduler is active at a time: the one whose `fournil run` holds the
+Exactly one scheduler is active at a time: the one whose `fournil standalone` holds the
 [instance lock](#the-instance-lock). It keeps no state of its own: each tick, a ticket's
 state is its label, its runs are the manifests in the artifact store since the ticket was last
 set `ready`, and the runs alive are the runner's. It drives the publisher, the reviewer and the
@@ -114,7 +114,7 @@ is posted twice. The event stays in the log and the state on the issue.
 [store-postgres](https://github.com/therealm-tech/fournil/tree/main/store-postgres) connects to the PostgreSQL database the
 operator's `[database]` section names, its password read from a file, never from the URL. The
 migrations are SQL files under [store-postgres/migrations](https://github.com/therealm-tech/fournil/tree/main/store-postgres/migrations), embedded in
-the binary; `fournil run` and `fournil ui` apply those the database lacks before anything else,
+the binary; `fournil standalone` and `fournil ui` apply those the database lacks before anything else,
 and sqlx holds a lock of its own while it migrates, so two processes starting together migrate
 once. The `Accounts` store holds the UI's accounts and every credential proving one, each query a
 SQL file under [store-postgres/queries/accounts](https://github.com/therealm-tech/fournil/tree/main/store-postgres/queries/accounts).
@@ -128,7 +128,7 @@ stateDiagram-v2
   state "refused" as refused
   [*] --> held : advisory lock taken after the migrations
   [*] --> refused : another instance holds it
-  refused --> [*] : fournil run does not start
+  refused --> [*] : fournil standalone does not start
   held --> lost : a check fails or takes over five seconds
   lost --> held : a new connection takes the lock again
   note right of lost
@@ -137,11 +137,11 @@ stateDiagram-v2
   end note
 ```
 
-The instance lock is a PostgreSQL advisory lock, taken by `fournil run` right after the
+The instance lock is a PostgreSQL advisory lock, taken by `fournil standalone` right after the
 migrations, on a connection of its own outside the pool. The lock belongs to that connection's
 session, so it lasts exactly as long as the connection: an instance that crashes or loses the
 network loses it once the server ends its session, and the next instance needs no cleanup. A
-second `fournil run` on the same database finds the lock taken and refuses to start. A task
+second `fournil standalone` on the same database finds the lock taken and refuses to start. A task
 checks the connection every second; a check that fails, or takes longer than five seconds, marks
 the lock lost. From then on the runner starts no run and no release run, and the reconcile loop
 starts no tick; a tick under way finishes, its starts refused. Runs already going are not

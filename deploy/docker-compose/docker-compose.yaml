@@ -1,4 +1,4 @@
-# Fournil in the Docker Compose mode, on one host: `fournil run` and `fournil ui`, their
+# Fournil in the Docker Compose mode, on one host: `fournil standalone`, its
 # PostgreSQL, and each run in a container of its own on the runs' network, filtered before
 # Fournil starts. Fournil shares the host's network, so that the model gateway and the broker
 # listen on the runs' network gateway.
@@ -89,7 +89,11 @@ services:
       context: ../..
       dockerfile: fournil/Dockerfile
     command:
-      - run
+      - standalone
+      - --public-url
+      - ${FOURNIL_PUBLIC_URL:-http://127.0.0.1:8080}
+      - --session-key-file
+      - /run/secrets/ui-session.key
     network_mode: host
     # The group that owns the engine's socket, which Fournil starts the runs through.
     group_add:
@@ -105,27 +109,6 @@ services:
         condition: service_healthy
       firewall:
         condition: service_healthy
-    restart: unless-stopped
-
-  ui:
-    image: fournil:local
-    command:
-      - ui
-      - --public-url
-      - ${FOURNIL_PUBLIC_URL:-http://127.0.0.1:8080}
-      - --session-key-file
-      - /run/secrets/ui-session.key
-    network_mode: host
-    volumes:
-      - state:/var/lib/fournil
-      - postgres-socket:/run/postgresql
-      - ./fournil.toml:/etc/fournil/fournil.toml:ro
-      - ./secrets:/run/secrets:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-      fournil:
-        condition: service_started
     restart: unless-stopped
 
 networks:

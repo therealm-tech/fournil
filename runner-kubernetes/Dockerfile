@@ -2,7 +2,7 @@
 # git, and mise for the tools of the repository a run works in. Built from the repository's
 # root, whose mise.toml and mise.lock pin node and pi.
 
-FROM jdxcode/mise:2026.12.3@sha256:84ae3892bf31428dc0b825051af7da14b16b72c997bfc7cf72646764e2fe9d0b AS mise
+FROM jdxcode/mise:2026.12.14@sha256:68ceb7211167d149314203a33d18f004085412d61b0187b2923b564b43586ea7 AS mise
 
 FROM debian:13.8-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS tools
 

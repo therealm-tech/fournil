@@ -2,7 +2,7 @@
 title: Workspaces
 description: "Who reads what: workspaces, roles, the repositories they hold, and what deleting one erases."
 sidebar:
-  order: 8
+  order: 2
 ---
 
 ```mermaid

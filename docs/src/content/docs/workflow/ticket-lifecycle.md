@@ -2,12 +2,12 @@
 title: Ticket lifecycle
 description: "A ticket's states, what moves it between them, and how a person stays in control."
 sidebar:
-  order: 3
+  order: 1
 ---
 
 A ticket is an issue that a maintainer, an account with triage access or more, labelled
 `fournil::ready`, and that has a milestone. What it takes to run, its models and its budget, comes
-from its [workspace](/architecture/models-and-budgets/); what Fournil may do with it, such as
+from its [workspace](/workflow/models-and-budgets/); what Fournil may do with it, such as
 merging it, from the repository's [configuration](/reference/configuration/#projectsrepositories).
 
 A ticket's state is a single `fournil::<state>` label on its issue. Each adapter keeps it single

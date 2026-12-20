@@ -20,4 +20,4 @@ artifacts. For that, the repository needs:
 The release note is in the release pull request, between two markers: what is there when you merge
 it is what gets published.
 
-How a closed milestone becomes a release is in [Releases](/architecture/releases/).
+How a closed milestone becomes a release is in [Releases](/workflow/releases/).

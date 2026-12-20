@@ -164,5 +164,5 @@ The runner reaches the API with the cluster's service account, or the kubeconfig
 the operator names, and needs no more than the role of the same directory grants in the run
 namespace.
 
-[Local distributed](/modes/local-distributed/) and
+[Docker Compose](/modes/docker-compose/) and
 [Kubernetes](/modes/kubernetes/) say how to set each one up.

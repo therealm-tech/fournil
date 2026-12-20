@@ -64,7 +64,7 @@ skipped until the next tick.
 
 ## Scheduler
 
-Owns the [ticket lifecycle](/architecture/ticket-lifecycle/). From the observations it computes the next
+Owns the [ticket lifecycle](/workflow/ticket-lifecycle/). From the observations it computes the next
 transition of each ticket and performs it, within the concurrency limit of each repository.
 Exactly one scheduler is active at a time: the one whose `fournil run` holds the
 [instance lock](#the-instance-lock). It keeps no state of its own: each tick, a ticket's

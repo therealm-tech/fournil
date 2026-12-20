@@ -2,7 +2,7 @@
 title: Design decisions
 description: "The choices a newcomer would question, and what each trades away."
 sidebar:
-  order: 13
+  order: 10
 ---
 
 The choices a newcomer would otherwise question, each with what it gains and what it gives up.

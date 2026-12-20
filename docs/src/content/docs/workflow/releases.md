@@ -2,7 +2,7 @@
 title: Releases
 description: "How a closed milestone becomes a tagged, published release."
 sidebar:
-  order: 10
+  order: 4
 ---
 
 A repository a Fournil project manages releases through Fournil when a milestone closes. The

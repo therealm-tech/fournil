@@ -22,11 +22,11 @@ any of them can move to its own process without touching the others.
 
 | Crate | Role | Design |
 | --- | --- | --- |
-| [domain](domain/) | events, the ticket lifecycle, the ports, the configuration | [Ticket lifecycle](https://therealm-tech.github.io/fournil/architecture/ticket-lifecycle/), [State and events](https://therealm-tech.github.io/fournil/architecture/state-and-events/) |
+| [domain](domain/) | events, the ticket lifecycle, the ports, the configuration | [Ticket lifecycle](https://therealm-tech.github.io/fournil/workflow/ticket-lifecycle/), [State and events](https://therealm-tech.github.io/fournil/architecture/state-and-events/) |
 | [fournil](fournil/) | the binary: `run`, `ui`, `mcp`, `gateway`, `messages` | [Overview](https://therealm-tech.github.io/fournil/architecture/overview/) |
 | [puller](puller/) | reads the forges into observations | [Components](https://therealm-tech.github.io/fournil/architecture/components/#puller) |
 | [scheduler](scheduler/) | decides each ticket's next step | [Components](https://therealm-tech.github.io/fournil/architecture/components/#scheduler) |
-| [publisher](publisher/) | pushes, opens and merges pull requests, publishes releases | [Components](https://therealm-tech.github.io/fournil/architecture/components/#publisher), [Releases](https://therealm-tech.github.io/fournil/architecture/releases/) |
+| [publisher](publisher/) | pushes, opens and merges pull requests, publishes releases | [Components](https://therealm-tech.github.io/fournil/architecture/components/#publisher), [Releases](https://therealm-tech.github.io/fournil/workflow/releases/) |
 | [reviewer](reviewer/) | has an agent review a change | [Components](https://therealm-tech.github.io/fournil/architecture/components/#reviewer) |
 | [notifier-webhook](notifier-webhook/) | posts to Slack, Discord and Teams | [Components](https://therealm-tech.github.io/fournil/architecture/components/#notifier) |
 | [runner-local](runner-local/) | runs agents as processes of the host | [Runs](https://therealm-tech.github.io/fournil/architecture/runs/), [Run sandbox](https://therealm-tech.github.io/fournil/security/sandbox/) |
@@ -40,7 +40,7 @@ any of them can move to its own process without touching the others.
 | [forge-gitlab](forge-gitlab/) | the GitLab adapter | [Forges](https://therealm-tech.github.io/fournil/architecture/forges/#gitlab) |
 | [artifact-store-local](artifact-store-local/) | bundles, manifests and transcripts on disk | [Runs](https://therealm-tech.github.io/fournil/architecture/runs/#artifact-store) |
 | [event-log-jsonl](event-log-jsonl/) | the append-only event log | [State and events](https://therealm-tech.github.io/fournil/architecture/state-and-events/#the-event-log) |
-| [store-postgres](store-postgres/) | accounts, workspaces, providers, profiles, the instance lock | [Workspaces](https://therealm-tech.github.io/fournil/architecture/workspaces/), [Sign-in and tokens](https://therealm-tech.github.io/fournil/security/sign-in/) |
+| [store-postgres](store-postgres/) | accounts, workspaces, providers, profiles, the instance lock | [Workspaces](https://therealm-tech.github.io/fournil/workflow/workspaces/), [Sign-in and tokens](https://therealm-tech.github.io/fournil/security/sign-in/) |
 | [mcp](mcp/) | creates tickets for a person's own agent | [Components](https://therealm-tech.github.io/fournil/architecture/components/#mcp-server-fournil-mcp) |
 | [ui](ui/) | the web UI and its public API | [Web UI](https://therealm-tech.github.io/fournil/architecture/web-ui/) |
 

@@ -8,7 +8,7 @@ describe("pageKind", () => {
 	});
 
 	it("makes an execution mode a guide", () => {
-		assert.equal(pageKind("modes/local-distributed"), "guide");
+		assert.equal(pageKind("modes/docker-compose"), "guide");
 	});
 
 	it("makes a page of the teams' guides a guide", () => {

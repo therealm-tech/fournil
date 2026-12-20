@@ -19,9 +19,11 @@ page you expected, and fix what is now false. Then place what is new:
 | What changed | Where it goes |
 | --- | --- |
 | Something an operator installs, configures or runs | `operate/`, as numbered steps |
-| Where the runs go: a runner, its isolation, its setup | `modes/`: local standalone, local distributed, Kubernetes |
+| Where the runs go: a runner, its isolation, its setup | `modes/`: standalone, Docker Compose, Kubernetes |
 | Something a team does in the UI, on its tickets or from its agent | `use/` |
-| How a component works, and why it is built that way | `architecture/`; the reasoning in `design-decisions.md` |
+| How a ticket, a workspace, its models and budgets, or a release move through Fournil | `workflow/` |
+| How a component works, how the pieces of each mode talk, and why it is built that way | `architecture/`; each mode's pieces in `what-runs-where.md`, the reasoning in `design-decisions.md` |
+| What the Docker Compose mode deploys | `deploy/docker-compose/` and the Dockerfiles it builds, with its page in `modes/` |
 | What a run can reach, what a credential can do, what an attacker gains | `security/`: `sandbox.md`, `threat-model.md`, `invariants.md`, `limitations.md` |
 | A configuration key, a command, a flag, an environment variable | `reference/configuration.md` or `reference/command-line.md` |
 

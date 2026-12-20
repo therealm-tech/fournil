@@ -1,31 +1,28 @@
 ---
-title: Local standalone
+title: Standalone
 description: "Fournil and its agents on one host, each run a process under Fournil's account."
 sidebar:
   order: 1
 ---
 
 In this mode, the default, `fournil run` starts each run as a process of its own host, under the
-account Fournil runs as, whenever the configuration sets neither `[runner.docker]` nor `[runner.kubernetes]`. The model gateway and the broker run
-inside `fournil run`. It is the shortest way to a working instance, for one team on repositories
+account Fournil runs as, whenever the configuration sets neither `[runner.docker]` nor
+`[runner.kubernetes]`. The model gateway and the broker run inside `fournil run`. It is the shortest way to a working instance, for one team on repositories
 it trusts.
 
 :::caution[The sandbox is no boundary here]
 An agent reads what Fournil's account reads: the configuration, the key file that seals the
 workspaces' model credentials, the database credentials, every other run's environment. An
 instance that several teams share, or that works repositories it does not trust, uses
-[local distributed](/modes/local-distributed/) or [Kubernetes](/modes/kubernetes/).
+[Docker Compose](/modes/docker-compose/) or [Kubernetes](/modes/kubernetes/).
 :::
 
-1. Install pi on the host, as [Deploy Fournil](/operate/deploy/#prerequisites) says, and mise,
-   which installs each repository's tools before an author or a releaser runs.
+1. Install Fournil and pi on the host, as [Deploy Fournil](/operate/deploy/#prerequisites) says,
+   and [mise](https://mise.jdx.dev/getting-started.html): before an author or a releaser runs,
+   the local runner installs the repository's tools with it, from the repository's `mise.toml`.
 
-2. When pi comes through a launcher that reads its configuration from `HOME`, such as mise's
-   shim, give the real binary, the path this prints, as `runner.local.pi.program`:
-
-   ```sh
-   mise which pi
-   ```
+2. When `pi` on the `PATH` is a launcher that reads its configuration from `HOME`, such as a
+   version manager's shim, give the real binary's path as `runner.local.pi.program`.
 
 3. Start Fournil:
 

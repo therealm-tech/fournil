@@ -38,15 +38,17 @@ Fournil runs that loop. The human work is deciding what to build.
 
 ### Prerequisites
 
-- Git, [mise](https://mise.jdx.dev/getting-started.html), and the
-  [pi](https://github.com/earendil-works/pi) coding agent:
+- Git, and the [pi](https://github.com/earendil-works/pi) coding agent, on Node.js ≥ 22.19:
 
   ```sh
-  mise use -g npm:@earendil-works/pi-coding-agent@1.10.0
+  npm install --global @earendil-works/pi-coding-agent@1.10.0
   ```
 
 - A GitHub App or a GitLab access token, a PostgreSQL database, and a Rust toolchain.
 
+On a Linux host with Docker, the
+[Docker Compose](https://therealm-tech.github.io/fournil/modes/docker-compose/) mode needs none
+of these but the forge's credentials, and runs each agent in a container of its own.
 [Deploy Fournil](https://therealm-tech.github.io/fournil/operate/deploy/) gives the details.
 
 ### Installation

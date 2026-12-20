@@ -47,4 +47,4 @@ Anthropic's models, the declared prices for an OpenAI-compatible endpoint's; a m
 its price hands the ticket to a person.
 
 How a run's plan is resolved, and where its credential goes, is in
-[Models and budgets](/architecture/models-and-budgets/).
+[Models and budgets](/workflow/models-and-budgets/).

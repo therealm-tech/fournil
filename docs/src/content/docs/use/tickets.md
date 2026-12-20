@@ -28,4 +28,4 @@ reference at `/docs` on the UI's address gives every field, and
 [Call the API from a script](/use/api/) says how to authenticate.
 
 What the states mean, and what moves a ticket between them, is the
-[ticket lifecycle](/architecture/ticket-lifecycle/).
+[ticket lifecycle](/workflow/ticket-lifecycle/).

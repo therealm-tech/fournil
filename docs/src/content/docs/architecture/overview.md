@@ -43,45 +43,9 @@ Inside `fournil run`, the puller, the scheduler, the runner, the publisher, the 
 notifier and the broker each have a part of the work: [Components](/architecture/components/)
 draws them.
 
-## What runs where
-
-Fournil is one binary with five commands. `fournil run` is the reconciler and the only command
-that acts on the work; `fournil ui` and `fournil mcp` read and serve, `fournil gateway` serves
-the model gateway to the run pods, and `fournil messages` prints the broker's messages from the
-event log. `fournil ui` reads the state directory
-`fournil run` writes, so they run on the same machine, and both use the same database. The agents run in a sandbox the
-runner starts: a process of the same host under the local runner, a container of its own on the
-same host under the Docker runner, a pod of its own under the Kubernetes runner. The operator
-picks one.
-
-```mermaid
-flowchart TB
-  subgraph host["Fournil's host"]
-    run["fournil run"]
-    ui["fournil ui"]
-    state[("state directory<br/>event log, artifact store, mirrors, clones")]
-    local["run processes<br/>local runner"]
-    containers["run containers, one per run<br/>Docker runner"]
-  end
-  subgraph cluster["Kubernetes cluster, with the Kubernetes runner"]
-    pods["run pods<br/>one per run"]
-    gateway["fournil gateway"]
-  end
-  laptop["a person's agent"] -->|"stdio"| mcp["fournil mcp"]
-  run -->|"read, append"| state
-  ui -->|"read"| state
-  run -->|"start, stop"| local
-  run -->|"exec through the engine's socket"| containers
-  run -->|"exec through the API"| pods
-  pods -->|"model API, run token"| gateway
-  run -->|"control API"| gateway
-  run -->|"instance lock"| db[("PostgreSQL")]
-  ui -->|"accounts, workspaces"| db
-  run -->|"poll, push, merge"| forges["forges"]
-  ui -->|"poll"| forges
-  mcp -->|"create issues"| forges
-```
+Each [execution mode](/operate/deploy/#pick-an-execution-mode) places these pieces
+differently: [What runs where](/architecture/what-runs-where/) draws each one.
 
 Where to change what Fournil does is the [configuration](/reference/configuration/), the
-operator's; what each team runs and spends is its [workspace](/architecture/workspaces/)'s; how
+operator's; what each team runs and spends is its [workspace](/workflow/workspaces/)'s; how
 the work is done is each repository's own, its `AGENTS.md`, skills and `mise.toml`.

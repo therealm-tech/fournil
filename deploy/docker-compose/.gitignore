@@ -1,0 +1,3 @@
+# The operator's own configuration and secrets.
+/fournil.toml
+/secrets/

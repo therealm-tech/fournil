@@ -2,7 +2,7 @@
 title: Web UI
 description: "How fournil ui indexes the event log, reads the forges and serves its API and app."
 sidebar:
-  order: 12
+  order: 9
 ---
 
 `fournil ui` is a separate process that shows what Fournil observed and did, per

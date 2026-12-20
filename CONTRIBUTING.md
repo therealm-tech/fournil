@@ -74,9 +74,9 @@ pinned in [package-lock.json](docs/package-lock.json); `task setup` installs the
 of what Fournil does and how it is built: a change to the code updates its page in the same pull
 request. The pages are Markdown in [docs/src/content/docs/](docs/src/content/docs/), one directory
 per sidebar group: `operate/` for the people who run an instance, `modes/` for each execution mode,
-`use/` for the teams that use one, `architecture/` for how it works, `security/` for the sandbox,
-the threat model and what Fournil does not stop, `reference/` for every configuration key and
-command-line option. A page orders itself in its group with `sidebar.order` in its frontmatter. The
+`use/` for the teams that use one, `workflow/` for how the work flows, `architecture/` for how
+Fournil is built, `security/` for the sandbox, the threat model and what Fournil does not stop,
+`reference/` for every configuration key and command-line option. A page orders itself in its group with `sidebar.order` in its frontmatter. The
 home page is MDX, for its cards; every other page is plain Markdown. The guides under `operate/`,
 `modes/` and `use/` show their top-level numbered list as steps, and the reference pages show each
 table row as a key.
@@ -271,7 +271,7 @@ reach the host, and that its commits come back. They download the Docker image, 
 the first run. `task test:docker` starts the host when it is missing, builds the run image and
 loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
 in it: the runs' network filtered by [runner-docker/firewall.sh](runner-docker/firewall.sh), as
-[the local distributed guide](https://therealm-tech.github.io/fournil/modes/local-distributed/) sets it up, a
+[the Docker Compose guide](https://therealm-tech.github.io/fournil/modes/docker-compose/) sets it up, a
 network left unfiltered, a database and services of the host to probe.
 The tests refuse a Docker host without that unfiltered network:
 
@@ -310,7 +310,7 @@ pre-commit run cargo-clippy --all-files
 | `docs-biome` | the documentation site's formatting and lint rules | `npm --prefix docs run lint -- --write` |
 | `astro-check` | the documentation site's types and page frontmatter | the reported errors |
 | `sqlfluff-lint` | the style of the migrations and queries, per [.sqlfluff](.sqlfluff) | `sqlfluff fix <file>` |
-| `hadolint`, `trivy-dockerfile` | the run image's Dockerfile | the reported lines |
+| `hadolint`, `trivy-dockerfile*` | the Dockerfiles: the run image's, Fournil's and the firewall's | the reported lines |
 
 `--no-verify` and `SKIP=` are not the fix: a red hook is a real finding. If a rule is wrong for this
 repository, change its configuration in the same pull request and say why.

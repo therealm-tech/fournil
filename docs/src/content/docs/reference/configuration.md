@@ -133,7 +133,7 @@ max_diff_lines = 1000
 ## `[model_providers]`
 
 What the operator allows of the workspaces' model providers. See
-[Models and budgets](/architecture/models-and-budgets/).
+[Models and budgets](/workflow/models-and-budgets/).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
@@ -252,7 +252,7 @@ gateway = { url = "http://127.0.0.1:7081", token_file = "/etc/fournil/gateway-to
 
 Starts each run in a container of its own on a Docker or Podman host instead of a process of
 Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]`. See
-[the local distributed mode](/modes/local-distributed/) and
+[the Docker Compose mode](/modes/docker-compose/) and
 [Run sandbox](/security/sandbox/#docker-runner).
 
 | Key | Type | Default | Applies to | Description |

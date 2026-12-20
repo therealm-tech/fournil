@@ -39,4 +39,4 @@ a member of. Deleting a workspace removes its members' access and its model cred
 `fournil run` then stops its runs and erases their mirrors, clones, artifacts and transcripts.
 
 How a workspace bounds what each person and each run reads is in
-[Workspaces](/architecture/workspaces/).
+[Workspaces](/workflow/workspaces/).

@@ -46,7 +46,7 @@ stands.
 </div>
 
 Every state and what moves a ticket between them is in the
-[ticket lifecycle](/architecture/ticket-lifecycle/).
+[ticket lifecycle](/workflow/ticket-lifecycle/).
 
 ## Where do you start?
 
@@ -56,8 +56,8 @@ Every state and what moves a ticket between them is in the
 Install it, connect the forges, pick where the agents run, and let people sign in.
 
 - [Deploy Fournil](/operate/deploy/)
-- Pick an execution mode: [local standalone](/modes/local-standalone/),
-  [local distributed](/modes/local-distributed/) or [Kubernetes](/modes/kubernetes/)
+- Pick an execution mode: [standalone](/modes/standalone/),
+  [Docker Compose](/modes/docker-compose/) or [Kubernetes](/modes/kubernetes/)
 - [Sign people in](/operate/accounts/)
 
 </Card>
@@ -72,10 +72,10 @@ Set up a workspace, bring your models and budget, and follow your tickets.
 </Card>
 <Card title="I want to know how it works" icon="open-book">
 
-The components, a run from start to bundle, and what the sandbox keeps out.
+How a ticket moves, which pieces each mode runs, and what the sandbox keeps out.
 
-- [Overview](/architecture/overview/)
-- [Runs](/architecture/runs/)
+- [Ticket lifecycle](/workflow/ticket-lifecycle/)
+- [What runs where](/architecture/what-runs-where/)
 - [Threat model](/security/threat-model/)
 
 </Card>
@@ -92,7 +92,7 @@ Every key of the configuration and every option of the commands.
 <div class="fournil-facts">
 
 - **Forges** GitHub · GitLab
-- **Runners** local · Docker · Kubernetes
+- **Modes** standalone · Docker Compose · Kubernetes
 - **Coding agent** pi
 - **Models** Anthropic · OpenAI-compatible
 

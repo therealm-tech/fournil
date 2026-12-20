@@ -2,12 +2,12 @@
 title: State and events
 description: "Where state lives, and the event log Fournil appends to."
 sidebar:
-  order: 11
+  order: 8
 ---
 
 Fournil keeps no state of its own that a forge already holds: the label on an issue is a
 ticket's state, and the event log is history, never replayed. A restart is an ordinary tick
-([Recovering from a crash](/architecture/ticket-lifecycle/#recovering-from-a-crash)).
+([Recovering from a crash](/workflow/ticket-lifecycle/#recovering-from-a-crash)).
 
 ```mermaid
 flowchart TB

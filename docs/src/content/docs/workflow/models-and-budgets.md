@@ -2,7 +2,7 @@
 title: Models and budgets
 description: "A workspace's model providers, its defaults and profiles, and the budget a run counts against."
 sidebar:
-  order: 9
+  order: 3
 ---
 
 Each workspace brings its own models and pays for them: the operator's configuration only says

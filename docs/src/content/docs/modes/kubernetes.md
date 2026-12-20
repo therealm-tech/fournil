@@ -10,19 +10,23 @@ DNS, the model gateway, the broker and the internet. Fournil runs beside the clu
 under a service account of its own; either way the cluster needs a CNI that enforces
 NetworkPolicies.
 
-An instance that several teams share uses the Kubernetes runner, or the
-[Docker runner](/modes/local-distributed/) without a cluster: under the local one, an agent of any
-workspace reads what Fournil's account reads, the other workspaces' runs, transcripts and
-credentials included ([Run sandbox](/security/sandbox/)).
+An instance that several teams share uses this mode, or [Docker Compose](/modes/docker-compose/)
+without a cluster: in the [standalone](/modes/standalone/) mode, an agent of any workspace reads
+what Fournil's account reads, the other workspaces' runs, transcripts and credentials included
+([Run sandbox](/security/sandbox/)).
 
 From a clone of the repository:
 
-1. Build the run image, which holds pi, Node.js, git and mise, and push it where the cluster
-   pulls from. The runs launch the image's pi; Fournil still starts the one of
+1. Build the run image, which holds pi, Node.js, git and mise, and Fournil's, and push them
+   where the cluster pulls from. The runs launch the image's pi; Fournil still starts the one of
    `[runner.local.pi]` once, to list the models and their prices:
 
    ```sh
    docker build --file runner-kubernetes/Dockerfile --tag registry.example.com/fournil-run:1.10.0 .
+   ```
+
+   ```sh
+   docker build --file fournil/Dockerfile --tag registry.example.com/fournil:1.10.0 .
    ```
 
 2. Apply the run namespace, the role Fournil's service account `fournil/fournil` gets there, the
@@ -51,8 +55,7 @@ From a clone of the repository:
 
 4. Run [`fournil gateway`](/reference/command-line/#fournil-gateway), the
    [model gateway](/architecture/model-gateway/) the run pods reach their model through, in a pod
-   of the `fournil` namespace with the gateway's labels, from an image holding the `fournil`
-   binary, the Secret mounted under `/run/secrets/fournil-gateway`, behind a Service
+   of the `fournil` namespace with the gateway's labels, from Fournil's image, the Secret mounted under `/run/secrets/fournil-gateway`, behind a Service
    `fournil-gateway` on its two ports:
 
    ```sh

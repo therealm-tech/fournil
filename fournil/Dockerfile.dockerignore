@@ -1,0 +1,6 @@
+.git/
+target/
+docs/
+**/node_modules/
+ui/web/dist/
+deploy/

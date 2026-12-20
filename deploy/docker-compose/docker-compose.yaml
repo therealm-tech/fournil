@@ -1,0 +1,146 @@
+# Fournil in the Docker Compose mode, on one host: `fournil run` and `fournil ui`, their
+# PostgreSQL, and each run in a container of its own on the runs' network, filtered before
+# Fournil starts. Fournil shares the host's network, so that the model gateway and the broker
+# listen on the runs' network gateway.
+name: fournil
+
+services:
+  postgres:
+    image: postgres:19.0-alpine3.23@sha256:40ad7e457013448b5522c6c5d30dccb8248959c41adc0e56c1785be4293bbd67
+    # No network: Fournil reaches it through the socket the two share, and nothing else can.
+    network_mode: none
+    command:
+      - postgres
+      - -c
+      - listen_addresses=
+    environment:
+      POSTGRES_USER: fournil
+      POSTGRES_DB: fournil
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password
+      # The image trusts every connection through the socket unless told otherwise.
+      POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+    volumes:
+      - postgres:/var/lib/postgresql
+      - postgres-socket:/var/run/postgresql
+      - ./secrets:/run/secrets:ro
+    healthcheck:
+      test:
+        - CMD
+        - pg_isready
+        - --username=fournil
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Builds the image every run starts from, and creates the runs' network, which no other service
+  # joins: Compose creates a network only for a container on it. It exits at once.
+  run-image:
+    image: fournil-run:1.10.0
+    build:
+      context: ../..
+      dockerfile: runner-kubernetes/Dockerfile
+    command:
+      - "true"
+    networks:
+      - runs
+    restart: "no"
+
+  # Filters the runs' network, then stays up so that the host's restart applies the rules again.
+  firewall:
+    image: fournil-firewall:local
+    build:
+      context: ../../runner-docker
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    # iptables changes the host's tables, which only root with NET_ADMIN can: the image's own
+    # user cannot.
+    user: "0:0"
+    entrypoint:
+      - sh
+      - -c
+      - sh /usr/local/bin/fournil-firewall "$$@" && exec sleep infinity
+      - fournil-firewall
+    command:
+      - fournil-runs
+      - --gateway
+      - 172.30.0.1:7080
+      - --broker
+      - 172.30.0.1:7070
+    healthcheck:
+      test:
+        - CMD
+        - iptables
+        - --list
+        - FOURNIL-RUNS-IN
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      run-image:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  fournil:
+    image: fournil:local
+    build:
+      context: ../..
+      dockerfile: fournil/Dockerfile
+    command:
+      - run
+    network_mode: host
+    # The group that owns the engine's socket, which Fournil starts the runs through.
+    group_add:
+      - ${DOCKER_GID:?set DOCKER_GID to the group of the engine's socket}
+    volumes:
+      - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+      - state:/var/lib/fournil
+      - postgres-socket:/run/postgresql
+      - ./fournil.toml:/etc/fournil/fournil.toml:ro
+      - ./secrets:/run/secrets:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      firewall:
+        condition: service_healthy
+    restart: unless-stopped
+
+  ui:
+    image: fournil:local
+    command:
+      - ui
+      - --public-url
+      - ${FOURNIL_PUBLIC_URL:-http://127.0.0.1:8080}
+      - --session-key-file
+      - /run/secrets/ui-session.key
+    network_mode: host
+    volumes:
+      - state:/var/lib/fournil
+      - postgres-socket:/run/postgresql
+      - ./fournil.toml:/etc/fournil/fournil.toml:ro
+      - ./secrets:/run/secrets:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      fournil:
+        condition: service_started
+    restart: unless-stopped
+
+networks:
+  runs:
+    name: fournil-runs
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: fournil-runs
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+          gateway: 172.30.0.1
+
+volumes:
+  postgres:
+  postgres-socket:
+  state:

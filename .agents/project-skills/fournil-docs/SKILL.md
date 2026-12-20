@@ -19,6 +19,7 @@ page you expected, and fix what is now false. Then place what is new:
 | What changed | Where it goes |
 | --- | --- |
 | Something an operator installs, configures or runs | `operate/`, as numbered steps |
+| Where the runs go: a runner, its isolation, its setup | `modes/`: local standalone, local distributed, Kubernetes |
 | Something a team does in the UI, on its tickets or from its agent | `use/` |
 | How a component works, and why it is built that way | `architecture/`; the reasoning in `design-decisions.md` |
 | What a run can reach, what a credential can do, what an attacker gains | `security/`: `sandbox.md`, `threat-model.md`, `invariants.md`, `limitations.md` |

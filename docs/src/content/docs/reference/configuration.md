@@ -204,7 +204,7 @@ program = "/usr/local/bin/pi"
 ## `[runner.kubernetes]`
 
 Starts each run in a Kubernetes pod of its own instead of a process of Fournil's host. See
-[Isolate the runs in Kubernetes](/operate/kubernetes-runner/) and
+[the Kubernetes mode](/modes/kubernetes/) and
 [Run sandbox](/security/sandbox/).
 
 | Key | Type | Default | Applies to | Description |
@@ -252,7 +252,7 @@ gateway = { url = "http://127.0.0.1:7081", token_file = "/etc/fournil/gateway-to
 
 Starts each run in a container of its own on a Docker or Podman host instead of a process of
 Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]`. See
-[Isolate the runs on a Docker host](/operate/docker-runner/) and
+[the local distributed mode](/modes/local-distributed/) and
 [Run sandbox](/security/sandbox/#docker-runner).
 
 | Key | Type | Default | Applies to | Description |

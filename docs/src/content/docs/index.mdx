@@ -24,20 +24,6 @@ release.
 
 </div>
 </div>
-<div class="fournil-hero-code">
-
-```sh
-# install
-cargo install --locked \
-  --git https://github.com/therealm-tech/fournil fournil
-# start the factory, then the web UI
-fournil run
-fournil ui --public-url https://fournil.example.com
-# then label an issue that has a milestone:
-#   fournil::ready
-```
-
-</div>
 </div>
 
 ## How a ticket flows
@@ -70,8 +56,8 @@ Every state and what moves a ticket between them is in the
 Install it, connect the forges, pick where the agents run, and let people sign in.
 
 - [Deploy Fournil](/operate/deploy/)
-- [Isolate the runs on a Docker host](/operate/docker-runner/) or
-  [in Kubernetes](/operate/kubernetes-runner/)
+- Pick an execution mode: [local standalone](/modes/local-standalone/),
+  [local distributed](/modes/local-distributed/) or [Kubernetes](/modes/kubernetes/)
 - [Sign people in](/operate/accounts/)
 
 </Card>

@@ -4,7 +4,11 @@ import { pageKind } from "./page-kind.ts";
 
 describe("pageKind", () => {
 	it("makes a page of the operators' guides a guide", () => {
-		assert.equal(pageKind("operate/docker-runner"), "guide");
+		assert.equal(pageKind("operate/deploy"), "guide");
+	});
+
+	it("makes an execution mode a guide", () => {
+		assert.equal(pageKind("modes/local-distributed"), "guide");
 	});
 
 	it("makes a page of the teams' guides a guide", () => {

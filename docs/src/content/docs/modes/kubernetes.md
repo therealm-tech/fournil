@@ -1,18 +1,17 @@
 ---
-title: Isolate the runs in Kubernetes
-description: "Start each run in a pod of its own."
+title: Kubernetes
+description: "Each run in a pod of its own, with the model gateway in the cluster."
 sidebar:
-  order: 5
+  order: 3
 ---
 
-The agents run as the account Fournil runs as, unless `[runner.kubernetes]` starts each run in a
-pod of its own, with no Secret but its own, no service account token, and a network limited to
+In this mode `[runner.kubernetes]` starts each run in a pod of its own, with no Secret but its own, no service account token, and a network limited to
 DNS, the model gateway, the broker and the internet. Fournil runs beside the cluster with a kubeconfig, or in it
 under a service account of its own; either way the cluster needs a CNI that enforces
 NetworkPolicies.
 
 An instance that several teams share uses the Kubernetes runner, or the
-[Docker runner](/operate/docker-runner/) without a cluster: under the local one, an agent of any
+[Docker runner](/modes/local-distributed/) without a cluster: under the local one, an agent of any
 workspace reads what Fournil's account reads, the other workspaces' runs, transcripts and
 credentials included ([Run sandbox](/security/sandbox/)).
 

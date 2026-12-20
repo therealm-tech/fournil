@@ -164,5 +164,5 @@ The runner reaches the API with the cluster's service account, or the kubeconfig
 the operator names, and needs no more than the role of the same directory grants in the run
 namespace.
 
-[Isolate the runs on a Docker host](/operate/docker-runner/) and
-[Isolate the runs in Kubernetes](/operate/kubernetes-runner/) say how to set each one up.
+[Local distributed](/modes/local-distributed/) and
+[Kubernetes](/modes/kubernetes/) say how to set each one up.

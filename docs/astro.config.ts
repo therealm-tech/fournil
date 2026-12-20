@@ -57,6 +57,7 @@ export default defineConfig({
 			},
 			sidebar: [
 				{ label: "Run an instance", items: [{ autogenerate: { directory: "operate" } }] },
+				{ label: "Execution modes", items: [{ autogenerate: { directory: "modes" } }] },
 				{ label: "Use it with your team", items: [{ autogenerate: { directory: "use" } }] },
 				{ label: "How it works", items: [{ autogenerate: { directory: "architecture" } }] },
 				{ label: "Security", items: [{ autogenerate: { directory: "security" } }] },

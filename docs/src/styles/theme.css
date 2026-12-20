@@ -5,7 +5,8 @@
 :root {
 	--sl-font: "Inter Variable", system-ui, sans-serif;
 	--sl-font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
-	--sl-content-width: 48rem;
+	--sl-content-width: 50rem;
+	--fournil-toc-width: 15rem;
 	--sl-sidebar-width: 17.5rem;
 
 	--sl-color-accent-low: #3a1d10;
@@ -113,6 +114,18 @@
 	background-color: var(--fournil-pill);
 }
 
+/* "On this page" keeps a narrow column: Starlight hands it half the room the content leaves. */
+@media (min-width: 72rem) {
+	.right-sidebar-container {
+		width: var(--fournil-toc-width);
+	}
+
+	[data-has-sidebar][data-has-toc] .main-pane {
+		--sl-content-margin-inline: auto;
+		width: calc(100% - var(--fournil-toc-width));
+	}
+}
+
 /* A page's first paragraph is its summary. */
 .sl-markdown-content > p:first-child {
 	font-size: 1.08rem;
@@ -206,23 +219,13 @@
 	--fournil-aside-bg: var(--sl-color-red-low);
 }
 
-/* The home page: a headline beside the commands, the flow as cards, then where to start. */
+/* The home page: a headline, the flow as cards, then where to start. */
 .fournil-hero {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 2.5rem;
 	margin-bottom: 1rem;
 }
 
 .fournil-hero-text {
-	flex: 1 1 26rem;
-	min-width: 0;
-}
-
-.fournil-hero-code {
-	flex: 1 1 22rem;
-	min-width: 0;
+	max-width: 46rem;
 }
 
 .sl-markdown-content .fournil-eyebrow {

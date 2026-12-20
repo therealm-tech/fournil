@@ -73,10 +73,6 @@ seals the workspaces' model credentials: 32 random bytes or more.
 openssl rand -out /run/secrets/fournil-model-credentials.key 32
 ```
 
-When pi comes through a launcher that reads its configuration from `HOME`, such as mise's shim,
-name the real binary in `runner.local.pi.program`: `fournil run` starts it with an empty home and
-refuses to start when that fails. `mise which pi` prints it.
-
 ## Running Fournil
 
 ```sh
@@ -108,7 +104,14 @@ someone below triage applied last counts for nothing. Two such labels, or one na
 hand the ticket to a person. Fournil reads the labels again before each attempt, so a change
 applies from the next one, and what the ticket spent so far still counts.
 
-The agents run as the account Fournil runs as. An instance several teams share starts each run in
-a container or a pod of its own instead:
-[Isolate the runs on a Docker host](/operate/docker-runner/) or
-[in Kubernetes](/operate/kubernetes-runner/).
+## Pick an execution mode
+
+Where the agents run is the execution mode, set by the runner the configuration picks:
+
+| Mode | Where each run goes | What keeps runs apart | Fits |
+| --- | --- | --- | --- |
+| [Local standalone](/modes/local-standalone/) | a process of Fournil's host, under Fournil's account | nothing: an agent reads what Fournil's account reads | one team, on repositories it trusts |
+| [Local distributed](/modes/local-distributed/) | a container of its own on Fournil's host, Docker or Podman | the container, its limits and a filtered network | several teams on one host |
+| [Kubernetes](/modes/kubernetes/) | a pod of its own in a cluster | the pod, its Secret and NetworkPolicies | several teams, with a cluster |
+
+[Run sandbox](/security/sandbox/) details what each mode isolates.

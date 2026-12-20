@@ -1,12 +1,12 @@
 ---
-title: Isolate the runs on a Docker host
-description: "Start each run in a container of its own, on a Docker or Podman host."
+title: Local distributed
+description: "Fournil on one host, each run in a container of its own, on Docker or Podman."
 sidebar:
-  order: 4
+  order: 2
 ---
 
-The agents run as the account Fournil runs as, unless `[runner.docker]` starts each run in a
-container of its own on one host. A run container mounts nothing of the host, runs unprivileged
+In this mode `fournil run` runs on one host, as in [local standalone](/modes/local-standalone/),
+but `[runner.docker]` starts each run in a container of its own on that host. A run container mounts nothing of the host, runs unprivileged
 on a read-only root filesystem within memory, CPU and process limits, on a network the host's
 firewall filters: it reaches DNS, the model gateway, the broker and the internet, but neither Fournil's host, nor its
 database, nor another run. An instance that several teams share and that has no Kubernetes

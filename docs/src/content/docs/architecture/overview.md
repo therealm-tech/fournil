@@ -21,7 +21,7 @@ read-only mirrors.
 
 ```mermaid
 flowchart TB
-  agent["a person's agent"] -->|"MCP, stdio"| mcp["fournil mcp"]
+  agent["a person's agent<br/>with the fournil-tickets skill"] -->|"MCP tools, stdio"| mcp["fournil mcp"]
   mcp -->|"create issues"| forge["forges<br/>GitHub / GitLab"]
   forge <-->|"poll; push, PR, merge, release"| run["fournil run<br/>holds the forge credentials"]
   run -->|"starts: process, container or pod"| engine["engine: pi<br/>sandbox, no forge or model credential"]

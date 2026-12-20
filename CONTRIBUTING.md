@@ -73,12 +73,13 @@ The site at [therealm-tech.github.io/fournil](https://therealm-tech.github.io/fo
 pinned in [package-lock.json](docs/package-lock.json); `task setup` installs them. It is the home
 of what Fournil does and how it is built: a change to the code updates its page in the same pull
 request. The pages are Markdown in [docs/src/content/docs/](docs/src/content/docs/), one directory
-per sidebar group: `operate/` for the people who run an instance, `use/` for the teams that use
-one, `architecture/` for how it works, `security/` for the sandbox, the threat model and what
-Fournil does not stop, `reference/` for every configuration key and command-line option. A page
-orders itself in its group with `sidebar.order` in its frontmatter. The home page is MDX, for its
-cards; every other page is plain Markdown. The guides under `operate/` and `use/` show their
-top-level numbered list as steps, and the reference pages show each table row as a key.
+per sidebar group: `operate/` for the people who run an instance, `modes/` for each execution mode,
+`use/` for the teams that use one, `architecture/` for how it works, `security/` for the sandbox,
+the threat model and what Fournil does not stop, `reference/` for every configuration key and
+command-line option. A page orders itself in its group with `sidebar.order` in its frontmatter. The
+home page is MDX, for its cards; every other page is plain Markdown. The guides under `operate/`,
+`modes/` and `use/` show their top-level numbered list as steps, and the reference pages show each
+table row as a key.
 
 - Link another page by its root-absolute path, `/operate/deploy/`, never a relative one: the build
   adds the version's path in front. A file of the repository is linked by its `https://` URL on
@@ -270,7 +271,7 @@ reach the host, and that its commits come back. They download the Docker image, 
 the first run. `task test:docker` starts the host when it is missing, builds the run image and
 loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
 in it: the runs' network filtered by [runner-docker/firewall.sh](runner-docker/firewall.sh), as
-[the Docker runner guide](https://therealm-tech.github.io/fournil/operate/docker-runner/) sets it up, a
+[the local distributed guide](https://therealm-tech.github.io/fournil/modes/local-distributed/) sets it up, a
 network left unfiltered, a database and services of the host to probe.
 The tests refuse a Docker host without that unfiltered network:
 

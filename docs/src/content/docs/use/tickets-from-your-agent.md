@@ -1,16 +1,38 @@
 ---
 title: Write tickets from your agent
-description: "fournil mcp and the fournil-tickets skill."
+description: "The fournil mcp server gives your agent the tools to file tickets, and the fournil-tickets skill says how to write them."
 sidebar:
   order: 4
 ---
 
-`fournil mcp` serves ticket creation to your own coding agent over MCP, on stdio, in the projects
-of the same [configuration](/reference/configuration/) file. The ticket format
-it expects is the [fournil-tickets](https://github.com/therealm-tech/fournil/blob/main/skills/fournil-tickets/SKILL.md) skill, which the server sends
-to every client as its instructions.
+Your own coding agent, the one you discuss a change with, files it as Fournil tickets through two
+pieces that work together:
 
-To have it as a skill in your agent too, for all your projects, in `~/.agents/skills/`, which pi
+- **`fournil mcp`, an MCP server**, gives the agent the tools: `list_projects`,
+  `list_milestones` and `create_ticket`. It opens the issues itself and refuses a ticket it can
+  tell is wrong, such as one with no acceptance criterion or a milestone that is not open.
+- **The [fournil-tickets](https://github.com/therealm-tech/fournil/blob/main/skills/fournil-tickets/SKILL.md)
+  skill** says how to use them: one ticket per repository and per pull request, testable
+  acceptance criteria, the order the tickets merge in.
+
+The server sends the skill to every client as its instructions, so an agent connected to
+`fournil mcp` follows it with nothing else installed.
+
+## Connect the server
+
+`fournil mcp` speaks MCP on stdio, and works the projects of the
+[configuration](/reference/configuration/) file it reads, with the forge credentials that file
+names: it runs on a machine that holds them. Register it in your agent as a command, for
+instance in Claude Code:
+
+```sh
+claude mcp add fournil -- fournil mcp --config-file /etc/fournil/fournil.toml
+```
+
+## Install the skill as well
+
+The skill also works as a skill of its own: your agent then loads it as soon as you plan work,
+before it calls the server. For all your projects, put it in `~/.agents/skills/`, which pi
 and other agents read (Claude Code reads `~/.claude/skills/` instead):
 
 ```sh

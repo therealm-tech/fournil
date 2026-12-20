@@ -32,7 +32,7 @@ pub struct TicketSummaryResponse {
     pub id: String,
     pub repository_id: String,
     pub issue: u64,
-    /// Absent when fournil has not read the issue since it started.
+    /// Absent when neither the forge, since the UI started, nor a run of the ticket gave it.
     pub title: Option<String>,
     pub url: String,
     pub state: TicketStateResponse,
@@ -42,8 +42,13 @@ pub struct TicketSummaryResponse {
     pub pull_request: Option<PullRequestResponse>,
     pub attempts: AttemptsResponse,
     pub cost: CostResponse,
+    /// The profile whose budget the ticket counts against: the one its
+    /// `fournil::profile::<name>` label names while it is tracked, the one its latest run
+    /// counted against once it is not; `null` for the workspace defaults.
+    pub profile_name: Option<String>,
     /// The ticket's budget, which `cost` counts against in the budget's unit: its profile's,
-    /// or the defaults'; `null` while the workspace has no defaults.
+    /// or the defaults'; `null` while the workspace has no defaults, or once it deleted the
+    /// profile a ticket no longer tracked ran under.
     pub budget: Option<AmountResponse>,
     pub active_run_id: Option<String>,
     /// The tickets it waits on, from `Depends-on:` and the forge's own links.
@@ -155,6 +160,9 @@ pub struct TicketsQuery {
     pub state: Option<String>,
     /// Only the tickets waiting on a person.
     pub attention: Option<bool>,
+    /// Comma-separated profile names, as `profileName` writes them; `defaults` for the tickets
+    /// on the workspace defaults.
+    pub profile_name: Option<String>,
     /// Matches part of the title, or the issue number.
     pub q: Option<String>,
 }
@@ -277,12 +285,12 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
     let runs = view.current_runs_of(ticket);
     let forge = view.live(&ticket.repo);
     let issue = forge.and_then(|f| f.issue(ticket));
-    let budget = view.budgets.of(issue);
+    let budget = view.budget_of(ticket);
     TicketSummaryResponse {
         id: ticket_id(ticket),
         repository_id: repository_id(&ticket.repo),
         issue: ticket.issue.0,
-        title: forge.and_then(|f| f.title(ticket)).map(str::to_owned),
+        title: view.title_of(ticket).map(Cow::into_owned),
         url: view.ticket_url(ticket),
         state: standing.into(),
         since: since.map(Time),
@@ -293,6 +301,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
             limit: budget.map(|b| b.attempts.get()),
         },
         cost: Spent::of(runs.iter().copied()).into(),
+        profile_name: view.profile_of(ticket).map(str::to_owned),
         budget: budget.map(|b| b.per_ticket.into()),
         active_run_id: view
             .runs_of(ticket)
@@ -304,6 +313,9 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
         attention: attention(view, ticket, standing, since),
     }
 }
+
+/// The `profileName` filter's name for the workspace defaults, which no profile takes.
+pub const DEFAULTS: &str = "defaults";
 
 fn parse_states(filter: Option<&str>) -> Result<Option<BTreeSet<&str>>, ApiError> {
     let Some(states) = list(filter) else {
@@ -327,6 +339,7 @@ async fn list_tickets(
     page.validate()?;
     let states = parse_states(query.state.as_deref())?;
     let repositories = list(query.repository_id.as_deref());
+    let profiles = list(query.profile_name.as_deref());
     let needle = query.q.as_deref().map(str::to_lowercase);
     let answer = state.with_view(&seat, |view| {
         let mut tickets: Vec<_> = view
@@ -352,6 +365,9 @@ async fn list_tickets(
                 if states
                     .as_ref()
                     .is_some_and(|s| !s.contains(standing.as_str()))
+                    || profiles
+                        .as_ref()
+                        .is_some_and(|p| !p.contains(view.profile_of(ticket).unwrap_or(DEFAULTS)))
                     || query
                         .attention
                         .is_some_and(|a| a != standing.needs_a_person())
@@ -359,11 +375,7 @@ async fn list_tickets(
                     return None;
                 }
                 if let Some(needle) = &needle {
-                    let title = view
-                        .live(&ticket.repo)
-                        .and_then(|f| f.title(ticket))
-                        .unwrap_or_default()
-                        .to_lowercase();
+                    let title = view.title_of(ticket).unwrap_or_default().to_lowercase();
                     let number = needle.trim_start_matches('#');
                     if !title.contains(needle.as_str()) && ticket.issue.0.to_string() != number {
                         return None;

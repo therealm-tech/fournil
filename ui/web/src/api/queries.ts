@@ -111,6 +111,21 @@ export function useRepositories(projectName: string | undefined) {
   });
 }
 
+/** How many repositories the workspace holds, from a one-repository page. */
+export function useRepositoryCount() {
+  const { slug } = useWorkspace();
+  return useQuery({
+    queryKey: ["repositories", slug, "count"],
+    queryFn: ({ signal }) =>
+      getJson(
+        withQuery(workspaceApiPath(slug, "repositories"), { perPage: 1 }),
+        zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
+        signal,
+      ),
+    select: (page) => page.total,
+  });
+}
+
 /** Looks a repository up by id among the project's. */
 export function useRepositoryIndex(
   projectName: string | undefined,

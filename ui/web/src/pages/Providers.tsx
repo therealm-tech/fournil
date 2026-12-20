@@ -140,7 +140,8 @@ function DeclaredModels({
   );
 }
 
-function AddProvider({ onDone }: { onDone: () => void }) {
+/** The form that adds a provider; without `onCancel`, it has no Cancel button. */
+export function AddProvider({ onDone, onCancel }: { onDone: () => void; onCancel?: () => void }) {
   const create = useCreateModelProvider();
   const [kind, setKind] = useState<ModelProviderKind>("anthropicApiKey");
   const [name, setName] = useState("");
@@ -230,9 +231,11 @@ function AddProvider({ onDone }: { onDone: () => void }) {
         <button type="submit" className="button primary" disabled={create.isPending}>
           {create.isPending ? "Checking…" : "Add provider"}
         </button>
-        <button type="button" className="button" onClick={onDone}>
-          Cancel
-        </button>
+        {onCancel ? (
+          <button type="button" className="button" onClick={onCancel}>
+            Cancel
+          </button>
+        ) : null}
       </span>
       <p className="meta">
         Fournil lists the provider's models first, which costs nothing. The credential is encrypted
@@ -489,7 +492,7 @@ export function Providers() {
       {editing?.kind === "new" ? (
         <section className="box" aria-label="Add a provider">
           <h2>Add a provider</h2>
-          <AddProvider onDone={done} />
+          <AddProvider onDone={done} onCancel={done} />
         </section>
       ) : editing?.kind === "edit" ? (
         <section className="box" aria-label="Edit provider">

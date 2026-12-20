@@ -28,6 +28,12 @@ export const ICONS = {
       <rect x="14" y="14" width="7" height="7" rx="1.5" />
     </Icon>
   ),
+  tickets: (
+    <Icon>
+      <path d="M8 6h12M8 12h12M8 18h12" />
+      <path d="M4 6h.01M4 12h.01M4 18h.01" />
+    </Icon>
+  ),
   flow: (
     <Icon>
       <path d="M2 12h4l3-7 5 14 3-7h5" />

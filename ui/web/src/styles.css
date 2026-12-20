@@ -1964,6 +1964,36 @@ fieldset.field legend {
   margin: 0;
 }
 
+/* First sign-in guide */
+
+.setup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  max-width: 960px;
+  min-width: 0;
+}
+
+.setup-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted);
+}
+
+.setup-steps > [aria-current="step"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.setup-step p {
+  margin: 0;
+  max-width: 75ch;
+}
+
 .checks {
   margin: 0;
   padding: 0;

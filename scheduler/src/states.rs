@@ -842,6 +842,8 @@ where
             model,
             base: target.head.0,
             resumed_session: None,
+            profile: charge.profile,
+            title: Some(ticket.issue.title.clone()),
         };
         self.log(tick, started).await;
         Ok(())
@@ -1264,6 +1266,8 @@ where
             model: model_id,
             base: base.0,
             resumed_session: request.resume.map(|s| s.0),
+            profile: charge.profile,
+            title: Some(ticket.issue.title.clone()),
         };
         self.log(tick, started).await;
         Ok(Ok(run))

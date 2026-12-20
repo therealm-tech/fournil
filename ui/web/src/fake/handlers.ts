@@ -98,6 +98,25 @@ function stripFreeText<Ticket extends TicketSummaryResponse>(ticket: Ticket): Ti
 }
 
 /** A filter on a comma-separated query parameter: no parameter keeps everything. */
+/** The repositories `holder` holds: the sample's own, and any other of the instance as one of `shop`. */
+function heldBy(data: FakeData, holder: string | undefined): RepositoryResponse[] {
+  if (holder === undefined) return [];
+  const known = data.repositories.filter((r) => data.holders[r.id] === holder);
+  const others = data.instanceRepositories
+    .filter((r) => data.holders[r.id] === holder && !known.some((k) => k.id === r.id))
+    .map(
+      (r): RepositoryResponse => ({
+        ...r,
+        projectName: "shop",
+        concurrency: 1,
+        activeRuns: 0,
+        autoMerge: true,
+        autoRelease: false,
+      }),
+    );
+  return [...known, ...others];
+}
+
 function oneOf(url: URL, name: string): (value: string | null | undefined) => boolean {
   const wanted = url.searchParams.get(name)?.split(",").filter(Boolean);
   return (value) =>
@@ -641,9 +660,8 @@ export function createHandlers(data: FakeData) {
       const url = new URL(request.url);
       const project = url.searchParams.get("projectName");
       const q = url.searchParams.get("q")?.toLowerCase();
-      const repositories = data.repositories.filter(
+      const repositories = heldBy(data, holder).filter(
         (r) =>
-          data.holders[r.id] === holder &&
           (project === null || r.projectName === project) &&
           (!q || r.path.toLowerCase().includes(q)),
       );
@@ -665,11 +683,15 @@ export function createHandlers(data: FakeData) {
       const attention = flag(url, "attention");
       const states = oneOf(url, "state");
       const repositories = oneOf(url, "repositoryId");
+      const profiles = oneOf(url, "profileName");
+      const q = url.searchParams.get("q")?.toLowerCase().replace(/^#/, "");
       const tickets = data.tickets.filter(
         (t) =>
           inProject.includes(t.repositoryId) &&
           repositories(t.repositoryId) &&
           states(t.state) &&
+          profiles(t.profileName ?? "defaults") &&
+          (!q || (t.title ?? "").toLowerCase().includes(q) || String(t.issue) === q) &&
           (milestone === null || t.milestoneTitle === milestone) &&
           (attention === undefined ||
             (t.attention !== null && t.attention !== undefined) === attention),

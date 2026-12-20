@@ -471,18 +471,22 @@ impl UpdateDefaultsRequest {
     }
 }
 
-/// Lowercase letters, digits and inner hyphens, starting with a letter or a digit, 1 to 40.
+/// Lowercase letters, digits and inner hyphens, starting with a letter or a digit, 1 to 40;
+/// not `defaults`, which names the workspace defaults where a profile name goes.
 fn profile_name(value: &str) -> Result<(), ValidationError> {
     let shaped = (1..=40).contains(&value.len())
         && value
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && !value.starts_with('-');
-    if shaped {
-        Ok(())
-    } else {
+    if !shaped {
         Err(ValidationError::new("profile_name")
             .with_message("lowercase letters, digits and hyphens, 1 to 40".into()))
+    } else if value == super::tickets::DEFAULTS {
+        Err(ValidationError::new("profile_name")
+            .with_message("`defaults` names the workspace defaults".into()))
+    } else {
+        Ok(())
     }
 }
 
@@ -490,7 +494,8 @@ fn profile_name(value: &str) -> Result<(), ValidationError> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateProfileRequest {
     /// Fixed once created: lowercase letters, digits and hyphens, 1 to 40, not starting with a
-    /// hyphen. A ticket takes the profile with the label `fournil::profile::<name>`.
+    /// hyphen, and not `defaults`. A ticket takes the profile with the label
+    /// `fournil::profile::<name>`.
     #[validate(custom(function = profile_name))]
     pub name: String,
     #[serde(default)]

@@ -360,6 +360,14 @@ either.
 email_allowlist = ["ada@example.com", "@acme.example"]
 ```
 
+Someone signed in who belongs to no workspace, and anyone who picks *Create a workspace* in the
+switcher, follows a guide: the workspace, the forges the instance is connected to, its
+repositories, which an instance admin attaches there and anyone else asks one for, a first model
+provider, the default models and the default budget, both proposed and
+editable. Every step but the workspace can be skipped, and the guide creates no profile; opened
+again at `/w/<slug>/setup`, it resumes at the first of these the workspace lacks. Someone who
+joins through a member invitation lands in that workspace, without the guide.
+
 Anyone signed in creates a workspace and owns it. An instance admin attaches repositories of the
 configuration to it under *Admin*, one workspace at a time; its owners and admins detach them
 under *Repositories*, and invite people under
@@ -409,7 +417,8 @@ default budget: per ticket, attempts, per day, per milestone and per release. A 
 from Haiku for the spec check, Opus to write and review, Sonnet to release, $10 a ticket over 4
 attempts and $80 a day. Below them, they create profiles: each changes the model of some roles,
 never the releaser's, and has a budget of its own, the defaults' unless they set another. A
-profile's name is fixed once created and gives it the label `fournil::profile::<name>`. A budget
+profile's name, never `defaults`, is fixed once created and gives it the label
+`fournil::profile::<name>`. A budget
 in dollars refuses a model with no price, its own or one it follows from the defaults. *Budget*
 shows every member and viewer the budget of the defaults and of each profile, and which models
 without a price keep a profile in tokens.
@@ -420,6 +429,13 @@ own tickets alone. A release run takes the defaults' releaser and `per_release`.
 dollars needs a price for each model at the start of every attempt: pi's catalogue for
 Anthropic's models, the declared prices for an OpenAI-compatible endpoint's; a model that lost
 its price hands the ticket to a person.
+
+*Tickets* lists every issue of the workspace's repositories that received `fournil::ready`, in
+any milestone and state, the open ones unless asked otherwise, filtered by state, milestone,
+profile and repository: each with its profile, what it spent against its budget in the profile's
+unit, and its attempts. Runs with no price never count as nothing against a budget in dollars:
+they show apart. A closed ticket keeps the profile its latest run counted against. The board's
+table is that list, on the open milestone.
 
 A login lasts eight hours. Draw a session key so that a restart keeps people logged in:
 

@@ -514,6 +514,138 @@ async fn keeps_the_tickets_in_the_states_asked_for() {
 }
 
 #[tokio::test]
+async fn lists_the_tickets_of_a_closed_milestone_when_asked() {
+    let ui = Fixture::new(vec![
+        moved("e1", 4, None, "issue_closed", "2026-12-13T09:00:00Z"),
+        run_ended("e2", "r1", 4, "finished", 1.0, "2026-12-13T08:00:00Z"),
+    ])
+    .forge(|forge| {
+        let mut next = issue(1, "in the open milestone", TicketState::Running);
+        next.milestone = Some(milestone(2, "1.3.0", true));
+        forge.set_status(ticket(4), DependencyStatus::Merged);
+        forge.set_milestones(
+            shop(),
+            vec![milestone(1, "1.2.0", false), milestone(2, "1.3.0", true)],
+        );
+        tracked(vec![next])(forge);
+    });
+
+    let page = ui
+        .body("/api/v1/workspaces/acme/tickets?milestoneTitle=1.2.0")
+        .await;
+
+    assert_eq!(ids(&page, "id"), ["github:acme/shop#4"]);
+    assert_eq!(page["items"][0]["state"], "merged");
+}
+
+#[tokio::test]
+async fn keeps_the_title_of_a_closed_ticket_across_a_restart() {
+    let started = event(
+        "e1",
+        "run.started",
+        "2026-12-13T08:00:00Z",
+        &about(
+            "acme/shop",
+            4,
+            &json!({"runId": "r1", "role": "author", "model": "m", "base": "abc123", "title": "Add a --json flag"}),
+        ),
+    );
+    let ui = Fixture::new(vec![
+        started,
+        moved("e2", 4, None, "issue_closed", "2026-12-13T09:00:00Z"),
+    ])
+    .forge(|forge| forge.set_status(ticket(4), DependencyStatus::Closed));
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(page["items"][0]["title"], "Add a --json flag");
+}
+
+#[tokio::test]
+async fn prefers_the_title_the_forge_reads_now() {
+    let ui =
+        Fixture::new(vec![run_started_under("e1", "r1", 1, "fast")]).forge(tracked(vec![issue(
+            1,
+            "Renamed on the forge",
+            TicketState::Running,
+        )]));
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(page["items"][0]["title"], "Renamed on the forge");
+}
+
+/// The start of an `author` run of `issue` counted against `profile`.
+fn run_started_under(id: &str, run: &str, issue: u64, profile: &str) -> LoggedEvent {
+    event(
+        id,
+        "run.started",
+        "2026-12-13T08:00:00Z",
+        &about(
+            "acme/shop",
+            issue,
+            &json!({"runId": run, "role": "author", "model": "m", "base": "abc123", "profile": profile, "title": "As the run started"}),
+        ),
+    )
+}
+
+fn labelled_by_a_maintainer(number: u64, profile: &str) -> domain::ticket::Issue {
+    let mut labelled = issue(number, "t", TicketState::Running);
+    labelled.profile_labels = vec![ProfileLabel {
+        name: profile.into(),
+        applied_by: Some(Account {
+            login: "lead".into(),
+            access: Access::Admin,
+        }),
+    }];
+    labelled
+}
+
+#[tokio::test]
+async fn keeps_the_tickets_of_the_profile_asked_for() {
+    let ui = Fixture::new(Vec::new()).forge(tracked(vec![
+        labelled_by_a_maintainer(1, "fast"),
+        issue(2, "t", TicketState::Running),
+    ]));
+
+    let page = ui
+        .body("/api/v1/workspaces/acme/tickets?profileName=fast")
+        .await;
+
+    assert_eq!(ids(&page, "id"), ["github:acme/shop#1"]);
+    assert_eq!(page["items"][0]["profileName"], "fast");
+}
+
+#[tokio::test]
+async fn keeps_the_tickets_on_the_defaults_when_asked_for_defaults() {
+    let ui = Fixture::new(Vec::new()).forge(tracked(vec![
+        labelled_by_a_maintainer(1, "fast"),
+        issue(2, "t", TicketState::Running),
+    ]));
+
+    let page = ui
+        .body("/api/v1/workspaces/acme/tickets?profileName=defaults")
+        .await;
+
+    assert_eq!(ids(&page, "id"), ["github:acme/shop#2"]);
+    assert_eq!(page["items"][0]["profileName"], Value::Null);
+}
+
+#[tokio::test]
+async fn gives_a_closed_ticket_the_profile_and_budget_its_latest_run_counted_against() {
+    let ui = Fixture::new(vec![
+        run_started_under("e1", "r1", 4, "fast"),
+        moved("e2", 4, None, "issue_closed", "2026-12-13T09:00:00Z"),
+    ])
+    .forge(|forge| forge.set_status(ticket(4), DependencyStatus::Closed));
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(page["items"][0]["profileName"], "fast");
+    assert_eq!(page["items"][0]["budget"], json!({"usd": 2.0}));
+}
+
+#[tokio::test]
 async fn refuses_a_ticket_state_that_does_not_exist() {
     let ui = Fixture::new(Vec::new());
 
@@ -1410,6 +1542,16 @@ async fn answers_a_workspace_the_caller_is_no_member_of_as_missing() {
     let (status, _, _) = ui.get("/api/v1/workspaces/globex/tickets").await;
 
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn lists_the_tickets_to_a_viewer() {
+    let ui = viewer(Vec::new()).forge(tracked(vec![issue(1, "t", TicketState::Review)]));
+
+    let (status, _, page) = ui.get("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ids(&page, "id"), ["github:acme/shop#1"]);
 }
 
 #[tokio::test]

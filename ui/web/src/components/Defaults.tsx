@@ -1,6 +1,11 @@
 import { type FormEvent, useState } from "react";
 import { useSaveDefaults } from "../api/models";
-import type { BudgetResponse, DefaultsResponse, ModelChoiceRequest } from "../api/types";
+import type {
+  BudgetResponse,
+  DefaultsResponse,
+  ModelChoiceRequest,
+  UpdateDefaultsRequest,
+} from "../api/types";
 import {
   amount,
   type BudgetDraft,
@@ -13,7 +18,7 @@ import {
 } from "../models";
 import { BudgetFields, type Choice, ModelFailure, ModelSelect } from "./models";
 
-type RoleModels = Partial<Record<ModelRole, ModelChoiceRequest>>;
+export type RoleModels = Partial<Record<ModelRole, ModelChoiceRequest>>;
 
 export function budgetDraft(budget: BudgetResponse | null | undefined): BudgetDraft {
   if (!budget) return SUGGESTED_BUDGET;
@@ -28,7 +33,7 @@ export function budgetDraft(budget: BudgetResponse | null | undefined): BudgetDr
 }
 
 /** The models the defaults name, or those suggested for the workspace's first provider. */
-function initialModels(current: DefaultsResponse, choices: readonly Choice[]): RoleModels {
+export function initialModels(current: DefaultsResponse, choices: readonly Choice[]): RoleModels {
   if (current.budget !== null && current.budget !== undefined) {
     const models: RoleModels = {};
     for (const role of MODEL_ROLES) {
@@ -47,6 +52,55 @@ function initialModels(current: DefaultsResponse, choices: readonly Choice[]): R
   );
 }
 
+/** What `PUT /defaults` takes, once every role has a model. */
+export function defaultsRequest(
+  models: RoleModels,
+  budget: BudgetDraft,
+): UpdateDefaultsRequest | undefined {
+  const { specCheck, author, reviewer, releaser } = models;
+  if (!specCheck || !author || !reviewer || !releaser) return undefined;
+  return {
+    models: { specCheck, author, reviewer, releaser },
+    budget: {
+      unit: budget.unit,
+      perTicket: Number(budget.perTicket),
+      attempts: Number(budget.attempts),
+      perDay: amount(budget.perDay),
+      perMilestone: amount(budget.perMilestone),
+      perRelease: Number(budget.perRelease),
+    },
+  };
+}
+
+/** The model of each role of the defaults. */
+export function DefaultModelFields({
+  choices,
+  models,
+  onChange,
+}: {
+  choices: Choice[];
+  models: RoleModels;
+  onChange: (models: RoleModels) => void;
+}) {
+  return (
+    <fieldset className="stack-l">
+      <legend>Models</legend>
+      <div className="filters">
+        {MODEL_ROLES.map((role) => (
+          <ModelSelect
+            key={role}
+            label={ROLE_LABELS[role]}
+            choices={choices}
+            value={models[role]}
+            {...(role === "releaser" ? { hint: "A release has no issue: always this model." } : {})}
+            onChange={(choice) => onChange({ ...models, [role]: choice })}
+          />
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
 export function DefaultsForm({
   current,
   choices,
@@ -61,44 +115,15 @@ export function DefaultsForm({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const { specCheck, author, reviewer, releaser } = models;
-    if (!specCheck || !author || !reviewer || !releaser) return;
+    const request = defaultsRequest(models, budget);
+    if (!request) return;
     setSaved(false);
-    save.mutate(
-      {
-        models: { specCheck, author, reviewer, releaser },
-        budget: {
-          unit: budget.unit,
-          perTicket: Number(budget.perTicket),
-          attempts: Number(budget.attempts),
-          perDay: amount(budget.perDay),
-          perMilestone: amount(budget.perMilestone),
-          perRelease: Number(budget.perRelease),
-        },
-      },
-      { onSuccess: () => setSaved(true) },
-    );
+    save.mutate(request, { onSuccess: () => setSaved(true) });
   };
 
   return (
     <form className="stack-l" onSubmit={submit}>
-      <fieldset className="stack-l">
-        <legend>Models</legend>
-        <div className="filters">
-          {MODEL_ROLES.map((role) => (
-            <ModelSelect
-              key={role}
-              label={ROLE_LABELS[role]}
-              choices={choices}
-              value={models[role]}
-              {...(role === "releaser"
-                ? { hint: "A release has no issue: always this model." }
-                : {})}
-              onChange={(choice) => setModels({ ...models, [role]: choice })}
-            />
-          ))}
-        </div>
-      </fieldset>
+      <DefaultModelFields choices={choices} models={models} onChange={setModels} />
       <BudgetFields draft={budget} release onChange={setBudget} />
       <p className="meta">For tickets without a profile label, and for releases.</p>
       <span className="row">

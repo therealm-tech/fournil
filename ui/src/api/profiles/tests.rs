@@ -199,6 +199,19 @@ async fn gives_a_new_profile_the_default_budget(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_profile_named_defaults(pool: PgPool) {
+    let ui = instance(pool, passing()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let id = provider(&ui, &mut owner, api_key()).await;
+    defaults(&ui, &mut owner, &id, "claude-opus-5-5", "usd").await;
+
+    let answer = create(&ui, &mut owner, json!({"name": "defaults"})).await;
+
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn keeps_a_profile_s_name(pool: PgPool) {
     let ui = instance(pool, passing()).await;
     let mut owner = ui.root().await;

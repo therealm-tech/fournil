@@ -411,6 +411,13 @@ pub struct RunStarted {
     /// The commit the run started from, which holds the skills it loads.
     pub base: String,
     pub resumed_session: Option<String>,
+    /// The profile whose budget the run counts against, `null` for the workspace defaults.
+    /// Absent from an event written before profiles.
+    #[serde(default)]
+    pub profile: Option<String>,
+    /// The issue's title as the run started. Absent from an event written before titles.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 /// An agent run is over, with what it spent: a ticket's, `issue` set, or a releaser's, whose

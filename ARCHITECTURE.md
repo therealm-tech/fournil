@@ -380,8 +380,10 @@ appended since: a last line with no newline yet waits for its end, a line that d
 skipped, and a file shorter than what was read is read again from its start. Each line is kept
 once, as written: its attributes, its data whatever its type, those it does not know included,
 and the repository, ticket and run its data names. Beside it the index keeps what the answers
-need: each run from its `run.started` and its latest `run.ended`, which a restarted scheduler may
-record twice; for each ticket the state its latest move left it in, its questions, the reason it
+need: each run from its `run.started`, with the profile it counted against, and its latest
+`run.ended`, which a restarted scheduler may record twice; for each ticket the title its latest
+run started with, which the forge's own wins over while the workspace holds its repository, so
+that a ticket closed before a restart keeps its title, the state its latest move left it in, its questions, the reason it
 was handed to a person, its branch and pull request; who read each broker message; when each
 milestone closed; and for each release, its pull request with how its note was written, its
 publication, and why it was last reported stuck. A query filters references to that memory and builds the answer of the page
@@ -391,7 +393,9 @@ model has no price. A sum of costs adds up the dollars of the runs with a price 
 all of them apart, never one into the other, and counts the runs with no price. A cost is partial
 while a run it counts goes on or when a run ended before its engine reported what it spent. A `releaser` run has no
 ticket: it shows with the version it releases, and stays out of what a milestone's tickets
-spent.
+spent. A ticket's profile is the one its counted label names while the forge tracks it, and the
+one its latest run counted against once it does not: the forges are read for the labels of
+tracked issues only, so a closed ticket keeps the profile it ran under.
 
 The forges are read with fournil's own credentials through the same adapters, every
 `timing.poll_interval`, never for an API request: the tracked issues and the milestones of each
@@ -570,7 +574,7 @@ it serves with none and says so in its log. An endpoint offers the models declar
 the prices given, if any.
 
 `profiles` holds a workspace's defaults, the one row with no name, and its named profiles, each
-with a budget; `profile_models` holds the model of each role a row sets. The defaults set all four
+with a budget; no profile takes the name `defaults`, which the API's filters give the defaults; `profile_models` holds the model of each role a row sets. The defaults set all four
 roles and the release budget; a profile sets some of the spec check, the author and the
 reviewer, follows the defaults for the others and the releaser, and copies the defaults' budget
 when created without one. A partial unique index keeps one defaults row per workspace. A
@@ -1112,7 +1116,8 @@ recording the milestone of its ticket and the profile it counted against. They c
 budget's unit; in dollars, a run with no price counts nothing.
 
 The event log carries the same costs, so it alone answers what each agent run cost, and so each
-ticket, milestone, project or day. `run.started` opens the story of a ticket's run and
+ticket, milestone, project or day. `run.started` opens the story of a ticket's run, naming the
+issue's title and the profile it counts against, `null` for the defaults, and
 `run.ended` closes the story of every agent run, with the ticket, the role, the milestone, how the
 run ended (`finished` with the outcome's name,
 `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that died with fournil), its

@@ -88,6 +88,12 @@ impl Database {
         &self.pool
     }
 
+    /// The server's host and port, unless it is reached through a Unix socket.
+    #[must_use]
+    pub fn address(&self) -> Option<(String, u16)> {
+        server_address(&self.pool.connect_options())
+    }
+
     #[must_use]
     pub fn accounts(&self) -> accounts::Accounts {
         accounts::Accounts::new(self.pool.clone())
@@ -141,6 +147,13 @@ fn connect_options(config: &DatabaseConfig) -> Result<PgConnectOptions, Database
     Ok(options)
 }
 
+fn server_address(options: &PgConnectOptions) -> Option<(String, u16)> {
+    options
+        .get_socket()
+        .is_none()
+        .then(|| (options.get_host().to_owned(), options.get_port()))
+}
+
 /// Whether the URL holds a password, in its user info or as a `password` parameter.
 fn has_password(url: &str) -> bool {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
@@ -174,6 +187,27 @@ mod tests {
         assert_eq!(options.get_username(), "fournil");
         assert_eq!(options.get_database(), Some("factory"));
         assert_eq!(options.get_application_name(), Some("fournil"));
+    }
+
+    #[test]
+    fn gives_the_server_s_address() {
+        let options = connect_options(&config("postgres://fournil@db.example:6432/f")).unwrap();
+
+        let address = server_address(&options);
+
+        assert_eq!(address, Some(("db.example".to_owned(), 6432)));
+    }
+
+    #[test]
+    fn gives_no_address_for_a_unix_socket() {
+        let options = connect_options(&config(
+            "postgres://fournil@localhost/f?host=/run/postgresql",
+        ))
+        .unwrap();
+
+        let address = server_address(&options);
+
+        assert_eq!(address, None);
     }
 
     #[test]

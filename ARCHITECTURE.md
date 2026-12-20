@@ -37,7 +37,7 @@ flowchart LR
   end
 
   forge -->|"poll, conditional requests"| puller
-  runner -->|"process or pod, workspace at base commit"| engine
+  runner -->|"process, container or pod, workspace at base commit"| engine
   runner -->|"fetch before each run"| mirrors[("mirrors")]
   mirrors -->|"read-only, catalogue"| engine
   engine -->|"MCP over HTTP, run token"| broker
@@ -182,6 +182,33 @@ instance left there, since their runs died with it, so a run namespace serves on
 the operator names, and needs no more than the role of the same directory grants in the run
 namespace.
 
+The Docker runner, [runner-docker](runner-docker/), starts each run in a container of its own on
+one host, through the Docker Engine API, which Podman also serves, at the Unix socket the
+operator names. It follows the Kubernetes runner's scheme, from the same image: the container's
+first process sleeps until the run's deadline, after which the container ends and the engine
+removes it whatever becomes of fournil; the runner copies the run in as one archive through an
+exec, installs the tools for the runs that get them, starts the engine through another exec, and
+brings the bundle and the engine's state back with the same checks and the same caps. What the two runners share lives in
+[runner-container](runner-container/): the image's layout, the archive, the commands run in the
+container and the engine driven through them, each runner giving only the way it starts a
+command, starts the container and takes it down. A run container takes its variables from its own
+configuration, mounts no file of the host and no volume but an anonymous one for the run's files
+and a tmpfs for `/tmp`, runs as an unprivileged user on a read-only root filesystem with every
+capability dropped and no new privilege, within the memory, CPU and process limits the operator
+sets, under the runtime the operator names, a sandboxing one such as gVisor's `runsc`. It sits on
+a network of the operator's, which [runner-docker/firewall.sh](runner-docker/firewall.sh)
+filters: a run reaches DNS, the broker on its port, and the internet outside the private,
+carrier-grade NAT, link-local and reserved ranges, and neither the host nor another container of
+the network. `fournil run` refuses to start when the image or the network is missing, when the
+network has IPv6 addresses, which the firewall does not filter, or when a container it starts
+there has one, or reaches a port fournil opens on every address of its host, the host's SSH,
+Docker API or database ports, the database, a cloud's metadata endpoint, or a second container
+it starts listening beside it; every run's container passes the same check before anything is
+copied in, so a firewall lost while fournil runs fails the runs instead of exposing the host. A
+run container writes no log on the host. Every container carries the
+labels of its run and of the instance the operator names, and fournil removes those of its
+instance a previous run of it left, so instances sharing a host each name their own.
+
 The runner also keeps a local mirror of every repository the run's project reads: its managed
 repositories that the run's workspace holds, and its context, the context's patterns resolved
 against what the operator's credential sees. Each repository has a mirror of its own, named after
@@ -301,9 +328,9 @@ is posted twice. The event stays in the log and the state on the issue.
 **Broker.** Lets the author runs of a project, within one workspace, share facts while their
 tickets advance in parallel, such as "`POST /orders` now requires `currency`". The operator turns it on per project.
 Each author run of such a project reaches it as an MCP server over HTTP, on a port of the
-loopback, or with the Kubernetes runner on the pod network, at the URL the operator gives, with
-two tools: `broadcast(message)` posts a fact to the other tickets of the project in the
-workspace,
+loopback, or where the Kubernetes or Docker runner's runs reach it, at the URL the operator
+gives, with two tools: `broadcast(message)` posts a fact to the other tickets of the project in
+the workspace,
 and `read_messages()` returns those the ticket has not read yet. A message is a fact, never a
 request: nothing waits for an answer, and `Depends-on:` stays the only thing that orders tickets.
 
@@ -623,11 +650,13 @@ by variable rather than by value, with the endpoint's URL and prices. The engine
 these variables apart from the others, in a field its `Debug` output redacts, so no log, event,
 error or file that fournil writes carries the credential. A run pod takes it, as every variable
 of its engine, from the run's own Secret, deleted with the pod: never from its spec, an
-annotation, a log line or an error.
+annotation, a log line or an error. A run container takes it, as every variable of its engine,
+from its own configuration, removed with the container: the engine's API and data root hold it
+while the run lasts, and whoever reaches either controls every container anyway.
 
 The agent, though, runs its tools in that environment, so it reaches the credential like anything
 else it can read: it can print it into its transcript, write it into a file or a commit, and an
-injected prompt can send it out, since a run pod reaches the internet and a local run reaches
+injected prompt can send it out, since a run pod or container reaches the internet and a local run reaches
 whatever its host does. Under the local runner, a run also reads the environment of every other
 run going on, whatever workspace it belongs to. `engines.pi.pass_env` passes through only what fournil's own environment holds,
 such as a proxy's address.
@@ -801,7 +830,7 @@ takes the UI's page or an allowed origin.
 | workspace slugs | an account listing them through `slug-taken` | slugs are not secret: one grants nothing without a membership |
 | workspace content | an account attaching repositories it should not read | only an instance admin attaches, and lists the instance's repositories |
 | workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays, and a run or a message through the workspace it was charged to: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
-| workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the local runner gives none, its agents reading what fournil's account reads (Limitations) |
+| workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the Docker runner: a container of its own per run, mounting nothing of the host, on a network that keeps it from the others; the local runner gives none, its agents reading what fournil's account reads (Limitations) |
 | workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
 | member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
@@ -818,11 +847,11 @@ takes the UI's page or an allowed origin.
 | model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
 | model credentials key | a copy of the database without the key file | the credentials stay sealed |
 | model credentials key | the key file leaked | it opens every credential of a database copy: replacing it, and every credential, is the remedy |
-| model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as fournil's account does, so every stored credential of the instance (Limitations); the Kubernetes runner gives a run neither |
-| model credentials | a run of another workspace, under the Kubernetes runner | each run gets its own provider's credential, opened at its start, in a pod and a Secret of its own; under the local runner, a run reads the environment of every other run going on |
-| model credentials | the logs, events, errors and files fournil writes | the credential lives in the engine process's environment alone, and reaches a run pod only through the run's own Secret, deleted with it; the `models.json` of a run names its variable, not its value |
+| model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as fournil's account does, so every stored credential of the instance (Limitations); the Kubernetes and Docker runners give a run neither |
+| model credentials | a run of another workspace, under the Kubernetes or Docker runner | each run gets its own provider's credential, opened at its start, in a pod and a Secret of its own, or a container of its own; under the local runner, a run reads the environment of every other run going on |
+| model credentials | the logs, events, errors and files fournil writes | the credential lives in the engine process's environment alone, and reaches a run pod only through the run's own Secret, and a run container only through its own configuration, each deleted with the run; the `models.json` of a run names its variable, not its value |
 | model credentials | the run's own agent, or a prompt injected into it | none: the agent's tools run in the engine's environment, so the agent can write the credential into its transcript, a file or a commit, or send it wherever the run reaches, the internet included |
-| repositories | a run reading the managed repositories another workspace holds in the same project | a run's mirrors are the managed repositories its own workspace holds and the project's context; under the Kubernetes runner its pod gets nothing else, while under the local runner the agent can read the runner's other mirrors on disk |
+| repositories | a run reading the managed repositories another workspace holds in the same project | a run's mirrors are the managed repositories its own workspace holds and the project's context; under the Kubernetes or Docker runner its pod or container gets nothing else, while under the local runner the agent can read the runner's other mirrors on disk |
 | repositories | two repositories whose names differ by an extension | each has a mirror of its own, named after its whole path, and a run's copy holds only what that mirror's branches and tags reach |
 | broker messages | a run of another workspace sharing the project | a grant names the workspace the run is charged to, and a message reaches only the runs of the workspace that posted it; under the local runner, a run can read another run's token from its environment |
 | conversations and budgets | a ticket whose repository moves to another workspace | its next run starts a session of its own: neither the scheduler nor the runner resumes a session a run of another workspace held, and the new workspace counts only its own runs' attempts and spending |
@@ -1278,6 +1307,26 @@ run or fournil can see, and a node needs no storage of fournil's. The pod's vari
 Secret of the run's own because a pod spec is readable by whoever can list pods; the mise
 environment, which holds no credential, goes on the engine's command line.
 
+**A run container is a pod without a cluster.** The Docker runner keeps the Kubernetes runner's
+scheme so that one image, one copy of the run and one reading of its output serve both, and an
+operator without a cluster still gets a run that reaches nothing of fournil's. It speaks the
+Docker Engine API rather than driving a CLI: Podman serves the same API, and its rootless mode,
+like Docker's, keeps the socket fournil holds from being root on the host, which a rootful
+Docker's socket is. The run's files go into an anonymous volume, removed with the container, since
+a tmpfs would count them against the run's memory and the container's writable layer is read-only.
+The variables sit in the container's configuration rather than in a file: only a holder of the
+engine's socket reads it, and such a holder already controls every container of the host.
+
+**The Docker host's firewall filters the runs, fournil checks it does.** Docker has no equivalent
+of a NetworkPolicy, and a bridge network reaches the host and every private network the host
+routes to. Rules of the host's firewall, on the bridge the operator names, do what a policy does
+and stay out of reach of a container. fournil does not write them itself: that takes root on the
+host, which fournil does not need otherwise. It probes them instead, as it probes a cluster's
+policies, with two containers of its own at every start and with every run's container. The
+port fournil opens on all of its host's addresses makes the check prove itself: whatever else
+the host serves, a run that reaches the host reaches that port, through the gateway, the host's
+public address under a rootless engine's user-mode network, or any other.
+
 **The cluster enforces the network, fournil checks it does.** A NetworkPolicy is the one egress
 control every conformant cluster offers, and the CNI applies it outside the pod, where an agent
 cannot undo it. The internet is allowed as the address ranges outside the private and reserved
@@ -1404,10 +1453,13 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   local runner, an agent can read another run's token from its environment and speak as that run.
 - **A run mirrors only the managed repositories its own workspace holds**, whatever workspace
   holds the project's others, and no two repositories share a mirror. Under the local runner, the
-  agent can still read the runner's other mirrors on disk; a run pod holds its own alone.
+  agent can still read the runner's other mirrors on disk; a run pod or container holds its own alone.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing
   of the cluster but DNS and the broker's port; `fournil run` starts no run in a namespace whose
   run pods reach the API server, their node or a metadata endpoint.
+- **A run container mounts nothing of the host and reaches neither the host nor another
+  container**, but the broker's port; no run starts in a container that reaches the host, the
+  database, a metadata endpoint or, at start-up, another container of its network.
 - **The broker serves the pod network only from inside the cluster**: `runner.kubernetes.broker`
   is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
@@ -1442,17 +1494,25 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   environment of the other runs, their broker tokens included, whatever workspace they belong
   to; the transcripts of every workspace; the operator's configuration and the credentials it
   names, the database's included; and the model providers' key file, which with the database
-  opens every workspace's stored credentials. Under the local runner, the isolation between workspaces
-  holds for people reading through the UI and the API, not for the agents. The Kubernetes runner
-  is the one that isolates a run; which runner an instance uses is the operator's choice.
+  opens every workspace's stored credentials. Under the local runner, the isolation between
+  workspaces holds for people reading through the UI and the API, not for the agents. The
+  Kubernetes and Docker runners are the ones that isolate a run; which runner an instance uses
+  is the operator's choice.
 - **A run pod is as isolated as its cluster makes it.** Its container shares the node's kernel
   unless `runtime_class` names a sandboxing runtime. The start-up check tries the API server,
   the node and the metadata endpoints, not every address of the cluster: a cluster whose pods,
   services or nodes have addresses outside the private ranges, public IPv6 ones for instance,
   adds them to the policy's exceptions itself. The number of processes a pod may start is the
   kubelet's `podPidsLimit`.
-- **A run pod installs its repository's tools on every author and releaser run**: nothing of a
-  run outlives its pod, so a repository with a heavy `mise.toml` pays its download each time.
+- **A run container is as isolated as its host makes it.** It shares the host's kernel unless
+  `runtime` names a sandboxing runtime. The firewall is the host's IPv4 rules, which a reboot
+  drops until the operator applies them again, and the check tries the host, the database, the
+  metadata endpoints and one other container, not every address the host routes to: another
+  machine of the host's network stays out of reach only through the firewall's ranges. Nothing
+  bounds the disk a run's files take but the filesystem of the engine's data root.
+- **A run pod or container installs its repository's tools on every author and releaser run**:
+  nothing of a run outlives its pod or container, so a repository with a heavy `mise.toml` pays
+  its download each time.
 - **A message reaches an agent when it reads.** The unread messages come with each start and
   resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
   with `done`; nothing interrupts it mid-run.
@@ -1488,8 +1548,9 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   commands it runs, the credential of the run included: the agent can print it into its
   transcript, a file or a commit, and a prompt injected into it can send it wherever the run
   reaches, the internet included. The Kubernetes runner keeps it to the run's own pod, where its
-  Secret is the only one, but not from the agent. Issue #66 tracks a model proxy that gives each
-  run a token of its own in place of the provider's credential.
+  Secret is the only one, and the Docker runner to the run's own container, but not from the
+  agent. Issue #66 tracks a model proxy that gives each run a token of its own in place of the
+  provider's credential.
 - **The `[env]` of the branch's `mise.toml` reaches the author's and the releaser's pi.** The
   runner gives pi itself the environment mise computes in the checked-out branch, leaving out
   only the variables the run sets. A branch whose `mise.toml` sets `NODE_OPTIONS` or a proxy

@@ -249,8 +249,8 @@ pub enum ConfigError {
     #[error("`{0}` in `auth.email_allowlist` is neither an email address nor `@` and a domain")]
     EmailPattern(String),
     #[error(
-        "the project `{0}` turns the broker on, and the run pods cannot reach it: set \
-         `runner.kubernetes.broker`"
+        "the project `{0}` turns the broker on, and the runs cannot reach it: set the runner's \
+         `broker`, `runner.kubernetes.broker` or `runner.docker.broker`"
     )]
     UnreachableBroker(String),
     #[error(
@@ -260,6 +260,13 @@ pub enum ConfigError {
     BrokerOutsideTheCluster,
     #[error("`{0}` in `model_providers.openai_compatible_hosts` is not `host` or `host:port`")]
     OpenaiCompatibleHost(String),
+    #[error("`runner.kubernetes` and `runner.docker` are both set: pick one runner")]
+    TwoRunners,
+    #[error(
+        "`runner.docker.instance` is `{0}`: lowercase letters, digits and dashes only, from a \
+         letter or a digit"
+    )]
+    InstanceName(String),
 }
 
 impl OperatorConfig {
@@ -290,15 +297,15 @@ impl OperatorConfig {
                     format!("the context of `{}`", project.name)
                 })?;
             }
-            if project.broker
-                && self
-                    .runner
-                    .kubernetes
-                    .as_ref()
-                    .is_some_and(|k| k.broker.is_none())
-            {
+            if project.broker && !self.runner.reaches_broker() {
                 return Err(ConfigError::UnreachableBroker(project.name.clone()));
             }
+        }
+        if self.runner.kubernetes.is_some() && self.runner.docker.is_some() {
+            return Err(ConfigError::TwoRunners);
+        }
+        if let Some(docker) = &self.runner.docker {
+            docker.validate()?;
         }
         if self
             .runner
@@ -393,6 +400,24 @@ pub struct RunnerConfig {
     /// Starts each run in a Kubernetes pod of its own instead of a process of fournil's user.
     #[serde(default)]
     pub kubernetes: Option<KubernetesConfig>,
+    /// Starts each run in a container of its own, on one Docker or Podman host, instead of a
+    /// process of fournil's user.
+    #[serde(default)]
+    pub docker: Option<DockerConfig>,
+}
+
+impl RunnerConfig {
+    /// Where the broker listens for the runs, when they run apart from fournil's host.
+    #[must_use]
+    pub fn broker(&self) -> Option<&BrokerEndpoint> {
+        let kubernetes = self.kubernetes.as_ref().and_then(|k| k.broker.as_ref());
+        kubernetes.or_else(|| self.docker.as_ref().and_then(|d| d.broker.as_ref()))
+    }
+
+    /// Whether the runs reach a broker on fournil's loopback, or where the runner says.
+    fn reaches_broker(&self) -> bool {
+        (self.kubernetes.is_none() && self.docker.is_none()) || self.broker().is_some()
+    }
 }
 
 impl Default for RunnerConfig {
@@ -403,6 +428,7 @@ impl Default for RunnerConfig {
             stop_grace: stop_grace(),
             local: LocalRunnerSettings::default(),
             kubernetes: None,
+            docker: None,
         }
     }
 }
@@ -494,14 +520,165 @@ pub struct KubernetesConfig {
     pub broker: Option<BrokerEndpoint>,
 }
 
-/// The broker's address on the pod network.
+/// The broker's address where the runs reach it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BrokerEndpoint {
     /// The address the broker binds, such as `0.0.0.0:7070`.
     pub listen: SocketAddr,
-    /// The URL the run pods reach it at, such as a Service's: `http://fournil-broker.fournil.svc:7070`.
+    /// The URL the runs reach it at, such as a Service's: `http://fournil-broker.fournil.svc:7070`.
     pub url: String,
+}
+
+/// The Docker or Podman host the runs' containers start on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DockerConfig {
+    /// The Unix socket of the engine's API: a rootless Docker's or Podman's, preferably.
+    #[serde(default = "docker_socket")]
+    pub socket: PathBuf,
+    /// The name of this instance of fournil on the host, which labels its containers: it
+    /// removes those its previous run left, and no other's.
+    #[serde(default = "docker_instance")]
+    pub instance: String,
+    /// The network of the run containers, which the operator creates and filters.
+    #[serde(default = "runs_network")]
+    pub network: String,
+    /// The image the run containers start from, with the engine and git.
+    pub image: String,
+    /// The OCI runtime the run containers run with, a sandboxing one such as gVisor's `runsc`.
+    #[serde(default)]
+    pub runtime: Option<String>,
+    /// The most memory a run container may use, its `/tmp` included: bytes, or a number and
+    /// `k`, `m` or `g`.
+    #[serde(default = "docker_memory", with = "byte_size")]
+    pub memory: u64,
+    /// The CPU a run container may use, in CPUs, such as `1.5`.
+    #[serde(default = "docker_cpus", with = "nano_cpus")]
+    pub cpus: u64,
+    /// The most processes a run container may hold.
+    #[serde(default = "docker_pids")]
+    pub pids: u32,
+    /// How long a run container may live: it ends past that, whatever fournil does.
+    #[serde(default = "pod_deadline", with = "humantime_serde")]
+    pub deadline: Duration,
+    /// Where the broker listens for the run containers, when a project turns it on: an
+    /// address of the host on the runs' network, which its firewall lets them reach.
+    #[serde(default)]
+    pub broker: Option<BrokerEndpoint>,
+}
+
+impl DockerConfig {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let instance = &self.instance;
+        let valid = instance
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            && instance
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric());
+        if valid {
+            Ok(())
+        } else {
+            Err(ConfigError::InstanceName(instance.clone()))
+        }
+    }
+}
+
+fn docker_socket() -> PathBuf {
+    PathBuf::from("/var/run/docker.sock")
+}
+
+fn docker_instance() -> String {
+    "fournil".to_owned()
+}
+
+fn runs_network() -> String {
+    "fournil-runs".to_owned()
+}
+
+fn docker_memory() -> u64 {
+    4 << 30
+}
+
+fn docker_cpus() -> u64 {
+    2_000_000_000
+}
+
+fn docker_pids() -> u32 {
+    4096
+}
+
+/// A size in bytes, written as a number of bytes or as a string such as `512m` or `4g`.
+mod byte_size {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Written {
+        Bytes(u64),
+        Text(String),
+    }
+
+    pub fn parse(text: &str) -> Option<u64> {
+        let text = text.trim().to_ascii_lowercase();
+        let text = text.strip_suffix('b').unwrap_or(&text);
+        let (number, shift) = match text.chars().last()? {
+            'k' => (&text[..text.len() - 1], 10),
+            'm' => (&text[..text.len() - 1], 20),
+            'g' => (&text[..text.len() - 1], 30),
+            _ => (text, 0),
+        };
+        number.parse::<u64>().ok()?.checked_mul(1 << shift)
+    }
+
+    #[allow(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "serde's `with` passes the field by reference"
+    )]
+    pub fn serialize<S: Serializer>(bytes: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(*bytes)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        match Written::deserialize(deserializer)? {
+            Written::Bytes(bytes) => Ok(bytes),
+            Written::Text(text) => parse(&text).ok_or_else(|| {
+                de::Error::custom(format!("`{text}` is no size: write `512m` or `4g`"))
+            }),
+        }
+    }
+}
+
+/// A share of CPUs, written in CPUs and kept in billionths of a CPU.
+mod nano_cpus {
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    const NANOS: f64 = 1e9;
+
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::trivially_copy_pass_by_ref,
+        reason = "a CPU share has far fewer digits than an f64 holds, and serde's `with` passes \
+                  the field by reference"
+    )]
+    pub fn serialize<S: Serializer>(nanos: &u64, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(*nanos as f64 / NANOS)
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the value is checked positive and finite, and rounded, first"
+    )]
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+        let cpus = f64::deserialize(deserializer)?;
+        if !cpus.is_finite() || cpus <= 0.0 || cpus > 1e6 {
+            return Err(de::Error::custom(format!("`{cpus}` is no share of CPUs")));
+        }
+        Ok((cpus * NANOS).round() as u64)
+    }
 }
 
 fn runs_namespace() -> String {
@@ -896,6 +1073,87 @@ mod tests {
         let result = config.validate();
 
         assert!(matches!(result, Err(ConfigError::BrokerOutsideTheCluster)));
+    }
+
+    fn in_containers(docker: &serde_json::Value) -> OperatorConfig {
+        let mut json = minimal();
+        json["runner"] = serde_json::json!({ "docker": docker });
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn reads_the_container_limits_as_written() {
+        let config = in_containers(&serde_json::json!({
+            "image": "fournil-run:1",
+            "memory": "512m",
+            "cpus": 1.5,
+        }));
+
+        let docker = config.runner.docker.unwrap();
+
+        assert_eq!((docker.memory, docker.cpus), (512 << 20, 1_500_000_000));
+    }
+
+    #[test]
+    fn bounds_the_run_containers_by_default() {
+        let config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
+
+        let docker = config.runner.docker.unwrap();
+
+        assert_eq!(
+            (
+                docker.memory,
+                docker.cpus,
+                docker.pids,
+                docker.network.as_str()
+            ),
+            (4 << 30, 2_000_000_000, 4096, "fournil-runs")
+        );
+    }
+
+    #[test]
+    fn refuses_a_size_it_cannot_read() {
+        let mut json = minimal();
+        json["runner"] = serde_json::json!({"docker": {"image": "i", "memory": "4 tons"}});
+
+        let result = serde_json::from_value::<OperatorConfig>(json);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn refuses_two_isolated_runners() {
+        let mut config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
+        config.runner.kubernetes = in_pods(None).runner.kubernetes;
+
+        let result = config.validate();
+
+        assert!(matches!(result, Err(ConfigError::TwoRunners)), "{result:?}");
+    }
+
+    #[test]
+    fn refuses_an_instance_name_docker_cannot_carry() {
+        let config = in_containers(&serde_json::json!({"image": "i", "instance": "Prod/1"}));
+
+        let result = config.validate();
+
+        assert!(
+            matches!(result, Err(ConfigError::InstanceName(_))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_a_broker_the_run_containers_cannot_reach() {
+        let mut config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
+        config.projects[0].broker = true;
+
+        let result = config.validate();
+
+        assert!(
+            matches!(result, Err(ConfigError::UnreachableBroker(_))),
+            "{result:?}"
+        );
     }
 
     #[test]

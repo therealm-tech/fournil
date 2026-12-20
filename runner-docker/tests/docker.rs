@@ -1,0 +1,547 @@
+//! Runs against the disposable Docker host `task dind:up` starts: `task test:docker`. Each test
+//! starts real runs in containers, whose engine is a shell script probing what the container
+//! can see and reach.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use artifact_store_local::LocalArtifactStore;
+use bollard::Docker;
+use bollard::models::ContainerCreateBody;
+use bollard::query_parameters::{CreateContainerOptionsBuilder, ListContainersOptionsBuilder};
+use domain::budget::Amount;
+use domain::outcome::{AuthorOutcome, Outcome, Role};
+use domain::ports::artifacts::ArtifactStore;
+use domain::ports::broker::MockBroker;
+use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
+use domain::ports::runner::Runner;
+use domain::repo::RepoRef;
+use domain::run::{
+    Charge, CommitId, GitRemote, Manifest, Model, ModelAccess, RunEnd, RunId, RunInput, RunModel,
+    RunSpec, SessionId, TargetSpec, TicketText, Usd, WorkspaceSpec,
+};
+use domain::secret::Secret;
+use domain::ticket::{IssueNumber, TicketId};
+use runner_docker::{Containers, ContainersConfig, ContainersError, DockerRunner, container};
+use runner_local::LocalRunnerConfig;
+
+const INSTANCE: &str = "fournil-test";
+const RUNS: &str = "fournil-runs";
+const IMAGE: &str = "fournil-run:dev";
+const GATEWAY: &str = "172.30.0.1";
+const CREDENTIAL: &str = "FOURNIL_TEST_CREDENTIAL";
+/// The variable the engine of every test run takes its model credential from.
+const MODEL_KEY: &str = "FOURNIL_TEST_MODEL_KEY";
+
+type TestRunner = DockerRunner<MockEngine, LocalArtifactStore, MockBroker>;
+
+/// The Docker host at `$FOURNIL_TEST_DOCKER_HOST`, refused unless it holds the networks made
+/// for these tests: they create and remove containers.
+async fn docker() -> Docker {
+    let host = std::env::var("FOURNIL_TEST_DOCKER_HOST")
+        .expect("FOURNIL_TEST_DOCKER_HOST names the test Docker host");
+    let docker = Docker::connect_with_http(&host, 120, bollard::API_DEFAULT_VERSION).unwrap();
+    assert!(
+        docker.inspect_network("fournil-leaky", None).await.is_ok(),
+        "refusing {host}: not the test Docker host"
+    );
+    docker
+}
+
+/// The address of the container `name` on the network `network`.
+async fn address(name: &str, network: &str) -> String {
+    docker()
+        .await
+        .inspect_container(name, None)
+        .await
+        .unwrap()
+        .network_settings
+        .and_then(|s| s.networks)
+        .and_then(|mut n| n.remove(network))
+        .and_then(|e| e.ip_address)
+        .unwrap()
+}
+
+async fn database() -> (String, u16) {
+    (address("database", "bridge").await, 5432)
+}
+
+async fn config(network: &str) -> ContainersConfig {
+    ContainersConfig {
+        forbidden: vec![database().await],
+        ..ContainersConfig::new(INSTANCE, network, IMAGE)
+    }
+}
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.com")
+        .env("GIT_COMMITTER_NAME", "Test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.com")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+
+/// The engine's output: `done` once the author is done, nothing else.
+fn read_line(line: &str) -> Option<EngineEvent> {
+    (line == "done").then(|| EngineEvent::Finished {
+        outcome: Outcome::Author(AuthorOutcome::Done {
+            summary: "Probed.".into(),
+        }),
+        session: SessionId("s1".into()),
+        usage: domain::budget::Usage {
+            tokens: domain::budget::Tokens(1),
+            cost: Some(Usd(0.0)),
+        },
+    })
+}
+
+/// An engine that runs `script` with `sh`, `$STATE` its state directory.
+fn engine(script: &str) -> MockEngine {
+    let script = script.to_owned();
+    let mut engine = MockEngine::new();
+    engine
+        .expect_invocation()
+        .returning(move |_, dirs, _| Invocation {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.clone()],
+            env: vec![("STATE".into(), dirs.engine_state.display().to_string())],
+            secret_env: vec![(MODEL_KEY.into(), Secret::new("a-model-key"))],
+            stdin: Some("the ticket".into()),
+            files: Vec::new(),
+        });
+    engine.expect_reader().returning(|_, _| {
+        let mut reader = MockStreamReader::new();
+        reader
+            .expect_read_line()
+            .returning(|line| Ok(read_line(line)));
+        reader
+    });
+    engine
+}
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    target: PathBuf,
+    base: CommitId,
+    artifacts: LocalArtifactStore,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("forge/shop");
+        std::fs::create_dir_all(&target).unwrap();
+        git(&target, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(target.join("README.md"), "shop\n").unwrap();
+        git(&target, &["add", "."]);
+        git(&target, &["commit", "--quiet", "--message", "README.md"]);
+        let base = CommitId(git(&target, &["rev-parse", "HEAD"]));
+        let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
+        Self {
+            dir,
+            target,
+            base,
+            artifacts,
+        }
+    }
+
+    async fn runner(&self, script: &str) -> TestRunner {
+        let mut config = LocalRunnerConfig::new(self.dir.path().join("runner"));
+        config.stop_grace = Duration::from_secs(2);
+        config.pass_env = vec![CREDENTIAL.to_owned()];
+        let containers = Containers::connect(docker().await, self::config(RUNS).await)
+            .await
+            .unwrap();
+        let mut broker = MockBroker::new();
+        broker.expect_close().return_const(());
+        DockerRunner::with_host(
+            config,
+            containers,
+            engine(script),
+            self.artifacts.clone(),
+            broker,
+        )
+    }
+
+    fn spec(&self, run: &str) -> RunSpec {
+        RunSpec {
+            run: RunId(run.into()),
+            ticket: TicketId {
+                repo: RepoRef::new("github", "acme/shop"),
+                issue: IssueNumber(7),
+            },
+            role: Role::Author,
+            milestone: None,
+            model: RunModel {
+                id: Model("claude-opus-5-5".into()),
+                access: ModelAccess::AnthropicApiKey(Secret::new("a-model-key")),
+                priced: true,
+            },
+            budget: Amount::Usd(Usd(5.0)),
+            charge: Charge {
+                workspace: uuid::Uuid::nil(),
+                profile: None,
+            },
+            resume: None,
+            workspace: WorkspaceSpec {
+                target: TargetSpec {
+                    repo: RepoRef::new("github", "acme/shop"),
+                    remote: GitRemote {
+                        url: self.target.display().to_string(),
+                        username: "x-access-token".into(),
+                        token: Secret::new("forge-token"),
+                    },
+                    base: self.base.clone(),
+                    checkout: self.base.0.clone(),
+                },
+                mirrors: Vec::new(),
+            },
+            input: RunInput::Ticket(TicketText {
+                title: "Probe".into(),
+                body: "Probe the container.".into(),
+            }),
+            broker_project: None,
+        }
+    }
+
+    /// Runs `script` in a run container to its end; returns the run's manifest.
+    async fn run(&self, run: &str, script: &str) -> Manifest {
+        let runner = self.runner(script).await;
+        let id = RunId(run.into());
+        runner.start(self.spec(run)).await.unwrap();
+        tokio::time::timeout(Duration::from_mins(3), async {
+            while runner.list_active().await.unwrap().contains(&id) {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .expect("the run never ended");
+        self.artifacts.manifest(&id).await.unwrap().unwrap()
+    }
+
+    /// Runs `script` in a run container; returns what it wrote to `$STATE/probe`.
+    async fn probe(&self, run: &str, script: &str) -> String {
+        self.run(run, &format!("{{ {script} ; }} > \"$STATE/probe\" 2>&1"))
+            .await;
+        let state = self
+            .artifacts
+            .engine_state_dir(&RunId(run.into()))
+            .await
+            .unwrap();
+        std::fs::read_to_string(state.join("probe"))
+            .unwrap_or_default()
+            .trim()
+            .to_owned()
+    }
+}
+
+/// A shell function `reach <host> <port>` printing `open` or `closed`.
+const REACH: &str = r#"reach() { timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null && echo open || echo closed; }"#;
+
+async fn reach(run: &str, host: &str, port: u16) -> String {
+    Fixture::new()
+        .probe(run, &format!("{REACH}; reach {host} {port}"))
+        .await
+}
+
+/// The run containers of the test instance, by name.
+async fn run_containers() -> Vec<String> {
+    let options = ListContainersOptionsBuilder::default()
+        .all(true)
+        .filters(&container::filters(INSTANCE))
+        .build();
+    docker()
+        .await
+        .list_containers(Some(options))
+        .await
+        .unwrap()
+        .into_iter()
+        .flat_map(|c| c.names.unwrap_or_default())
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn refuses_a_network_that_lets_runs_reach_the_host() {
+    let config = config("fournil-leaky").await;
+
+    let result = Containers::connect(docker().await, config).await;
+
+    assert!(
+        matches!(&result, Err(ContainersError::Leaking { reached, .. }) if reached.contains(":2375")),
+        "{:?}",
+        result.err()
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn refuses_an_image_the_host_does_not_have() {
+    let config = ContainersConfig {
+        image: "fournil-run:missing".to_owned(),
+        ..config(RUNS).await
+    };
+
+    let result = Containers::connect(docker().await, config).await;
+
+    assert!(
+        matches!(result, Err(ContainersError::MissingImage(_))),
+        "{:?}",
+        result.err()
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn removes_the_containers_a_previous_instance_left() {
+    let docker = docker().await;
+    let left = ContainerCreateBody {
+        image: Some(IMAGE.to_owned()),
+        labels: Some(HashMap::from_iter(
+            container::filters(INSTANCE)["label"]
+                .iter()
+                .filter_map(|l| l.split_once('='))
+                .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        )),
+        ..ContainerCreateBody::default()
+    };
+    let options = CreateContainerOptionsBuilder::default()
+        .name("fournil-test-left")
+        .build();
+    docker.create_container(Some(options), left).await.unwrap();
+
+    Containers::connect(docker, config(RUNS).await)
+        .await
+        .unwrap();
+
+    assert!(
+        run_containers().await.is_empty(),
+        "{:?}",
+        run_containers().await
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn bundles_the_commits_the_agent_made_in_its_container() {
+    let fx = Fixture::new();
+    let script = "echo change > f.txt && git add f.txt && git commit --quiet --message change \
+                  && echo done";
+
+    let manifest = fx.run("bundle", script).await;
+
+    assert!(
+        matches!(manifest.end, Some(RunEnd::Finished { .. })),
+        "{:?}",
+        manifest.end
+    );
+    assert!(manifest.bundle.is_some_and(|b| b.base == fx.base));
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn removes_the_container_once_the_run_ends() {
+    let fx = Fixture::new();
+
+    fx.run("cleanup", "echo done").await;
+
+    let left = run_containers().await;
+    assert!(left.is_empty(), "containers left: {left:?}");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn runs_as_an_unprivileged_user_with_no_capability() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "user",
+            "id -u; awk '/^Cap(Eff|Prm|Bnd)/ { print $2 }' /proc/self/status; \
+             grep NoNewPrivs /proc/self/status | awk '{ print $2 }'",
+        )
+        .await;
+
+    assert_eq!(
+        probe,
+        "65532\n0000000000000000\n0000000000000000\n0000000000000000\n1"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn cannot_write_to_its_root_filesystem() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "rootfs",
+            "touch /usr/planted 2>/dev/null && echo written || echo refused",
+        )
+        .await;
+
+    assert_eq!(probe, "refused");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn mounts_nothing_but_its_own_directories() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "mounts",
+            "awk '$2 ~ /^\\/(fournil|tmp|var\\/run|run)/ { print $2 }' /proc/mounts | sort",
+        )
+        .await;
+
+    assert_eq!(probe, "/fournil\n/tmp");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn gives_the_engine_its_credential() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "credential",
+            &format!("test -n \"${CREDENTIAL}\" && echo set"),
+        )
+        .await;
+
+    assert_eq!(probe, "set");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn gives_the_engine_its_model_credential() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "model-key",
+            &format!("test \"${MODEL_KEY}\" = a-model-key && echo set"),
+        )
+        .await;
+
+    assert_eq!(probe, "set");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn resolves_names() {
+    let fx = Fixture::new();
+
+    let probe = fx
+        .probe(
+            "dns",
+            "getent hosts example.com >/dev/null && echo resolved || echo failed",
+        )
+        .await;
+
+    assert_eq!(probe, "resolved");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn reaches_the_internet() {
+    let reached = reach("internet", "example.com", 443).await;
+
+    assert_eq!(reached, "open");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn reaches_the_broker_on_its_port() {
+    let reached = reach("broker", GATEWAY, 7070).await;
+
+    assert_eq!(reached, "open");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn cannot_reach_the_host_on_another_port() {
+    let reached = reach("host-port", GATEWAY, 7071).await;
+
+    assert_eq!(reached, "closed");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn cannot_reach_the_docker_api() {
+    let reached = reach("docker-api", GATEWAY, 2375).await;
+
+    assert_eq!(reached, "closed");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn cannot_reach_the_database() {
+    let (ip, port) = database().await;
+
+    let reached = reach("database", &ip, port).await;
+
+    assert_eq!(reached, "closed");
+}
+
+/// Starts a container of the runs' network that is no run of the test instance, listening on
+/// 9418; returns its address.
+async fn peer() -> String {
+    let docker = docker().await;
+    let name = "fournil-test-peer";
+    let _ = docker
+        .remove_container(
+            name,
+            Some(
+                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                    .force(true)
+                    .build(),
+            ),
+        )
+        .await;
+    let body = ContainerCreateBody {
+        image: Some(IMAGE.to_owned()),
+        cmd: Some(
+            [
+                "git",
+                "daemon",
+                "--reuseaddr",
+                "--base-path=/tmp",
+                "--port=9418",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        ),
+        host_config: Some(bollard::models::HostConfig {
+            network_mode: Some(RUNS.to_owned()),
+            auto_remove: Some(true),
+            ..bollard::models::HostConfig::default()
+        }),
+        ..ContainerCreateBody::default()
+    };
+    let options = CreateContainerOptionsBuilder::default().name(name).build();
+    docker.create_container(Some(options), body).await.unwrap();
+    docker.start_container(name, None).await.unwrap();
+    address(name, RUNS).await
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn cannot_reach_another_container_of_its_network() {
+    let ip = peer().await;
+
+    let reached = reach("peer", &ip, 9418).await;
+
+    assert_eq!(reached, "closed");
+}

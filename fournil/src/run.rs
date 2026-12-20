@@ -7,13 +7,14 @@ use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
 use broker::MessageBroker;
-use domain::config::{KubernetesConfig, OperatorConfig};
+use domain::config::{DockerConfig, KubernetesConfig, OperatorConfig};
 use domain::event::Event;
 use domain::ports::event_log::EventLog;
 use engine_pi::{BinaryError, CatalogueError, Pi};
 use event_log_jsonl::{JsonlEventLog, read_events};
 use notifier_webhook::WebhookNotifier;
 use puller::Puller;
+use runner_docker::{Containers, ContainersConfig, ContainersError};
 use runner_kubernetes::{Pods, PodsConfig, PodsError};
 use runner_local::host::Host;
 use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
@@ -53,6 +54,8 @@ pub enum RunError {
     Broker(#[source] std::io::Error),
     #[error("cannot start the runs in Kubernetes pods")]
     Pods(#[from] PodsError),
+    #[error("cannot start the runs in containers")]
+    Containers(#[from] ContainersError),
     #[error(transparent)]
     CredentialKey(#[from] KeyError),
     #[error(transparent)]
@@ -116,7 +119,20 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
         let runner = HostRunner::with_host(
             settings,
             pods,
-            engine.launched_as(runner_kubernetes::pod::PI),
+            engine.launched_as(runner_container::paths::PI),
+            started.artifacts.clone(),
+            started.events.clone(),
+        );
+        Box::pin(started.reconcile(runner)).await;
+    } else if let Some(docker) = &config.runner.docker {
+        let client = runner_docker::client(&docker.socket)?;
+        let containers = containers_config(docker, database.address());
+        let containers = Containers::connect(client, containers).await?;
+        info!(network = %docker.network, "starting the runs in containers of their own");
+        let runner = HostRunner::with_host(
+            settings,
+            containers,
+            engine.launched_as(runner_container::paths::PI),
             started.artifacts.clone(),
             started.events.clone(),
         );
@@ -270,6 +286,20 @@ fn pods_config(kubernetes: &KubernetesConfig) -> PodsConfig {
     }
 }
 
+/// Where and how the run containers start: the operator's `[runner.docker]` section; a run
+/// must not reach the database at `database`.
+fn containers_config(docker: &DockerConfig, database: Option<(String, u16)>) -> ContainersConfig {
+    ContainersConfig {
+        runtime: docker.runtime.clone(),
+        memory: docker.memory,
+        nano_cpus: docker.cpus,
+        pids: docker.pids,
+        deadline: docker.deadline,
+        forbidden: database.into_iter().collect(),
+        ..ContainersConfig::new(&docker.instance, &docker.network, &docker.image)
+    }
+}
+
 /// The runner's settings: the operator's `[runner]` section and its `[runner.local]`, and where it keeps its runs.
 fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError> {
     let runner = &config.runner;
@@ -294,7 +324,7 @@ fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError>
 type BrokerServer = (CancellationToken, JoinHandle<std::io::Result<()>>);
 
 /// The broker every component appends through, so that it sees a ticket let go, and its
-/// server when a project turns it on: on the loopback, or where the run pods reach it.
+/// server when a project turns it on: on the loopback, or where the runner's runs reach it.
 async fn start_broker<L: EventLog + 'static>(
     config: &OperatorConfig,
     log: L,
@@ -303,12 +333,7 @@ async fn start_broker<L: EventLog + 'static>(
     if !config.projects.iter().any(|p| p.broker) {
         return Ok((MessageBroker::new(log, "", history), None));
     }
-    let endpoint = config
-        .runner
-        .kubernetes
-        .as_ref()
-        .and_then(|k| k.broker.as_ref());
-    let (listener, url) = match endpoint {
+    let (listener, url) = match config.runner.broker() {
         Some(endpoint) => broker::bind(endpoint.listen, &endpoint.url).await,
         None => broker::bind_loopback().await,
     }

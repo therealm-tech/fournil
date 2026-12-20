@@ -205,6 +205,21 @@ task test:kubernetes
 task cluster:down
 ```
 
+The Docker runner's tests start real runs on a disposable Docker host, `fournil-test-docker`: a
+Docker in a privileged container of yours, its API published on `127.0.0.1:23750` alone. They
+check what a run container can see and reach, that `fournil run` refuses a network that lets it
+reach the host, and that its commits come back. They download the Docker image, about 110 MB, on
+the first run. `task test:docker` starts the host when it is missing, builds the run image and
+loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
+in it: the runs' network filtered by [runner-docker/firewall.sh](runner-docker/firewall.sh), as
+the README sets it up, a network left unfiltered, a database and services of the host to probe.
+The tests refuse a Docker host without that unfiltered network:
+
+```sh
+task test:docker
+task dind:down
+```
+
 A new behaviour comes with its tests, a fix with the test that would have caught it. A test reads
 as given, when, then, and its name states the behaviour. The ports of the `domain` crate have
 generated mocks behind its `mock` feature: a crate testing against a port adds

@@ -5,8 +5,8 @@ use super::*;
 
 fn hosts(entries: &[&str]) -> ModelProvidersConfig {
     ModelProvidersConfig {
-        key_file: None,
         openai_compatible_hosts: entries.iter().map(|&e| e.to_owned()).collect(),
+        ..ModelProvidersConfig::default()
     }
 }
 

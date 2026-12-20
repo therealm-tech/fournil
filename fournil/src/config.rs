@@ -122,7 +122,8 @@ auto_merge = true
 auto_release = { enabled = true, grace = "30m" }
 
 [model_providers]
-key_file = "/run/secrets/fournil-credential-key"
+private_key_file = "/run/secrets/model-credentials.pem"
+public_key_file = "/run/secrets/model-credentials.pub"
 
 [engines.pi]
 pass_env = ["HTTPS_PROXY"]

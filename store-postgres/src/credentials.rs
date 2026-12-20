@@ -1,101 +1,133 @@
-//! The model providers' credentials, sealed with AES-256-GCM under a key derived from the
-//! operator's key file, which never enters the database. Each ciphertext is bound to its row
-//! and to where it goes: its workspace, its provider and its base URL are the associated data,
-//! so that one copied to another row, or left on a row whose base URL changed, does not open.
+//! The model providers' credentials, sealed with HPKE (RFC 9180) to the operator's public key,
+//! in its base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM: whoever holds
+//! the public key seals, only the private key opens. Each ciphertext is bound to its row and to
+//! where it goes: its workspace, its provider and its base URL are the associated data, so that
+//! one copied to another row, or left on a row whose base URL changed, does not open.
 
+mod legacy;
+#[cfg(test)]
+pub(crate) mod tests;
+
+use std::fs::OpenOptions;
+use std::io::Write as _;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
-use aes_gcm::Aes256Gcm;
-use aes_gcm::aead::{Aead as _, Generate as _, KeyInit as _, Nonce, Payload};
 use domain::secret::Secret;
-use hkdf::Hkdf;
-use sha2::Sha256;
+use hpke::{Deserializable as _, Kem as _, OpModeR, OpModeS, Serializable as _};
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
-/// Below this many bytes, a key file is refused.
-pub const MIN_KEY_LEN: usize = 32;
+pub use legacy::{LegacyKey, LegacySealed, MIN_KEY_LEN};
 
-const INFO: &[u8] = b"fournil model credentials v1";
+type Kem = hpke::kem::X25519HkdfSha256;
+type Kdf = hpke::kdf::HkdfSha256;
+type Aead = hpke::aead::AesGcm256;
+type PrivateKey = <Kem as hpke::Kem>::PrivateKey;
+type PublicKey = <Kem as hpke::Kem>::PublicKey;
+type EncappedKey = <Kem as hpke::Kem>::EncappedKey;
+
+const INFO: &[u8] = b"fournil model credentials v2";
 const AAD_PREFIX: &[u8] = b"fournil-provider";
+
+const PRIVATE_KEY_TAG: &str = "PRIVATE KEY";
+const PUBLIC_KEY_TAG: &str = "PUBLIC KEY";
+/// The DER of an X25519 key up to its 32 bytes, in a PKCS#8 v1 `PrivateKeyInfo` and in a
+/// `SubjectPublicKeyInfo` (RFC 8410 §7 and §10): what `openssl genpkey -algorithm X25519`
+/// writes. DER has one encoding for each value, so no other prefix holds such a key.
+const PRIVATE_KEY_DER_PREFIX: [u8; 16] = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04, 0x20,
+];
+const PUBLIC_KEY_DER_PREFIX: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00,
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
-    #[error("cannot read the model credentials key file {path}")]
-    File {
+    #[error("cannot read the key file {path}")]
+    Read {
         path: PathBuf,
         #[source]
         source: std::io::Error,
     },
-    #[error("the model credentials key holds {0} bytes, fewer than {MIN_KEY_LEN}")]
+    #[error("the key file {path} does not hold an X25519 {expected} in PEM")]
+    Format {
+        path: PathBuf,
+        expected: &'static str,
+    },
+    #[error("cannot write the key file {path}")]
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("the symmetric key holds {0} bytes, fewer than {MIN_KEY_LEN}")]
     TooShort(usize),
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialError {
-    #[error("the system's random generator failed")]
-    Random,
-    #[error("the credential does not open with this key, workspace, provider and base URL")]
-    Open,
     #[error("the credential cannot be sealed")]
     Seal,
+    #[error("the credential is sealed under a key that is not configured")]
+    NoKey,
+    #[error("the credential does not open with this key, workspace, provider and base URL")]
+    Open,
 }
 
-/// The key that seals and opens the credentials.
-#[derive(Clone)]
-pub struct CredentialKey(Aes256Gcm);
-
-impl std::fmt::Debug for CredentialKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("CredentialKey(***)")
-    }
-}
-
-/// A credential as the database keeps it.
+/// A credential sealed with HPKE, as the database keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sealed {
-    pub nonce: Vec<u8>,
+    /// The public key it is sealed to.
+    pub recipient: Vec<u8>,
+    pub encapsulated_key: Vec<u8>,
     pub ciphertext: Vec<u8>,
 }
 
-impl CredentialKey {
-    /// The key derived from `master` with HKDF-SHA256, under an info of its own: no other key
-    /// of fournil is derived the same way.
+/// A credential as the database keeps it: sealed to a public key, or with the symmetric key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stored {
+    Sealed(Sealed),
+    Legacy(LegacySealed),
+}
+
+/// The public key, which seals and cannot open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealingKey(PublicKey);
+
+impl SealingKey {
+    /// The key in the PEM `SubjectPublicKeyInfo` at `path`.
     ///
     /// # Errors
     ///
-    /// A master key shorter than [`MIN_KEY_LEN`].
-    ///
-    /// # Panics
-    ///
-    /// Never: HKDF-SHA256 expands to up to 8160 bytes, and the key takes 32.
-    pub fn derive(master: &[u8]) -> Result<Self, KeyError> {
-        if master.len() < MIN_KEY_LEN {
-            return Err(KeyError::TooShort(master.len()));
-        }
-        let mut key = aes_gcm::Key::<Aes256Gcm>::default();
-        Hkdf::<Sha256>::new(None, master)
-            .expand(INFO, &mut key)
-            .expect("32 bytes is within what HKDF-SHA256 expands to");
-        Ok(Self(Aes256Gcm::new(&key)))
+    /// A file that cannot be read, or does not hold an X25519 public key in PEM.
+    pub fn read(path: &Path) -> Result<Self, KeyError> {
+        let der = decoded(&read(path)?, PUBLIC_KEY_TAG);
+        der.as_deref()
+            .and_then(|der| der.strip_prefix(&PUBLIC_KEY_DER_PREFIX))
+            .and_then(|bytes| PublicKey::from_bytes(bytes).ok())
+            .map(Self)
+            .ok_or_else(|| KeyError::Format {
+                path: path.to_owned(),
+                expected: "public key",
+            })
     }
 
-    /// The key derived from the bytes of the file at `path`, read as they are.
-    ///
-    /// # Errors
-    ///
-    /// A file that cannot be read, or holds fewer than [`MIN_KEY_LEN`] bytes.
-    pub fn read(path: &Path) -> Result<Self, KeyError> {
-        let master = std::fs::read(path).map_err(|source| KeyError::File {
-            path: path.to_owned(),
-            source,
-        })?;
-        Self::derive(&master)
+    /// The key as a PEM `SubjectPublicKeyInfo`.
+    #[must_use]
+    pub fn to_pem(&self) -> String {
+        let der = [&PUBLIC_KEY_DER_PREFIX[..], &self.to_bytes()].concat();
+        encoded(PUBLIC_KEY_TAG, der)
     }
 
     /// Seals `credential` for the provider `provider` of the workspace `workspace`, sent to
-    /// `base_url`, under a fresh nonce.
+    /// `base_url`, under a fresh ephemeral key.
     ///
     /// # Errors
+    ///
+    /// [`CredentialError::Seal`] when HPKE fails, which it does not with a valid public key.
+    ///
+    /// # Panics
     ///
     /// The system's random generator failed.
     pub fn seal(
@@ -105,22 +137,88 @@ impl CredentialKey {
         base_url: Option<&str>,
         credential: &Secret,
     ) -> Result<Sealed, CredentialError> {
-        let nonce = Nonce::<Aes256Gcm>::try_generate().map_err(|_| CredentialError::Random)?;
         let aad = associated_data(workspace, provider, base_url);
-        let ciphertext = self
-            .0
-            .encrypt(
-                &nonce,
-                Payload {
-                    msg: credential.expose().as_bytes(),
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| CredentialError::Seal)?;
+        let (encapsulated_key, ciphertext) = hpke::single_shot_seal::<Aead, Kdf, Kem>(
+            &OpModeS::Base,
+            &self.0,
+            INFO,
+            credential.expose().as_bytes(),
+            &aad,
+        )
+        .map_err(|_| CredentialError::Seal)?;
         Ok(Sealed {
-            nonce: nonce.to_vec(),
+            recipient: self.to_bytes(),
+            encapsulated_key: encapsulated_key.to_bytes().to_vec(),
             ciphertext,
         })
+    }
+
+    /// The key's 32 bytes, as [`Sealed::recipient`] names it.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.0.to_bytes().to_vec()
+    }
+}
+
+/// The private key, which opens what is sealed to its public key.
+#[derive(Clone)]
+pub struct OpeningKey {
+    private: PrivateKey,
+    public: SealingKey,
+}
+
+impl std::fmt::Debug for OpeningKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("OpeningKey(***)")
+    }
+}
+
+impl OpeningKey {
+    /// A new key pair, from the system's random generator.
+    ///
+    /// # Panics
+    ///
+    /// The system's random generator failed.
+    #[must_use]
+    pub fn generate() -> Self {
+        let (private, public) = Kem::gen_keypair();
+        Self {
+            private,
+            public: SealingKey(public),
+        }
+    }
+
+    /// The key in the PEM PKCS#8 `PrivateKeyInfo` at `path`.
+    ///
+    /// # Errors
+    ///
+    /// A file that cannot be read, or does not hold an X25519 private key in PEM.
+    pub fn read(path: &Path) -> Result<Self, KeyError> {
+        let der = decoded(&read(path)?, PRIVATE_KEY_TAG);
+        der.as_deref()
+            .and_then(|der| der.strip_prefix(&PRIVATE_KEY_DER_PREFIX))
+            .and_then(|bytes| PrivateKey::from_bytes(bytes).ok())
+            .map(|private| Self {
+                public: SealingKey(Kem::sk_to_pk(&private)),
+                private,
+            })
+            .ok_or_else(|| KeyError::Format {
+                path: path.to_owned(),
+                expected: "private key in PKCS#8",
+            })
+    }
+
+    /// The key as a PEM PKCS#8 `PrivateKeyInfo`.
+    #[must_use]
+    pub fn to_pem(&self) -> Zeroizing<String> {
+        let der = Zeroizing::new([&PRIVATE_KEY_DER_PREFIX[..], &self.private.to_bytes()].concat());
+        Zeroizing::new(encoded(PRIVATE_KEY_TAG, der.to_vec()))
+    }
+
+    /// The public key that seals what this key opens.
+    #[must_use]
+    pub fn sealing_key(&self) -> &SealingKey {
+        &self.public
     }
 
     /// Opens a credential sealed for the provider `provider` of the workspace `workspace`,
@@ -128,8 +226,8 @@ impl CredentialKey {
     ///
     /// # Errors
     ///
-    /// [`CredentialError::Open`] for one sealed under another key, for another row or for
-    /// another base URL.
+    /// [`CredentialError::NoKey`] for one sealed to another public key,
+    /// [`CredentialError::Open`] for one sealed for another row or base URL, or altered.
     pub fn open(
         &self,
         workspace: Uuid,
@@ -137,23 +235,137 @@ impl CredentialKey {
         base_url: Option<&str>,
         sealed: &Sealed,
     ) -> Result<Secret, CredentialError> {
-        let nonce = Nonce::<Aes256Gcm>::try_from(sealed.nonce.as_slice())
-            .map_err(|_| CredentialError::Open)?;
+        if sealed.recipient != self.public.to_bytes() {
+            return Err(CredentialError::NoKey);
+        }
+        let encapsulated_key =
+            EncappedKey::from_bytes(&sealed.encapsulated_key).map_err(|_| CredentialError::Open)?;
         let aad = associated_data(workspace, provider, base_url);
-        let plaintext = self
-            .0
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: &sealed.ciphertext,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| CredentialError::Open)?;
+        let plaintext = hpke::single_shot_open::<Aead, Kdf, Kem>(
+            &OpModeR::Base,
+            &self.private,
+            &encapsulated_key,
+            INFO,
+            &sealed.ciphertext,
+            &aad,
+        )
+        .map_err(|_| CredentialError::Open)?;
         String::from_utf8(plaintext)
             .map(Secret::new)
             .map_err(|_| CredentialError::Open)
     }
+
+    /// Writes the private key to `private_path`, readable by its owner only, then the public
+    /// key to `public_path`. Neither file may exist; when the public key cannot be written, the
+    /// private key file is removed.
+    ///
+    /// # Errors
+    ///
+    /// A file that exists or cannot be written.
+    pub fn write(&self, private_path: &Path, public_path: &Path) -> Result<(), KeyError> {
+        write_new(private_path, 0o600, self.to_pem().as_bytes())?;
+        write_new(public_path, 0o644, self.public.to_pem().as_bytes()).inspect_err(|_| {
+            std::fs::remove_file(private_path).ok();
+        })
+    }
+}
+
+/// The keys `fournil standalone` opens credentials with: the current private key, the previous ones
+/// of a rotation, and the symmetric key. Only the current key's public key seals.
+#[derive(Debug, Clone)]
+pub struct Keyring {
+    current: OpeningKey,
+    previous: Vec<OpeningKey>,
+    legacy: Option<LegacyKey>,
+}
+
+impl Keyring {
+    #[must_use]
+    pub fn new(current: OpeningKey, previous: Vec<OpeningKey>, legacy: Option<LegacyKey>) -> Self {
+        Self {
+            current,
+            previous,
+            legacy,
+        }
+    }
+
+    /// The public key credentials are sealed to again.
+    #[must_use]
+    pub fn sealing_key(&self) -> &SealingKey {
+        self.current.sealing_key()
+    }
+
+    /// Whether `stored` is sealed otherwise than to the current public key.
+    #[must_use]
+    pub fn is_stale(&self, stored: &Stored) -> bool {
+        match stored {
+            Stored::Sealed(sealed) => sealed.recipient != self.current.public.to_bytes(),
+            Stored::Legacy(_) => true,
+        }
+    }
+
+    /// Opens `stored` with the private key of the public key it is sealed to, or with the
+    /// symmetric key.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::NoKey`] when the keyring lacks the key it is sealed under,
+    /// [`CredentialError::Open`] when that key does not open it for this row and base URL.
+    pub fn open(
+        &self,
+        workspace: Uuid,
+        provider: Uuid,
+        base_url: Option<&str>,
+        stored: &Stored,
+    ) -> Result<Secret, CredentialError> {
+        match stored {
+            Stored::Sealed(sealed) => std::iter::once(&self.current)
+                .chain(&self.previous)
+                .find(|key| key.public.to_bytes() == sealed.recipient)
+                .ok_or(CredentialError::NoKey)?
+                .open(workspace, provider, base_url, sealed),
+            Stored::Legacy(sealed) => self
+                .legacy
+                .as_ref()
+                .ok_or(CredentialError::NoKey)?
+                .open(workspace, provider, base_url, sealed),
+        }
+    }
+}
+
+fn read(path: &Path) -> Result<Zeroizing<String>, KeyError> {
+    std::fs::read_to_string(path)
+        .map(Zeroizing::new)
+        .map_err(|source| KeyError::Read {
+            path: path.to_owned(),
+            source,
+        })
+}
+
+/// The DER of the PEM block of `text`, when its tag is `tag`.
+fn decoded(text: &str, tag: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let block = pem::parse(text).ok()?;
+    (block.tag() == tag).then(|| Zeroizing::new(block.into_contents()))
+}
+
+fn encoded(tag: &str, der: Vec<u8>) -> String {
+    let config = pem::EncodeConfig::new().set_line_ending(pem::LineEnding::LF);
+    pem::encode_config(&pem::Pem::new(tag, der), config)
+}
+
+fn write_new(path: &Path, mode: u32, contents: &[u8]) -> Result<(), KeyError> {
+    let error = |source| KeyError::Write {
+        path: path.to_owned(),
+        source,
+    };
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(path)
+        .map_err(error)?;
+    file.write_all(contents).map_err(error)?;
+    file.sync_all().map_err(error)
 }
 
 /// The base URL comes last, after a byte saying whether there is one, so that no two
@@ -171,133 +383,4 @@ fn associated_data(workspace: Uuid, provider: Uuid, base_url: Option<&str>) -> V
         url,
     ]
     .concat()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn key(byte: u8) -> CredentialKey {
-        CredentialKey::derive(&[byte; 32]).unwrap()
-    }
-
-    const BASE_URL: Option<&str> = Some("https://llm.internal.example/v1");
-
-    fn sealed(key: &CredentialKey, workspace: Uuid, provider: Uuid) -> Sealed {
-        key.seal(
-            workspace,
-            provider,
-            BASE_URL,
-            &Secret::new("sk-ant-api03-secret"),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn opens_what_it_sealed_for_the_same_row() {
-        let key = key(7);
-        let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
-        let sealed = sealed(&key, workspace, provider);
-
-        let opened = key.open(workspace, provider, BASE_URL, &sealed).unwrap();
-
-        assert_eq!(opened.expose(), "sk-ant-api03-secret");
-    }
-
-    #[test]
-    fn keeps_the_credential_out_of_the_ciphertext() {
-        let key = key(7);
-
-        let sealed = sealed(&key, Uuid::now_v7(), Uuid::now_v7());
-
-        assert!(
-            !sealed
-                .ciphertext
-                .windows(6)
-                .any(|window| window == b"secret")
-        );
-    }
-
-    #[test]
-    fn draws_a_new_nonce_for_each_seal() {
-        let key = key(7);
-        let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
-
-        let sealed = [(); 2].map(|()| sealed(&key, workspace, provider));
-
-        assert_ne!(sealed[0].nonce, sealed[1].nonce);
-    }
-
-    #[test]
-    fn does_not_open_for_another_workspace() {
-        let key = key(7);
-        let provider = Uuid::now_v7();
-        let sealed = sealed(&key, Uuid::now_v7(), provider);
-
-        let opened = key.open(Uuid::now_v7(), provider, BASE_URL, &sealed);
-
-        assert!(matches!(opened, Err(CredentialError::Open)));
-    }
-
-    #[test]
-    fn does_not_open_for_another_provider() {
-        let key = key(7);
-        let workspace = Uuid::now_v7();
-        let sealed = sealed(&key, workspace, Uuid::now_v7());
-
-        let opened = key.open(workspace, Uuid::now_v7(), BASE_URL, &sealed);
-
-        assert!(matches!(opened, Err(CredentialError::Open)));
-    }
-
-    #[test]
-    fn does_not_open_for_another_base_url() {
-        let key = key(7);
-        let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
-        let sealed = sealed(&key, workspace, provider);
-
-        let opened = key.open(
-            workspace,
-            provider,
-            Some("https://llm.internal.example/attacker/v1"),
-            &sealed,
-        );
-
-        assert!(matches!(opened, Err(CredentialError::Open)));
-    }
-
-    #[test]
-    fn does_not_open_without_the_base_url_it_was_sealed_for() {
-        let key = key(7);
-        let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
-        let sealed = sealed(&key, workspace, provider);
-
-        let opened = key.open(workspace, provider, None, &sealed);
-
-        assert!(matches!(opened, Err(CredentialError::Open)));
-    }
-
-    #[test]
-    fn does_not_open_under_another_key() {
-        let (workspace, provider) = (Uuid::now_v7(), Uuid::now_v7());
-        let sealed = sealed(&key(7), workspace, provider);
-
-        let opened = key(8).open(workspace, provider, BASE_URL, &sealed);
-
-        assert!(matches!(opened, Err(CredentialError::Open)));
-    }
-
-    #[test]
-    fn refuses_a_key_shorter_than_32_bytes() {
-        let derived = CredentialKey::derive(&[7; 31]);
-
-        assert!(matches!(derived, Err(KeyError::TooShort(31))));
-    }
-
-    #[test]
-    fn hides_the_key_from_debug() {
-        let printed = format!("{:?}", key(7));
-
-        assert_eq!(printed, "CredentialKey(***)");
-    }
 }

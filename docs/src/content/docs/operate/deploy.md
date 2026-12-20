@@ -75,19 +75,43 @@ forge = "github"
 path = "acme/shop"
 
 [model_providers]
-key_file = "/run/secrets/fournil-model-credentials.key"
+public_key_file = "/run/secrets/fournil-model-credentials.pub"
+private_key_file = "/run/secrets/fournil-model-credentials.pem"
 
 [auth]
 super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil-admin" }
 ```
 
 The [configuration reference](/reference/configuration/) lists every other key: auto-merge and
-auto-release, the runners, the timings, the chat webhooks and the login providers. The key file
-seals the workspaces' model credentials: 32 random bytes or more.
+auto-release, the runners, the timings, the chat webhooks and the login providers. A key pair
+seals the workspaces' model credentials: `fournil ui` reads only its public key, which seals, and
+`fournil standalone` only its private key, which alone opens them.
 
 ```sh
-openssl rand -out /run/secrets/fournil-model-credentials.key 32
+fournil key-pair --private-key-file /run/secrets/fournil-model-credentials.pem --public-key-file /run/secrets/fournil-model-credentials.pub
 ```
+
+`openssl genpkey -algorithm X25519`, with OpenSSL 1.1.1 or later, writes the same private key,
+and `openssl pkey -pubout` its public key.
+
+### Rotating the credentials key pair
+
+1. Write a new key pair with `fournil key-pair`.
+2. Give `fournil standalone` the new private key in `model_providers.private_key_file`, the former one in
+   `previous_private_key_files`, and restart it. Before each tick, it seals every credential again
+   to the new public key, and logs how many.
+3. Give `fournil ui` the new public key in `model_providers.public_key_file`, and restart it.
+4. Once a tick has passed, remove the former key from `previous_private_key_files`, restart
+   `fournil standalone`, and destroy the former private key.
+
+A credential no configured key opens stays as it is: `fournil standalone` logs it once, and a run on its
+provider goes to a person. A rotation keeps a leaked private key from opening what is sealed
+afterwards, not what a copy of the database already holds: the remedy for a leak is a rotation
+and a new credential for every provider.
+
+A database whose credentials are sealed with AES-256-GCM under a symmetric key file is sealed
+again the same way: name that file in `model_providers.legacy_key_file` beside the key pair,
+and remove it once a tick has passed.
 
 ## Running Fournil
 

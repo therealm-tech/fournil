@@ -22,7 +22,7 @@ use runner_local::host::Host;
 use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
 use scheduler::{Ports, Scheduler};
 use store_postgres::accounts::Accounts;
-use store_postgres::credentials::{CredentialKey, KeyError};
+use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey};
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -99,7 +99,7 @@ pub async fn standalone(
     shutdown: CancellationToken,
 ) -> Result<(), StandaloneError> {
     let engine = Pi::start(&config.runner.local.pi.program)?.with_prices(&pricing_env(&config))?;
-    let key = credential_key(&config)?;
+    let keyring = keyring(&config)?;
     let database = Database::connect(&config.database).await?;
     let lock = database.lock_instance(Heartbeat::default()).await?;
     let state_dir = &config.state_dir;
@@ -135,7 +135,7 @@ pub async fn standalone(
         lock: &lock,
         database: &database,
         web,
-        key,
+        keyring,
         engine: engine.clone(),
         forges,
         artifacts,
@@ -205,7 +205,7 @@ struct Started<'a> {
     lock: &'a InstanceLock,
     database: &'a Database,
     web: WebTask,
-    key: Option<CredentialKey>,
+    keyring: Option<Keyring>,
     /// The engine as fournil's host runs it, which says which models have a price.
     engine: Pi,
     forges: Forges,
@@ -226,7 +226,7 @@ impl Started<'_> {
             lock,
             database,
             web,
-            key,
+            keyring,
             engine,
             forges,
             artifacts,
@@ -267,7 +267,7 @@ impl Started<'_> {
                 releases: ports::ReleaseCircuit(publisher::release::ReleaseCircuit::new(
                     publisher, leased,
                 )),
-                workspaces: workspaces::Workspaces::new(database.clone(), key, engine),
+                workspaces: workspaces::Workspaces::new(database.clone(), keyring, engine),
             },
             config.clone(),
         );
@@ -330,15 +330,30 @@ async fn finished(web: WebTask) -> Result<(), StandaloneError> {
         .map_err(StandaloneError::Ui)
 }
 
-/// The key the workspaces' model credentials are sealed under, when the operator set one.
-fn credential_key(config: &OperatorConfig) -> Result<Option<CredentialKey>, KeyError> {
-    let Some(path) = &config.model_providers.key_file else {
+/// The keys the workspaces' model credentials open with, when the operator set a private key.
+fn keyring(config: &OperatorConfig) -> Result<Option<Keyring>, KeyError> {
+    let providers = &config.model_providers;
+    let Some(path) = &providers.private_key_file else {
         info!(
-            "no `[model_providers] key_file`: a run on a provider with a credential cannot start"
+            "no `[model_providers] private_key_file`: a run on a provider with a credential cannot start"
         );
         return Ok(None);
     };
-    CredentialKey::read(path).map(Some)
+    let previous = providers
+        .previous_private_key_files
+        .iter()
+        .map(|path| OpeningKey::read(path))
+        .collect::<Result<_, _>>()?;
+    let legacy = providers
+        .legacy_key_file
+        .as_deref()
+        .map(LegacyKey::read)
+        .transpose()?;
+    Ok(Some(Keyring::new(
+        OpeningKey::read(path)?,
+        previous,
+        legacy,
+    )))
 }
 
 /// What pi gets to list the prices of its Anthropic models: where to find node, and a

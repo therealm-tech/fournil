@@ -235,11 +235,11 @@ pub async fn serve<F: ForgeReader>(
         Hasher::default(),
     )?);
     auth.upsert_super_admin().await?;
-    let key = if let Some(path) = &config.model_providers.key_file {
-        Some(store_postgres::credentials::CredentialKey::read(path)?)
+    let key = if let Some(path) = &config.model_providers.public_key_file {
+        Some(store_postgres::credentials::SealingKey::read(path)?)
     } else {
         tracing::info!(
-            "no `model_providers.key_file`: model providers cannot be created or changed"
+            "no `model_providers.public_key_file`: model providers cannot be created or changed"
         );
         None
     };

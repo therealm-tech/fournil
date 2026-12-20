@@ -38,7 +38,7 @@ pages it concerns explain the design it follows from.
   The agent runs as the same user as Fournil and can read what that user can read: the
   environment of the other runs, their broker tokens included, whatever workspace they belong
   to; the transcripts of every workspace; the operator's configuration and the credentials it
-  names, the database's included; and the model providers' key file, which with the database
+  names, the database's included; and the model providers' private key, which with the database
   opens every workspace's stored credentials. Under the local runner, the isolation between
   workspaces holds for people reading through the UI and the API, not for the agents. The
   Kubernetes and Docker runners are the ones that isolate a run; which runner an instance uses
@@ -115,8 +115,11 @@ pages it concerns explain the design it follows from.
   message without a valid outcome ends the run as crashed, and the attempt counts.
 - **A run that dies with Fournil records what the gateway had counted** when its manifest was
   last saved, and the budgets and caps count that.
-- **A new credentials key leaves the stored credentials sealed.** There is no rotation: each
-  provider's credential is entered again under the new key.
+- **A rotation keeps a leaked private key from nothing already copied.** Every credential a copy
+  of the database holds opens with the key it was sealed to: only new credentials at each
+  provider undo the leak.
+- **The Docker Compose mode mounts every secret in every service**, the private key in
+  `fournil ui` included, which reads only the public key.
 - **A release run stopped with Fournil has no `run.ended`**: only the release circuit's memory
   knew of it, and the next Fournil runs the release again.
 - **A run that ends just as its ticket stops being tracked can have no `run.ended`**: the

@@ -1,9 +1,10 @@
 //! The workspaces as the scheduler reads them before each tick, from the database: which
 //! repository each holds, its defaults and profiles, and its providers' models with their
-//! credentials opened.
+//! credentials opened, once sealed again to the current public key.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Mutex;
 
 use domain::outcome::Role;
 use domain::ports::{PortError, PortResult};
@@ -14,9 +15,10 @@ use engine_pi::Pi;
 use scheduler::ports::Unavailable;
 use store_postgres::Database;
 use store_postgres::accounts::Window;
-use store_postgres::credentials::CredentialKey;
+use store_postgres::credentials::Keyring;
 use store_postgres::profiles::{ModelRole, ProfileSettings};
 use store_postgres::providers::{ProviderError, ProviderKind};
+use tracing::{info, warn};
 use uuid::Uuid;
 
 const EVERYTHING: Window = Window {
@@ -26,18 +28,56 @@ const EVERYTHING: Window = Window {
 
 pub struct Workspaces {
     database: Database,
-    /// `None` without `[model_providers] key_file`: no sealed credential opens.
-    key: Option<CredentialKey>,
+    /// `None` without `[model_providers] private_key_file`: no sealed credential opens.
+    keyring: Option<Keyring>,
     /// What prices an Anthropic model: pi's catalogue.
     engine: Pi,
+    /// The providers whose credential did not seal again, already reported.
+    reported: Mutex<HashSet<Uuid>>,
 }
 
 impl Workspaces {
-    pub fn new(database: Database, key: Option<CredentialKey>, engine: Pi) -> Self {
+    pub fn new(database: Database, keyring: Option<Keyring>, engine: Pi) -> Self {
         Self {
             database,
-            key,
+            keyring,
             engine,
+            reported: Mutex::default(),
+        }
+    }
+
+    /// Seals again to the current public key what a previous key or the symmetric key
+    /// sealed, so that a rotation ends without a restart. A failure waits for the next tick.
+    async fn reseal(&self) {
+        let Some(keyring) = &self.keyring else {
+            return;
+        };
+        let done = match self.database.providers().reseal(keyring).await {
+            Ok(done) => done,
+            Err(error) => {
+                warn!(%error, "cannot seal the model credentials again");
+                return;
+            }
+        };
+        if done.resealed > 0 {
+            info!(
+                resealed = done.resealed,
+                "model credentials sealed again to the public key"
+            );
+        }
+        let mut reported = self
+            .reported
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for unopened in done.unopened {
+            if reported.insert(unopened.provider) {
+                warn!(
+                    workspace = %unopened.workspace,
+                    provider = %unopened.provider,
+                    error = %unopened.error,
+                    "cannot seal a model credential again to the public key"
+                );
+            }
         }
     }
 
@@ -58,6 +98,7 @@ impl Workspaces {
 
 impl scheduler::ports::Workspaces for Workspaces {
     async fn directory(&self) -> PortResult<Directory> {
+        self.reseal().await;
         let holdings = self.database.workspaces().holdings().await.map_err(port)?;
         let mut directory = Directory::default();
         for holding in holdings {
@@ -88,10 +129,10 @@ impl scheduler::ports::Workspaces for Workspaces {
             return Ok(Err(Unavailable::NoProvider(choice.provider)));
         };
         let credential = if provider.has_credential {
-            let Some(key) = &self.key else {
+            let Some(keyring) = &self.keyring else {
                 return Ok(Err(Unavailable::NoKeyFile));
             };
-            match providers.credential(key, workspace, provider.id).await {
+            match providers.credential(keyring, workspace, provider.id).await {
                 Ok(credential) => credential,
                 Err(ProviderError::Credential(_)) => return Ok(Err(Unavailable::Unreadable)),
                 Err(error) => return Err(port(error)),
@@ -191,9 +232,12 @@ fn profile_of(settings: ProfileSettings) -> Profile {
 mod tests {
     use domain::budget::{Amount, Unit};
     use domain::run::Usd;
+    use std::sync::LazyLock;
+
     use domain::secret::Secret;
     use scheduler::ports::Workspaces as _;
     use sqlx::PgPool;
+    use store_postgres::credentials::{OpeningKey, SealingKey};
     use store_postgres::profiles::{Budget, ModelChoice as StoredChoice};
     use store_postgres::providers::{DeclaredModel, NewProvider};
 
@@ -202,8 +246,14 @@ mod tests {
     const HASH: &str =
         "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";
 
-    fn key() -> CredentialKey {
-        CredentialKey::derive(&[7; 32]).unwrap()
+    static OPENING: LazyLock<OpeningKey> = LazyLock::new(OpeningKey::generate);
+
+    fn key() -> &'static SealingKey {
+        OPENING.sealing_key()
+    }
+
+    fn keyring() -> Keyring {
+        Keyring::new(OPENING.clone(), Vec::new(), None)
     }
 
     /// A workspace holding `acme/shop`, with an OpenAI-compatible provider.
@@ -230,7 +280,7 @@ mod tests {
         let provider = database
             .providers()
             .create(
-                &key(),
+                key(),
                 acme,
                 NewProvider {
                     name: "Inference",
@@ -276,8 +326,8 @@ mod tests {
         }
     }
 
-    fn workspaces(database: Database, key: Option<CredentialKey>) -> Workspaces {
-        Workspaces::new(database, key, Pi::new("pi"))
+    fn workspaces(database: Database, keyring: Option<Keyring>) -> Workspaces {
+        Workspaces::new(database, keyring, Pi::new("pi"))
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -320,7 +370,9 @@ mod tests {
             model: "qwen3-coder".into(),
         };
 
-        let model = workspaces(database, Some(key())).model(acme, &choice).await;
+        let model = workspaces(database, Some(keyring()))
+            .model(acme, &choice)
+            .await;
 
         assert_eq!(
             model.unwrap(),
@@ -336,7 +388,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-    async fn cannot_open_a_sealed_credential_without_the_key_file(pool: PgPool) {
+    async fn cannot_open_a_sealed_credential_without_the_private_key_file(pool: PgPool) {
         let (database, acme, provider, _) = acme(&pool).await;
         let choice = ModelChoice {
             provider,
@@ -355,10 +407,29 @@ mod tests {
             provider,
             model: "qwen3-coder".into(),
         };
-        let other = CredentialKey::derive(&[9; 32]).unwrap();
+        let other = Keyring::new(OpeningKey::generate(), Vec::new(), None);
 
         let model = workspaces(database, Some(other)).model(acme, &choice).await;
 
         assert_eq!(model.unwrap(), Err(Unavailable::Unreadable));
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn seals_again_to_the_current_key_before_reading_the_directory(pool: PgPool) {
+        let (database, acme, provider, _) = acme(&pool).await;
+        let current = OpeningKey::generate();
+        let rotated = Keyring::new(current.clone(), vec![OPENING.clone()], None);
+
+        workspaces(database.clone(), Some(rotated))
+            .directory()
+            .await
+            .unwrap();
+
+        let credential = database
+            .providers()
+            .credential(&Keyring::new(current, Vec::new(), None), acme, provider)
+            .await
+            .unwrap();
+        assert_eq!(credential, Some(Secret::new("ep-secret")));
     }
 }

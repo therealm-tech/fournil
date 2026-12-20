@@ -128,10 +128,10 @@ pub enum Unavailable {
     #[error("the model provider has no credential")]
     NoCredential,
     #[error(
-        "the model provider's credential is sealed, and fournil has no `[model_providers] key_file` to open it"
+        "the model provider's credential is sealed, and fournil has no `[model_providers] private_key_file` to open it"
     )]
     NoKeyFile,
-    #[error("the model provider's credential does not open with fournil's key file")]
+    #[error("the model provider's credential does not open with the keys of `[model_providers]`")]
     Unreadable,
 }
 

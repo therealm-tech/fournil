@@ -9,7 +9,9 @@ publish = false
 aes-gcm = "=0.11.1"
 domain = { path = "../domain" }
 hkdf = "=0.13.0"
+hpke = { version = "=0.15.3", default-features = false, features = ["aes", "alloc", "getrandom", "x25519"] }
 jiff.workspace = true
+pem = "=4.0.1"
 sha2 = "=0.11.3"
 sqlx = { workspace = true, features = ["time", "uuid"] }
 thiserror.workspace = true
@@ -17,6 +19,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+zeroize = "=1.9.2"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,5 +1,6 @@
 use domain::config::SuperAdmin;
 use sqlx::PgPool;
+use store_postgres::credentials::{KeyError, OpeningKey};
 
 use super::*;
 
@@ -115,12 +116,12 @@ async fn refuses_a_session_key_shorter_than_32_bytes(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn refuses_a_model_credentials_key_under_32_bytes(pool: PgPool) {
+async fn refuses_a_public_key_file_that_holds_a_private_key(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let key = dir.path().join("model-credentials.key");
-    std::fs::write(&key, [7; 31]).unwrap();
+    let (private, public) = (dir.path().join("key.pem"), dir.path().join("key.pub"));
+    OpeningKey::generate().write(&private, &public).unwrap();
     let mut config = config(&dir);
-    config.model_providers.key_file = Some(key);
+    config.model_providers.public_key_file = Some(private);
 
     let served = serve(
         args("127.0.0.1:0", None),
@@ -136,12 +137,34 @@ async fn refuses_a_model_credentials_key_under_32_bytes(pool: PgPool) {
     assert!(
         matches!(
             served,
-            Err(ServeError::CredentialsKey(
-                store_postgres::credentials::KeyError::TooShort(31)
-            ))
+            Err(ServeError::CredentialsKey(KeyError::Format { .. }))
         ),
         "{served:?}"
     );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn starts_with_the_public_key_alone(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (private, public) = (dir.path().join("key.pem"), dir.path().join("key.pub"));
+    OpeningKey::generate().write(&private, &public).unwrap();
+    std::fs::remove_file(&private).unwrap();
+    let mut config = config(&dir);
+    config.model_providers.public_key_file = Some(public);
+    config.model_providers.private_key_file = Some(private);
+
+    let served = serve(
+        args("127.0.0.1:0", None),
+        config,
+        forge::tests::forge_tracking(Vec::new()),
+        &catalogue(),
+        store(&dir),
+        Accounts::new(pool),
+        std::future::ready(()),
+    )
+    .await;
+
+    assert!(served.is_ok(), "{served:?}");
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

@@ -34,11 +34,11 @@ impl Repository {
     }
 }
 
-/// One project over `repositories`, the model credentials sealed under `key_file`, and the
-/// database at `DATABASE_URL`.
+/// One project over `repositories`, the model credentials sealed to the public key beside
+/// `private_key_file`, and the database at `DATABASE_URL`.
 pub fn operator(
     state_dir: PathBuf,
-    key_file: PathBuf,
+    private_key_file: PathBuf,
     forges: &[&ForgeSection],
     repositories: Vec<RepositoryConfig>,
 ) -> OperatorConfig {
@@ -74,7 +74,8 @@ pub fn operator(
         webhooks: Vec::new(),
         auth: AuthConfig::default(),
         model_providers: ModelProvidersConfig {
-            key_file: Some(key_file),
+            public_key_file: Some(private_key_file.with_extension("pub")),
+            private_key_file: Some(private_key_file),
             ..ModelProvidersConfig::default()
         },
         state_dir,
@@ -118,7 +119,7 @@ mod tests {
         };
         let config = operator(
             dir.path().join("state"),
-            dir.path().join("credential-key"),
+            dir.path().join("credentials.pem"),
             &[&forge],
             vec![repository.on(&forge)],
         );

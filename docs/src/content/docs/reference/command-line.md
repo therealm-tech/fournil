@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-Fournil is one binary with five commands. Every option is also set by its environment variable;
+Fournil is one binary with six commands. Every option is also set by its environment variable;
 the option on the command line wins over the variable.
 
 | Command | What it does |
@@ -15,6 +15,7 @@ the option on the command line wins over the variable.
 | `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/use/tickets-from-your-agent/). |
 | `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, which `fournil standalone` drives. See [the Kubernetes mode](/modes/kubernetes/). |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
+| `fournil key-pair` | Writes a new key pair that seals the workspaces' model credentials. See [Deploy Fournil](/operate/deploy/#configuration). |
 
 ## Every command
 
@@ -68,3 +69,13 @@ It takes no option of its own.
 | `FOURNIL_MESSAGES_RUN` | `--run` | all | Only the messages posted by this run. |
 | `FOURNIL_MESSAGES_MILESTONE` | `--milestone` | all | Only the messages posted from tickets of this milestone. |
 | `FOURNIL_MESSAGES_FORMAT` | `--format` | `text` | `text`: one block per message, its text escaped, then who read it. `json`: the matching `message.posted` events and the `message.read` events that delivered them, as CloudEvents, one per line. |
+
+## `fournil key-pair`
+
+| Variable | Option | Default | Description |
+| --- | --- | --- | --- |
+| `FOURNIL_KEY_PAIR_PRIVATE_KEY_FILE` | `--private-key-file` | required | Where to write the private key, an X25519 key in PEM (PKCS#8), readable by its owner only: [`model_providers.private_key_file`](/reference/configuration/#model_providers). |
+| `FOURNIL_KEY_PAIR_PUBLIC_KEY_FILE` | `--public-key-file` | required | Where to write its public key, in PEM: [`model_providers.public_key_file`](/reference/configuration/#model_providers). |
+
+It refuses a file that exists, and writes no private key without its public key. It reads no
+configuration.

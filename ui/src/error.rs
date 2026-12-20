@@ -57,7 +57,7 @@ pub enum ApiError {
     LastOwner,
     #[error("another workspace holds this repository")]
     HeldElsewhere,
-    /// The operator set no `model_providers.key_file`.
+    /// The operator set no `model_providers.public_key_file`.
     #[error("the operator has set no key for model credentials")]
     NoCredentialsKey,
     #[error("another one of the workspace has this name")]

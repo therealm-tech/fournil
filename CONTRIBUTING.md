@@ -227,7 +227,7 @@ removes the milestones, issues, pull requests, branches, releases and tags it cr
 not; the commits merged on a sandbox's default branch stay. They need, beside the settings of the adapter tests above:
 
 - a model provider credential in `ANTHROPIC_API_KEY` or `ANTHROPIC_OAUTH_TOKEN`, which each test
-  seals, under a key of its own, in a workspace it creates in that database to hold the sandbox
+  seals, to a key pair of its own, in a workspace it creates in that database to hold the sandbox
   repository; fournil reads it from there, never from its environment;
 - a person's GitHub token with write access to the GitHub sandbox in `FOURNIL_E2E_GITHUB_TOKEN`,
   `gh auth token` by default, since fournil ignores a `fournil::ready` that a bot applied;

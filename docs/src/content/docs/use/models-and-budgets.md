@@ -14,14 +14,14 @@ with one call listing the provider's models, which costs nothing, before it save
 it encrypted and never shows it again, in the UI or the API. An account makes 10 such checks
 in 10 minutes, and a workspace's admins 20 together; past that, adding a provider or changing
 its credential or base URL waits, and the answer says how long. A new base URL takes the
-endpoint's key again. A provider's credential is sealed with a key of the operator's, without
-which no provider can be added or changed, and no run on a provider with a credential can start:
-`fournil standalone` opens it at the start of each run, and hands it to that run's agent alone.
+endpoint's key again. A provider's credential is sealed to the operator's public key, without
+which no provider can be added or changed; only `fournil standalone` holds the private key, without
+which no run on a provider with a credential can start: it opens the credential at the start of each
+run, and hands it to that run's model gateway alone.
 
-The operator sets the key in [`model_providers.key_file`](/reference/configuration/#model_providers),
-and the hosts an OpenAI-compatible endpoint may be on in `openai_compatible_hosts`.
-
-Replacing the key file makes the stored credentials unreadable: their owners enter them again.
+The operator sets the key pair in [`model_providers`](/reference/configuration/#model_providers),
+and the hosts an OpenAI-compatible endpoint may be on in `openai_compatible_hosts`. A rotation of
+the key pair seals the stored credentials again: nobody enters them again.
 
 ## Defaults and profiles
 

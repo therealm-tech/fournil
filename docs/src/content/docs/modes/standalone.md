@@ -10,7 +10,7 @@ account Fournil runs as, whenever the configuration sets neither `[runner.docker
 `[runner.kubernetes]`. `fournil standalone` is every component of Fournil in one process: it serves the web UI, and runs the puller, the scheduler, the runner, the publisher, the model gateway and the broker. It is the shortest way to a working instance, for one team on repositories it trusts.
 
 :::caution[The sandbox is no boundary here]
-An agent reads what Fournil's account reads: the configuration, the key file that seals the
+An agent reads what Fournil's account reads: the configuration, the private key that opens the
 workspaces' model credentials, the database credentials, every other run's environment. An
 instance that several teams share, or that works repositories it does not trust, uses
 [Docker Compose](/modes/docker-compose/) or [Kubernetes](/modes/kubernetes/).

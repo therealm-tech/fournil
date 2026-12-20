@@ -20,7 +20,8 @@ forge = "github"
 path = "acme/shop"
 
 [model_providers]
-key_file = "/run/secrets/model-credentials.key"
+public_key_file = "/run/secrets/model-credentials.pub"
+private_key_file = "/run/secrets/model-credentials.pem"
 
 [runner.docker]
 image = "fournil-run:1.10.0"

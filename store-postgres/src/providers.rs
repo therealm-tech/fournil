@@ -1,6 +1,6 @@
 //! The model providers of each workspace: what kind each is, where it points, the models an
-//! OpenAI-compatible one declares, and its credential, sealed with a [`CredentialKey`] before
-//! it reaches the database.
+//! OpenAI-compatible one declares, and its credential, sealed to a [`SealingKey`] before it
+//! reaches the database.
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -14,7 +14,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::accounts::{Page, StoreError, StoreResult, Window, timestamp, violates};
-use crate::credentials::{CredentialError, CredentialKey, Sealed};
+use crate::credentials::{CredentialError, Keyring, LegacySealed, Sealed, SealingKey, Stored};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProviderKind {
@@ -148,9 +148,44 @@ struct ModelRow {
 
 #[derive(sqlx::FromRow)]
 struct SealedRow {
+    workspace_id: Uuid,
+    id: Uuid,
     base_url: Option<String>,
-    nonce: Vec<u8>,
+    nonce: Option<Vec<u8>>,
+    recipient: Option<Vec<u8>>,
+    encapsulated_key: Option<Vec<u8>>,
     ciphertext: Vec<u8>,
+}
+
+impl SealedRow {
+    fn stored(&self) -> Stored {
+        match (&self.nonce, &self.recipient, &self.encapsulated_key) {
+            (Some(nonce), _, _) => Stored::Legacy(LegacySealed {
+                nonce: nonce.clone(),
+                ciphertext: self.ciphertext.clone(),
+            }),
+            (None, recipient, encapsulated_key) => Stored::Sealed(Sealed {
+                recipient: recipient.clone().unwrap_or_default(),
+                encapsulated_key: encapsulated_key.clone().unwrap_or_default(),
+                ciphertext: self.ciphertext.clone(),
+            }),
+        }
+    }
+}
+
+/// A credential [`ModelProviders::reseal`] could not seal again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unopened {
+    pub workspace: Uuid,
+    pub provider: Uuid,
+    pub error: CredentialError,
+}
+
+/// What [`ModelProviders::reseal`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Resealed {
+    pub resealed: u64,
+    pub unopened: Vec<Unopened>,
 }
 
 /// The model providers, on the pool of the database.
@@ -165,15 +200,15 @@ impl ModelProviders {
         Self { pool }
     }
 
-    /// Creates a provider in the workspace, its credential sealed under `key` for its row and
-    /// its base URL.
+    /// Creates a provider in the workspace, its credential sealed to `key` for its row and its
+    /// base URL.
     ///
     /// # Errors
     ///
     /// [`ProviderError::NameTaken`], a credential that cannot be sealed, or the database's.
     pub async fn create(
         &self,
-        key: &CredentialKey,
+        key: &SealingKey,
         workspace: Uuid,
         new: NewProvider<'_>,
     ) -> Result<Provider, ProviderError> {
@@ -189,7 +224,8 @@ impl ModelProviders {
             .bind(new.name)
             .bind(new.kind.as_str())
             .bind(new.base_url)
-            .bind(sealed.as_ref().map(|s| s.nonce.as_slice()))
+            .bind(sealed.as_ref().map(|s| s.recipient.as_slice()))
+            .bind(sealed.as_ref().map(|s| s.encapsulated_key.as_slice()))
             .bind(sealed.as_ref().map(|s| s.ciphertext.as_slice()))
             .bind(new.created_by)
             .execute(&mut *tx)
@@ -234,8 +270,8 @@ impl ModelProviders {
         Ok(self.with_models(row.into_iter().collect()).await?.pop())
     }
 
-    /// Changes what `change` sets of the provider, a new credential sealed under `key` for
-    /// the base URL the provider has after the change. `None` for a provider the workspace
+    /// Changes what `change` sets of the provider, a new credential sealed to `key` for the
+    /// base URL the provider has after the change. `None` for a provider the workspace
     /// does not have. A new base URL with no new credential leaves the stored one sealed for
     /// the former, which then no longer opens.
     ///
@@ -244,7 +280,7 @@ impl ModelProviders {
     /// [`ProviderError::NameTaken`], a credential that cannot be sealed, or the database's.
     pub async fn update(
         &self,
-        key: &CredentialKey,
+        key: &SealingKey,
         workspace: Uuid,
         id: Uuid,
         change: ProviderChange<'_>,
@@ -270,7 +306,8 @@ impl ModelProviders {
                 .bind(id)
                 .bind(change.name)
                 .bind(change.base_url)
-                .bind(sealed.as_ref().map(|s| s.nonce.as_slice()))
+                .bind(sealed.as_ref().map(|s| s.recipient.as_slice()))
+                .bind(sealed.as_ref().map(|s| s.encapsulated_key.as_slice()))
                 .bind(sealed.as_ref().map(|s| s.ciphertext.as_slice()))
                 .fetch_optional(&mut *tx)
                 .await?;
@@ -288,16 +325,16 @@ impl ModelProviders {
         Ok(self.provider(workspace, id).await?)
     }
 
-    /// The provider's credential, opened with `key`; `None` for a provider the workspace does
-    /// not have, or that has none.
+    /// The provider's credential, opened with `keyring`; `None` for a provider the workspace
+    /// does not have, or that has none.
     ///
     /// # Errors
     ///
-    /// [`CredentialError::Open`] for one sealed under another key or for another row, or the
-    /// database's.
+    /// [`CredentialError::NoKey`] for one sealed under a key the keyring lacks,
+    /// [`CredentialError::Open`] for one sealed for another row, or the database's.
     pub async fn credential(
         &self,
-        key: &CredentialKey,
+        keyring: &Keyring,
         workspace: Uuid,
         id: Uuid,
     ) -> Result<Option<Secret>, ProviderError> {
@@ -309,19 +346,57 @@ impl ModelProviders {
         .fetch_optional(&self.pool)
         .await
         .map_err(StoreError)?;
-        row.map(|row| {
-            key.open(
-                workspace,
-                id,
-                row.base_url.as_deref(),
-                &Sealed {
-                    nonce: row.nonce,
-                    ciphertext: row.ciphertext,
-                },
-            )
-        })
-        .transpose()
-        .map_err(ProviderError::from)
+        row.map(|row| keyring.open(workspace, id, row.base_url.as_deref(), &row.stored()))
+            .transpose()
+            .map_err(ProviderError::from)
+    }
+
+    /// Seals again to the keyring's public key every credential sealed otherwise, which the
+    /// keyring opens. A credential changed meanwhile keeps its change.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn reseal(&self, keyring: &Keyring) -> StoreResult<Resealed> {
+        let rows = sqlx::query_as::<_, SealedRow>(include_str!(
+            "../queries/providers/stale_credentials.sql"
+        ))
+        .bind(keyring.sealing_key().to_bytes())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut done = Resealed::default();
+        for row in rows {
+            let base_url = row.base_url.as_deref();
+            let sealed = keyring
+                .open(row.workspace_id, row.id, base_url, &row.stored())
+                .and_then(|credential| {
+                    keyring
+                        .sealing_key()
+                        .seal(row.workspace_id, row.id, base_url, &credential)
+                });
+            let sealed = match sealed {
+                Ok(sealed) => sealed,
+                Err(error) => {
+                    done.unopened.push(Unopened {
+                        workspace: row.workspace_id,
+                        provider: row.id,
+                        error,
+                    });
+                    continue;
+                }
+            };
+            let updated = sqlx::query(include_str!("../queries/providers/reseal_credential.sql"))
+                .bind(row.workspace_id)
+                .bind(row.id)
+                .bind(&sealed.recipient)
+                .bind(&sealed.encapsulated_key)
+                .bind(&sealed.ciphertext)
+                .bind(&row.ciphertext)
+                .execute(&self.pool)
+                .await?;
+            done.resealed += updated.rows_affected();
+        }
+        Ok(done)
     }
 
     /// Deletes the provider with its credential and declared models; one the workspace does

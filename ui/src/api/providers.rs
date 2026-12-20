@@ -18,7 +18,7 @@ use axum::http::{HeaderMap, StatusCode};
 use domain::secret::Secret;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use store_postgres::credentials::{CredentialError, CredentialKey};
+use store_postgres::credentials::{CredentialError, SealingKey};
 use store_postgres::providers::{
     DeclaredModel, NewProvider, Provider, ProviderChange, ProviderError, ProviderKind,
 };
@@ -217,7 +217,7 @@ pub struct ModelProviderPath {
     pub provider_id: Uuid,
 }
 
-fn key(state: &AppState) -> Result<&CredentialKey, ApiError> {
+fn key(state: &AppState) -> Result<&SealingKey, ApiError> {
     state
         .models()
         .key
@@ -602,7 +602,7 @@ fn create_docs(op: TransformOperation<'_>) -> TransformOperation<'_> {
     let op = problem::<422>(op, SAVE);
     let op = problem::<409>(
         op,
-        "`no-credentials-key`: the operator has set no `model_providers.key_file`. \
+        "`no-credentials-key`: the operator has set no `model_providers.public_key_file`. \
          `name-taken`: another provider has this name.",
     );
     let op = problem::<502>(

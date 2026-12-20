@@ -9,7 +9,7 @@ use domain::config::OperatorConfig;
 use domain::run::Usd;
 use domain::secret::Secret;
 use store_postgres::Database;
-use store_postgres::credentials::CredentialKey;
+use store_postgres::credentials::OpeningKey;
 use store_postgres::profiles::{Budget, ModelChoice, ModelRole, ProfileSettings};
 use store_postgres::providers::{NewProvider, ProviderKind};
 
@@ -19,16 +19,16 @@ use crate::sandbox::{ForgeSection, setting_or};
 const UNUSABLE_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";
 
-/// Writes a fresh key to `config`'s key file, then creates the workspace `e2e-<suffix>`,
+/// Writes a fresh key pair to `config`'s key files, then creates the workspace `e2e-<suffix>`,
 /// taking the sandbox repository from whichever workspace an earlier scenario left it in.
 pub async fn seed(config: &OperatorConfig, forge: &ForgeSection, suffix: &str) {
-    let key_file = config.model_providers.key_file.as_ref().unwrap();
-    let master: Vec<u8> = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()]
-        .iter()
-        .flat_map(|id| id.into_bytes())
-        .collect();
-    std::fs::write(key_file, master).unwrap();
-    let key = CredentialKey::read(key_file).unwrap();
+    let providers = &config.model_providers;
+    let key = OpeningKey::generate();
+    key.write(
+        providers.private_key_file.as_ref().unwrap(),
+        providers.public_key_file.as_ref().unwrap(),
+    )
+    .unwrap();
     let database = Database::connect(&config.database).await.unwrap();
     let now = jiff::Timestamp::now();
     let owner = database
@@ -60,7 +60,7 @@ pub async fn seed(config: &OperatorConfig, forge: &ForgeSection, suffix: &str) {
     let provider = database
         .providers()
         .create(
-            &key,
+            key.sealing_key(),
             workspace,
             NewProvider {
                 name: "Anthropic",

@@ -35,6 +35,7 @@ tasks:
     desc: Deploy the agent skills pollen.yaml declares
     sources:
       - pollen.yaml
+      - .agents/project-skills/**/*
     generates:
       - .claude/skills/.pollen.json
       - .agents/skills/.pollen.json

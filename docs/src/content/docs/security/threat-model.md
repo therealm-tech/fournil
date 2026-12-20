@@ -9,7 +9,7 @@ The assets Fournil protects, the attacks on each, and what stops them. The trust
 
 ```mermaid
 flowchart TB
-  subgraph operator["operator side: forge credentials, database credentials, keys"]
+  subgraph operator["operator side: forge credentials, database credentials, keys, the engine's socket"]
     run["fournil standalone"]
     ui["web UI: in fournil standalone,<br/>or fournil ui apart"]
     files[("configuration and the files it names")]

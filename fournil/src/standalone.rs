@@ -1,7 +1,6 @@
 //! `fournil standalone`: builds every component from the operator's configuration, serves the
 //! web UI, then reconciles the forges on every tick until a signal stops them all.
 
-use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -63,7 +62,9 @@ pub enum StandaloneError {
     #[error(transparent)]
     GatewayToken(#[from] CommandError),
     #[error("cannot serve the web UI")]
-    Ui(#[from] ui::ServeError),
+    Ui(#[source] ui::ServeError),
+    #[error("the web UI's task failed")]
+    WebTask(#[source] tokio::task::JoinError),
     #[error("cannot start the runs in Kubernetes pods")]
     Pods(#[from] PodsError),
     #[error("cannot start the runs in containers")]
@@ -108,6 +109,16 @@ pub async fn standalone(
     let artifacts_dir = state_dir.join("artifacts");
     let artifacts =
         LocalArtifactStore::new(&artifacts_dir).map_err(state_dir_error(&artifacts_dir))?;
+    // Before the broker, the gateway and the runner start: a UI that cannot listen then stops
+    // the factory before its first tick.
+    let web = serve_ui(
+        config.clone(),
+        forges.clone(),
+        artifacts.clone(),
+        database.accounts(),
+        ui,
+        &shutdown,
+    );
     let log = Events::new(
         JsonlEventLog::in_state_dir(state_dir)
             .await
@@ -123,7 +134,7 @@ pub async fn standalone(
         shutdown: &shutdown,
         lock: &lock,
         database: &database,
-        ui,
+        web,
         key,
         engine: engine.clone(),
         forges,
@@ -193,7 +204,7 @@ struct Started<'a> {
     shutdown: &'a CancellationToken,
     lock: &'a InstanceLock,
     database: &'a Database,
-    ui: ui::Args,
+    web: WebTask,
     key: Option<CredentialKey>,
     /// The engine as fournil's host runs it, which says which models have a price.
     engine: Pi,
@@ -214,7 +225,7 @@ impl Started<'_> {
             shutdown,
             lock,
             database,
-            ui,
+            web,
             key,
             engine,
             forges,
@@ -222,14 +233,6 @@ impl Started<'_> {
             events,
         } = self;
         let state_dir = &config.state_dir;
-        let web = serve_ui(
-            config.clone(),
-            forges.clone(),
-            artifacts.clone(),
-            database.accounts(),
-            ui,
-            shutdown,
-        );
         let leased = ports::Leased::new(runner.clone(), lock.lease());
         let publisher = Arc::new(publisher::Publisher::new(
             forges.clone(),
@@ -289,13 +292,15 @@ impl Started<'_> {
         .await;
         info!("stopping the runs still going");
         runner.shutdown().await;
-        web.await
+        finished(web).await
     }
 }
 
-/// Serves the UI in a task of its own, stopped by `shutdown` like the loop beside it. When it
-/// ends on its own, it stops the loop too, so that a UI that cannot listen never leaves a
-/// factory nobody can see. Awaiting the handle gives why the UI ended.
+type WebTask = JoinHandle<Result<(), ui::ServeError>>;
+
+/// Serves the UI in a task of its own, stopped by `shutdown` like the loop beside it. However
+/// it ends, even by a panic, it stops the loop too, so that a UI that cannot listen never
+/// leaves a factory nobody can see.
 fn serve_ui(
     config: OperatorConfig,
     forges: Forges,
@@ -303,30 +308,26 @@ fn serve_ui(
     accounts: Accounts,
     args: ui::Args,
     shutdown: &CancellationToken,
-) -> impl Future<Output = Result<(), StandaloneError>> {
+) -> WebTask {
     let stop = shutdown.clone();
-    let task = tokio::spawn(async move {
-        let served = web::serve(
+    tokio::spawn(async move {
+        let _stops_the_loop = stop.clone().drop_guard();
+        web::serve(
             config,
             forges,
             artifacts,
             accounts,
             args,
-            stop.clone().cancelled_owned(),
+            stop.cancelled_owned(),
         )
-        .await;
-        stop.cancel();
-        served
-    });
-    async move {
-        match task.await {
-            Ok(outcome) => Ok(outcome?),
-            Err(error) => {
-                tracing::warn!(%error, "the web UI's task failed");
-                Ok(())
-            }
-        }
-    }
+        .await
+    })
+}
+
+async fn finished(web: WebTask) -> Result<(), StandaloneError> {
+    web.await
+        .map_err(StandaloneError::WebTask)?
+        .map_err(StandaloneError::Ui)
 }
 
 /// The key the workspaces' model credentials are sealed under, when the operator set one.

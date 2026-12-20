@@ -20,11 +20,13 @@ pages it concerns explain the design it follows from.
   with the lowest version, and releases by tagging the default branch, so it cannot backport a fix
   to an earlier version or work on two versions at once. Lifting this takes maintenance branches
   per version.
-- **`fournil standalone` serves the web UI beside the credentials.** The UI listens in the process
-  that holds the forge credentials, the keys and, in the Docker mode, the engine's socket: a flaw
-  in the UI or its API reaches all of them, where `fournil ui` as a process of its own holds the
-  database and the configuration alone. Everything a person reaches goes through a session or an
-  API token, and the listener is on the loopback unless `--listen` says otherwise.
+- **`fournil standalone` serves the web UI beside the engine's socket.** The UI listens in the
+  process that holds the run tokens and credentials in the gateway's memory and, in the Docker
+  mode, the engine's socket: a flaw in the UI or its API that runs code reaches the engine, which
+  is root on the host with a rootful Docker. `fournil ui` as a process of its own holds the
+  forge credentials, the key file and the configuration, but neither the engine nor the runs'
+  tokens. Everything a person reaches goes through a session or an API token, and the listener
+  is on the loopback unless `--listen` says otherwise.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
   ticket. The instance lock keeps a second `fournil standalone` on the same database off, from any
   machine, but not one on another database sharing the state directory. An instance notices it

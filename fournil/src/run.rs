@@ -7,11 +7,13 @@ use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
 use broker::MessageBroker;
-use domain::config::{DockerConfig, KubernetesConfig, OperatorConfig};
+use domain::config::{DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
 use domain::event::Event;
 use domain::ports::event_log::EventLog;
+use domain::ports::gateway::ModelGateway;
 use engine_pi::{BinaryError, CatalogueError, Pi};
 use event_log_jsonl::{JsonlEventLog, read_events};
+use gateway::{CommandError, Gateway, GatewayError, RemoteGateway};
 use notifier_webhook::WebhookNotifier;
 use puller::Puller;
 use runner_docker::{Containers, ContainersConfig, ContainersError};
@@ -52,6 +54,12 @@ pub enum RunError {
     RunnerHome(PathBuf),
     #[error("cannot serve the broker")]
     Broker(#[source] std::io::Error),
+    #[error("cannot serve the model gateway")]
+    Gateway(#[source] std::io::Error),
+    #[error(transparent)]
+    GatewayClient(#[from] GatewayError),
+    #[error(transparent)]
+    GatewayToken(#[from] CommandError),
     #[error("cannot start the runs in Kubernetes pods")]
     Pods(#[from] PodsError),
     #[error("cannot start the runs in containers")]
@@ -116,12 +124,19 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
         let client = runner_kubernetes::client(kubernetes.kubeconfig.as_deref()).await?;
         let pods = Pods::connect(client, pods_config(kubernetes)).await?;
         info!(namespace = %kubernetes.namespace, "starting the runs in pods of their own");
+        let token = gateway::read_control_token(&kubernetes.gateway.token_file)?;
+        let models = RemoteGateway::new(&kubernetes.gateway.url, token)?;
+        info!(
+            url = kubernetes.gateway.url,
+            "the run pods reach their model through fournil gateway"
+        );
         let runner = HostRunner::with_host(
             settings,
             pods,
             engine.launched_as(runner_container::paths::PI),
             started.artifacts.clone(),
             started.events.clone(),
+            models,
         );
         Box::pin(started.reconcile(runner)).await;
     } else if let Some(docker) = &config.runner.docker {
@@ -129,30 +144,31 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
         let containers = containers_config(docker, database.address());
         let containers = Containers::connect(client, containers).await?;
         info!(network = %docker.network, "starting the runs in containers of their own");
+        let (models, server) = start_gateway(Some(&docker.gateway)).await?;
         let runner = HostRunner::with_host(
             settings,
             containers,
             engine.launched_as(runner_container::paths::PI),
             started.artifacts.clone(),
             started.events.clone(),
+            models,
         );
         Box::pin(started.reconcile(runner)).await;
+        stop_server("model gateway", server).await;
     } else {
+        let (models, server) = start_gateway(None).await?;
         let runner = LocalRunner::new(
             settings,
             engine,
             started.artifacts.clone(),
             started.events.clone(),
+            models,
         );
         Box::pin(started.reconcile(runner)).await;
+        stop_server("model gateway", server).await;
     }
-    if let Some((stop, server)) = broker_server {
-        stop.cancel();
-        match server.await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "the broker stopped with an error"),
-            Err(error) => tracing::warn!(%error, "the broker's task failed"),
-        }
+    if let Some(server) = broker_server {
+        stop_server("broker", server).await;
     }
     lock.release().await;
     Ok(())
@@ -177,7 +193,10 @@ struct Started<'a> {
 impl Started<'_> {
     /// Reconciles with `runner` until the shutdown, then stops the runs still going. Before
     /// each tick, it purges what deleted workspaces left, and reads the workspaces again.
-    async fn reconcile<H: Host>(self, runner: HostRunner<Pi, LocalArtifactStore, RunEvents, H>) {
+    async fn reconcile<G: ModelGateway + 'static, H: Host>(
+        self,
+        runner: HostRunner<Pi, LocalArtifactStore, RunEvents, G, H>,
+    ) {
         let Self {
             config,
             shutdown,
@@ -322,6 +341,39 @@ fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunError>
 }
 
 type BrokerServer = (CancellationToken, JoinHandle<std::io::Result<()>>);
+
+async fn stop_server(name: &str, (stop, server): BrokerServer) {
+    stop.cancel();
+    match server.await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "the {name} stopped with an error"),
+        Err(error) => tracing::warn!(%error, "the {name}'s task failed"),
+    }
+}
+
+/// The model gateway of the runs fournil's host starts: where the runner's runs reach it, or on a
+/// free port of the loopback.
+async fn start_gateway(endpoint: Option<&Endpoint>) -> Result<(Gateway, BrokerServer), RunError> {
+    let listener = match endpoint {
+        Some(endpoint) => tokio::net::TcpListener::bind(endpoint.listen).await,
+        None => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
+    }
+    .map_err(RunError::Gateway)?;
+    let address = listener.local_addr().map_err(RunError::Gateway)?;
+    let url = endpoint.map_or_else(
+        || format!("http://{address}"),
+        |endpoint| endpoint.url.trim_end_matches('/').to_owned(),
+    );
+    let models = Gateway::new(format!("{url}{}", gateway::PATH))?;
+    info!(%address, %url, "model gateway listening");
+    let stop = CancellationToken::new();
+    let server = tokio::spawn(gateway::serve_runs(
+        listener,
+        models.clone(),
+        stop.clone().cancelled_owned(),
+    ));
+    Ok((models, (stop, server)))
+}
 
 /// The broker every component appends through, so that it sees a ticket let go, and its
 /// server when a project turns it on: on the loopback, or where the runner's runs reach it.

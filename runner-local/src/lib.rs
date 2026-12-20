@@ -16,10 +16,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use domain::budget::Usage;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::{Broker, BrokerAccess, Grant};
 use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
+use domain::ports::gateway::ModelGateway;
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
@@ -41,6 +43,8 @@ pub use crate::local::{Directory, MiseError, Processes};
 
 const RUNS: &str = "runs";
 const BUNDLE: &str = "bundle";
+/// How long closing a run's access to its model waits before each new try.
+const CLOSE_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 /// How much of a failing command's output a reason keeps.
 const TAIL_BYTES: usize = 2000;
 
@@ -213,28 +217,29 @@ impl From<RunError> for PortError {
     }
 }
 
-struct Inner<E, A, B, H> {
+struct Inner<E, A, B, G, H> {
     shared: Shared,
     host: H,
     engine: E,
     artifacts: A,
     broker: B,
+    gateway: G,
     active: Mutex<HashMap<RunId, Active>>,
     tasks: TaskTracker,
     stopping: AtomicBool,
 }
 
 /// A runner laying each run out in a directory of its own under the configured root, then
-/// starting its engine in the host `H`.
-pub struct HostRunner<E, A, B, H> {
-    inner: Arc<Inner<E, A, B, H>>,
+/// starting its engine in the host `H`, which reaches its model through the gateway `G`.
+pub struct HostRunner<E, A, B, G, H> {
+    inner: Arc<Inner<E, A, B, G, H>>,
 }
 
 /// A runner starting each engine as a child process of fournil. It is not a sandbox: the agent
 /// runs as fournil's user.
-pub type LocalRunner<E, A, B> = HostRunner<E, A, B, Processes>;
+pub type LocalRunner<E, A, B, G> = HostRunner<E, A, B, G, Processes>;
 
-impl<E, A, B, H> Clone for HostRunner<E, A, B, H> {
+impl<E, A, B, G, H> Clone for HostRunner<E, A, B, G, H> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -285,35 +290,39 @@ struct Launched<P: Place> {
     run_dir: PathBuf,
 }
 
-impl<E, A, B> LocalRunner<E, A, B>
+impl<E, A, B, G> LocalRunner<E, A, B, G>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    G: ModelGateway + 'static,
 {
-    /// A runner whose author runs reach `broker` when their spec names a project.
-    pub fn new(config: LocalRunnerConfig, engine: E, artifacts: A, broker: B) -> Self {
+    /// A runner whose runs reach their model through `gateway`, and whose author runs reach
+    /// `broker` when their spec names a project.
+    pub fn new(config: LocalRunnerConfig, engine: E, artifacts: A, broker: B, gateway: G) -> Self {
         let base_env = BaseEnv::new(config.identity.clone());
         let host = Processes::new(config.mise.clone(), base_env);
-        Self::with_host(config, host, engine, artifacts, broker)
+        Self::with_host(config, host, engine, artifacts, broker, gateway)
     }
 }
 
-impl<E, A, B, H> HostRunner<E, A, B, H>
+impl<E, A, B, G, H> HostRunner<E, A, B, G, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    G: ModelGateway + 'static,
     H: Host,
 {
-    /// A runner starting its engines in `host`, whose author runs reach `broker` when their
-    /// spec names a project.
+    /// A runner starting its engines in `host`, whose runs reach their model through
+    /// `gateway`, and whose author runs reach `broker` when their spec names a project.
     pub fn with_host(
         config: LocalRunnerConfig,
         host: H,
         engine: E,
         artifacts: A,
         broker: B,
+        gateway: G,
     ) -> Self {
         let base_env = BaseEnv::new(config.identity.clone());
         Self {
@@ -328,6 +337,7 @@ where
                 engine,
                 artifacts,
                 broker,
+                gateway,
                 active: Mutex::default(),
                 tasks: TaskTracker::new(),
                 stopping: AtomicBool::new(false),
@@ -358,11 +368,12 @@ where
     }
 }
 
-impl<E, A, B, H> Inner<E, A, B, H>
+impl<E, A, B, G, H> Inner<E, A, B, G, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    G: ModelGateway + 'static,
     H: Host,
 {
     fn lock_active(&self) -> std::sync::MutexGuard<'_, HashMap<RunId, Active>> {
@@ -477,9 +488,13 @@ where
             Some(mirrors),
             engine_state,
         );
-        let invocation = self
-            .engine
-            .invocation(spec, &self.host.dirs(&layout), broker.as_ref());
+        let gateway = self
+            .gateway
+            .open(&spec.run, &spec.model, spec.budget)
+            .await?;
+        let invocation =
+            self.engine
+                .invocation(spec, &self.host.dirs(&layout), &gateway, broker.as_ref());
         write_files(&layout.engine_state, &invocation.files).await?;
         let place = self
             .host
@@ -570,18 +585,24 @@ where
         } = launched;
         let mut ending = None;
         let mut unreadable = None;
-        let mut reader = self.engine.reader(spec.role, &spec.model);
+        let mut reader = self.engine.reader(spec.role);
         let stop = loop {
             tokio::select! {
                 biased;
                 () = stop.cancelled() => break Some(Stop::Cancelled),
+                usage = self.gateway.used(&spec.run, manifest.usage) => {
+                    debug!(run = %spec.run, tokens = usage.tokens.0, cost = ?usage.cost, "usage so far");
+                    manifest.usage = usage;
+                    self.save(&manifest).await;
+                    if ending.is_none() && usage.spends(spec.budget) {
+                        break Some(Stop::BudgetSpent);
+                    }
+                }
                 line = output.next_line() => match line {
                     Ok(Some(line)) => match reader.read_line(&line) {
                         Ok(Some(event)) => {
                             if let Some(end) = self.follow(&mut manifest, event).await {
                                 ending = Some(end);
-                            } else if manifest.usage.spends(spec.budget) {
-                                break Some(Stop::BudgetSpent);
                             }
                         }
                         Ok(None) => {}
@@ -626,6 +647,8 @@ where
             )
         };
         place.close().await;
+        manifest.usage = self.close_gateway(&spec.run, manifest.usage).await;
+        let end = end.map(|end| charged(end, manifest.usage, spec.budget));
         if let Some(end) = end {
             info!(run = %spec.run, ticket = %spec.ticket, ?end, tokens = manifest.usage.tokens.0, cost = ?manifest.usage.cost, "run ended");
             manifest.end = Some(end);
@@ -640,6 +663,27 @@ where
 
     /// Applies one engine event to the manifest; returns how the run ends once the engine
     /// says so.
+    /// Closes the run's access to its model, and returns what the gateway counted, or `known`
+    /// when it cannot say.
+    /// What the gateway counted for `run` once it closed its access, or `known` when it cannot:
+    /// a transient failure is tried again, since the run's token stays good until it closes.
+    async fn close_gateway(&self, run: &RunId, known: Usage) -> Usage {
+        let mut retries = CLOSE_RETRIES.iter();
+        loop {
+            match self.gateway.close(run).await {
+                Ok(usage) => return usage,
+                Err(PortError::Transient(error)) if let Some(delay) = retries.next() => {
+                    warn!(%run, %error, "cannot close the run's access to its model yet, trying again");
+                    tokio::time::sleep(*delay).await;
+                }
+                Err(error) => {
+                    warn!(%run, %error, "cannot close the run's access to its model, its token stays good");
+                    return known;
+                }
+            }
+        }
+    }
+
     async fn follow(&self, manifest: &mut Manifest, event: EngineEvent) -> Option<RunEnd> {
         match event {
             EngineEvent::SessionStarted { session } => {
@@ -652,30 +696,14 @@ where
                 debug!(run = %manifest.run, %summary, "engine activity");
                 None
             }
-            EngineEvent::Used { usage } => {
-                debug!(run = %manifest.run, tokens = usage.tokens.0, cost = ?usage.cost, "usage so far");
-                manifest.usage = usage;
-                self.save(manifest).await;
-                None
-            }
-            EngineEvent::Finished {
-                outcome,
-                session,
-                usage,
-            } => {
+            EngineEvent::Finished { outcome, session } => {
                 manifest.session = Some(session);
-                manifest.usage = usage;
                 Some(RunEnd::Finished { outcome })
             }
-            EngineEvent::Stopped {
-                reason,
-                session,
-                usage,
-            } => {
+            EngineEvent::Stopped { reason, session } => {
                 if session.is_some() {
                     manifest.session = session;
                 }
-                manifest.usage = usage;
                 Some(match reason {
                     StopReason::BudgetSpent => RunEnd::BudgetSpent,
                     StopReason::Error(reason) => RunEnd::Crashed { reason },
@@ -735,11 +763,12 @@ where
     }
 }
 
-impl<E, A, B, H> Runner for HostRunner<E, A, B, H>
+impl<E, A, B, G, H> Runner for HostRunner<E, A, B, G, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    G: ModelGateway + 'static,
     H: Host,
 {
     async fn start(&self, spec: RunSpec) -> PortResult<()> {
@@ -766,6 +795,7 @@ where
             }
             Err(error) => {
                 warn!(run = %spec.run, %error, "run not started");
+                inner.close_gateway(&spec.run, Usage::default()).await;
                 remove_dir(run_dir).await;
                 inner.unregister(&spec.run, &done);
                 Err(error)
@@ -803,8 +833,17 @@ where
 /// Why the runner stopped an engine before it ended.
 enum Stop {
     Cancelled,
-    /// The usage it reported spent the run's budget.
+    /// The usage the gateway counted spent the run's budget.
     BudgetSpent,
+}
+
+/// How a run that used `usage` ended: one the gateway refused once it spent its budget, which
+/// its engine reports as a failed call, spent its budget.
+fn charged(end: RunEnd, usage: Usage, budget: domain::budget::Amount) -> RunEnd {
+    match end {
+        RunEnd::Crashed { .. } if usage.spends(budget) => RunEnd::BudgetSpent,
+        end => end,
+    }
 }
 
 #[cfg(test)]

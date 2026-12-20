@@ -54,7 +54,7 @@ fn model() -> RunModel {
     RunModel {
         id: Model("claude-opus-5-5".into()),
         access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
-        priced: true,
+        prices: Some(domain::run::Prices::flat(5.0, 25.0)),
     }
 }
 

@@ -8,6 +8,7 @@ members = [
   "event-log-jsonl",
   "forge-github",
   "forge-gitlab",
+  "gateway",
   "fournil",
   "mcp",
   "notifier-webhook",

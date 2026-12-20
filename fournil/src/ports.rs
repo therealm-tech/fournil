@@ -11,6 +11,7 @@ use domain::ports::broker::Broker;
 use domain::ports::engine::Engine;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequest, PullRequestId, Releases, Repositories};
+use domain::ports::gateway::ModelGateway;
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
@@ -190,16 +191,17 @@ where
 }
 
 /// The runner's mirrors and the publisher's clones, which a purge erases.
-pub struct Copies<E, A, B, H, F, PA, PE> {
-    pub runner: HostRunner<E, A, B, H>,
+pub struct Copies<E, A, B, G, H, F, PA, PE> {
+    pub runner: HostRunner<E, A, B, G, H>,
     pub publisher: Arc<publisher::Publisher<F, PA, PE>>,
 }
 
-impl<E, A, B, H, F, PA, PE> crate::purge::Copies for Copies<E, A, B, H, F, PA, PE>
+impl<E, A, B, G, H, F, PA, PE> crate::purge::Copies for Copies<E, A, B, G, H, F, PA, PE>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
+    G: ModelGateway + 'static,
     H: Host,
     F: ChangeRequests + Repositories + Releases,
     PA: ArtifactStore,
@@ -240,7 +242,7 @@ mod tests {
         RunModel {
             id: Model("claude-opus-5-5".into()),
             access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
-            priced: true,
+            prices: Some(domain::run::Prices::flat(5.0, 25.0)),
         }
     }
 

@@ -64,6 +64,9 @@ enum Command {
     Messages(messages::Args),
     /// Serve the read-only web UI and its API
     Ui(ui::Args),
+    /// Serve the model gateway the run pods reach their model through, which `fournil run`
+    /// drives
+    Gateway(gateway::Args),
 }
 
 fn init_tracing(cli: &Cli) -> Result<(), tracing_subscriber::filter::ParseError> {
@@ -108,6 +111,9 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Ui(args) => {
             let shutdown = run::stop_on_signal().cancelled_owned();
             serve_ui(&cli.config_file, args, shutdown).await?;
+        }
+        Command::Gateway(args) => {
+            gateway::serve(args, run::stop_on_signal().cancelled_owned()).await?;
         }
     }
     Ok(())

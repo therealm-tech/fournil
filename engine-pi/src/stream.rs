@@ -1,12 +1,12 @@
 //! The lines `pi --mode json` prints, one JSON object each, keyed by `type`: fournil reads the
-//! `session` header, the end of each text and the start of each tool call, each `message_end`
-//! and `compaction_end`, and the final `agent_settled`.
+//! `session` header, the end of each text and the start of each tool call, each `message_end`,
+//! and the final `agent_settled`. It reads no usage there: the agent's commands can write to
+//! that output, and the model gateway counts the usage.
 
-use domain::budget::{Tokens, Usage};
 use domain::outcome::{AuthorOutcome, Outcome, ReleaserOutcome, Role, SpecCheckOutcome, Verdict};
 use domain::ports::engine::{EngineEvent, StopReason, StreamReader};
 use domain::ports::{PortError, PortResult};
-use domain::run::{SessionId, Usd};
+use domain::run::SessionId;
 use serde::Deserialize;
 use serde_json::Value;
 use tracing::debug;
@@ -34,28 +34,6 @@ impl From<StreamError> for PortError {
     }
 }
 
-/// What one message or compaction used.
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-struct Used {
-    #[serde(default)]
-    input: u64,
-    #[serde(default)]
-    output: u64,
-    #[serde(default)]
-    cache_read: u64,
-    #[serde(default)]
-    cache_write: u64,
-    #[serde(default)]
-    cost: Cost,
-}
-
-#[derive(Deserialize, Default)]
-struct Cost {
-    #[serde(default)]
-    total: f64,
-}
-
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 enum Block {
@@ -72,7 +50,6 @@ struct Message {
     /// A string in a user message, blocks in the agent's.
     #[serde(default)]
     content: Value,
-    usage: Option<Used>,
     #[serde(rename = "stopReason")]
     stop_reason: Option<String>,
     #[serde(rename = "errorMessage")]
@@ -88,50 +65,30 @@ struct Last {
 
 pub struct PiReader {
     role: Role,
-    /// Whether the run's model has a price: pi counts a model without one at no cost.
-    priced: bool,
     session: Option<SessionId>,
-    cost: Usd,
-    tokens: Tokens,
     last: Option<Last>,
 }
 
 impl PiReader {
     #[must_use]
-    pub fn new(role: Role, priced: bool) -> Self {
+    pub fn new(role: Role) -> Self {
         Self {
             role,
-            priced,
             session: None,
-            cost: Usd::default(),
-            tokens: Tokens::default(),
             last: None,
         }
     }
 
-    fn usage(&self) -> Usage {
-        Usage {
-            tokens: self.tokens,
-            cost: self.priced.then_some(self.cost),
-        }
-    }
-
-    /// The usage so far, `used` counted in.
-    fn count(&mut self, used: &Used) -> EngineEvent {
-        self.cost = self.cost + Usd(used.cost.total);
-        self.tokens =
-            self.tokens + Tokens(used.input + used.output + used.cache_read + used.cache_write);
-        EngineEvent::Used {
-            usage: self.usage(),
-        }
-    }
-
-    fn message_end(&mut self, value: &Value) -> Option<EngineEvent> {
-        let message: Message = serde_json::from_value(value.get("message")?.clone()).ok()?;
+    fn message_end(&mut self, value: &Value) {
+        let Some(message) = value
+            .get("message")
+            .and_then(|m| serde_json::from_value::<Message>(m.clone()).ok())
+        else {
+            return;
+        };
         if message.role == "assistant" {
             self.remember(&message);
         }
-        message.usage.map(|used| self.count(&used))
     }
 
     fn remember(&mut self, message: &Message) {
@@ -151,23 +108,13 @@ impl PiReader {
         });
     }
 
-    fn compaction_end(&mut self, value: &Value) -> Option<EngineEvent> {
-        let used = value
-            .get("result")
-            .and_then(|r| r.get("usage"))
-            .and_then(|u| serde_json::from_value::<Used>(u.clone()).ok())?;
-        Some(self.count(&used))
-    }
-
     /// The end of the run: pi exits with 0 even when it was aborted, so the stop reason of its
     /// last message says whether it finished.
     fn settled(&mut self, aborted: bool) -> PortResult<EngineEvent> {
-        let usage = self.usage();
-        debug!(tokens = usage.tokens.0, cost = ?usage.cost, "the run settled");
+        debug!(aborted, "the run settled");
         let stopped = |reason: String| EngineEvent::Stopped {
             reason: StopReason::Error(reason),
             session: self.session.clone(),
-            usage,
         };
         if aborted {
             return Ok(stopped("the run was aborted".into()));
@@ -181,7 +128,6 @@ impl PiReader {
                 return Ok(EngineEvent::Finished {
                     outcome: outcome(self.role, output)?,
                     session: self.session.clone().ok_or(StreamError::NoSession)?,
-                    usage,
                 });
             }
             "length" => "the model reached its output limit".to_owned(),
@@ -217,8 +163,10 @@ impl StreamReader for PiReader {
                     value.get("args").unwrap_or(&Value::Null),
                 ),
             })),
-            Some("message_end") => Ok(self.message_end(&value)),
-            Some("compaction_end") => Ok(self.compaction_end(&value)),
+            Some("message_end") => {
+                self.message_end(&value);
+                Ok(None)
+            }
             Some("agent_settled") => {
                 let aborted = value.get("aborted").and_then(Value::as_bool) == Some(true);
                 self.settled(aborted).map(Some)

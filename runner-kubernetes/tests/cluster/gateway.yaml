@@ -1,0 +1,20 @@
+# Stands for the pod of `fournil gateway`, with its labels: it answers on the runs' port and on
+# the control port.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gateway
+  namespace: fournil
+  labels:
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: gateway
+spec:
+  automountServiceAccountToken: false
+  containers:
+    - name: gateway
+      image: fournil-run:dev
+      imagePullPolicy: Never
+      command:
+        - /opt/fournil/node/bin/node
+        - --eval
+        - for (const port of [7080, 7081]) require('net').createServer((s) => s.end('ok\n')).listen(port)

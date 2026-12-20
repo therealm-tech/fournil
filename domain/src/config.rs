@@ -409,7 +409,7 @@ pub struct RunnerConfig {
 impl RunnerConfig {
     /// Where the broker listens for the runs, when they run apart from fournil's host.
     #[must_use]
-    pub fn broker(&self) -> Option<&BrokerEndpoint> {
+    pub fn broker(&self) -> Option<&Endpoint> {
         let kubernetes = self.kubernetes.as_ref().and_then(|k| k.broker.as_ref());
         kubernetes.or_else(|| self.docker.as_ref().and_then(|d| d.broker.as_ref()))
     }
@@ -517,14 +517,26 @@ pub struct KubernetesConfig {
     /// Where the broker listens for the run pods, when a project turns it on. fournil must run
     /// in the cluster, where a `NetworkPolicy` admits the run pods alone to it.
     #[serde(default)]
-    pub broker: Option<BrokerEndpoint>,
+    pub broker: Option<Endpoint>,
+    /// The `fournil gateway` the run pods reach their model through.
+    pub gateway: GatewayControl,
 }
 
-/// The broker's address where the runs reach it.
+/// How fournil drives the model gateway of the run pods.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BrokerEndpoint {
-    /// The address the broker binds, such as `0.0.0.0:7070`.
+pub struct GatewayControl {
+    /// The URL of its control API, such as a Service's: `http://fournil-gateway.fournil.svc:7081`.
+    pub url: String,
+    /// The file holding the token it admits fournil with, as `fournil gateway` reads it.
+    pub token_file: PathBuf,
+}
+
+/// Where a server of fournil's listens for the runs, and the URL they reach it at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Endpoint {
+    /// The address the server binds, such as `0.0.0.0:7070`.
     pub listen: SocketAddr,
     /// The URL the runs reach it at, such as a Service's: `http://fournil-broker.fournil.svc:7070`.
     pub url: String,
@@ -565,7 +577,10 @@ pub struct DockerConfig {
     /// Where the broker listens for the run containers, when a project turns it on: an
     /// address of the host on the runs' network, which its firewall lets them reach.
     #[serde(default)]
-    pub broker: Option<BrokerEndpoint>,
+    pub broker: Option<Endpoint>,
+    /// Where the model gateway listens for the run containers: an address of the host on the
+    /// runs' network, which its firewall lets them reach.
+    pub gateway: Endpoint,
 }
 
 impl DockerConfig {
@@ -1033,7 +1048,13 @@ mod tests {
         let mut json = minimal();
         json["projects"][0]["broker"] = serde_json::json!(true);
         json["runner"] = serde_json::json!({
-            "kubernetes": {"image": "registry.example/fournil-run:1"},
+            "kubernetes": {
+                "image": "registry.example/fournil-run:1",
+                "gateway": {
+                    "url": "http://fournil-gateway.fournil.svc:7081",
+                    "token_file": "/run/secrets/fournil-gateway-token",
+                },
+            },
         });
         if let Some(broker) = broker {
             json["runner"]["kubernetes"]["broker"] = broker;
@@ -1076,9 +1097,27 @@ mod tests {
     }
 
     fn in_containers(docker: &serde_json::Value) -> OperatorConfig {
+        let mut docker = docker.clone();
+        docker["gateway"] = serde_json::json!({
+            "listen": "172.30.0.1:7080",
+            "url": "http://172.30.0.1:7080",
+        });
         let mut json = minimal();
         json["runner"] = serde_json::json!({ "docker": docker });
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn refuses_run_containers_without_a_gateway() {
+        let mut json = minimal();
+        json["runner"] = serde_json::json!({"docker": {"image": "fournil-run:1"}});
+
+        let result = serde_json::from_value::<OperatorConfig>(json);
+
+        assert!(
+            result.is_err_and(|e| e.to_string().contains("gateway")),
+            "a Docker runner without a gateway"
+        );
     }
 
     #[test]
@@ -1165,6 +1204,21 @@ mod tests {
         assert_eq!(
             (kubernetes.namespace.as_str(), kubernetes.start_timeout),
             ("fournil-runs", Duration::from_mins(5))
+        );
+    }
+
+    #[test]
+    fn refuses_run_pods_without_a_gateway() {
+        let mut json = minimal();
+        json["runner"] = serde_json::json!({
+            "kubernetes": {"image": "registry.example/fournil-run:1"},
+        });
+
+        let result = serde_json::from_value::<OperatorConfig>(json);
+
+        assert!(
+            result.is_err_and(|e| e.to_string().contains("gateway")),
+            "a Kubernetes runner without a gateway"
         );
     }
 

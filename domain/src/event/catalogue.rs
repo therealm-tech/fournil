@@ -446,8 +446,8 @@ pub struct RunEnded {
     /// were counted.
     #[serde(default)]
     pub tokens: u64,
-    /// Whether `costUsd` and `tokens` are all the run used: a run that did not end by itself
-    /// records only what its engine reported before it stopped, which may be nothing.
+    /// Whether `costUsd` and `tokens` are all the run used: a run that died with fournil
+    /// records only what the model gateway had counted when its manifest was last saved.
     pub cost_complete: bool,
     pub started_at: jiff::Timestamp,
     pub ended_at: Option<jiff::Timestamp>,
@@ -508,7 +508,7 @@ fn end_names(end: Option<&RunEnd>) -> (&'static str, Option<&'static str>) {
 }
 
 fn cost_complete(end: Option<&RunEnd>) -> bool {
-    matches!(end, Some(RunEnd::Finished { .. } | RunEnd::BudgetSpent))
+    end.is_some()
 }
 
 #[must_use]

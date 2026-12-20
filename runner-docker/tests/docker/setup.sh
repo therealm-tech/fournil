@@ -1,7 +1,7 @@
 #!/bin/sh
 # Prepares the disposable Docker host of the Docker runner's tests, inside it: the runs' network
 # filtered as the README says, a network left unfiltered, a database on another network, and
-# services on the host itself, the broker among them. Running it twice changes nothing.
+# services on the host itself, the model gateway and the broker among them. Running it twice changes nothing.
 set -eu
 
 image=fournil-run:dev
@@ -26,7 +26,8 @@ service() {
 
 network fournil-runs 172.30.0.0/24
 network fournil-leaky 172.31.0.0/24
-sh /fournil-docker/firewall.sh fournil-runs --broker 172.30.0.1:7070
+sh /fournil-docker/firewall.sh fournil-runs --gateway 172.30.0.1:7080 --broker 172.30.0.1:7070
 service database bridge 5432
-# The host's services, the broker on 7070 among them, listen on every address of the host.
-service host-services host 7070 7071 5432
+# The host's services, the gateway on 7080 and the broker on 7070 among them, listen on every
+# address of the host.
+service host-services host 7080 7070 7071 5432

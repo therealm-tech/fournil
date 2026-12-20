@@ -629,7 +629,8 @@ fn components(
             None => Ok(RunModel {
                 id: Model(choice.model.clone()),
                 access: ModelAccess::AnthropicApiKey(Secret::new("sk-test")),
-                priced: !unpriced.contains(&choice.model),
+                prices: (!unpriced.contains(&choice.model))
+                    .then(|| domain::run::Prices::flat(5.0, 25.0)),
             }),
         };
         Box::pin(async move { Ok(model) })

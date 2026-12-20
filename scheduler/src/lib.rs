@@ -341,7 +341,7 @@ where
         let choice = defaults.models.get(&Role::Releaser)?;
         let unit = defaults.budget.unit;
         let refused = match self.model(tick, workspace.id, choice).await {
-            Ok(Ok(model)) if unit == Unit::Usd && !model.priced => unpriced(&model),
+            Ok(Ok(model)) if unit == Unit::Usd && !model.priced() => unpriced(&model),
             Ok(Ok(model)) => {
                 self.memory.reported_releasers.remove(&workspace.id);
                 return Some(Releaser {
@@ -511,7 +511,7 @@ where
             return Ok(Err(NoRun::Model(Trigger::ModelUnavailable, reason)));
         };
         let model = match self.model(tick, plan.workspace.id, choice).await? {
-            Ok(model) if unit == Unit::Usd && !model.priced => {
+            Ok(model) if unit == Unit::Usd && !model.priced() => {
                 return Ok(Err(NoRun::Model(Trigger::ModelUnpriced, unpriced(&model))));
             }
             Ok(model) => model,

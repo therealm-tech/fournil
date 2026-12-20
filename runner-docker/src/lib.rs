@@ -29,7 +29,7 @@ use tracing::{debug, info, warn};
 pub use crate::exec::DockerExec;
 
 /// A runner starting each engine in a container of its own.
-pub type DockerRunner<E, A, B> = HostRunner<E, A, B, Containers>;
+pub type DockerRunner<E, A, B, G> = HostRunner<E, A, B, G, Containers>;
 /// A run's container.
 pub type DockerPlace = ContainerPlace<DockerExec, Removal>;
 /// The engine, run in its container.

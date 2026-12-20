@@ -347,7 +347,7 @@ fn ends_a_run_left_without_an_end_as_interrupted_with_a_partial_cost() {
 }
 
 #[test]
-fn counts_the_cost_as_complete_only_when_the_engine_ended_the_run_itself() {
+fn counts_the_cost_of_every_run_that_ended_as_complete() {
     let ends = [
         RunEnd::BudgetSpent,
         RunEnd::Cancelled,
@@ -365,8 +365,8 @@ fn counts_the_cost_as_complete_only_when_the_engine_ended_the_run_itself() {
         complete,
         [
             ("budget_spent".to_owned(), true),
-            ("cancelled".to_owned(), false),
-            ("crashed".to_owned(), false),
+            ("cancelled".to_owned(), true),
+            ("crashed".to_owned(), true),
         ]
     );
 }
@@ -412,7 +412,7 @@ fn ends_a_release_run_on_the_release_it_makes_with_no_issue() {
             "outcome": null,
             "costUsd": 0.25,
             "tokens": 30000,
-            "costComplete": false,
+            "costComplete": true,
             "startedAt": "2026-12-13T10:00:00Z",
             "endedAt": "2026-12-13T10:30:00Z",
         })

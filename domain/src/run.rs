@@ -75,36 +75,89 @@ impl std::iter::Sum for Usd {
     }
 }
 
-/// A model's prices, in US dollars per million tokens.
+/// What a model's tokens cost, in US dollars per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Prices {
+pub struct Rates {
     pub input: f64,
     pub output: f64,
+    pub cache_read: f64,
+    /// A write to the five-minute cache.
+    pub cache_write: f64,
 }
 
-/// How a run reaches its model. The credential is opened from its workspace's provider when
-/// the run starts, and lives in memory and in the engine's environment only.
+/// The rates that apply once a request reads more than `above` tokens, its cache included.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Tier {
+    pub above: u64,
+    pub rates: Rates,
+}
+
+/// A model's prices: its rates, and the tiers a long request moves to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prices {
+    pub rates: Rates,
+    pub tiers: Vec<Tier>,
+}
+
+impl Prices {
+    /// One input and one output rate, a cache hit and a cache write costing what a fresh input
+    /// does: an upper bound when the provider declares no cache rates.
+    #[must_use]
+    pub fn flat(input: f64, output: f64) -> Self {
+        Self {
+            rates: Rates {
+                input,
+                output,
+                cache_read: input,
+                cache_write: input,
+            },
+            tiers: Vec::new(),
+        }
+    }
+
+    /// The rates of a request that reads `input` tokens, its cache included.
+    #[must_use]
+    pub fn rates(&self, input: u64) -> Rates {
+        self.tiers
+            .iter()
+            .filter(|tier| input > tier.above)
+            .max_by_key(|tier| tier.above)
+            .map_or(self.rates, |tier| tier.rates)
+    }
+}
+
+/// How fournil reaches a run's model. The credential is opened from its workspace's provider
+/// when the run starts, and lives in fournil's memory only: the run reaches its model through
+/// fournil's model gateway, with a token of its own.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelAccess {
     AnthropicApiKey(Secret),
     /// A Claude subscription's OAuth token.
     ClaudeSubscription(Secret),
-    /// An endpoint speaking the API of `OpenAI`, with the prices it declares for the model.
+    /// An endpoint speaking the API of `OpenAI`.
     OpenaiCompatible {
         base_url: String,
         key: Option<Secret>,
-        prices: Option<Prices>,
     },
 }
 
 /// The model a run works with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunModel {
-    /// As its provider names it.
+    /// As its provider names it, a thinking level such as `:high` possibly after it.
     pub id: Model,
     pub access: ModelAccess,
-    /// Whether what the run uses has a cost: a dollar budget cannot bound a model without one.
-    pub priced: bool,
+    /// `None` for a model without a price, whose usage has no cost: a dollar budget cannot
+    /// bound it.
+    pub prices: Option<Prices>,
+}
+
+impl RunModel {
+    /// Whether what the run uses has a cost.
+    #[must_use]
+    pub fn priced(&self) -> bool {
+        self.prices.is_some()
+    }
 }
 
 /// The budget a run counts against: its workspace's defaults, or one of its profiles.

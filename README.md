@@ -107,8 +107,8 @@ path = "platform/auth"
 key_file = "/run/secrets/fournil-model-credentials.key"
 
 [engines.pi]
-# The variables of fournil's environment the agents receive, such as a proxy's. A run's model
-# credential comes from its workspace's provider, never from here.
+# The variables of fournil's environment the agents receive, such as a proxy's. A run reaches its
+# model through fournil's model gateway, with a token of its own, never with anything from here.
 pass_env = ["HTTPS_PROXY"]
 
 # Optional: what every runner shares.
@@ -146,6 +146,9 @@ deadline = "24h"
 # Where the broker listens for the run pods, needed when a project turns it on; fournil must then
 # run in the cluster.
 broker = { listen = "0.0.0.0:7070", url = "http://fournil-broker.fournil.svc:7070" }
+# The control API of `fournil gateway`, which the run pods reach their model through, and the
+# token both read.
+gateway = { url = "http://fournil-gateway.fournil.svc:7081", token_file = "/run/secrets/fournil-gateway/token" }
 
 # Optional, instead of [runner.kubernetes]: starts each run in a container of its own, on a
 # Docker or Podman host: see "Isolating the runs".
@@ -165,6 +168,9 @@ deadline = "24h"
 # Where the broker listens for the run containers, needed when a project turns it on: the
 # network's gateway, which its firewall lets them reach on that port.
 broker = { listen = "172.30.0.1:7070", url = "http://172.30.0.1:7070" }
+# Where the model gateway listens for the run containers, which reach their model through it:
+# the network's gateway too, on a port of its own.
+gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
 
 [timing]
 poll_interval = "1m"
@@ -230,8 +236,10 @@ and the next `fournil run` resumes their sessions.
 
 The agents run as the account fournil runs as, unless `[runner.kubernetes]` starts each run in a
 pod of its own, or `[runner.docker]` in a container of its own on one host. Either way, a run
-holds nothing of fournil's or of another run, and reaches DNS, the broker and the internet, but
-neither fournil's host nor its database.
+holds nothing of fournil's or of another run, and reaches DNS, the broker, the model gateway and
+the internet, but neither fournil's host nor its database. A run reaches its model through the
+model gateway, which holds the workspace's credential and counts what the run uses; the run gets
+a token of its own.
 
 An instance that several teams share uses one of those two runners: under the local one, an agent
 of any workspace reads what fournil's account reads, the other workspaces' runs, transcripts and
@@ -252,9 +260,10 @@ needs a CNI that enforces NetworkPolicies.
    ```
 
 2. Apply the run namespace, the role fournil's service account `fournil/fournil` gets there, the
-   default limits of a run pod and the NetworkPolicies, after adjusting the broker's port and the labels of fournil's pod,
-   `app.kubernetes.io/name: fournil` and `app.kubernetes.io/component: reconciler`, to your
-   deployment:
+   default limits of a run pod and the NetworkPolicies, after adjusting the ports of the broker
+   and the model gateway, the labels of fournil's pod, `app.kubernetes.io/name: fournil` and
+   `app.kubernetes.io/component: reconciler`, and those of the gateway's,
+   `app.kubernetes.io/component: gateway`, to your deployment:
 
    ```sh
    kubectl apply --filename runner-kubernetes/manifests/namespace.yaml --filename runner-kubernetes/manifests
@@ -263,7 +272,38 @@ needs a CNI that enforces NetworkPolicies.
    `kubectl` applies the files of a directory alphabetically, so the namespace is applied first on
    its own: the other manifests need it to exist.
 
-3. With the broker on, give run pods a Service in front of fournil's pod on the broker's port,
+3. Draw the control token `fournil run` drives the gateway with, and keep it in a Secret that
+   both pods mount:
+
+   ```sh
+   openssl rand -hex -out fournil-gateway-token 32
+   ```
+
+   ```sh
+   kubectl create secret generic fournil-gateway --namespace fournil --from-file=token=fournil-gateway-token
+   ```
+
+4. Run `fournil gateway` in a pod of the `fournil` namespace with the gateway's labels, from an
+   image holding the `fournil` binary, the Secret mounted under `/run/secrets/fournil-gateway`,
+   behind a Service `fournil-gateway` on its two ports:
+
+   ```sh
+   fournil gateway --url http://fournil-gateway.fournil.svc:7080 --control-token-file /run/secrets/fournil-gateway/token
+   ```
+
+   | Flag | Variable | Default | |
+   | --- | --- | --- | --- |
+   | `--listen` | `FOURNIL_GATEWAY_LISTEN` | `0.0.0.0:7080` | The address the run pods reach |
+   | `--url` | `FOURNIL_GATEWAY_URL` | | The URL the run pods reach that address at |
+   | `--control-listen` | `FOURNIL_GATEWAY_CONTROL_LISTEN` | `0.0.0.0:7081` | The address `fournil run` drives it at |
+   | `--control-token-file` | `FOURNIL_GATEWAY_CONTROL_TOKEN_FILE` | | The control token, at least 32 bytes |
+
+   Set the control URL and the token's path in `runner.kubernetes.gateway`. Beside the cluster,
+   fournil reaches the control port through a way of yours that only it takes, such as
+   `kubectl port-forward service/fournil-gateway 7081 --namespace fournil` and
+   `url = "http://127.0.0.1:7081"`.
+
+5. With the broker on, give run pods a Service in front of fournil's pod on the broker's port,
    and set its URL in `runner.kubernetes.broker`.
 
 `fournil run` refuses to start when no NetworkPolicy of the namespace isolates the run pods, or
@@ -293,12 +333,12 @@ Linux with `iptables`.
    docker network create --driver bridge --subnet 172.30.0.0/24 --opt com.docker.network.bridge.name=fournil-runs --opt com.docker.network.bridge.enable_icc=false fournil-runs
    ```
 
-3. Filter it, as root, giving the broker's address and port when a project turns the broker on.
-   The rules do not survive a reboot: apply them again once the engine has started, from a
-   systemd unit for instance.
+3. Filter it, as root, giving the model gateway's address and port, and the broker's when a
+   project turns the broker on. The rules do not survive a reboot: apply them again once the
+   engine has started, from a systemd unit for instance.
 
    ```sh
-   sudo sh runner-docker/firewall.sh fournil-runs --broker 172.30.0.1:7070
+   sudo sh runner-docker/firewall.sh fournil-runs --gateway 172.30.0.1:7080 --broker 172.30.0.1:7070
    ```
 
    A rootless engine keeps its bridges in a network namespace of its own: run the script there,

@@ -102,12 +102,12 @@ impl scheduler::ports::Workspaces for Workspaces {
         let id = Model(choice.model.clone());
         let model = match (provider.kind, credential) {
             (ProviderKind::AnthropicApiKey, Some(key)) => RunModel {
-                priced: self.engine.priced(&id),
+                prices: self.engine.prices(&id),
                 access: ModelAccess::AnthropicApiKey(key),
                 id,
             },
             (ProviderKind::ClaudeSubscription, Some(token)) => RunModel {
-                priced: self.engine.priced(&id),
+                prices: self.engine.prices(&id),
                 access: ModelAccess::ClaudeSubscription(token),
                 id,
             },
@@ -120,17 +120,13 @@ impl scheduler::ports::Workspaces for Workspaces {
                     .iter()
                     .find(|m| m.model == choice.model)
                     .and_then(|m| {
-                        Some(Prices {
-                            input: m.input_usd_per_mtok?,
-                            output: m.output_usd_per_mtok?,
-                        })
+                        Some(Prices::flat(m.input_usd_per_mtok?, m.output_usd_per_mtok?))
                     });
                 RunModel {
-                    priced: prices.is_some(),
+                    prices,
                     access: ModelAccess::OpenaiCompatible {
                         base_url: provider.base_url.unwrap_or_default(),
                         key,
-                        prices,
                     },
                     id,
                 }
@@ -333,12 +329,8 @@ mod tests {
                 access: ModelAccess::OpenaiCompatible {
                     base_url: "https://llm.example.com/v1".into(),
                     key: Some(Secret::new("ep-secret")),
-                    prices: Some(Prices {
-                        input: 0.5,
-                        output: 2.0
-                    }),
                 },
-                priced: true,
+                prices: Some(Prices::flat(0.5, 2.0)),
             })
         );
     }

@@ -6,6 +6,7 @@ pub mod broker;
 pub mod engine;
 pub mod event_log;
 pub mod forge;
+pub mod gateway;
 pub mod notifier;
 pub mod runner;
 

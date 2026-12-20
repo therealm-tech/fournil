@@ -141,7 +141,7 @@ fn releaser() -> Releaser {
             model: RunModel {
                 id: Model("claude-sonnet-5-5".into()),
                 access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
-                priced: true,
+                prices: Some(domain::run::Prices::flat(3.0, 15.0)),
             },
             budget: budget(),
         },

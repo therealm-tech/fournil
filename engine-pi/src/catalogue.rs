@@ -1,11 +1,12 @@
 //! The models pi reaches with the credentials it is given, and their prices, asked of pi in RPC
 //! mode.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use domain::run::{Prices, Rates, Tier};
 use serde::Deserialize;
 
 use crate::OFFLINE;
@@ -42,15 +43,67 @@ struct Listing {
     provider: String,
     id: String,
     #[serde(default)]
-    cost: Prices,
+    cost: ListedCost,
 }
 
-#[derive(Deserialize, Default)]
-struct Prices {
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "camelCase")]
+struct Costs {
     #[serde(default)]
     input: f64,
     #[serde(default)]
     output: f64,
+    #[serde(default)]
+    cache_read: f64,
+    #[serde(default)]
+    cache_write: f64,
+}
+
+impl From<Costs> for Rates {
+    fn from(costs: Costs) -> Self {
+        Self {
+            input: costs.input,
+            output: costs.output,
+            cache_read: costs.cache_read,
+            cache_write: costs.cache_write,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Tiered {
+    input_tokens_above: u64,
+    #[serde(flatten)]
+    costs: Costs,
+}
+
+#[derive(Deserialize, Default)]
+struct ListedCost {
+    #[serde(flatten)]
+    costs: Costs,
+    #[serde(default)]
+    tiers: Vec<Tiered>,
+}
+
+impl ListedCost {
+    fn priced(&self) -> bool {
+        self.costs.input > 0.0 || self.costs.output > 0.0
+    }
+
+    fn prices(&self) -> Prices {
+        Prices {
+            rates: self.costs.into(),
+            tiers: self
+                .tiers
+                .iter()
+                .map(|tier| Tier {
+                    above: tier.input_tokens_above,
+                    rates: tier.costs.into(),
+                })
+                .collect(),
+        }
+    }
 }
 
 /// A model pi lists, with its prices in US dollars per million tokens: zero for none.
@@ -61,19 +114,24 @@ pub struct ListedModel {
     pub output_usd_per_mtok: f64,
 }
 
-/// The `provider/id` of every model with a price that pi reaches with `env` alone.
+/// The prices of every model with one that pi reaches with `env` alone, by `provider/id`.
 pub(crate) fn priced_models(
     program: &Path,
     env: &[(String, String)],
-) -> Result<HashSet<String>, CatalogueError> {
+) -> Result<HashMap<String, Prices>, CatalogueError> {
     Ok(priced(listed(program, env)?))
 }
 
-fn priced(listings: Vec<Listing>) -> HashSet<String> {
+fn priced(listings: Vec<Listing>) -> HashMap<String, Prices> {
     listings
         .into_iter()
-        .filter(|model| model.cost.input > 0.0 || model.cost.output > 0.0)
-        .map(|model| format!("{}/{}", model.provider, model.id))
+        .filter(|model| model.cost.priced())
+        .map(|model| {
+            (
+                format!("{}/{}", model.provider, model.id),
+                model.cost.prices(),
+            )
+        })
         .collect()
 }
 
@@ -97,8 +155,8 @@ fn of_provider(listings: Vec<Listing>, provider: &str) -> Vec<ListedModel> {
         .filter(|model| model.provider == provider)
         .map(|model| ListedModel {
             id: model.id,
-            input_usd_per_mtok: model.cost.input,
-            output_usd_per_mtok: model.cost.output,
+            input_usd_per_mtok: model.cost.costs.input,
+            output_usd_per_mtok: model.cost.costs.output,
         })
         .collect();
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -165,7 +223,42 @@ mod tests {
 
         assert_eq!(
             priced,
-            Some(HashSet::from(["anthropic/claude-haiku-5-5".to_owned()]))
+            Some(HashMap::from([(
+                "anthropic/claude-haiku-5-5".to_owned(),
+                Prices {
+                    rates: Rates {
+                        input: 0.1,
+                        output: 0.5,
+                        cache_read: 0.01,
+                        cache_write: 0.125,
+                    },
+                    tiers: Vec::new(),
+                }
+            )]))
+        );
+    }
+
+    #[test]
+    fn reads_the_tiers_of_a_price() {
+        let stdout = r#"{"type":"response","id":"models","success":true,"data":{"models":[
+            {"provider":"anthropic","id":"claude-long","cost":{"input":3,"output":15,"cacheRead":0.3,"cacheWrite":3.75,
+             "tiers":[{"inputTokensAbove":200000,"input":6,"output":22.5,"cacheRead":0.6,"cacheWrite":7.5}]}}
+        ]}}"#
+            .replace('\n', "");
+
+        let priced = listings(&stdout).map(priced).unwrap();
+
+        assert_eq!(
+            priced["anthropic/claude-long"].tiers,
+            [Tier {
+                above: 200_000,
+                rates: Rates {
+                    input: 6.0,
+                    output: 22.5,
+                    cache_read: 0.6,
+                    cache_write: 7.5,
+                },
+            }]
         );
     }
 
@@ -205,7 +298,7 @@ mod tests {
 
         let priced = listings(stdout).map(priced);
 
-        assert_eq!(priced, Some(HashSet::new()));
+        assert_eq!(priced, Some(HashMap::new()));
     }
 
     #[test]

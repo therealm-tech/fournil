@@ -409,7 +409,7 @@ pub struct RunnerConfig {
 impl RunnerConfig {
     /// Where the broker listens for the runs, when they run apart from fournil's host.
     #[must_use]
-    pub fn broker(&self) -> Option<&BrokerEndpoint> {
+    pub fn broker(&self) -> Option<&Endpoint> {
         let kubernetes = self.kubernetes.as_ref().and_then(|k| k.broker.as_ref());
         kubernetes.or_else(|| self.docker.as_ref().and_then(|d| d.broker.as_ref()))
     }
@@ -517,7 +517,7 @@ pub struct KubernetesConfig {
     /// Where the broker listens for the run pods, when a project turns it on. fournil must run
     /// in the cluster, where a `NetworkPolicy` admits the run pods alone to it.
     #[serde(default)]
-    pub broker: Option<BrokerEndpoint>,
+    pub broker: Option<Endpoint>,
     /// The `fournil gateway` the run pods reach their model through.
     pub gateway: GatewayControl,
 }
@@ -532,11 +532,11 @@ pub struct GatewayControl {
     pub token_file: PathBuf,
 }
 
-/// The broker's address where the runs reach it.
+/// Where a server of fournil's listens for the runs, and the URL they reach it at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct BrokerEndpoint {
-    /// The address the broker binds, such as `0.0.0.0:7070`.
+pub struct Endpoint {
+    /// The address the server binds, such as `0.0.0.0:7070`.
     pub listen: SocketAddr,
     /// The URL the runs reach it at, such as a Service's: `http://fournil-broker.fournil.svc:7070`.
     pub url: String,
@@ -577,7 +577,10 @@ pub struct DockerConfig {
     /// Where the broker listens for the run containers, when a project turns it on: an
     /// address of the host on the runs' network, which its firewall lets them reach.
     #[serde(default)]
-    pub broker: Option<BrokerEndpoint>,
+    pub broker: Option<Endpoint>,
+    /// Where the model gateway listens for the run containers: an address of the host on the
+    /// runs' network, which its firewall lets them reach.
+    pub gateway: Endpoint,
 }
 
 impl DockerConfig {
@@ -1094,9 +1097,27 @@ mod tests {
     }
 
     fn in_containers(docker: &serde_json::Value) -> OperatorConfig {
+        let mut docker = docker.clone();
+        docker["gateway"] = serde_json::json!({
+            "listen": "172.30.0.1:7080",
+            "url": "http://172.30.0.1:7080",
+        });
         let mut json = minimal();
         json["runner"] = serde_json::json!({ "docker": docker });
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn refuses_run_containers_without_a_gateway() {
+        let mut json = minimal();
+        json["runner"] = serde_json::json!({"docker": {"image": "fournil-run:1"}});
+
+        let result = serde_json::from_value::<OperatorConfig>(json);
+
+        assert!(
+            result.is_err_and(|e| e.to_string().contains("gateway")),
+            "a Docker runner without a gateway"
+        );
     }
 
     #[test]

@@ -168,6 +168,9 @@ deadline = "24h"
 # Where the broker listens for the run containers, needed when a project turns it on: the
 # network's gateway, which its firewall lets them reach on that port.
 broker = { listen = "172.30.0.1:7070", url = "http://172.30.0.1:7070" }
+# Where the model gateway listens for the run containers, which reach their model through it:
+# the network's gateway too, on a port of its own.
+gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
 
 [timing]
 poll_interval = "1m"
@@ -330,12 +333,12 @@ Linux with `iptables`.
    docker network create --driver bridge --subnet 172.30.0.0/24 --opt com.docker.network.bridge.name=fournil-runs --opt com.docker.network.bridge.enable_icc=false fournil-runs
    ```
 
-3. Filter it, as root, giving the broker's address and port when a project turns the broker on.
-   The rules do not survive a reboot: apply them again once the engine has started, from a
-   systemd unit for instance.
+3. Filter it, as root, giving the model gateway's address and port, and the broker's when a
+   project turns the broker on. The rules do not survive a reboot: apply them again once the
+   engine has started, from a systemd unit for instance.
 
    ```sh
-   sudo sh runner-docker/firewall.sh fournil-runs --broker 172.30.0.1:7070
+   sudo sh runner-docker/firewall.sh fournil-runs --gateway 172.30.0.1:7080 --broker 172.30.0.1:7070
    ```
 
    A rootless engine keeps its bridges in a network namespace of its own: run the script there,

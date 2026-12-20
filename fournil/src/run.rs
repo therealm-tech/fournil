@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
 use broker::MessageBroker;
-use domain::config::{DockerConfig, KubernetesConfig, OperatorConfig};
+use domain::config::{DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
 use domain::event::Event;
 use domain::ports::event_log::EventLog;
 use domain::ports::gateway::ModelGateway;
@@ -136,6 +136,7 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
             engine.launched_as(runner_container::paths::PI),
             started.artifacts.clone(),
             started.events.clone(),
+            models,
         );
         Box::pin(started.reconcile(runner)).await;
     } else if let Some(docker) = &config.runner.docker {
@@ -143,6 +144,7 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
         let containers = containers_config(docker, database.address());
         let containers = Containers::connect(client, containers).await?;
         info!(network = %docker.network, "starting the runs in containers of their own");
+        let (models, server) = start_gateway(Some(&docker.gateway)).await?;
         let runner = HostRunner::with_host(
             settings,
             containers,
@@ -152,8 +154,9 @@ pub async fn run(config: OperatorConfig, shutdown: CancellationToken) -> Result<
             models,
         );
         Box::pin(started.reconcile(runner)).await;
+        stop_server("model gateway", server).await;
     } else {
-        let (models, server) = start_gateway().await?;
+        let (models, server) = start_gateway(None).await?;
         let runner = LocalRunner::new(
             settings,
             engine,
@@ -348,14 +351,21 @@ async fn stop_server(name: &str, (stop, server): BrokerServer) {
     }
 }
 
-/// The model gateway of the runs on fournil's host, on a free port of the loopback.
-async fn start_gateway() -> Result<(Gateway, BrokerServer), RunError> {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .map_err(RunError::Gateway)?;
+/// The model gateway of the runs fournil's host starts: where the runner's runs reach it, or on a
+/// free port of the loopback.
+async fn start_gateway(endpoint: Option<&Endpoint>) -> Result<(Gateway, BrokerServer), RunError> {
+    let listener = match endpoint {
+        Some(endpoint) => tokio::net::TcpListener::bind(endpoint.listen).await,
+        None => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
+    }
+    .map_err(RunError::Gateway)?;
     let address = listener.local_addr().map_err(RunError::Gateway)?;
-    let models = Gateway::new(format!("http://{address}{}", gateway::PATH))?;
-    info!(%address, "model gateway listening");
+    let url = endpoint.map_or_else(
+        || format!("http://{address}"),
+        |endpoint| endpoint.url.trim_end_matches('/').to_owned(),
+    );
+    let models = Gateway::new(format!("{url}{}", gateway::PATH))?;
+    info!(%address, %url, "model gateway listening");
     let stop = CancellationToken::new();
     let server = tokio::spawn(gateway::serve_runs(
         listener,

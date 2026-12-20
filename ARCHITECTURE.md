@@ -210,9 +210,9 @@ and a tmpfs for `/tmp`, runs as an unprivileged user on a read-only root filesys
 capability dropped and no new privilege, within the memory, CPU and process limits the operator
 sets, under the runtime the operator names, a sandboxing one such as gVisor's `runsc`. It sits on
 a network of the operator's, which [runner-docker/firewall.sh](runner-docker/firewall.sh)
-filters: a run reaches DNS, the broker on its port, and the internet outside the private,
-carrier-grade NAT, link-local and reserved ranges, and neither the host nor another container of
-the network. `fournil run` refuses to start when the image or the network is missing, when the
+filters: a run reaches DNS, the model gateway and the broker on their ports, and the internet
+outside the private, carrier-grade NAT, link-local and reserved ranges, and neither the host nor
+another container of the network. `fournil run` refuses to start when the image or the network is missing, when the
 network has IPv6 addresses, which the firewall does not filter, or when a container it starts
 there has one, or reaches a port fournil opens on every address of its host, the host's SSH,
 Docker API or database ports, the database, a cloud's metadata endpoint, or a second container
@@ -355,8 +355,9 @@ Closing a run refuses its token, and the calls it let in reserve nothing more; i
 minute for its calls under way, whose answers hold their usage, then stops those still going
 and charges the run what they reserved and were not charged yet.
 
-Runs on fournil's host reach a gateway inside `fournil run`, on a free port of the loopback.
-Run pods reach `fournil gateway`, a process of its own in the cluster, which `fournil run` drives
+Runs on fournil's host reach a gateway inside `fournil run`, on a free port of the loopback, and
+run containers reach it at the address of the Docker host on their network that the operator
+gives, whose port their firewall lets them reach. Run pods reach `fournil gateway`, a process of its own in the cluster, which `fournil run` drives
 through a control API on another port: `PUT /runs/{run}` lets a run in, with its model, its
 credential and its budget; `GET /runs/{run}/usage` answers once the run's usage differs from
 what the caller knows, or with a 204 after 25 seconds, and a 404 once the run is closed; and
@@ -926,9 +927,9 @@ takes the UI's page or an allowed origin.
 | model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as fournil's account does, so every stored credential of the instance (Limitations); the Kubernetes and Docker runners give a run neither |
 | model credentials | a run of another workspace, under the Kubernetes or Docker runner | no run gets a credential: each gets a gateway token of its own, in a pod and a Secret of its own or a container of its own, which reaches its own model within its own budget; under the local runner, a run reads the environment of every other run going on |
 | model credentials | the logs, events, errors and files fournil writes | the credential lives in the model gateway's memory, and reaches `fournil gateway` only through its control API; the run's token lives in the engine process's environment alone, reaches a run pod only through the run's own Secret, and a run container only through its own configuration, each deleted with the run, and the `models.json` of a run names its variable, not its value |
-| model credentials | the run's own agent, or a prompt injected into it | under the Kubernetes runner, the credential never reaches the run: its gateway token does, which the agent can leak, and which spends about one call's reservation beyond the run's budget, nothing once the run is closed, and works from run pods alone |
+| model credentials | the run's own agent, or a prompt injected into it | under the Kubernetes or Docker runner, the credential never reaches the run: its gateway token does, which the agent can leak, and which spends about one call's reservation beyond the run's budget, nothing once the run is closed; under the Kubernetes runner it works from run pods alone |
 | model credentials | a pod other than a run pod or `fournil run` | the gateway's port admits run pods alone and its control port `fournil run` alone, and every control call carries the control token |
-| budgets | a run's agent reporting less than it used, or nothing | under the Kubernetes runner, the gateway counts from the provider's answers, never from the run's output, reserves each call's output before forwarding it, meters a call to its end whatever its client does, charges a call that failed at the provider all it reserved, and forwards only the fields, betas and tools pi uses, which the provider bills as tokens; under the local runner, the agent can rewrite what fournil records, as it reads and writes what fournil's account does (Limitations) |
+| budgets | a run's agent reporting less than it used, or nothing | under the Kubernetes or Docker runner, the gateway counts from the provider's answers, never from the run's output, reserves each call's output before forwarding it, meters a call to its end whatever its client does, charges a call that failed at the provider all it reserved, and forwards only the fields, betas and tools pi uses, which the provider bills as tokens; under the local runner, the agent can rewrite what fournil records, as it reads and writes what fournil's account does (Limitations) |
 | repositories | a run reading the managed repositories another workspace holds in the same project | a run's mirrors are the managed repositories its own workspace holds and the project's context; under the Kubernetes or Docker runner its pod or container gets nothing else, while under the local runner the agent can read the runner's other mirrors on disk |
 | repositories | two repositories whose names differ by an extension | each has a mirror of its own, named after its whole path, and a run's copy holds only what that mirror's branches and tags reach |
 | broker messages | a run of another workspace sharing the project | a grant names the workspace the run is charged to, and a message reaches only the runs of the workspace that posted it; under the local runner, a run can read another run's token from its environment |
@@ -1366,7 +1367,10 @@ the runs under way, and it lives in the cluster, where a NetworkPolicy admits th
 whether `fournil run` runs there or drives the cluster through a kubeconfig. `fournil run` drives
 it through a control API rather than sharing a store with it, so the gateway needs nothing of
 fournil's configuration. Runs on fournil's host reach a gateway inside `fournil run`: the local
-runner is no boundary, and a process more would guard nothing there.
+runner is no boundary, and a process more would guard nothing there. Run containers reach it
+there too, as they reach the broker: `fournil run` runs on their host, which their firewall
+keeps them from but for those two ports, and a process more would draw no boundary the firewall
+does not already draw.
 
 **fournil couples to pi's binary and nothing about how it was installed.** `[runner.local.pi]`
 names the binary, a bare name resolved on the `PATH` once, at start-up, so that every run launches the
@@ -1568,9 +1572,9 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   own environment never holds it.
 - **What a run is charged rests on nothing the run writes.** The model gateway counts it from
   the provider's answers, and the runner records what the gateway counted; no engine reports a
-  usage. This holds under the Kubernetes runner: under the local runner, the agent runs as
-  fournil's account, which writes the artifact store and the database.
-- **No run of the Kubernetes runner gets a model credential.** It gets a token of its own, which
+  usage. This holds under the Kubernetes and Docker runners: under the local runner, the agent
+  runs as fournil's account, which writes the artifact store and the database.
+- **No run of the Kubernetes or Docker runner gets a model credential.** It gets a token of its own, which
   reaches its own model through the gateway, until it ends or spends its budget.
 
 ## Limitations
@@ -1649,9 +1653,10 @@ binary, deployable on-premises without a runtime: the UI's built assets are embe
   or those an endpoint declares, and counts an answer that reports no usage from its size.
 - **The model gateway speaks the APIs pi uses**: Anthropic's messages and `OpenAI`'s chat
   completions. An engine that calls another endpoint of a provider is refused it.
-- **A run's token and the workspace's credential cross the pod network in clear**: the run pods
-  reach the model gateway, and `fournil run` its control API, over HTTP, guarded by the
-  NetworkPolicies and the tokens, not by TLS.
+- **A run's token and the workspace's credential cross the runs' network in clear**: the run
+  pods and containers reach the model gateway, and `fournil run` the control API of `fournil
+  gateway`, over HTTP, guarded by the NetworkPolicies, the Docker host's firewall and the tokens,
+  not by TLS.
 - **`fournil gateway` keeps its runs in memory**: when it restarts, the runs under way lose
   their model and crash, and what they used past the last count `fournil run` read is lost. A
   run whose `fournil run` is gone, or whose close keeps failing, keeps its token until its

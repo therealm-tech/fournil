@@ -16,6 +16,7 @@ use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::MockBroker;
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
+use domain::ports::gateway::{GatewayAccess, MockModelGateway};
 use domain::ports::runner::Runner;
 use domain::repo::RepoRef;
 use domain::run::{
@@ -30,12 +31,13 @@ use runner_local::LocalRunnerConfig;
 const INSTANCE: &str = "fournil-test";
 const RUNS: &str = "fournil-runs";
 const IMAGE: &str = "fournil-run:dev";
-const GATEWAY: &str = "172.30.0.1";
+/// The Docker host on the runs' network, where fournil serves the model gateway and the broker.
+const HOST: &str = "172.30.0.1";
 const CREDENTIAL: &str = "FOURNIL_TEST_CREDENTIAL";
-/// The variable the engine of every test run takes its model credential from.
+/// The variable the engine of every test run takes its gateway token from.
 const MODEL_KEY: &str = "FOURNIL_TEST_MODEL_KEY";
 
-type TestRunner = DockerRunner<MockEngine, LocalArtifactStore, MockBroker>;
+type TestRunner = DockerRunner<MockEngine, LocalArtifactStore, MockBroker, MockModelGateway>;
 
 /// The Docker host at `$FOURNIL_TEST_DOCKER_HOST`, refused unless it holds the networks made
 /// for these tests: they create and remove containers.
@@ -98,10 +100,6 @@ fn read_line(line: &str) -> Option<EngineEvent> {
             summary: "Probed.".into(),
         }),
         session: SessionId("s1".into()),
-        usage: domain::budget::Usage {
-            tokens: domain::budget::Tokens(1),
-            cost: Some(Usd(0.0)),
-        },
     })
 }
 
@@ -111,15 +109,15 @@ fn engine(script: &str) -> MockEngine {
     let mut engine = MockEngine::new();
     engine
         .expect_invocation()
-        .returning(move |_, dirs, _| Invocation {
+        .returning(move |_, dirs, gateway, _| Invocation {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.clone()],
             env: vec![("STATE".into(), dirs.engine_state.display().to_string())],
-            secret_env: vec![(MODEL_KEY.into(), Secret::new("a-model-key"))],
+            secret_env: vec![(MODEL_KEY.into(), gateway.token.clone())],
             stdin: Some("the ticket".into()),
             files: Vec::new(),
         });
-    engine.expect_reader().returning(|_, _| {
+    engine.expect_reader().returning(|_| {
         let mut reader = MockStreamReader::new();
         reader
             .expect_read_line()
@@ -164,12 +162,26 @@ impl Fixture {
             .unwrap();
         let mut broker = MockBroker::new();
         broker.expect_close().return_const(());
+        let mut gateway = MockModelGateway::new();
+        gateway.expect_open().returning(|_, _, _| {
+            Box::pin(std::future::ready(Ok(GatewayAccess {
+                base_url: format!("http://{HOST}:7080/models/anthropic"),
+                token: Secret::new("a-gateway-token"),
+            })))
+        });
+        gateway
+            .expect_used()
+            .returning(|_, _| Box::pin(std::future::pending()));
+        gateway
+            .expect_close()
+            .returning(|_| Box::pin(std::future::ready(Ok(domain::budget::Usage::default()))));
         DockerRunner::with_host(
             config,
             containers,
             engine(script),
             self.artifacts.clone(),
             broker,
+            gateway,
         )
     }
 
@@ -185,7 +197,7 @@ impl Fixture {
             model: RunModel {
                 id: Model("claude-opus-5-5".into()),
                 access: ModelAccess::AnthropicApiKey(Secret::new("a-model-key")),
-                priced: true,
+                prices: Some(domain::run::Prices::flat(5.0, 25.0)),
             },
             budget: Amount::Usd(Usd(5.0)),
             charge: Charge {
@@ -425,13 +437,13 @@ async fn gives_the_engine_its_credential() {
 
 #[tokio::test]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn gives_the_engine_its_model_credential() {
+async fn gives_the_engine_its_gateway_token() {
     let fx = Fixture::new();
 
     let probe = fx
         .probe(
             "model-key",
-            &format!("test \"${MODEL_KEY}\" = a-model-key && echo set"),
+            &format!("test \"${MODEL_KEY}\" = a-gateway-token && echo set"),
         )
         .await;
 
@@ -464,7 +476,15 @@ async fn reaches_the_internet() {
 #[tokio::test]
 #[ignore = "needs the test Docker host: task test:docker"]
 async fn reaches_the_broker_on_its_port() {
-    let reached = reach("broker", GATEWAY, 7070).await;
+    let reached = reach("broker", HOST, 7070).await;
+
+    assert_eq!(reached, "open");
+}
+
+#[tokio::test]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn reaches_the_model_gateway_on_its_port() {
+    let reached = reach("gateway", HOST, 7080).await;
 
     assert_eq!(reached, "open");
 }
@@ -472,7 +492,7 @@ async fn reaches_the_broker_on_its_port() {
 #[tokio::test]
 #[ignore = "needs the test Docker host: task test:docker"]
 async fn cannot_reach_the_host_on_another_port() {
-    let reached = reach("host-port", GATEWAY, 7071).await;
+    let reached = reach("host-port", HOST, 7071).await;
 
     assert_eq!(reached, "closed");
 }
@@ -480,7 +500,7 @@ async fn cannot_reach_the_host_on_another_port() {
 #[tokio::test]
 #[ignore = "needs the test Docker host: task test:docker"]
 async fn cannot_reach_the_docker_api() {
-    let reached = reach("docker-api", GATEWAY, 2375).await;
+    let reached = reach("docker-api", HOST, 2375).await;
 
     assert_eq!(reached, "closed");
 }

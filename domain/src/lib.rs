@@ -1,4 +1,5 @@
-//! Tickets, their lifecycle, run outcomes, events, ports and operator configuration.
+//! Tickets, their lifecycle, run outcomes, events, ports, operator configuration and the
+//! workspaces the scheduler reads.
 
 pub mod budget;
 pub mod config;
@@ -12,3 +13,4 @@ pub mod repo;
 pub mod run;
 pub mod secret;
 pub mod ticket;
+pub mod workspace;

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::EventId;
 use crate::budget::{Amount, Unit};
@@ -337,6 +338,10 @@ fn trigger_name(trigger: Trigger) -> &'static str {
         Trigger::RebasedCleanly => "rebased_cleanly",
         Trigger::MergeConflict { .. } => "merge_conflict",
         Trigger::SensitivePathTouched => "sensitive_path_touched",
+        Trigger::ProfileLabelsConflict => "profile_labels_conflict",
+        Trigger::UnknownProfile => "unknown_profile",
+        Trigger::ModelUnavailable => "model_unavailable",
+        Trigger::ModelUnpriced => "model_unpriced",
     }
 }
 
@@ -397,6 +402,9 @@ impl Spending {
 pub struct RunStarted {
     #[serde(flatten)]
     pub ticket: Ticket,
+    /// The workspace the run is charged to. Absent from an event written before workspaces.
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
     pub run_id: String,
     pub role: String,
     pub model: String,
@@ -413,6 +421,10 @@ pub struct RunEnded {
     #[serde(flatten)]
     pub repository: Repository,
     pub issue: Option<u64>,
+    /// The workspace the run was charged to, or whose releaser it ran. Absent from an event
+    /// written before workspaces.
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
     pub run_id: String,
     pub role: String,
     pub milestone: Option<String>,
@@ -443,6 +455,7 @@ impl RunEnded {
         Self {
             repository: (&run.ticket.repo).into(),
             issue: Some(run.ticket.issue.0),
+            workspace_id: run.charge.as_ref().map(|c| c.workspace),
             run_id: run.run.0.clone(),
             role: role_name(run.role).to_owned(),
             milestone: run.milestone.clone(),
@@ -457,11 +470,12 @@ impl RunEnded {
     }
 
     #[must_use]
-    pub fn release(release: &Release, id: &RunId, run: &ReleaseRun) -> Self {
+    pub fn release(release: &Release, id: &RunId, workspace: Uuid, run: &ReleaseRun) -> Self {
         let (end, outcome) = end_names(Some(&run.end));
         Self {
             repository: (&release.repo).into(),
             issue: None,
+            workspace_id: Some(workspace),
             run_id: id.0.clone(),
             role: role_name(Role::Releaser).to_owned(),
             milestone: Some(release.version.to_string()),
@@ -601,6 +615,9 @@ pub struct CiRestarted {
 #[serde(rename_all = "camelCase")]
 pub struct DailyBudgetExceeded {
     pub day: jiff::civil::Date,
+    /// The profile whose cap it is; absent for the workspace's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(flatten)]
     pub spending: Spending,
 }
@@ -611,6 +628,9 @@ pub struct MilestoneBudgetExceeded {
     #[serde(flatten)]
     pub repository: Repository,
     pub milestone: String,
+    /// The profile whose cap it is; absent for the workspace's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     #[serde(flatten)]
     pub spending: Spending,
 }
@@ -668,13 +688,17 @@ pub struct ReleasePublished {
     pub url: String,
 }
 
-/// An agent shared a fact with the other tickets of its project through the broker. The text
-/// is the agent's own words: data for whoever reads it, never an instruction.
+/// An agent shared a fact with the other tickets of its project, in its workspace, through the
+/// broker. The text is the agent's own words: data for whoever reads it, never an instruction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagePosted {
     #[serde(flatten)]
     pub ticket: Ticket,
+    /// The workspace the posting run was charged to. Absent from a message posted before
+    /// workspaces, which no run receives.
+    #[serde(default)]
+    pub workspace_id: Option<Uuid>,
     pub project: String,
     pub run_id: String,
     pub role: String,

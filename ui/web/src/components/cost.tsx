@@ -48,7 +48,14 @@ export function Cost({ cost, bare = false }: { cost: CostResponse; bare?: boolea
 }
 
 /** How much of its budget a ticket spent, as a bar; none when the budget's unit cannot count it. */
-export function BudgetBar({ cost, limit }: { cost: CostResponse; limit: AmountResponse }) {
+export function BudgetBar({
+  cost,
+  limit,
+}: {
+  cost: CostResponse;
+  limit: AmountResponse | null | undefined;
+}) {
+  if (!limit) return null;
   const ratio = share(cost, limit);
   if (ratio === undefined) return null;
   return (

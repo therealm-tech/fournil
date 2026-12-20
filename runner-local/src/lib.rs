@@ -22,6 +22,7 @@ use domain::ports::broker::{Broker, BrokerAccess, Grant};
 use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
+use domain::repo::RepoRef;
 use domain::run::{
     Bundle, Manifest, MirrorHead, ReleaseRun, ReleaseSpec, RunEnd, RunId, RunSpec, SessionId,
 };
@@ -334,6 +335,16 @@ where
         }
     }
 
+    /// Erases the runner's mirror of `repo`, waiting for a fetch of it under way; the next
+    /// run on it fetches it whole again.
+    ///
+    /// # Errors
+    ///
+    /// A repository whose name cannot be a directory, or a mirror that cannot be removed.
+    pub async fn forget_repository(&self, repo: &RepoRef) -> PortResult<()> {
+        self.inner.shared.forget(repo).await
+    }
+
     /// Stops every engine and waits for them, when fournil stops. Their manifests keep no
     /// end: the next scheduler resumes their sessions.
     pub async fn shutdown(&self) {
@@ -385,7 +396,8 @@ where
     }
 
     /// Gives the new run the files of `session` from the engine state of the run that holds
-    /// it, and nothing else that run left there.
+    /// it, and nothing else that run left there. A run charged to another workspace holds none
+    /// it may resume.
     async fn seed(&self, spec: &RunSpec, session: &SessionId, into: &Path) -> PortResult<()> {
         let no_session = || RunError::NoSession {
             ticket: spec.ticket.clone(),
@@ -395,7 +407,13 @@ where
         let previous = runs
             .iter()
             .rev()
-            .find(|m| m.run != spec.run && m.session.as_ref() == Some(session))
+            .find(|m| {
+                m.run != spec.run
+                    && m.session.as_ref() == Some(session)
+                    && m.charge
+                        .as_ref()
+                        .is_none_or(|c| c.workspace == spec.charge.workspace)
+            })
             .ok_or_else(no_session)?;
         let from = self.artifacts.engine_state_dir(&previous.run).await?;
         let listed = blocking({
@@ -421,12 +439,13 @@ where
         Ok(())
     }
 
-    /// The run's access to its project's broker, when its spec names one.
+    /// The run's access to its project's broker within its workspace, when its spec names one.
     async fn open_broker(&self, spec: &RunSpec) -> PortResult<Option<BrokerAccess>> {
         let Some(project) = &spec.broker_project else {
             return Ok(None);
         };
         let grant = Grant {
+            workspace: spec.charge.workspace,
             project: project.clone(),
             ticket: spec.ticket.clone(),
             run: spec.run.clone(),
@@ -492,7 +511,8 @@ where
             ticket: spec.ticket.clone(),
             role: spec.role,
             milestone: spec.milestone.clone(),
-            model: spec.model.clone(),
+            charge: Some(spec.charge.clone()),
+            model: spec.model.id.clone(),
             base: spec.workspace.target.base.clone(),
             mirrors: spec
                 .workspace

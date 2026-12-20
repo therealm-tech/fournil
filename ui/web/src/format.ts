@@ -34,6 +34,12 @@ export function budget(value: AmountResponse): string {
   return "usd" in value ? usd(value.usd) : tokens(value.tokens);
 }
 
+/** " of $5.00", or nothing for a workspace without defaults. */
+export function outOf(limit: AmountResponse | number | null | undefined): string {
+  if (limit === null || limit === undefined) return "";
+  return ` of ${typeof limit === "number" ? limit : budget(limit)}`;
+}
+
 /** "45 s", "14 min", "3 h", "2 d". */
 export function duration(milliseconds: number): string {
   const seconds = Math.max(0, Math.round(milliseconds / 1000));

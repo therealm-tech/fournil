@@ -304,7 +304,12 @@ fn milestone(view: &View<'_>, project: &ProjectConfig, title: &str) -> Option<Mi
             total: count(standings.len()),
         },
         cost: Spent::of(runs.iter().copied()).into(),
-        limit: view.config.budgets.per_milestone.map(Into::into),
+        limit: view
+            .budgets
+            .defaults
+            .as_ref()
+            .and_then(|b| b.per_milestone)
+            .map(Into::into),
         runs: count(runs.len()),
         tickets_needing_a_person: count(
             standings

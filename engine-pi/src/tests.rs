@@ -5,12 +5,21 @@ use domain::ports::broker::BrokerMessage;
 use domain::ports::forge::MergedPullRequest;
 use domain::repo::RepoRef;
 use domain::run::{
-    CommitId, Feedback, GitRemote, RunInput, TargetSpec, TicketText, Usd, WorkspaceSpec,
+    Charge, CommitId, Feedback, GitRemote, Prices, RunInput, TargetSpec, TicketText, Usd,
+    WorkspaceSpec,
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
 
 use super::*;
+
+fn anthropic(id: &str) -> RunModel {
+    RunModel {
+        id: Model(id.into()),
+        access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-secret")),
+        priced: true,
+    }
+}
 
 fn spec(role: Role, input: RunInput) -> RunSpec {
     let repo = RepoRef::new("github", "acme/shop");
@@ -22,8 +31,12 @@ fn spec(role: Role, input: RunInput) -> RunSpec {
         },
         role,
         milestone: Some("1.2.0".into()),
-        model: Model("anthropic/claude-opus-5-5".into()),
+        model: anthropic("claude-opus-5-5"),
         budget: Amount::Usd(Usd(2.5)),
+        charge: Charge {
+            workspace: uuid::Uuid::nil(),
+            profile: None,
+        },
         resume: None,
         workspace: WorkspaceSpec {
             target: TargetSpec {
@@ -143,21 +156,21 @@ fn resumed(model: &str) -> Invocation {
             reason: "tests time out".into(),
         }),
     );
-    spec.model = Model(model.into());
+    spec.model = anthropic(model);
     spec.resume = Some(SessionId("r0".into()));
     engine().invocation(&spec, &dirs(), None)
 }
 
 #[test]
 fn resumes_a_session_at_the_default_thinking_level_rather_than_the_one_it_last_set() {
-    let invocation = resumed("anthropic/claude-opus-5-5");
+    let invocation = resumed("claude-opus-5-5");
 
     assert_eq!(option(&invocation, "--thinking"), Some("medium"));
 }
 
 #[test]
 fn resumes_a_session_at_the_thinking_level_its_model_name_sets() {
-    let invocation = resumed("anthropic/claude-opus-5-5:high");
+    let invocation = resumed("claude-opus-5-5:high");
 
     assert_eq!(option(&invocation, "--thinking"), None);
 }
@@ -362,10 +375,10 @@ fn hands_the_broker_token_over_in_the_environment_only() {
 
     assert!(
         invocation
-            .env
-            .contains(&("FOURNIL_BROKER_TOKEN".to_owned(), "run-token".to_owned()))
+            .secret_env
+            .contains(&("FOURNIL_BROKER_TOKEN".to_owned(), Secret::new("run-token")))
     );
-    assert!(!format!("{:?} {:?}", invocation.args, invocation.files).contains("run-token"));
+    assert!(!format!("{invocation:?}").contains("run-token"));
 }
 
 #[test]
@@ -430,8 +443,9 @@ fn release_spec(titles: &[(u64, &str)]) -> ReleaseSpec {
             checkout: "main".into(),
         },
         version: "1.2.0".parse().unwrap(),
-        model: Model("anthropic/claude-sonnet-5-5".into()),
+        model: anthropic("claude-sonnet-5-5"),
         budget: Amount::Usd(Usd(1.5)),
+        workspace: uuid::Uuid::nil(),
         pull_requests: titles
             .iter()
             .map(|(number, title)| MergedPullRequest {
@@ -510,16 +524,16 @@ fn pricing(models: &[&str]) -> Pi {
 fn prices_a_model_whatever_thinking_level_follows_its_name() {
     let engine = pricing(&["anthropic/claude-opus-5-5"]);
 
-    let priced = engine.priced(&Model("anthropic/claude-opus-5-5:high".into()));
+    let priced = engine.priced(&Model("claude-opus-5-5:high".into()));
 
     assert!(priced);
 }
 
 #[test]
 fn reads_a_suffix_that_is_no_thinking_level_as_part_of_the_name() {
-    let engine = pricing(&["openrouter/acme/coder"]);
+    let engine = pricing(&["anthropic/coder"]);
 
-    let priced = engine.priced(&Model("openrouter/acme/coder:free".into()));
+    let priced = engine.priced(&Model("coder:free".into()));
 
     assert!(!priced);
 }
@@ -583,4 +597,105 @@ fn holds_nothing_for_a_session_id_that_names_a_path() {
         .collect();
 
     assert_eq!(held, Vec::<&str>::new());
+}
+
+fn author_on(model: RunModel) -> Invocation {
+    let mut spec = spec(Role::Author, ticket());
+    spec.model = model;
+    engine().invocation(&spec, &dirs(), None)
+}
+
+fn endpoint(key: Option<&str>, prices: Option<Prices>) -> RunModel {
+    RunModel {
+        id: Model("qwen3-coder".into()),
+        access: ModelAccess::OpenaiCompatible {
+            base_url: "https://llm.example.com/v1".into(),
+            key: key.map(Secret::new),
+            prices,
+        },
+        priced: prices.is_some(),
+    }
+}
+
+fn models_json(invocation: &Invocation) -> serde_json::Value {
+    let (path, config) = &invocation.files[1];
+    assert_eq!(path, Path::new("models.json"));
+    serde_json::from_str(config).unwrap()
+}
+
+#[test]
+fn hands_an_anthropic_api_key_over_in_the_environment_only() {
+    let invocation = author();
+
+    assert_eq!(
+        invocation.secret_env,
+        [("ANTHROPIC_API_KEY".to_owned(), Secret::new("sk-ant-secret"))]
+    );
+    assert!(!format!("{invocation:?}").contains("sk-ant-secret"));
+}
+
+#[test]
+fn hands_a_claude_subscription_token_over_as_pi_reads_it() {
+    let model = RunModel {
+        access: ModelAccess::ClaudeSubscription(Secret::new("sk-ant-oat-secret")),
+        ..anthropic("claude-opus-5-5")
+    };
+
+    let invocation = author_on(model);
+
+    assert_eq!(
+        invocation.secret_env,
+        [(
+            "ANTHROPIC_OAUTH_TOKEN".to_owned(),
+            Secret::new("sk-ant-oat-secret")
+        )]
+    );
+}
+
+#[test]
+fn declares_an_openai_compatible_endpoint_with_its_prices_in_the_run_s_agent_dir() {
+    let prices = Prices {
+        input: 0.5,
+        output: 2.0,
+    };
+
+    let invocation = author_on(endpoint(Some("ep-secret"), Some(prices)));
+
+    assert_eq!(
+        option(&invocation, "--model"),
+        Some("fournil-endpoint/qwen3-coder")
+    );
+    assert_eq!(
+        models_json(&invocation)["providers"]["fournil-endpoint"],
+        serde_json::json!({
+            "baseUrl": "https://llm.example.com/v1",
+            "api": "openai-completions",
+            "apiKey": "${FOURNIL_MODEL_API_KEY}",
+            "models": [{
+                "id": "qwen3-coder",
+                "cost": {"input": 0.5, "output": 2.0, "cacheRead": 0.5, "cacheWrite": 0.5},
+            }],
+        })
+    );
+}
+
+#[test]
+fn keeps_an_openai_compatible_key_out_of_every_file() {
+    let invocation = author_on(endpoint(Some("ep-secret"), None));
+
+    assert_eq!(
+        invocation.secret_env,
+        [("FOURNIL_MODEL_API_KEY".to_owned(), Secret::new("ep-secret"))]
+    );
+    assert!(!format!("{invocation:?}").contains("ep-secret"));
+}
+
+#[test]
+fn gives_a_keyless_endpoint_a_placeholder_key_so_pi_offers_its_model() {
+    let invocation = author_on(endpoint(None, None));
+
+    assert_eq!(
+        invocation.secret_env,
+        [("FOURNIL_MODEL_API_KEY".to_owned(), Secret::new("none"))]
+    );
 }

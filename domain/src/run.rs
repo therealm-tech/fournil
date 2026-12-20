@@ -75,6 +75,62 @@ impl std::iter::Sum for Usd {
     }
 }
 
+/// A model's prices, in US dollars per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Prices {
+    pub input: f64,
+    pub output: f64,
+}
+
+/// How a run reaches its model. The credential is opened from its workspace's provider when
+/// the run starts, and lives in memory and in the engine's environment only.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModelAccess {
+    AnthropicApiKey(Secret),
+    /// A Claude subscription's OAuth token.
+    ClaudeSubscription(Secret),
+    /// An endpoint speaking the API of `OpenAI`, with the prices it declares for the model.
+    OpenaiCompatible {
+        base_url: String,
+        key: Option<Secret>,
+        prices: Option<Prices>,
+    },
+}
+
+/// The model a run works with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunModel {
+    /// As its provider names it.
+    pub id: Model,
+    pub access: ModelAccess,
+    /// Whether what the run uses has a cost: a dollar budget cannot bound a model without one.
+    pub priced: bool,
+}
+
+/// The budget a run counts against: its workspace's defaults, or one of its profiles.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Charge {
+    pub workspace: uuid::Uuid,
+    /// `None` for the defaults.
+    pub profile: Option<String>,
+}
+
+/// The model a run works with and the most it may spend.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Allotment {
+    pub model: RunModel,
+    pub budget: Amount,
+}
+
+/// What a release run works with: the defaults' releaser of the workspace holding the
+/// repository.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Releaser {
+    pub allotment: Allotment,
+    pub workspace: uuid::Uuid,
+}
+
 /// How to reach a repository with git, on the operator side only: it never enters a sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitRemote {
@@ -164,9 +220,12 @@ pub struct RunSpec {
     pub role: Role,
     /// The title of the ticket's milestone, which the manifest records for its spending cap.
     pub milestone: Option<String>,
-    pub model: Model,
+    pub model: RunModel,
     /// The most this run may spend: what is left of the ticket's budget, in its unit.
     pub budget: Amount,
+    /// The budget the run counts against, which the manifest records for the daily and
+    /// per-milestone caps.
+    pub charge: Charge,
     pub resume: Option<SessionId>,
     pub workspace: WorkspaceSpec,
     pub input: RunInput,
@@ -185,8 +244,10 @@ pub struct ReleaseSpec {
     pub run: RunId,
     pub target: TargetSpec,
     pub version: Version,
-    pub model: Model,
+    pub model: RunModel,
     pub budget: Amount,
+    /// The workspace the release belongs to, which its manifest records.
+    pub workspace: uuid::Uuid,
     /// The pull requests merged since the previous release, which the note covers.
     pub pull_requests: Vec<MergedPullRequest>,
 }
@@ -242,6 +303,17 @@ pub enum RunEnd {
     },
 }
 
+/// The record of a release run in the artifact store, written before its engine starts: the
+/// workspace it belongs to, whose purge erases it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseManifest {
+    pub run: RunId,
+    pub repo: RepoRef,
+    pub version: Version,
+    pub workspace: uuid::Uuid,
+    pub started_at: jiff::Timestamp,
+}
+
 /// The record of a run in the artifact store, written when it starts and when it ends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -251,6 +323,10 @@ pub struct Manifest {
     /// The run spec's milestone: what the per-milestone cap adds up.
     #[serde(default)]
     pub milestone: Option<String>,
+    /// The run spec's charge: what the daily and per-milestone caps add up, and the workspace
+    /// whose deletion erases the run. None in a manifest written before workspaces.
+    #[serde(default)]
+    pub charge: Option<Charge>,
     pub model: Model,
     pub base: CommitId,
     /// The commit of each mirror the run could read.

@@ -975,6 +975,12 @@ button {
   font-weight: 500;
 }
 
+.notice {
+  margin: 0 0 var(--space-4);
+  border-color: var(--alert-line);
+  background: var(--alert-surface);
+}
+
 .danger-zone {
   max-width: 48rem;
   border-color: var(--alert-line);

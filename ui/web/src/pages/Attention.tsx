@@ -20,7 +20,7 @@ import { NoteSource, ReleaseNote } from "../components/release";
 import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { ago, budget, inFuture, when } from "../format";
+import { ago, inFuture, outOf, when } from "../format";
 import { useProject } from "../project";
 import { WorkspaceLink } from "../workspace";
 
@@ -59,8 +59,9 @@ function What({ ticket }: { ticket: TicketSummaryResponse }) {
         <div className="stack">
           {attention.detail && <span className="text">{attention.detail}</span>}
           <span className="meta">
-            {ticket.attempts.used} of {ticket.attempts.limit} attempts · estimated{" "}
-            <Cost cost={ticket.cost} /> of {budget(ticket.budget)}
+            {ticket.attempts.used}
+            {outOf(ticket.attempts.limit)} attempts · estimated <Cost cost={ticket.cost} />
+            {outOf(ticket.budget)}
           </span>
         </div>
       );

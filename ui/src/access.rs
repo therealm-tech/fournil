@@ -12,12 +12,13 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
 use jiff::Timestamp;
 use store_postgres::accounts::{InstanceRole, User};
+use store_postgres::profiles::ModelRole;
 use store_postgres::workspaces::{Workspace, WorkspaceRole};
 
 use crate::auth::{Auth, SessionId};
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::view::Scope;
+use crate::view::{Budgets, Scope};
 
 /// Who a request proved to be.
 #[derive(Debug, Clone)]
@@ -196,6 +197,7 @@ pub struct Seat {
     pub workspace: Workspace,
     pub role: WorkspaceRole,
     pub scope: Scope,
+    pub budgets: Budgets,
 }
 
 impl Seat {
@@ -237,8 +239,8 @@ impl Seat {
         self.role.at_least(WorkspaceRole::Member)
     }
 
-    /// The seat as the database has it now: the caller's role in the same workspace and the
-    /// repositories it reads, `None` once the caller is no member of it or it is gone.
+    /// The seat as the database has it now: the caller's role in the same workspace, the
+    /// repositories it reads and its budgets, `None` once the caller is no member of it or it is gone.
     ///
     /// # Errors
     ///
@@ -255,11 +257,13 @@ impl Seat {
                 else {
                     return Ok(None);
                 };
+                let budgets = budgets(auth.accounts(), workspace.id).await?;
                 Ok(Some(Self {
                     caller: self.caller.clone(),
                     workspace,
                     role,
                     scope,
+                    budgets,
                 }))
             }
             #[cfg(test)]
@@ -281,7 +285,7 @@ impl FromRequestParts<AppState> for Seat {
             .find(|(name, _)| *name == WORKSPACE_PARAM)
             .map(|(_, value)| value.to_owned())
             .ok_or_else(|| ApiError::NotFound("workspace".into()))?;
-        let (workspace, role, scope) = seat(state, &caller, &slug).await?;
+        let (workspace, role, scope, budgets) = seat(state, &caller, &slug).await?;
         if workspace.slug != slug {
             let uri = parts
                 .extensions
@@ -294,6 +298,7 @@ impl FromRequestParts<AppState> for Seat {
             workspace,
             role,
             scope,
+            budgets,
         })
     }
 }
@@ -317,13 +322,13 @@ impl aide::OperationInput for Seat {
     }
 }
 
-/// The workspace `slug` names, the caller's role there and what it reads; 404 for a workspace
-/// that does not exist or that the caller is not a member of.
+/// The workspace `slug` names, the caller's role there, what it reads and its budgets; 404 for
+/// a workspace that does not exist or that the caller is not a member of.
 async fn seat(
     state: &AppState,
     caller: &Caller,
     slug: &str,
-) -> Result<(Workspace, WorkspaceRole, Scope), ApiError> {
+) -> Result<(Workspace, WorkspaceRole, Scope, Budgets), ApiError> {
     let not_found = || ApiError::NotFound("workspace".into());
     match state.gate() {
         Gate::Accounts(auth) => {
@@ -336,7 +341,8 @@ async fn seat(
             let (role, scope) = standing(&workspaces, workspace.id, caller.user.id)
                 .await?
                 .ok_or_else(not_found)?;
-            Ok((workspace, role, scope))
+            let budgets = budgets(auth.accounts(), workspace.id).await?;
+            Ok((workspace, role, scope, budgets))
         }
         #[cfg(test)]
         Gate::As(_) => test_seat(state, slug, WorkspaceRole::Owner),
@@ -355,7 +361,7 @@ async fn standing(
     let Some(role) = workspaces.role_of(workspace, user).await? else {
         return Ok(None);
     };
-    let mut scope = Scope::default();
+    let mut scope = Scope::of(workspace);
     for held in workspaces.repositories(workspace).await? {
         scope.add(
             domain::repo::RepoRef::new(&held.forge, &held.path),
@@ -366,12 +372,67 @@ async fn standing(
     Ok(Some((role, scope)))
 }
 
+async fn budgets(
+    accounts: &store_postgres::accounts::Accounts,
+    workspace: uuid::Uuid,
+) -> Result<Budgets, ApiError> {
+    let store = accounts.profiles();
+    let defaults = store.defaults(workspace).await?;
+    let profiles = store
+        .profiles(
+            workspace,
+            store_postgres::accounts::Window {
+                limit: i64::MAX,
+                offset: 0,
+            },
+        )
+        .await?
+        .items;
+    Ok(Budgets {
+        default_models: defaults
+            .as_ref()
+            .is_some_and(|d| d.settings.models.len() == ModelRole::ALL.len()),
+        defaults: defaults.map(|d| d.settings.budget),
+        profiles: profiles
+            .into_iter()
+            .filter_map(|p| Some((p.name?, p.settings.budget)))
+            .collect(),
+    })
+}
+
+/// The budgets of the test seats: the defaults, and the profile `fast`.
+#[cfg(test)]
+fn test_budgets() -> Budgets {
+    use domain::budget::{Amount, Unit};
+    use domain::run::Usd;
+    Budgets {
+        defaults: Some(domain::budget::Budget {
+            unit: Unit::Usd,
+            per_ticket: Amount::Usd(Usd(10.0)),
+            attempts: 3.try_into().expect("3 is not zero"),
+            daily: None,
+            per_milestone: Some(Amount::Usd(Usd(50.0))),
+        }),
+        default_models: true,
+        profiles: std::collections::BTreeMap::from([(
+            "fast".to_owned(),
+            domain::budget::Budget {
+                unit: Unit::Usd,
+                per_ticket: Amount::Usd(Usd(2.0)),
+                attempts: 1.try_into().expect("1 is not zero"),
+                daily: None,
+                per_milestone: None,
+            },
+        )]),
+    }
+}
+
 #[cfg(test)]
 fn test_seat(
     state: &AppState,
     slug: &str,
     role: WorkspaceRole,
-) -> Result<(Workspace, WorkspaceRole, Scope), ApiError> {
+) -> Result<(Workspace, WorkspaceRole, Scope, Budgets), ApiError> {
     if slug != "acme" {
         return Err(ApiError::NotFound("workspace".into()));
     }
@@ -382,7 +443,12 @@ fn test_seat(
         created_by: None,
         created_at: Timestamp::UNIX_EPOCH,
     };
-    Ok((workspace, role, Scope::everything(state.config())))
+    Ok((
+        workspace,
+        role,
+        Scope::everything(state.config()),
+        test_budgets(),
+    ))
 }
 
 /// `uri` with the workspace's earlier slug replaced by its current one.

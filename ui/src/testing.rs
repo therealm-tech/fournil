@@ -180,12 +180,6 @@ pub fn config(state_dir: &std::path::Path) -> domain::config::OperatorConfig {
             },
             {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},
         ],
-        "roles": {
-            "spec_check": {"model": "m"},
-            "author": {"model": "m"},
-            "reviewer": {"model": "m"},
-        },
-        "budgets": {"per_ticket": 10.0, "attempts": 3, "per_milestone": 50.0},
         "state_dir": state_dir,
         "database": {"url": "postgres://fournil@localhost/fournil"},
     }))

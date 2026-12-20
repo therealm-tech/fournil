@@ -288,12 +288,6 @@ mod tests {
                     {"forge": "corp", "path": "platform/auth"},
                 ],
             }],
-            "roles": {
-                "spec_check": {"model": "m"},
-                "author": {"model": "m"},
-                "reviewer": {"model": "m"},
-            },
-            "budgets": {"per_ticket": 10.0},
             "state_dir": "/var/lib/fournil",
             "database": {"url": "postgres://fournil@localhost/fournil"},
         }))
@@ -340,6 +334,7 @@ mod tests {
             milestone: Some(milestone()),
             depends_on: vec![],
             unresolved_depends_on: vec![],
+            profile_labels: vec![],
         }
     }
 

@@ -21,12 +21,6 @@ fn config() -> OperatorConfig {
             },
             {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},
         ],
-        "roles": {
-            "spec_check": {"model": "claude-haiku-5-5"},
-            "author": {"model": "claude-opus-5-5"},
-            "reviewer": {"model": "claude-opus-5-5"},
-        },
-        "budgets": {"per_ticket": 10.0},
         "state_dir": "/var/lib/fournil",
         "database": {"url": "postgres://fournil@localhost/fournil"},
     }))

@@ -4,7 +4,8 @@ use domain::ports::forge::Tickets;
 use domain::ports::{PortError, PortResult};
 use domain::repo::{DependencyRef, RepoRef, parse_depends_on};
 use domain::ticket::{
-    Comment, DependencyStatus, Issue, IssueNumber, Milestone, TicketDraft, TicketId, TicketState,
+    Comment, DependencyStatus, Issue, IssueNumber, Milestone, ProfileLabel, TicketDraft, TicketId,
+    TicketState, profile_of_label,
 };
 use serde_json::json;
 use tracing::{debug, info};
@@ -65,6 +66,20 @@ impl<T: Transport> GitlabForge<T> {
             Some(user) => Some(accounts.get(user).await?),
             None => None,
         };
+        let mut profile_labels = Vec::new();
+        for label in &issue.labels {
+            let Some(name) = profile_of_label(label) else {
+                continue;
+            };
+            let applied_by = match last_added(&events, label).and_then(|e| e.user.as_ref()) {
+                Some(user) => Some(accounts.get(user).await?),
+                None => None,
+            };
+            profile_labels.push(ProfileLabel {
+                name: name.to_owned(),
+                applied_by,
+            });
+        }
         let milestone = match &issue.milestone {
             Some(m) if m.project_id.is_some() => {
                 if let std::collections::hash_map::Entry::Vacant(entry) = milestones.entry(m.id) {
@@ -95,6 +110,7 @@ impl<T: Transport> GitlabForge<T> {
             milestone,
             depends_on,
             unresolved_depends_on,
+            profile_labels,
         }))
     }
 
@@ -443,6 +459,7 @@ mod tests {
                 }),
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
+                profile_labels: vec![],
             }]
         );
     }
@@ -481,6 +498,55 @@ mod tests {
             issues[0].ready_at,
             Some("2026-12-02T09:00:00Z".parse().unwrap())
         );
+    }
+
+    #[tokio::test]
+    async fn reads_each_profile_label_with_who_added_it_last() {
+        let forge = forge(vec![
+            route(
+                &format!("GET {PROJECT}/issues?state=opened&per_page=100"),
+                json!([issue(4, &["fournil::queued", "fournil::profile::fast"], "")]),
+            ),
+            route(
+                &format!("GET {PROJECT}/issues/4/resource_label_events?per_page=100"),
+                json!([
+                    label_event(
+                        8,
+                        "eve",
+                        "fournil::profile::fast",
+                        "add",
+                        "2026-12-01T10:00:00Z"
+                    ),
+                    label_event(
+                        9,
+                        "bob",
+                        "fournil::profile::fast",
+                        "add",
+                        "2026-12-02T10:00:00Z"
+                    ),
+                ]),
+            ),
+            member(9, Some(40)),
+            member(7, Some(40)),
+            route(
+                &format!("GET {PROJECT}/issues_statistics?milestone=1.2.0"),
+                statistics(1, 0),
+            ),
+            route(
+                &format!("GET {PROJECT}/issues/4/links?per_page=100"),
+                json!([]),
+            ),
+        ]);
+
+        let issues = forge.tracked_issues(&shop()).await.unwrap();
+
+        let label = &issues[0].profile_labels[0];
+        assert_eq!(label.name, "fast");
+        assert_eq!(
+            label.applied_by.as_ref().map(|a| a.login.as_str()),
+            Some("bob")
+        );
+        assert!(label.counts());
     }
 
     #[tokio::test]

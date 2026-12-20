@@ -1,8 +1,10 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use domain::budget::{Amount, Tokens, Unit, Usage};
-use domain::config::{Budgets, OperatorConfig};
+use std::collections::BTreeMap;
+
+use domain::budget::{Amount, Budget, Tokens, Unit, Usage};
+use domain::config::OperatorConfig;
 use domain::event::{
     Cause, DailyBudgetExceeded, EventId, EventKind, MilestoneBudgetExceeded, MilestoneStuck,
     QuestionsPosted, ReplyReceived, RunEnded, RunStarted, Source, TicketBudgetExceeded,
@@ -22,16 +24,21 @@ use domain::ports::runner::MockRunner;
 use domain::release::Release;
 use domain::repo::{ForgeId, RepoRef};
 use domain::run::{
-    Bundle, CommitId, Feedback, GitRemote, Manifest, Model, RunEnd, RunId, RunInput, RunSpec,
-    SessionId, Usd,
+    Bundle, Charge, CommitId, Feedback, GitRemote, Manifest, Model, ModelAccess, RunEnd, RunId,
+    RunInput, RunModel, RunSpec, SessionId, Usd,
 };
 use domain::secret::Secret;
 use domain::ticket::{
-    Access, Account, Comment, DependencyStatus, Issue, IssueNumber, Milestone, TicketDraft,
-    TicketId, TicketState,
+    Access, Account, Comment, DependencyStatus, Issue, IssueNumber, Milestone, ProfileLabel,
+    TicketDraft, TicketId, TicketState,
 };
+use domain::workspace::{Defaults, Directory, ModelChoice, Profile, Stay, Workspace};
+use uuid::Uuid;
 
-use crate::ports::{Changes, MockPublisher, MockReleaseCircuit, MockReviewer, Publication, Update};
+use crate::ports::{
+    Changes, MockPublisher, MockReleaseCircuit, MockReviewer, MockWorkspaces, Publication,
+    Unavailable, Update,
+};
 use crate::{Ports, Scheduler, comments};
 
 mockall::mock! {
@@ -75,6 +82,7 @@ type TestScheduler = Scheduler<
     MockPublisher,
     MockReviewer,
     MockReleaseCircuit,
+    MockWorkspaces,
 >;
 
 /// Everything the scheduler did in one tick, as its ports saw it.
@@ -85,6 +93,8 @@ struct Calls {
     closed: Vec<TicketId>,
     started: Vec<RunSpec>,
     reviews: Vec<(RunId, Amount, usize)>,
+    /// The model and profile of each review started.
+    reviewed_with: Vec<(Model, Charge)>,
     cancelled: Vec<RunId>,
     events: Vec<EventKind>,
     /// The chain of every event and of every call to the publisher or the release circuit.
@@ -94,6 +104,8 @@ struct Calls {
     auto_merged: Vec<PullRequestId>,
     reruns: Vec<PullRequestId>,
     releases: Vec<RepoRef>,
+    /// What each release step may start a release run with.
+    releasers: Vec<Option<(Model, Amount, Uuid)>>,
 }
 
 impl Calls {
@@ -127,6 +139,11 @@ impl Calls {
 /// The forges, the artifact store and the runner as one tick finds them.
 struct World {
     config: OperatorConfig,
+    directory: Directory,
+    /// The models of the workspace's providers that cannot run, and why.
+    unavailable: BTreeMap<String, Unavailable>,
+    /// The models with no price.
+    unpriced: Vec<String>,
     snapshot: Snapshot,
     manifests: Vec<Manifest>,
     active: Vec<RunId>,
@@ -136,6 +153,70 @@ struct World {
     required_check: bool,
     ci_failures: Vec<CiFailure>,
     open_pull_request: Option<PullRequest>,
+}
+
+fn workspace_id() -> Uuid {
+    Uuid::from_u128(0x5e)
+}
+
+fn provider() -> Uuid {
+    Uuid::from_u128(0xa1)
+}
+
+fn choice(model: &str) -> ModelChoice {
+    ModelChoice {
+        provider: provider(),
+        model: model.into(),
+    }
+}
+
+fn dollars(per_ticket: f64) -> Budget {
+    Budget {
+        unit: Unit::Usd,
+        per_ticket: Amount::Usd(Usd(per_ticket)),
+        attempts: 3.try_into().unwrap(),
+        daily: None,
+        per_milestone: None,
+    }
+}
+
+fn charge(profile: Option<&str>) -> Charge {
+    Charge {
+        workspace: workspace_id(),
+        profile: profile.map(str::to_owned),
+    }
+}
+
+/// The workspace holding a repository since the day before the tickets were ready.
+fn held() -> Stay {
+    Stay {
+        workspace: workspace_id(),
+        since: ready_at() - jiff::SignedDuration::from_hours(24),
+    }
+}
+
+/// One workspace holding both repositories of the `shop` project, with its defaults set.
+fn directory() -> Directory {
+    let defaults = Defaults {
+        models: [
+            (Role::SpecCheck, choice("haiku")),
+            (Role::Author, choice("opus")),
+            (Role::Reviewer, choice("sonnet")),
+            (Role::Releaser, choice("opus")),
+        ]
+        .into(),
+        budget: dollars(10.0),
+        per_release: Amount::Usd(Usd(5.0)),
+    };
+    let workspace = Workspace {
+        id: workspace_id(),
+        defaults: Some(defaults),
+        profiles: BTreeMap::new(),
+    };
+    Directory {
+        holders: [(shop(), held()), (auth(), held())].into(),
+        workspaces: [(workspace_id(), workspace)].into(),
+    }
 }
 
 fn shop() -> RepoRef {
@@ -195,6 +276,7 @@ fn observed(issue: u64, state: TicketState) -> TicketObservation {
             milestone: Some(milestone(1, "1.2.0")),
             depends_on: vec![],
             unresolved_depends_on: vec![],
+            profile_labels: vec![],
         },
         dependencies: vec![],
         comments: vec![],
@@ -237,6 +319,7 @@ fn run(id: &str, role: Role, minute: i64, end: impl Into<Option<RunEnd>>) -> Man
         ticket: ticket(1),
         role,
         milestone: Some("1.2.0".into()),
+        charge: Some(charge(None)),
         model: Model("m".into()),
         base: CommitId(format!("{id}-base")),
         mirrors: vec![],
@@ -321,12 +404,6 @@ fn config() -> OperatorConfig {
             },
             {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},
         ],
-        "roles": {
-            "spec_check": {"model": "haiku"},
-            "author": {"model": "opus"},
-            "reviewer": {"model": "sonnet"},
-        },
-        "budgets": {"per_ticket": 10.0, "attempts": 3},
         "timing": {"reminder_interval": "1h", "ci_timeout": "30m", "stuck_after": "1h"},
         "state_dir": "/var/lib/fournil",
         "database": {"url": "postgres://fournil@localhost/fournil"},
@@ -457,6 +534,7 @@ fn components(
     MockPublisher,
     MockReviewer,
     MockReleaseCircuit,
+    MockWorkspaces,
 ) {
     let mut events = MockEventLog::new();
     let c = calls.clone();
@@ -516,8 +594,10 @@ fn components(
     let c = calls.clone();
     reviewer
         .expect_start()
-        .returning(move |run, _, _, budget, mirrors| {
-            c.lock().unwrap().reviews.push((run, budget, mirrors.len()));
+        .returning(move |run, _, _, allotment, charge, mirrors| {
+            let mut calls = c.lock().unwrap();
+            calls.reviews.push((run, allotment.budget, mirrors.len()));
+            calls.reviewed_with.push((allotment.model.id, charge));
             Box::pin(async { Ok(()) })
         });
 
@@ -525,13 +605,36 @@ fn components(
     let c = calls.clone();
     releases
         .expect_advance()
-        .returning(move |repository, _, _, _, cause| {
+        .returning(move |repository, _, releaser, _, cause| {
             let mut calls = c.lock().unwrap();
             calls.releases.push(repository.repo());
+            calls
+                .releasers
+                .push(releaser.map(|r| (r.allotment.model.id, r.allotment.budget, r.workspace)));
             calls.chains.push(cause.clone());
             Box::pin(async { Ok(()) })
         });
-    (events, publisher, reviewer, releases)
+
+    let mut workspaces = MockWorkspaces::new();
+    let directory = world.directory.clone();
+    workspaces.expect_directory().returning(move || {
+        let directory = directory.clone();
+        Box::pin(async move { Ok(directory) })
+    });
+    let unavailable = world.unavailable.clone();
+    let unpriced = world.unpriced.clone();
+    workspaces.expect_model().returning(move |_, choice| {
+        let model = match unavailable.get(&choice.model) {
+            Some(unavailable) => Err(unavailable.clone()),
+            None => Ok(RunModel {
+                id: Model(choice.model.clone()),
+                access: ModelAccess::AnthropicApiKey(Secret::new("sk-test")),
+                priced: !unpriced.contains(&choice.model),
+            }),
+        };
+        Box::pin(async move { Ok(model) })
+    });
+    (events, publisher, reviewer, releases, workspaces)
 }
 
 impl World {
@@ -544,6 +647,9 @@ impl World {
         };
         Self {
             config: config(),
+            directory: directory(),
+            unavailable: BTreeMap::new(),
+            unpriced: vec![],
             snapshot: Snapshot {
                 taken_at: now(),
                 cause: Cause::start(),
@@ -589,7 +695,7 @@ impl World {
     fn scheduler(self) -> (TestScheduler, Arc<Mutex<Calls>>) {
         let calls = Arc::new(Mutex::new(Calls::default()));
         let (forge, runner, artifacts) = ports(&self, &calls);
-        let (events, publisher, reviewer, releases) = components(&self, &calls);
+        let (events, publisher, reviewer, releases, workspaces) = components(&self, &calls);
         let ports = Ports {
             forge,
             runner,
@@ -598,6 +704,7 @@ impl World {
             publisher,
             reviewer,
             releases,
+            workspaces,
         };
         (Scheduler::new(ports, self.config), calls)
     }
@@ -617,27 +724,60 @@ impl World {
         Arc::try_unwrap(calls).unwrap().into_inner().unwrap()
     }
 
-    /// Ticks once a scheduler started with the world's budgets, once it read `budgets` again.
-    async fn tick_under(self, budgets: Budgets) -> Calls {
-        let snapshot = self.snapshot.clone();
-        let (mut scheduler, calls) = self.scheduler();
-        scheduler.use_budgets(budgets);
-        scheduler.tick(&snapshot).await;
-        drop(scheduler);
-        Arc::try_unwrap(calls).unwrap().into_inner().unwrap()
+    /// Ticks once the workspace's defaults changed to `budget`.
+    async fn tick_under(mut self, budget: Budget) -> Calls {
+        *self.budget() = budget;
+        self.tick().await
+    }
+
+    fn workspace(&mut self) -> &mut Workspace {
+        self.directory.workspaces.get_mut(&workspace_id()).unwrap()
+    }
+
+    fn defaults(&mut self) -> &mut Defaults {
+        self.workspace().defaults.as_mut().unwrap()
+    }
+
+    /// The budget of the workspace's defaults.
+    fn budget(&mut self) -> &mut Budget {
+        &mut self.defaults().budget
+    }
+
+    fn profile(mut self, name: &str, models: &[(Role, &str)], budget: Budget) -> Self {
+        let profile = Profile {
+            models: models
+                .iter()
+                .map(|(role, model)| (*role, choice(model)))
+                .collect(),
+            budget,
+        };
+        self.workspace().profiles.insert(name.into(), profile);
+        self
     }
 }
 
 /// A token budget of `per_ticket`, the rest as the world's.
-fn tokens(per_ticket: u64) -> Budgets {
-    Budgets {
+fn tokens(per_ticket: u64) -> Budget {
+    Budget {
         unit: Unit::Tokens,
         per_ticket: Amount::Tokens(Tokens(per_ticket)),
-        per_release: Amount::Tokens(Tokens(1000)),
         attempts: 3.try_into().unwrap(),
         daily: None,
         per_milestone: None,
     }
+}
+
+/// A `fournil::profile::<name>` label applied by `by`.
+fn label(name: &str, by: Access) -> ProfileLabel {
+    ProfileLabel {
+        name: name.into(),
+        applied_by: Some(account("grace", by)),
+    }
+}
+
+fn labelled(mut observation: TicketObservation, labels: &[ProfileLabel]) -> TicketObservation {
+    observation.issue.profile_labels = labels.to_vec();
+    observation
 }
 
 fn unpriced(mut run: Manifest) -> Manifest {
@@ -693,7 +833,7 @@ mod ready {
         assert_eq!(calls.label(), Some(TicketState::SpecCheck));
         let spec = calls.started_one();
         assert_eq!(spec.role, Role::SpecCheck);
-        assert_eq!(spec.model, Model("haiku".into()));
+        assert_eq!(spec.model.id, Model("haiku".into()));
         assert_eq!(spec.resume, None);
         assert_eq!(spec.milestone.as_deref(), Some("1.2.0"));
         assert_eq!(spec.workspace.target.base, CommitId("main-head".into()));
@@ -721,6 +861,7 @@ mod ready {
                 )),
                 EventKind::from(RunStarted {
                     ticket: (&ticket(1)).into(),
+                    workspace_id: Some(workspace_id()),
                     run_id: run.0,
                     role: "spec_check".into(),
                     model: "haiku".into(),
@@ -745,6 +886,22 @@ mod ready {
             .map(|m| m.repo.clone())
             .collect();
         assert_eq!(mirrors, [auth()]);
+    }
+
+    #[tokio::test]
+    async fn mirrors_no_repository_of_the_project_another_workspace_holds() {
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world.directory.holders.insert(
+            auth(),
+            Stay {
+                workspace: Uuid::from_u128(0xbe),
+                ..held()
+            },
+        );
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().workspace.mirrors, []);
     }
 
     #[tokio::test]
@@ -1147,7 +1304,7 @@ mod queued {
         assert_eq!(calls.label(), Some(TicketState::Running));
         let spec = calls.started_one();
         assert_eq!(spec.role, Role::Author);
-        assert_eq!(spec.model, Model("opus".into()));
+        assert_eq!(spec.model.id, Model("opus".into()));
         assert_eq!(spec.budget, Amount::Usd(Usd(10.0)));
         assert!(matches!(spec.input, RunInput::Ticket(_)));
     }
@@ -1183,7 +1340,7 @@ mod queued {
             .with(observed(2, TicketState::Queued))
             .with(observed(3, TicketState::Queued))
             .runs([failed_run("today", 1)]);
-        world.config.budgets.daily = Some(Amount::Usd(Usd(1.0)));
+        world.budget().daily = Some(Amount::Usd(Usd(1.0)));
         world.config.projects[0].repositories[0].concurrency = 2.try_into().unwrap();
 
         let calls = world.tick().await;
@@ -1204,7 +1361,7 @@ mod queued {
         let mut world = World::new()
             .with(observed(2, TicketState::Queued))
             .runs([run("earlier", Role::Author, -600, None)]);
-        world.config.budgets.per_milestone = Some(Amount::Usd(Usd(1.0)));
+        world.budget().per_milestone = Some(Amount::Usd(Usd(1.0)));
 
         let calls = world.tick().await;
 
@@ -1219,7 +1376,7 @@ mod queued {
     #[tokio::test]
     async fn gives_a_run_no_more_than_the_caps_leave() {
         let mut world = World::new().with(observed(2, TicketState::Queued));
-        world.config.budgets.daily = Some(Amount::Usd(Usd(4.0)));
+        world.budget().daily = Some(Amount::Usd(Usd(4.0)));
 
         let calls = world.tick().await;
 
@@ -1231,8 +1388,8 @@ mod queued {
         let mut world = World::new()
             .with(observed(2, TicketState::Queued))
             .runs([failed_run("today", 1)]);
-        world.config.budgets = tokens(5000);
-        world.config.budgets.daily = Some(Amount::Tokens(Tokens(1000)));
+        *world.budget() = tokens(5000);
+        world.budget().daily = Some(Amount::Tokens(Tokens(1000)));
 
         let calls = world.tick().await;
 
@@ -1272,6 +1429,46 @@ mod running {
             spec.input,
             RunInput::FollowUp(Feedback::Retry { .. })
         ));
+    }
+
+    /// `run`, charged to a workspace that held the repository before the one that holds it now.
+    fn made_before_a_move(run: Manifest) -> Manifest {
+        Manifest {
+            charge: Some(Charge {
+                workspace: Uuid::from_u128(0xbe),
+                profile: None,
+            }),
+            ..run
+        }
+    }
+
+    #[tokio::test]
+    async fn starts_a_fresh_session_once_the_repository_moved_to_another_workspace() {
+        let world = running().runs([made_before_a_move(run("a1", Role::Author, 1, None))]);
+
+        let calls = world.tick().await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.resume, None);
+        assert!(
+            matches!(spec.input, RunInput::Ticket(_)),
+            "{:?}",
+            spec.input
+        );
+    }
+
+    #[tokio::test]
+    async fn counts_none_of_the_attempts_made_under_the_former_workspace() {
+        let world = running().runs([
+            made_before_a_move(failed_run("a1", 1)),
+            made_before_a_move(failed_run("a2", 10)),
+            made_before_a_move(failed_run("a3", 20)),
+        ]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.started_one().resume, None);
     }
 
     #[tokio::test]
@@ -1338,7 +1535,7 @@ mod running {
     #[tokio::test]
     async fn retries_with_what_is_left_of_a_token_budget() {
         let mut world = running().runs([unpriced(failed_run("a1", 1))]);
-        world.config.budgets = tokens(5000);
+        *world.budget() = tokens(5000);
 
         let calls = world.tick().await;
 
@@ -1351,7 +1548,7 @@ mod running {
             unpriced(run("spec", Role::SpecCheck, 0, None)),
             unpriced(failed_run("a1", 1)),
         ]);
-        world.config.budgets = tokens(2000);
+        *world.budget() = tokens(2000);
 
         let calls = world.tick().await;
 
@@ -1366,8 +1563,8 @@ mod running {
 
     #[tokio::test]
     async fn stops_the_ticket_before_its_next_attempt_once_its_budget_drops_below_its_spend() {
-        let world = running().runs([failed_run("a1", 1), failed_run("a2", 10)]);
-        let mut lowered = world.config.budgets.clone();
+        let mut world = running().runs([failed_run("a1", 1), failed_run("a2", 10)]);
+        let mut lowered = world.budget().clone();
         lowered.per_ticket = Amount::Usd(Usd(1.5));
 
         let calls = world.tick_under(lowered).await;
@@ -1378,8 +1575,8 @@ mod running {
 
     #[tokio::test]
     async fn gives_the_next_attempt_what_a_raised_budget_leaves() {
-        let world = running().runs([failed_run("a1", 1)]);
-        let mut raised = world.config.budgets.clone();
+        let mut world = running().runs([failed_run("a1", 1)]);
+        let mut raised = world.budget().clone();
         raised.per_ticket = Amount::Usd(Usd(20.0));
 
         let calls = world.tick_under(raised).await;
@@ -1399,8 +1596,8 @@ mod running {
     #[tokio::test]
     async fn needs_a_human_once_the_budget_counts_dollars_over_runs_with_no_price() {
         let mut world = running().runs([unpriced(failed_run("a1", 1))]);
-        world.config.budgets = tokens(5000);
-        let dollars = World::new().config.budgets;
+        *world.budget() = tokens(5000);
+        let dollars = World::new().budget().clone();
 
         let calls = world.tick_under(dollars).await;
 
@@ -1676,7 +1873,7 @@ mod review {
     #[tokio::test]
     async fn starts_a_review_with_what_is_left_of_a_token_budget() {
         let mut world = in_review();
-        world.config.budgets = tokens(5000);
+        *world.budget() = tokens(5000);
 
         let calls = world.tick().await;
 
@@ -1876,6 +2073,7 @@ mod run_ended {
             [&RunEnded {
                 repository: (&shop()).into(),
                 issue: Some(1),
+                workspace_id: Some(workspace_id()),
                 run_id: "a1".into(),
                 role: "author".into(),
                 milestone: Some("1.2.0".into()),
@@ -2041,5 +2239,219 @@ mod releases {
         let calls = world.tick().await;
 
         assert_eq!(calls.releases, [shop(), auth()]);
+    }
+}
+
+mod workspaces {
+    use super::*;
+
+    fn queued() -> TicketObservation {
+        observed(2, TicketState::Queued)
+    }
+
+    /// A workspace whose `fast` profile sets the author's model only, with a budget of $3.
+    fn with_fast_profile() -> World {
+        World::new().profile("fast", &[(Role::Author, "fast-opus")], dollars(3.0))
+    }
+
+    fn moved_on(calls: &Calls) -> Vec<&str> {
+        calls
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                EventKind::TicketMoved(TicketMoved { trigger, .. }) => Some(trigger.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn runs_a_ticket_with_no_profile_label_with_the_defaults() {
+        let world = World::new().with(queued());
+
+        let calls = world.tick().await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.model.id, Model("opus".into()));
+        assert_eq!(spec.budget, Amount::Usd(Usd(10.0)));
+        assert_eq!(spec.charge, charge(None));
+    }
+
+    #[tokio::test]
+    async fn takes_the_role_a_profile_sets_from_it_with_its_budget() {
+        let world = with_fast_profile().with(labelled(queued(), &[label("fast", Access::Triage)]));
+
+        let calls = world.tick().await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.model.id, Model("fast-opus".into()));
+        assert_eq!(spec.budget, Amount::Usd(Usd(3.0)));
+        assert_eq!(spec.charge, charge(Some("fast")));
+    }
+
+    #[tokio::test]
+    async fn takes_a_role_the_profile_leaves_empty_from_the_defaults() {
+        let world = with_fast_profile().with(labelled(
+            observed(2, TicketState::SpecCheck),
+            &[label("fast", Access::Write)],
+        ));
+
+        let calls = world.tick().await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.model.id, Model("haiku".into()));
+        assert_eq!(spec.budget, Amount::Usd(Usd(3.0)));
+    }
+
+    #[tokio::test]
+    async fn reviews_with_the_profiles_reviewer_and_counts_the_review_against_it() {
+        let world = World::new()
+            .profile("careful", &[(Role::Reviewer, "opus-max")], dollars(20.0))
+            .with(labelled(
+                with_pull_request(
+                    observed(1, TicketState::Review),
+                    pull_request(CiStatus::Green),
+                ),
+                &[label("careful", Access::Admin)],
+            ))
+            .runs([done_run("a1", 1)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(
+            calls.reviewed_with,
+            [(Model("opus-max".into()), charge(Some("careful")))]
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_a_ticket_with_two_profile_labels_to_a_person() {
+        let world = with_fast_profile()
+            .profile("cheap", &[], dollars(1.0))
+            .with(labelled(
+                queued(),
+                &[label("fast", Access::Write), label("cheap", Access::Write)],
+            ));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(moved_on(&calls), ["profile_labels_conflict"]);
+    }
+
+    #[tokio::test]
+    async fn sends_a_ticket_labelled_with_an_unknown_profile_to_a_person() {
+        let world = World::new().with(labelled(queued(), &[label("turbo", Access::Write)]));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(moved_on(&calls), ["unknown_profile"]);
+        assert_eq!(
+            calls.needs_human(),
+            Some("the workspace has no profile `turbo`")
+        );
+    }
+
+    #[tokio::test]
+    async fn ignores_a_profile_label_applied_by_someone_without_triage_access() {
+        let world = with_fast_profile().with(labelled(
+            queued(),
+            &[label("fast", Access::Read), label("cheap", Access::Read)],
+        ));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().model.id, Model("opus".into()));
+    }
+
+    #[tokio::test]
+    async fn runs_the_next_attempt_under_a_profile_labelled_since_and_counts_what_was_spent() {
+        let world = with_fast_profile()
+            .with(labelled(
+                observed(1, TicketState::Running),
+                &[label("fast", Access::Write)],
+            ))
+            .runs([failed_run("a1", 1)]);
+
+        let calls = world.tick().await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.model.id, Model("fast-opus".into()));
+        assert_eq!(spec.budget, Amount::Usd(Usd(2.0)));
+    }
+
+    #[tokio::test]
+    async fn starts_nothing_in_a_workspace_without_default_models_and_sends_nobody_a_ticket() {
+        let mut world = World::new().with(queued());
+        world.workspace().defaults = None;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.releases, []);
+    }
+
+    #[tokio::test]
+    async fn starts_no_work_in_a_repository_no_workspace_holds() {
+        let mut world = World::new().with(queued());
+        world.directory.holders.remove(&shop());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.releases, [auth()]);
+    }
+
+    #[tokio::test]
+    async fn releases_with_the_defaults_releaser_and_per_release_budget_for_the_workspace() {
+        let world = with_fast_profile();
+
+        let calls = world.tick().await;
+
+        let releaser = Some((Model("opus".into()), Amount::Usd(Usd(5.0)), workspace_id()));
+        assert_eq!(calls.releasers, [releaser.clone(), releaser]);
+    }
+
+    #[tokio::test]
+    async fn counts_against_a_profiles_daily_cap_only_the_runs_of_its_tickets() {
+        let mut fast = dollars(3.0);
+        fast.daily = Some(Amount::Usd(Usd(1.5)));
+        let world = World::new()
+            .profile("fast", &[], fast)
+            .with(labelled(queued(), &[label("fast", Access::Write)]))
+            .runs([failed_run("unlabelled", 1)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().budget, Amount::Usd(Usd(1.5)));
+    }
+
+    #[tokio::test]
+    async fn sends_a_ticket_whose_model_cannot_be_opened_to_a_person() {
+        let mut world = World::new().with(queued());
+        world
+            .unavailable
+            .insert("opus".into(), Unavailable::NoKeyFile);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(moved_on(&calls), ["model_unavailable"]);
+    }
+
+    #[tokio::test]
+    async fn sends_a_ticket_whose_model_lost_its_price_under_a_dollar_budget_to_a_person() {
+        let mut world = World::new().with(queued());
+        world.unpriced.push("opus".into());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(moved_on(&calls), ["model_unpriced"]);
     }
 }

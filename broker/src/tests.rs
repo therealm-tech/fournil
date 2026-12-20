@@ -11,6 +11,7 @@ use rmcp::model::CallToolRequestParams;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use super::*;
 
@@ -43,8 +44,13 @@ fn ticket(issue: u64) -> TicketId {
     }
 }
 
+fn acme() -> Uuid {
+    Uuid::from_u128(0xac)
+}
+
 fn grant(issue: u64, run: &str) -> Grant {
     Grant {
+        workspace: acme(),
         project: "shop".into(),
         ticket: ticket(issue),
         run: RunId(run.into()),
@@ -74,6 +80,7 @@ async fn records_a_message_under_the_grant_of_the_run_that_posted_it() {
         kinds(&recorded),
         [EventKind::from(MessagePosted {
             ticket: (&ticket(1)).into(),
+            workspace_id: Some(acme()),
             project: "shop".into(),
             run_id: "r1".into(),
             role: "author".into(),
@@ -135,6 +142,27 @@ async fn hands_a_run_its_ticket_s_unread_messages_when_it_opens_and_records_the_
 
 fn texts(messages: &[BrokerMessage]) -> Vec<&str> {
     messages.iter().map(|m| m.text.as_str()).collect()
+}
+
+#[tokio::test]
+async fn never_hands_a_run_what_a_run_of_another_workspace_posted_in_the_same_project() {
+    let (broker, _) = broker();
+    let elsewhere = Grant {
+        workspace: Uuid::from_u128(0xbe),
+        ticket: TicketId {
+            repo: RepoRef::new("github", "beta/shop"),
+            issue: IssueNumber(2),
+        },
+        ..grant(2, "r2")
+    };
+    broker
+        .post(&elsewhere, "currency is required")
+        .await
+        .unwrap();
+
+    let access = broker.open(grant(1, "r1")).await.unwrap();
+
+    assert!(access.unread.is_empty(), "{:?}", access.unread);
 }
 
 #[tokio::test]

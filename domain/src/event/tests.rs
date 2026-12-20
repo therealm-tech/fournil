@@ -7,7 +7,7 @@ use crate::budget::{Amount, Tokens, Usage};
 use crate::lifecycle::{Next, Trigger};
 use crate::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
 use crate::repo::RepoRef;
-use crate::run::{CommitId, Manifest, Model, ReleaseRun, RunEnd, RunId, Usd};
+use crate::run::{Charge, CommitId, Manifest, Model, ReleaseRun, RunEnd, RunId, Usd};
 use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 fn ticket() -> TicketId {
@@ -267,6 +267,7 @@ fn only_what_a_person_must_act_on_needs_attention() {
         escalated().into(),
         DailyBudgetExceeded {
             day: "2026-12-13".parse().unwrap(),
+            profile: None,
             spending: Spending::new(Amount::Usd(Usd(10.0)), Amount::Usd(Usd(10.0))),
         }
         .into(),
@@ -293,6 +294,10 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         ticket: ticket(),
         role: Role::Author,
         milestone: Some("1.2.0".into()),
+        charge: Some(Charge {
+            workspace: "0193c1e0-0000-7000-8000-00000000a0a0".parse().unwrap(),
+            profile: None,
+        }),
         model: Model("claude-opus-5-5".into()),
         base: CommitId("base".into()),
         mirrors: vec![],
@@ -385,7 +390,12 @@ fn ends_a_release_run_on_the_release_it_makes_with_no_issue() {
         ended_at: "2026-12-13T10:30:00Z".parse().unwrap(),
     };
 
-    let ended = EventKind::from(RunEnded::release(&release, &RunId("rel1".into()), &run));
+    let ended = EventKind::from(RunEnded::release(
+        &release,
+        &RunId("rel1".into()),
+        uuid::Uuid::from_u128(0xac),
+        &run,
+    ));
 
     assert_eq!(ended.subject(), "release/github:acme/shop@1.2.0");
     assert_eq!(
@@ -394,6 +404,7 @@ fn ends_a_release_run_on_the_release_it_makes_with_no_issue() {
             "forge": "github",
             "repository": "acme/shop",
             "issue": null,
+            "workspaceId": "00000000-0000-0000-0000-0000000000ac",
             "runId": "rel1",
             "role": "releaser",
             "milestone": "1.2.0",

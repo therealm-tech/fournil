@@ -324,8 +324,8 @@ function RunsBody({
   const capacity = inScope.reduce((sum, repo) => sum + repo.concurrency, 0);
   const spent = new Map(costs.data.items.map((group) => [group.key, group.cost]));
   const total = sumCosts(costs.data.items.map((group) => group.cost));
-  const unit = project.budgets.unit;
-  const daily = project.budgets.daily ?? undefined;
+  const unit = project.budgets?.unit ?? "usd";
+  const daily = project.budgets?.daily ?? undefined;
   const kept = (run: RunSummaryResponse) =>
     (role === undefined || run.role === role) && runMatches(run, ticket(run.ticketId), find);
   const liveRuns = live.data.items.filter(kept);

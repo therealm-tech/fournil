@@ -150,7 +150,7 @@ async fn list_messages(
             .rev()
             .filter_map(|posted| {
                 let ticket = posted.ticket()?;
-                if !view.covers(&ticket.repo, posted.time)
+                if !view.attributes(&ticket.repo, posted.time, posted.workspace)
                     || query
                         .project_name
                         .as_ref()

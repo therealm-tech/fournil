@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::release::ReleaseNote;
 
 /// What the agent of a run is asked to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Role {
     SpecCheck,

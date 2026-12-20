@@ -1,4 +1,4 @@
-use domain::ticket::TicketState;
+use domain::ticket::{TicketState, profile_of_label};
 use jiff::Timestamp;
 
 use crate::model::{Label, TimelineEvent, User};
@@ -30,6 +30,27 @@ pub(crate) fn last_ready(timeline: &[TimelineEvent]) -> Option<(User, Timestamp)
         let applied = e.event == "labeled" && e.label.as_ref()?.name == ready;
         applied.then(|| Some((e.actor.clone()?, e.created_at?)))?
     })
+}
+
+/// The `fournil::profile::*` labels the issue carries, each with who applied it last: nobody
+/// for one the timeline does not show applied.
+pub(crate) fn profile_labels(
+    labels: &[Label],
+    timeline: &[TimelineEvent],
+) -> Vec<(String, Option<User>)> {
+    labels
+        .iter()
+        .filter_map(|l| {
+            let name = profile_of_label(&l.name)?;
+            let applier = timeline
+                .iter()
+                .rev()
+                .filter(|e| e.event == "labeled")
+                .find(|e| e.label.as_ref().is_some_and(|label| label.name == l.name))
+                .and_then(|e| e.actor.clone());
+            Some((name.to_owned(), applier))
+        })
+        .collect()
 }
 
 pub(crate) fn color(state: TicketState) -> &'static str {
@@ -107,6 +128,24 @@ mod tests {
         let (user, at) = ready.unwrap();
         assert_eq!(user.login, "alice");
         assert_eq!(at, Timestamp::from_second(1_800_000_002).unwrap());
+    }
+
+    #[test]
+    fn names_who_applied_each_profile_label_last() {
+        let labels = [label("fournil::profile::fast"), label("fournil::ready")];
+        let timeline = [
+            labeled("fournil::profile::fast", "alice", 1),
+            labeled("fournil::profile::fast", "mallory", 2),
+            labeled("fournil::profile::slow", "bob", 3),
+        ];
+
+        let profiles = profile_labels(&labels, &timeline);
+
+        let appliers: Vec<_> = profiles
+            .iter()
+            .map(|(name, by)| (name.as_str(), by.as_ref().map(|u| u.login.as_str())))
+            .collect();
+        assert_eq!(appliers, [("fast", Some("mallory"))]);
     }
 
     #[test]

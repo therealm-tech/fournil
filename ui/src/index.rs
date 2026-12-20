@@ -64,6 +64,9 @@ pub struct Run {
     pub model: Option<String>,
     pub base: Option<String>,
     pub resumed_session: Option<String>,
+    /// The workspace the run was charged to, or whose releaser it ran; `None` for a run whose
+    /// events name none.
+    pub workspace: Option<uuid::Uuid>,
     pub started_at: jiff::Timestamp,
     pub ended: Option<RunEnded>,
     /// The version a `releaser` run makes the release commit of.
@@ -360,6 +363,7 @@ impl EventIndex {
             model: None,
             base: None,
             resumed_session: None,
+            workspace: event.workspace,
             started_at: event.time,
             ended: None,
             release_version: None,
@@ -368,6 +372,7 @@ impl EventIndex {
         run.model = text("model");
         run.base = text("base");
         run.resumed_session = text("resumedSession");
+        run.workspace = event.workspace.or(run.workspace);
         run.started_at = event.time;
     }
 
@@ -400,6 +405,7 @@ impl EventIndex {
             model: None,
             base: None,
             resumed_session: None,
+            workspace: event.workspace,
             started_at: event.timestamp("startedAt").unwrap_or(event.time),
             ended: None,
             release_version: None,

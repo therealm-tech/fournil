@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{Query, State};
+use domain::budget::Unit;
 use jiff::tz::TimeZone;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -111,7 +112,7 @@ async fn list_costs(
         if let CostGrouping::Day = query.group_by {
             groups.sort_by(|a, b| b.0.cmp(&a.0));
         } else {
-            let unit = view.config.budgets.unit;
+            let unit = view.budgets.defaults.as_ref().map_or(Unit::Usd, |b| b.unit);
             groups.sort_by(|a, b| {
                 b.1.in_unit(unit)
                     .total_cmp(&a.1.in_unit(unit))

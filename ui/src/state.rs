@@ -119,7 +119,7 @@ impl AppState {
     pub fn with_view<T>(&self, seat: &Seat, read: impl FnOnce(&View<'_>) -> T) -> T {
         let index = self.index();
         let forge = self.forge();
-        let mut view = View::new(&self.0.config, &index, &forge, &seat.scope);
+        let mut view = View::new(&self.0.config, &index, &forge, &seat.scope, &seat.budgets);
         view.reads_agents = seat.reads_agents();
         read(&view)
     }

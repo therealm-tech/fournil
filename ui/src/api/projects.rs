@@ -23,10 +23,15 @@ pub struct ProjectResponse {
     pub name: String,
     /// The repositories of the project the workspace holds or held.
     pub repositories: u32,
-    pub budgets: BudgetsResponse,
+    /// The workspace defaults' caps, which tickets without a profile label count against;
+    /// `null` until the workspace has defaults.
+    pub budgets: Option<BudgetsResponse>,
+    /// Whether the workspace's defaults set a model for every role: until they do, Fournil
+    /// starts no work in it.
+    pub default_models: bool,
 }
 
-/// The operator's spending caps, which apply to every project, all in one unit.
+/// Spending caps, all in one unit.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetsResponse {
@@ -62,17 +67,21 @@ pub struct ProjectPath {
 
 fn project(view: &View<'_>, project: &ProjectConfig) -> ProjectResponse {
     let readable = view.repositories_of(project).count();
-    let budgets = &view.config.budgets;
     ProjectResponse {
         name: project.name.clone(),
         repositories: u32::try_from(readable).unwrap_or(u32::MAX),
-        budgets: BudgetsResponse {
-            unit: budgets.unit.into(),
-            per_ticket: budgets.per_ticket.into(),
-            attempts: budgets.attempts.get(),
-            daily: budgets.daily.map(Into::into),
-            per_milestone: budgets.per_milestone.map(Into::into),
-        },
+        budgets: view
+            .budgets
+            .defaults
+            .as_ref()
+            .map(|budget| BudgetsResponse {
+                unit: budget.unit.into(),
+                per_ticket: budget.per_ticket.into(),
+                attempts: budget.attempts.get(),
+                daily: budget.daily.map(Into::into),
+                per_milestone: budget.per_milestone.map(Into::into),
+            }),
+        default_models: view.budgets.default_models,
     }
 }
 

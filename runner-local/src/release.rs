@@ -11,11 +11,11 @@ use domain::ports::broker::Broker;
 use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
 use domain::ports::{PortError, PortResult};
 use domain::release::Release;
-use domain::run::{Bundle, ReleaseRun, ReleaseSpec, RunEnd};
+use domain::run::{Bundle, ReleaseManifest, ReleaseRun, ReleaseSpec, RunEnd};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::host::{BundleError, Host, Place, Process};
+use crate::host::{BundleError, Host, Layout, Place, Process};
 use crate::{Inner, Output, RunError, remove_dir, write_files};
 
 /// Why a releaser crashed, as its run's end gives it.
@@ -67,7 +67,19 @@ where
     let (stop, done) = inner
         .register(&spec.run)
         .map_err(|e| PortError::Transient(Box::new(e)))?;
-    let run_dir = match inner.shared.run_dir(&spec.run) {
+    let started_at = jiff::Timestamp::now();
+    // Recorded before anything is prepared: a purge finds the run's workspace from it.
+    let recorded = inner
+        .artifacts
+        .save_release_manifest(&ReleaseManifest {
+            run: spec.run.clone(),
+            repo: spec.target.repo.clone(),
+            version: spec.version.clone(),
+            workspace: spec.workspace,
+            started_at,
+        })
+        .await;
+    let run_dir = match recorded.and_then(|()| inner.shared.run_dir(&spec.run)) {
         Ok(dir) => dir,
         Err(error) => {
             inner.unregister(&spec.run, &done);
@@ -76,7 +88,7 @@ where
     };
     remove_dir(run_dir.clone()).await;
     info!(run = %spec.run, repo = %spec.target.repo, version = %spec.version, "release starting");
-    let released = release(inner, &spec, &run_dir, &stop).await;
+    let released = release(inner, &spec, &run_dir, started_at, &stop).await;
     remove_dir(run_dir).await;
     inner.unregister(&spec.run, &done);
     match &released {
@@ -92,6 +104,7 @@ async fn release<E, A, B, H>(
     inner: &Inner<E, A, B, H>,
     spec: &ReleaseSpec,
     run_dir: &Path,
+    started_at: jiff::Timestamp,
     stop: &CancellationToken,
 ) -> PortResult<ReleaseRun>
 where
@@ -129,7 +142,7 @@ where
         prepared = prepared => prepared?,
         () = stop.cancelled() => return Err(stopped()),
     };
-    let released = release_in(inner, spec, &layout.engine_state, run_dir, &place, stop).await;
+    let released = release_in(inner, spec, &layout, started_at, &place, stop).await;
     place.close().await;
     released
 }
@@ -138,8 +151,8 @@ where
 async fn release_in<E, A, B, H>(
     inner: &Inner<E, A, B, H>,
     spec: &ReleaseSpec,
-    engine_state: &Path,
-    run_dir: &Path,
+    layout: &Layout,
+    started_at: jiff::Timestamp,
     place: &H::Place,
     stop: &CancellationToken,
 ) -> PortResult<ReleaseRun>
@@ -150,9 +163,8 @@ where
     H: Host,
 {
     let shared = &inner.shared;
-    let started_at = jiff::Timestamp::now();
     let started = match place.spawn().await {
-        Ok(process) => Output::new(process, engine_state).await,
+        Ok(process) => Output::new(process, &layout.engine_state).await,
         Err(error) => Err(error),
     };
     let output = started.map_err(RunError::Spawn)?;
@@ -173,7 +185,7 @@ where
             outcome: Outcome::Releaser(ReleaserOutcome::Done { .. })
         }
     ) {
-        match bundle(inner, spec, run_dir, place).await {
+        match bundle(inner, spec, &layout.run_dir, place).await {
             Ok(bundle) => bundled = Some(bundle),
             Err(error) => end = error.into(),
         }

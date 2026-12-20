@@ -10,7 +10,8 @@ use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReade
 use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
 use domain::repo::RepoRef;
 use domain::run::{
-    CommitId, GitRemote, MirrorSpec, Model, RunInput, TargetSpec, TicketText, Usd, WorkspaceSpec,
+    Charge, CommitId, GitRemote, MirrorSpec, Model, ModelAccess, ReleaseManifest, RunInput,
+    RunModel, TargetSpec, TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
 use domain::ticket::IssueNumber;
@@ -134,6 +135,17 @@ fn note() -> ReleaseNote {
     }
 }
 
+/// The model credential every fake invocation hands its engine.
+const MODEL_KEY: &str = "sk-run-secret";
+
+fn model(id: &str) -> RunModel {
+    RunModel {
+        id: Model(id.into()),
+        access: ModelAccess::AnthropicApiKey(Secret::new(MODEL_KEY)),
+        priced: true,
+    }
+}
+
 /// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories; as
 /// the releaser, `$STATE` only. A session's files are under `sessions/<session>/`.
 fn engine(script: &str) -> MockEngine {
@@ -149,6 +161,7 @@ fn engine(script: &str) -> MockEngine {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), release_script.clone()],
             env: vec![("STATE".into(), engine_state.display().to_string())],
+            secret_env: vec![("MODEL_API_KEY".into(), Secret::new(MODEL_KEY))],
             stdin: Some("the release".into()),
             files: Vec::new(),
         });
@@ -165,6 +178,7 @@ fn engine(script: &str) -> MockEngine {
                     broker.map_or_else(String::new, |b| b.url.clone()),
                 ),
             ],
+            secret_env: vec![("MODEL_API_KEY".into(), Secret::new(MODEL_KEY))],
             stdin: Some("the ticket".into()),
             files: vec![("engine-file".into(), "from the engine".into())],
         });
@@ -244,8 +258,12 @@ impl Fixture {
             },
             role: Role::Author,
             milestone: Some("1.2.0".into()),
-            model: Model("claude-opus-5-5".into()),
+            model: model("claude-opus-5-5"),
             budget: Amount::Usd(Usd(5.0)),
+            charge: Charge {
+                workspace: uuid::Uuid::from_u128(1),
+                profile: Some("fast".into()),
+            },
             resume: None,
             workspace: WorkspaceSpec {
                 target: self.target(),
@@ -585,6 +603,154 @@ async fn gives_the_engine_only_the_environment_it_needs() {
 }
 
 #[tokio::test]
+async fn hands_the_engine_its_model_credential_and_writes_it_nowhere() {
+    let fx = Fixture::new();
+    let runner = fx.runner(
+        "[ \"$MODEL_API_KEY\" = sk-run-secret ] && touch \"$STATE/had-key\"; echo needs_input",
+    );
+    let logs = Logs::default();
+    let _logging = logs.capture();
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert!(fx.state("r1").await.join("had-key").exists());
+    assert_eq!(
+        files_holding(&fx.dir.path().join("artifacts"), MODEL_KEY),
+        Vec::<PathBuf>::new()
+    );
+    assert_ne!(logs.text(), "");
+    assert!(!logs.text().contains(MODEL_KEY));
+}
+
+#[tokio::test]
+async fn forgets_the_mirror_of_a_repository() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo needs_input");
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+    let mirror = fx.dir.path().join("runner/cache/github/acme/shop.git");
+    assert!(mirror.exists());
+
+    runner
+        .forget_repository(&RepoRef::new("github", "acme/shop"))
+        .await
+        .unwrap();
+
+    assert!(!mirror.exists());
+}
+
+#[tokio::test]
+async fn keeps_the_mirror_of_a_repository_whose_name_differs_by_an_extension() {
+    let fx = Fixture::new();
+    let (js, _) = forge_repo(fx.dir.path(), "shop.js", &[("index.js", "1")]);
+    let runner = fx.runner("echo needs_input");
+    let mut spec = fx.spec("r1");
+    spec.workspace.mirrors = vec![MirrorSpec {
+        repo: RepoRef::new("github", "acme/shop.js"),
+        remote: remote(&js),
+        head: CommitId(git(&js, &["rev-parse", "HEAD"])),
+        default_branch: "main".into(),
+        description: None,
+    }];
+    run_to_end(&runner, &fx.artifacts, spec).await;
+
+    runner
+        .forget_repository(&RepoRef::new("github", "acme/shop.js"))
+        .await
+        .unwrap();
+
+    assert!(
+        fx.dir
+            .path()
+            .join("runner/cache/github/acme/shop.git")
+            .exists()
+    );
+    assert!(
+        !fx.dir
+            .path()
+            .join("runner/cache/github/acme/shop.js.git")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn copies_none_of_what_the_repository_s_refs_no_longer_reach() {
+    let fx = Fixture::new();
+    git(&fx.target, &["checkout", "--quiet", "-b", "gone"]);
+    std::fs::write(fx.target.join("secret.txt"), "deleted").unwrap();
+    git(&fx.target, &["add", "secret.txt"]);
+    git(&fx.target, &["commit", "--quiet", "--message", "secret"]);
+    let gone = git(&fx.target, &["rev-parse", "HEAD"]);
+    git(&fx.target, &["checkout", "--quiet", "main"]);
+    run_to_end(&fx.runner("echo needs_input"), &fx.artifacts, fx.spec("r1")).await;
+    git(&fx.target, &["branch", "--quiet", "-D", "gone"]);
+    let runner = fx.runner(&format!(
+        "git cat-file -e {gone} 2>/dev/null && echo yes > \"$STATE/reached\"; echo needs_input"
+    ));
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r2")).await;
+
+    assert_eq!(fx.read_state("r2", "reached").await, "");
+}
+
+#[tokio::test]
+async fn records_the_budget_the_run_counts_against() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo needs_input");
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(manifest.charge, Some(fx.spec("r1").charge));
+}
+
+/// Every log line of the current thread, at every level, while `capture`'s guard lives.
+#[derive(Clone, Default)]
+struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Logs {
+    fn capture(&self) -> tracing::subscriber::DefaultGuard {
+        let logs = self.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(move || logs.clone())
+            .finish();
+        tracing::subscriber::set_default(subscriber)
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl std::io::Write for Logs {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The files under `dir` that hold `text`.
+fn files_holding(dir: &Path, text: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files_holding(&path, text));
+        } else if std::fs::read(&path).is_ok_and(|bytes| {
+            bytes
+                .windows(text.len())
+                .any(|window| window == text.as_bytes())
+        }) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[tokio::test]
 async fn gives_the_engine_a_home_of_its_own_and_mise_s_directories() {
     let fx = Fixture::new();
     let runner = fx.runner(
@@ -820,6 +986,25 @@ async fn refuses_to_resume_a_session_no_run_holds() {
 }
 
 #[tokio::test]
+async fn refuses_to_resume_a_session_a_run_of_another_workspace_holds() {
+    let fx = Fixture::new();
+    run_to_end(
+        &fx.runner(SESSION_AND_PLANTED),
+        &fx.artifacts,
+        fx.spec("r1"),
+    )
+    .await;
+    let runner = fx.runner("echo needs_input");
+    let mut spec = fx.spec("r2");
+    spec.resume = Some(SessionId("s1".into()));
+    spec.charge.workspace = uuid::Uuid::from_u128(2);
+
+    let result = runner.start(spec).await;
+
+    assert!(matches!(result, Err(PortError::NotFound(_))), "{result:?}");
+}
+
+#[tokio::test]
 async fn refuses_a_run_whose_repository_cannot_be_fetched() {
     let fx = Fixture::new();
     let runner = fx.runner(COMMIT);
@@ -976,8 +1161,9 @@ fn release_spec(fx: &Fixture) -> ReleaseSpec {
             ..fx.target()
         },
         version: "1.2.0".parse().unwrap(),
-        model: Model("claude-sonnet-5-5".into()),
+        model: model("claude-sonnet-5-5"),
         budget: Amount::Usd(Usd(2.0)),
+        workspace: uuid::Uuid::nil(),
         pull_requests: Vec::new(),
     }
 }
@@ -1045,6 +1231,89 @@ async fn keeps_an_empty_release_commit() {
     let released = runner.release(release_spec(&fx)).await.unwrap();
 
     assert_ne!(released.bundle.unwrap().tip, fx.base);
+}
+
+/// A release run of `fx` whose tools take 30 seconds to install, started in the background
+/// once its preparation is under way.
+async fn release_being_prepared(
+    fx: &Fixture,
+) -> (TestRunner, tokio::task::JoinHandle<PortResult<ReleaseRun>>) {
+    let mise = fx.dir.path().join("slow-mise");
+    let installing = fx.dir.path().join("installing");
+    std::fs::write(
+        &mise,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = install ] && touch '{}' && sleep 30\nexit 0\n",
+            installing.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&mise, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let mut config = fx.config();
+    config.mise = mise;
+    let runner = fx.runner_with(config, "echo release_done");
+    let released = tokio::spawn({
+        let runner = runner.clone();
+        let spec = release_spec(fx);
+        async move { runner.release(spec).await }
+    });
+    wait_for_file(&installing).await;
+    (runner, released)
+}
+
+#[tokio::test]
+async fn records_the_workspace_of_a_release_run_before_preparing_it() {
+    let fx = Fixture::with_files(&[("mise.toml", "[tools]\n")]);
+    let (runner, _released) = release_being_prepared(&fx).await;
+
+    let recorded = fx
+        .artifacts
+        .release_manifests_since(jiff::Timestamp::MIN)
+        .await
+        .unwrap();
+
+    runner.shutdown().await;
+    let workspaces: Vec<_> = recorded.iter().map(|r| (&r.run.0, r.workspace)).collect();
+    assert_eq!(workspaces, [(&"rel1".to_owned(), uuid::Uuid::nil())]);
+}
+
+#[tokio::test]
+async fn stops_a_release_run_cancelled_while_it_is_prepared_and_erases_its_directory() {
+    let fx = Fixture::with_files(&[("mise.toml", "[tools]\n")]);
+    let (runner, released) = release_being_prepared(&fx).await;
+
+    runner.cancel(&RunId("rel1".into())).await.unwrap();
+
+    assert!(matches!(
+        released.await.unwrap(),
+        Err(PortError::Transient(_))
+    ));
+    assert!(!fx.dir.path().join("runner/runs/rel1").exists());
+}
+
+#[tokio::test]
+async fn records_the_workspace_a_release_run_belongs_to() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo release_failed");
+    let spec = release_spec(&fx);
+
+    let released = runner.release(spec.clone()).await.unwrap();
+
+    let recorded = fx
+        .artifacts
+        .release_manifests_since(jiff::Timestamp::MIN)
+        .await
+        .unwrap();
+    assert_eq!(
+        recorded,
+        [ReleaseManifest {
+            run: spec.run,
+            repo: spec.target.repo,
+            version: spec.version,
+            workspace: spec.workspace,
+            started_at: released.started_at,
+        }]
+    );
 }
 
 #[tokio::test]
@@ -1148,7 +1417,10 @@ fn broker_admitting_r1() -> MockBroker {
     broker
         .expect_open()
         .withf(|grant| {
-            grant.project == "shop" && grant.run == RunId("r1".into()) && grant.ticket.issue.0 == 7
+            grant.workspace == uuid::Uuid::from_u128(1)
+                && grant.project == "shop"
+                && grant.run == RunId("r1".into())
+                && grant.ticket.issue.0 == 7
         })
         .times(1)
         .returning(|_| {

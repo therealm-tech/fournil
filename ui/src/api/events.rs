@@ -91,13 +91,14 @@ impl EventResponse {
     }
 }
 
-/// Whether the event shows: it is about a repository the workspace held then, and it is no
-/// broker message for a reader who does not read them.
+/// Whether the event shows: it is about a repository the workspace held then, or a run or a
+/// message charged to the workspace, and it is no broker message for a reader who does not
+/// read them.
 pub fn shows(view: &View<'_>, event: &LoggedEvent) -> bool {
     event
         .repository
         .as_ref()
-        .is_some_and(|repo| view.covers(repo, event.time))
+        .is_some_and(|repo| view.attributes(repo, event.time, event.workspace))
         && (view.reads_agents || !event.kind.starts_with("tech.therealm.fournil.message."))
 }
 

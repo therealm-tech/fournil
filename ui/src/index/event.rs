@@ -17,6 +17,8 @@ pub struct LoggedEvent {
     pub repository: Option<RepoRef>,
     pub issue: Option<u64>,
     pub run_id: Option<String>,
+    /// The workspace a run or a broker message was charged to, when the event names one.
+    pub workspace: Option<uuid::Uuid>,
     pub needs_attention: bool,
 }
 
@@ -57,6 +59,7 @@ impl LoggedEvent {
             .map(|(forge, path)| RepoRef::new(forge, path));
         let issue = envelope.data.get("issue").and_then(Value::as_u64);
         let run_id = text("runId").map(str::to_owned);
+        let workspace = text("workspaceId").and_then(|id| id.parse().ok());
         Ok(Self {
             id: envelope.id,
             kind: envelope.kind,
@@ -67,6 +70,7 @@ impl LoggedEvent {
             repository,
             issue,
             run_id,
+            workspace,
             needs_attention,
             data: envelope.data,
         })

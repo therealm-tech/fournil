@@ -115,6 +115,36 @@ describe("Board", () => {
     ).toBeInTheDocument();
   });
 
+  it("links an admin to the profiles when the defaults lack a model", async () => {
+    const data = sampleData();
+    for (const project of data.projects) project.defaultModels = false;
+
+    renderAt("/w/acme", data);
+
+    const link = await screen.findByRole("link", { name: "Set them in Profiles" });
+    expect(link).toHaveAttribute("href", "/w/acme/profiles");
+  });
+
+  it("tells a member who may set the default models", async () => {
+    const data = sampleData();
+    for (const project of data.projects) project.defaultModels = false;
+    for (const workspace of data.workspaces) workspace.role = "member";
+
+    renderAt("/w/acme", data);
+
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Fournil starts no work until an owner or admin sets the default models.",
+    );
+  });
+
+  it("shows no notice while the defaults set every model", async () => {
+    renderAt("/w/acme");
+
+    await screen.findByText("Webhook delivery table");
+
+    expect(screen.queryByText(/starts no work/)).not.toBeInTheDocument();
+  });
+
   it("says so when the project has no open milestone and no release on its way", async () => {
     const data = sampleData();
     data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");

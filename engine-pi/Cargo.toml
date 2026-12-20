@@ -13,5 +13,8 @@ tempfile.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+uuid.workspace = true
+
 [lints]
 workspace = true

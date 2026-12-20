@@ -4,9 +4,11 @@ mod forges;
 mod mcp;
 mod messages;
 mod ports;
+mod purge;
 mod run;
 #[cfg(test)]
 mod testing;
+mod workspaces;
 
 use std::error::Error;
 use std::future::Future;
@@ -95,7 +97,7 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Run => {
             let config = config::load(&cli.config_file)?;
-            run::run(&cli.config_file, config, run::stop_on_signal()).await?;
+            run::run(config, run::stop_on_signal()).await?;
         }
         Command::Mcp => mcp::serve(&config::load(&cli.config_file)?).await?,
         Command::Messages(args) => {
@@ -139,6 +141,7 @@ async fn serve_ui_with(
     })?;
     let catalogue = PiCatalogue {
         program: config.runner.local.pi.program.clone(),
+        env: run::pricing_env(&config),
     };
     ui::serve(
         args, config, forges, &catalogue, artifacts, accounts, shutdown,
@@ -150,18 +153,13 @@ async fn serve_ui_with(
 /// pi's catalogue of Anthropic models, which the model provider pages offer.
 struct PiCatalogue {
     program: std::path::PathBuf,
+    env: Vec<(String, String)>,
 }
 
 impl ui::ModelCatalogue for PiCatalogue {
     fn anthropic_models(&self) -> Result<Vec<ui::CatalogueModel>, String> {
-        // pi lists only the models its credentials reach. `PI_OFFLINE` keeps it from calling
-        // anything, so a placeholder key reaches the whole Anthropic catalogue.
-        let env = [
-            ("PATH".to_owned(), std::env::var("PATH").unwrap_or_default()),
-            ("ANTHROPIC_API_KEY".to_owned(), "placeholder".to_owned()),
-        ];
         let price = |usd: f64| (usd > 0.0).then_some(usd);
-        engine_pi::provider_models(&self.program, &env, "anthropic")
+        engine_pi::provider_models(&self.program, &self.env, "anthropic")
             .map(|models| {
                 models
                     .into_iter()

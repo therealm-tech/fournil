@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use domain::event::{Event, EventId, EventKind, Payload, TicketMoved};
 use domain::ports::broker::BrokerMessage;
 use domain::ticket::TicketId;
+use uuid::Uuid;
 
 /// How many of a project's latest messages a ticket can still receive.
 pub const WINDOW: usize = 20;
@@ -11,6 +12,7 @@ pub const WINDOW: usize = 20;
 struct Posted {
     id: EventId,
     time: jiff::Timestamp,
+    workspace: Option<Uuid>,
     project: String,
     from: TicketId,
     run: String,
@@ -35,6 +37,7 @@ impl Book {
             EventKind::MessagePosted(posted) => self.messages.push(Posted {
                 id: event.id,
                 time: event.time,
+                workspace: posted.workspace_id,
                 project: posted.project.clone(),
                 from: posted.ticket.id(),
                 run: posted.run_id.clone(),
@@ -55,14 +58,20 @@ impl Book {
     }
 
     /// The messages `reader` has not read among the [`WINDOW`] latest that the other tickets
-    /// of `project` posted while they were open, oldest first. A ticket let go takes its
-    /// messages with it: once merged, what they said is on the default branch.
-    pub fn unread(&self, project: &str, reader: &TicketId) -> Vec<BrokerMessage> {
+    /// of `project` posted while they were open, from runs of `workspace`, oldest first. A
+    /// ticket let go takes its messages with it: once merged, what they said is on the default
+    /// branch.
+    pub fn unread(&self, workspace: Uuid, project: &str, reader: &TicketId) -> Vec<BrokerMessage> {
         let read = self.read.get(reader);
         let live: Vec<&Posted> = self
             .messages
             .iter()
-            .filter(|m| m.project == project && m.from != *reader && self.is_live(m))
+            .filter(|m| {
+                m.workspace == Some(workspace)
+                    && m.project == project
+                    && m.from != *reader
+                    && self.is_live(m)
+            })
             .collect();
         live[live.len().saturating_sub(WINDOW)..]
             .iter()
@@ -97,6 +106,10 @@ mod tests {
 
     use super::*;
 
+    fn acme() -> Uuid {
+        Uuid::from_u128(0xac)
+    }
+
     fn ticket(issue: u64) -> TicketId {
         TicketId {
             repo: RepoRef::new("github", "acme/shop"),
@@ -117,6 +130,7 @@ mod tests {
             second,
             MessagePosted {
                 ticket: (&ticket(from)).into(),
+                workspace_id: Some(acme()),
                 project: project.into(),
                 run_id: format!("run-of-{from}"),
                 role: "author".into(),
@@ -177,7 +191,7 @@ mod tests {
             &posted(3, 1, "mine"),
         ]);
 
-        let unread = book.unread("shop", &ticket(1));
+        let unread = book.unread(acme(), "shop", &ticket(1));
 
         assert_eq!(texts(&unread), ["first", "second"]);
     }
@@ -186,7 +200,7 @@ mod tests {
     fn never_lets_a_message_cross_into_another_project() {
         let book = book(&[&posted_in("blog", 1, 2, "elsewhere")]);
 
-        let unread = book.unread("shop", &ticket(1));
+        let unread = book.unread(acme(), "shop", &ticket(1));
 
         assert!(unread.is_empty(), "{unread:?}");
     }
@@ -196,7 +210,7 @@ mod tests {
         let first = posted(1, 2, "first");
         let book = book(&[&first, &posted(2, 2, "second"), &read(1, &[&first])]);
 
-        let unread = book.unread("shop", &ticket(1));
+        let unread = book.unread(acme(), "shop", &ticket(1));
 
         assert_eq!(texts(&unread), ["second"]);
     }
@@ -209,7 +223,7 @@ mod tests {
             &posted(3, 2, "after"),
         ]);
 
-        let unread = book.unread("shop", &ticket(1));
+        let unread = book.unread(acme(), "shop", &ticket(1));
 
         assert_eq!(texts(&unread), ["after"]);
     }
@@ -221,7 +235,7 @@ mod tests {
             .collect();
         let book = book(&events.iter().collect::<Vec<_>>());
 
-        let unread = book.unread("shop", &ticket(1));
+        let unread = book.unread(acme(), "shop", &ticket(1));
 
         assert_eq!(unread.len(), WINDOW);
         assert_eq!(unread[0].text, "5");

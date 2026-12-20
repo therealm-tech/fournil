@@ -1,5 +1,7 @@
 use std::future::Future;
 
+use uuid::Uuid;
+
 use super::PortResult;
 use crate::event::EventId;
 use crate::outcome::Role;
@@ -10,6 +12,8 @@ use crate::ticket::TicketId;
 /// Who a run is to the broker, fixed by fournil when the run starts and never by the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Grant {
+    /// The workspace the run is charged to: runs of two workspaces never share messages.
+    pub workspace: Uuid,
     pub project: String,
     pub ticket: TicketId,
     pub run: RunId,

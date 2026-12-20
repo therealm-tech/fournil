@@ -6,15 +6,20 @@ use super::PortResult;
 use crate::budget::Usage;
 use crate::outcome::{Outcome, Role};
 use crate::ports::broker::BrokerAccess;
-use crate::run::{Model, ReleaseSpec, RunDirs, RunSpec, SessionId};
+use crate::run::{ReleaseSpec, RunDirs, RunModel, RunSpec, SessionId};
+use crate::secret::Secret;
 
 /// The process a runner starts for an engine. The runner starts it with an emptied
-/// environment: `env` is all the engine gets, beside what the operator passes through.
+/// environment: `env` and `secret_env` are all the engine gets, beside what the operator
+/// passes through.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
+    /// The run's credentials: its model's and its broker token. They live in the engine's
+    /// environment only, never in a file, and nothing prints them.
+    pub secret_env: Vec<(String, Secret)>,
     pub stdin: Option<String>,
     /// Files the runner writes before it starts the engine, each path relative to the run's
     /// engine state.
@@ -99,10 +104,6 @@ pub trait Engine: Send + Sync {
     /// configuration or code, which the agent of an earlier run could have written.
     fn holds_session(&self, path: &Path, session: &SessionId) -> bool;
 
-    /// Whether `model` has a price, so that the run's usage has a cost: a dollar budget
-    /// refuses a model without one.
-    fn priced(&self, model: &Model) -> bool;
-
     /// The reader of one run of `role` on `model`.
-    fn reader(&self, role: Role, model: &Model) -> Self::Reader;
+    fn reader(&self, role: Role, model: &RunModel) -> Self::Reader;
 }

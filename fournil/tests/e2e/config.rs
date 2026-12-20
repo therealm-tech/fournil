@@ -1,19 +1,16 @@
 //! fournil's configuration for a test, built from the operator configuration's own types: a
 //! field renamed in `domain::config` breaks the build, not a run that costs money.
 
-use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use domain::budget::{Amount, Unit};
 use domain::config::{
-    AuthConfig, AutoRelease, Budgets, DatabaseConfig, Engines, LocalPi, LocalRunnerSettings,
-    ModelProvidersConfig, OperatorConfig, PiConfig, ProjectConfig, RepositoryConfig, RoleConfig,
-    Roles, RunnerConfig, Timing,
+    AuthConfig, AutoRelease, DatabaseConfig, Engines, LocalPi, LocalRunnerSettings,
+    ModelProvidersConfig, OperatorConfig, PiConfig, ProjectConfig, RepositoryConfig, RunnerConfig,
+    Timing,
 };
-use domain::run::{Model, Usd};
 
-use crate::sandbox::{ForgeSection, setting_or};
+use crate::sandbox::ForgeSection;
 
 /// What a test sets in the configuration of a repository under test.
 #[derive(Debug, Clone, Copy)]
@@ -37,24 +34,14 @@ impl Repository {
     }
 }
 
-/// One project over `repositories`, the agents on `FOURNIL_E2E_MODEL`, each ticket and
-/// release capped at `FOURNIL_E2E_TICKET_BUDGET`, and the database at `DATABASE_URL`.
+/// One project over `repositories`, the model credentials sealed under `key_file`, and the
+/// database at `DATABASE_URL`.
 pub fn operator(
     state_dir: PathBuf,
+    key_file: PathBuf,
     forges: &[&ForgeSection],
     repositories: Vec<RepositoryConfig>,
 ) -> OperatorConfig {
-    let role = RoleConfig {
-        engine: domain::config::EngineKind::default(),
-        model: Model(setting_or(
-            "FOURNIL_E2E_MODEL",
-            "anthropic/claude-haiku-5-5",
-        )),
-    };
-    let budget = setting_or("FOURNIL_E2E_TICKET_BUDGET", "1.0");
-    let budget = Usd(budget
-        .parse()
-        .unwrap_or_else(|_| panic!("FOURNIL_E2E_TICKET_BUDGET is not a number: {budget}")));
     OperatorConfig {
         forges: forges
             .iter()
@@ -66,19 +53,8 @@ pub fn operator(
             context: Vec::new(),
             broker: false,
         }],
-        roles: Roles {
-            spec_check: role.clone(),
-            author: role.clone(),
-            reviewer: role,
-            releaser: None,
-        },
         engines: Engines {
-            pi: PiConfig {
-                pass_env: vec![
-                    "ANTHROPIC_API_KEY".to_owned(),
-                    "ANTHROPIC_OAUTH_TOKEN".to_owned(),
-                ],
-            },
+            pi: PiConfig::default(),
         },
         runner: RunnerConfig {
             local: LocalRunnerSettings {
@@ -90,14 +66,6 @@ pub fn operator(
             },
             ..RunnerConfig::default()
         },
-        budgets: Budgets {
-            unit: Unit::Usd,
-            per_ticket: Amount::Usd(budget),
-            per_release: Amount::Usd(budget),
-            attempts: NonZeroU32::new(2).unwrap(),
-            daily: Some(Amount::Usd(Usd(5.0))),
-            per_milestone: None,
-        },
         timing: Timing {
             poll_interval: Duration::from_secs(10),
             ci_timeout: Duration::from_mins(30),
@@ -105,7 +73,10 @@ pub fn operator(
         },
         webhooks: Vec::new(),
         auth: AuthConfig::default(),
-        model_providers: ModelProvidersConfig::default(),
+        model_providers: ModelProvidersConfig {
+            key_file: Some(key_file),
+            ..ModelProvidersConfig::default()
+        },
         state_dir,
         database: DatabaseConfig {
             url: std::env::var("DATABASE_URL").expect("DATABASE_URL names the e2e database"),
@@ -147,6 +118,7 @@ mod tests {
         };
         let config = operator(
             dir.path().join("state"),
+            dir.path().join("credential-key"),
             &[&forge],
             vec![repository.on(&forge)],
         );

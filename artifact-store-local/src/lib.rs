@@ -1,5 +1,6 @@
 //! Artifact store kept in a local directory: one directory per run under `runs/`, holding
-//! `manifest.json`, the git bundle `bundle` and the engine's state in `engine/`.
+//! `manifest.json`, or `release.json` for a release run, the git bundle `bundle` and the
+//! engine's state in `engine/`.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -7,12 +8,14 @@ use std::path::{Path, PathBuf};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Manifest, RunId};
+use domain::run::{Manifest, ReleaseManifest, RunId};
 use domain::ticket::TicketId;
+use serde::de::DeserializeOwned;
 use tracing::debug;
 
 const RUNS: &str = "runs";
 const MANIFEST: &str = "manifest.json";
+const RELEASE_MANIFEST: &str = "release.json";
 const BUNDLE: &str = "bundle";
 const ENGINE: &str = "engine";
 
@@ -99,7 +102,7 @@ impl LocalArtifactStore {
         Ok(dir)
     }
 
-    async fn read_manifest(path: &Path) -> PortResult<Option<Manifest>> {
+    async fn read_manifest<T: DeserializeOwned>(path: &Path) -> PortResult<Option<T>> {
         let bytes = match tokio::fs::read(path).await {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -115,26 +118,36 @@ impl LocalArtifactStore {
 
     /// The manifests of every run that `keep` accepts, oldest first.
     async fn select(&self, keep: impl Fn(&Manifest) -> bool) -> PortResult<Vec<Manifest>> {
+        let mut manifests: Vec<Manifest> = self.read_all(MANIFEST, keep).await?;
+        manifests.sort_by(|a, b| (a.started_at, &a.run).cmp(&(b.started_at, &b.run)));
+        Ok(manifests)
+    }
+
+    /// Each run's `file` that `keep` accepts, in no set order.
+    async fn read_all<T: DeserializeOwned>(
+        &self,
+        file: &str,
+        keep: impl Fn(&T) -> bool,
+    ) -> PortResult<Vec<T>> {
         let runs = self.root.join(RUNS);
         let mut entries = match tokio::fs::read_dir(&runs).await {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(io_error("listing", &runs)(e)),
         };
-        let mut manifests = Vec::new();
+        let mut read = Vec::new();
         while let Some(entry) = entries
             .next_entry()
             .await
             .map_err(io_error("listing", &runs))?
         {
-            if let Some(manifest) = Self::read_manifest(&entry.path().join(MANIFEST)).await?
+            if let Some(manifest) = Self::read_manifest(&entry.path().join(file)).await?
                 && keep(&manifest)
             {
-                manifests.push(manifest);
+                read.push(manifest);
             }
         }
-        manifests.sort_by(|a, b| (a.started_at, &a.run).cmp(&(b.started_at, &b.run)));
-        Ok(manifests)
+        Ok(read)
     }
 
     /// Writes `bytes` beside `path`, then renames: a reader never sees half a file.
@@ -186,6 +199,31 @@ impl ArtifactStore for LocalArtifactStore {
         Ok(manifests)
     }
 
+    async fn save_release_manifest(&self, manifest: &ReleaseManifest) -> PortResult<()> {
+        let path = self
+            .created_run_dir(&manifest.run)
+            .await?
+            .join(RELEASE_MANIFEST);
+        let json = serde_json::to_vec_pretty(manifest).map_err(|e| PortError::Other(e.into()))?;
+        Self::replace(&path, &json).await?;
+        debug!(run = %manifest.run, path = %path.display(), "release manifest saved");
+        Ok(())
+    }
+
+    async fn release_manifests_since(
+        &self,
+        since: jiff::Timestamp,
+    ) -> PortResult<Vec<ReleaseManifest>> {
+        let mut manifests: Vec<ReleaseManifest> = self
+            .read_all(RELEASE_MANIFEST, |m: &ReleaseManifest| {
+                m.started_at >= since
+            })
+            .await?;
+        manifests.sort_by(|a, b| (a.started_at, &a.run).cmp(&(b.started_at, &b.run)));
+        debug!(%since, runs = manifests.len(), "recent release manifests listed");
+        Ok(manifests)
+    }
+
     async fn save_bundle(&self, run: &RunId, bundle: &Path) -> PortResult<()> {
         let path = self.created_run_dir(run).await?.join(BUNDLE);
         let bytes = tokio::fs::read(bundle)
@@ -212,6 +250,19 @@ impl ArtifactStore for LocalArtifactStore {
             .map_err(io_error("creating", &dir))?;
         Ok(dir)
     }
+
+    async fn erase(&self, run: &RunId) -> PortResult<()> {
+        let dir = self.run_dir(run)?;
+        match tokio::fs::remove_dir_all(&dir).await {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                Err(io_error("erasing", &dir)(error))
+            }
+            _ => {
+                debug!(%run, dir = %dir.display(), "run erased");
+                Ok(())
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -236,6 +287,7 @@ mod tests {
             ticket: ticket(issue),
             role: Role::Author,
             milestone: Some("1.2.0".into()),
+            charge: None,
             model: Model("claude-opus-5-5".into()),
             base: CommitId("abc123".into()),
             mirrors: Vec::new(),
@@ -252,6 +304,75 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalArtifactStore::new(dir.path()).unwrap();
         (dir, store)
+    }
+
+    #[tokio::test]
+    async fn erases_a_run_with_its_engine_state() {
+        let (_dir, store) = store();
+        store
+            .save_manifest(&manifest("r1", 1, "2026-12-13T10:00:00Z"))
+            .await
+            .unwrap();
+        let state = store.engine_state_dir(&RunId("r1".into())).await.unwrap();
+        std::fs::write(state.join("transcript.jsonl"), "{}").unwrap();
+
+        store.erase(&RunId("r1".into())).await.unwrap();
+
+        assert_eq!(store.manifest(&RunId("r1".into())).await.unwrap(), None);
+        assert!(!state.exists());
+    }
+
+    fn release(run: &str, started_at: &str) -> ReleaseManifest {
+        ReleaseManifest {
+            run: RunId(run.into()),
+            repo: RepoRef::new("github", "acme/shop"),
+            version: "1.2.0".parse().unwrap(),
+            workspace: uuid::Uuid::nil(),
+            started_at: started_at.parse().unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn lists_the_release_runs_started_since_a_time() {
+        let (_dir, store) = store();
+        for saved in [
+            release("early", "2026-12-13T09:00:00Z"),
+            release("late", "2026-12-13T11:00:00Z"),
+        ] {
+            store.save_release_manifest(&saved).await.unwrap();
+        }
+
+        let since = store
+            .release_manifests_since("2026-12-13T10:00:00Z".parse().unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(since, [release("late", "2026-12-13T11:00:00Z")]);
+    }
+
+    #[tokio::test]
+    async fn keeps_release_runs_out_of_the_ticket_runs() {
+        let (_dir, store) = store();
+        store
+            .save_release_manifest(&release("rel", "2026-12-13T11:00:00Z"))
+            .await
+            .unwrap();
+
+        let runs = store
+            .manifests_since("2026-12-13T10:00:00Z".parse().unwrap())
+            .await
+            .unwrap();
+
+        assert_eq!(runs, []);
+    }
+
+    #[tokio::test]
+    async fn erasing_a_run_it_does_not_have_changes_nothing() {
+        let (_dir, store) = store();
+
+        let erased = store.erase(&RunId("r1".into())).await;
+
+        assert!(erased.is_ok());
     }
 
     #[tokio::test]

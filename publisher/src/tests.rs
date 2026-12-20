@@ -38,6 +38,7 @@ fn issue() -> Issue {
         milestone: None,
         depends_on: Vec::new(),
         unresolved_depends_on: Vec::new(),
+        profile_labels: vec![],
     }
 }
 
@@ -51,6 +52,7 @@ fn manifest(bundle: Bundle) -> Manifest {
         ticket: ticket(),
         role: Role::Author,
         milestone: None,
+        charge: None,
         model: Model("claude-opus-5-5".into()),
         base: bundle.base.clone(),
         mirrors: Vec::new(),

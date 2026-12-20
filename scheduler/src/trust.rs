@@ -109,6 +109,7 @@ mod tests {
             }),
             depends_on: vec![],
             unresolved_depends_on: vec![],
+            profile_labels: vec![],
         }
     }
 

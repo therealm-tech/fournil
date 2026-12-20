@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 domain = { path = "../domain" }
 jiff.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs"] }
@@ -15,6 +16,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

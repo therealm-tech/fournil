@@ -163,12 +163,13 @@ impl From<Amount> for AmountResponse {
     }
 }
 
-/// The attempts a ticket used, of those the operator allows.
+/// The attempts a ticket used, of those its budget allows.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AttemptsResponse {
     pub used: u32,
-    pub limit: u32,
+    /// `null` while the workspace has no defaults.
+    pub limit: Option<u32>,
 }
 
 #[cfg(test)]

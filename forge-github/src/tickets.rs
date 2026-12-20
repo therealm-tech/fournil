@@ -5,8 +5,8 @@ use domain::ports::forge::Tickets;
 use domain::ports::{PortError, PortResult};
 use domain::repo::{DependencyRef, RepoRef, parse_depends_on};
 use domain::ticket::{
-    Access, Comment, DependencyStatus, Issue, IssueNumber, Milestone, TicketDraft, TicketId,
-    TicketState,
+    Access, Comment, DependencyStatus, Issue, IssueNumber, Milestone, ProfileLabel, TicketDraft,
+    TicketId, TicketState,
 };
 use jiff::Timestamp;
 use reqwest::Method;
@@ -15,7 +15,7 @@ use serde_json::json;
 use tracing::{debug, info};
 
 use crate::api::{encode, is_unprocessable, other};
-use crate::labels::{color, last_ready, resolve_state};
+use crate::labels::{color, last_ready, profile_labels, resolve_state};
 use crate::model::{self, Label, TimelineEvent};
 use crate::{GithubError, GithubForge, Location};
 
@@ -148,6 +148,14 @@ impl GithubForge {
             Some((user, at_time)) => (Some(self.account(at, &user, known).await?), Some(at_time)),
             None => (None, None),
         };
+        let mut profiles = Vec::new();
+        for (name, applier) in profile_labels(&issue.labels, &timeline) {
+            let applied_by = match applier {
+                Some(user) => Some(self.account(at, &user, known).await?),
+                None => None,
+            };
+            profiles.push(ProfileLabel { name, applied_by });
+        }
         let (depends_on, unresolved_depends_on) = self.dependencies(repo, at, &issue).await?;
         Ok(Some(Issue {
             ticket: TicketId {
@@ -163,6 +171,7 @@ impl GithubForge {
             milestone: issue.milestone.map(Into::into),
             depends_on,
             unresolved_depends_on,
+            profile_labels: profiles,
         }))
     }
 
@@ -585,6 +594,44 @@ mod tests {
             })
         );
         assert_eq!(issues[0].ready_at, Some(at("2026-12-02T10:00:00Z")));
+    }
+
+    #[tokio::test]
+    async fn reads_each_profile_label_with_who_applied_it_and_their_access() {
+        let (server, forge) = forge().await;
+        respond(
+            &server,
+            "GET",
+            &format!("{BASE}/issues"),
+            200,
+            json!([issue(1, &["fournil::queued", "fournil::profile::fast"], "")]),
+        )
+        .await;
+        timeline(
+            &server,
+            1,
+            json!([labeled(
+                "fournil::profile::fast",
+                &user("bob"),
+                "2026-12-01T10:00:00Z"
+            )]),
+        )
+        .await;
+        permission(&server, "alice", "read").await;
+        permission(&server, "bob", "triage").await;
+
+        let issues = forge.tracked_issues(&repo()).await.unwrap();
+
+        assert_eq!(
+            issues[0].profile_labels,
+            [ProfileLabel {
+                name: "fast".into(),
+                applied_by: Some(Account {
+                    login: "bob".into(),
+                    access: Access::Triage
+                }),
+            }]
+        );
     }
 
     #[tokio::test]

@@ -719,6 +719,7 @@ export function sampleData(): FakeData {
       {
         name: PROJECT,
         repositories: 3,
+        defaultModels: true,
         budgets: {
           unit: "usd",
           perTicket: { usd: 10 },

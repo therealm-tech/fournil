@@ -31,6 +31,14 @@ describe("Settings", () => {
     expect(await screen.findByText("This slug is taken. Choose another.")).toBeInTheDocument();
   });
 
+  it("says what deleting the workspace erases", async () => {
+    renderAt(SETTINGS);
+
+    const zone = await screen.findByRole("region", { name: "Delete workspace" });
+
+    expect(zone).toHaveTextContent("mirrors, clones, artifacts and transcripts");
+  });
+
   it("deletes the workspace only once its slug is typed", async () => {
     const user = userEvent.setup();
     renderAt(SETTINGS);

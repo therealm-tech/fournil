@@ -20,6 +20,8 @@ tracing.workspace = true
 artifact-store-local = { path = "../artifact-store-local" }
 domain = { path = "../domain", features = ["mock"] }
 tempfile.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
 
 [lints]
 workspace = true

@@ -3,8 +3,6 @@
 
 use std::sync::Arc;
 
-use domain::budget::Amount;
-use domain::config::RoleConfig;
 use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::PortResult;
 use domain::ports::artifacts::ArtifactStore;
@@ -12,8 +10,8 @@ use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequest, Releases, Repositories};
 use domain::ports::runner::Runner;
 use domain::run::{
-    GitRemote, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec, TargetSpec, TicketText,
-    WorkspaceSpec,
+    Allotment, Charge, GitRemote, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec,
+    TargetSpec, TicketText, WorkspaceSpec,
 };
 use domain::ticket::Issue;
 use publisher::{Changes, Publisher};
@@ -33,7 +31,6 @@ pub enum Review {
 pub struct Reviewer<F, A, E, R> {
     publisher: Arc<Publisher<F, A, E>>,
     runner: R,
-    role: RoleConfig,
 }
 
 impl<F, A, E, R> Reviewer<F, A, E, R>
@@ -43,16 +40,12 @@ where
     E: EventLog,
     R: Runner,
 {
-    pub fn new(publisher: Arc<Publisher<F, A, E>>, runner: R, role: RoleConfig) -> Self {
-        Self {
-            publisher,
-            runner,
-            role,
-        }
+    pub fn new(publisher: Arc<Publisher<F, A, E>>, runner: R) -> Self {
+        Self { publisher, runner }
     }
 
-    /// Starts the review of the ticket's pull request as `run`, with what is left of the
-    /// ticket's budget and the same mirrors as its author.
+    /// Starts the review of the ticket's pull request as `run`, on the model of the ticket's
+    /// profile, with what is left of the ticket's budget and the same mirrors as its author.
     ///
     /// # Errors
     ///
@@ -62,13 +55,14 @@ where
         run: RunId,
         issue: &Issue,
         pull_request: &PullRequest,
-        budget: Amount,
+        allotment: Allotment,
+        charge: Charge,
         mirrors: &[MirrorSpec],
     ) -> PortResult<()> {
         let changes = self.publisher.changes(&issue.ticket).await?;
         let remote = self.publisher.forge().remote(&issue.ticket.repo).await?;
         info!(ticket = %issue.ticket, %run, pull_request = pull_request.id.number, base = %changes.base, "review started");
-        let spec = spec(run, issue, changes, remote, mirrors, budget, &self.role);
+        let spec = spec(run, issue, changes, remote, mirrors, allotment, charge);
         self.runner.start(spec).await
     }
 }
@@ -83,16 +77,17 @@ pub fn spec(
     changes: Changes,
     remote: GitRemote,
     mirrors: &[MirrorSpec],
-    budget: Amount,
-    role: &RoleConfig,
+    allotment: Allotment,
+    charge: Charge,
 ) -> RunSpec {
     RunSpec {
         run,
         ticket: issue.ticket.clone(),
         role: Role::Reviewer,
         milestone: issue.milestone.as_ref().map(|m| m.title.clone()),
-        model: role.model.clone(),
-        budget,
+        model: allotment.model,
+        budget: allotment.budget,
+        charge,
         resume: None,
         workspace: WorkspaceSpec {
             target: TargetSpec {

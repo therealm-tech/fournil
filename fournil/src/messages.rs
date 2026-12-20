@@ -176,6 +176,7 @@ mod tests {
             id,
             MessagePosted {
                 ticket: ticket(repository, 1),
+                workspace_id: None,
                 project: "shop".into(),
                 run_id: "r1".into(),
                 role: "author".into(),

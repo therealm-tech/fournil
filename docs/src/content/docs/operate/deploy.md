@@ -101,7 +101,8 @@ and `openssl pkey -pubout` its public key.
    `previous_private_key_files`, and restart it. Before each tick, it seals every credential again
    to the new public key, and logs how many.
 3. Give `fournil ui` the new public key in `model_providers.public_key_file`, and restart it.
-4. Once a tick has passed, remove the former key from `previous_private_key_files`, restart
+4. Once a tick has passed since, with no warning in the log of `fournil standalone` that it cannot
+   seal a credential again, remove the former key from `previous_private_key_files`, restart
    `fournil standalone`, and destroy the former private key.
 
 A credential no configured key opens stays as it is: `fournil standalone` logs it once, and a run on its
@@ -111,7 +112,8 @@ and a new credential for every provider.
 
 A database whose credentials are sealed with AES-256-GCM under a symmetric key file is sealed
 again the same way: name that file in `model_providers.legacy_key_file` beside the key pair,
-and remove it once a tick has passed.
+and remove it once a tick has passed with no such warning. The symmetric key still opens the
+copies of the database taken before: destroy it, or them.
 
 ## Running Fournil
 

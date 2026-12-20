@@ -59,10 +59,12 @@ DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, to the public key of
 holds only the public key, which seals and opens nothing; `fournil standalone` holds the private key,
 which alone opens. A row keeps the public key its credential is sealed to beside the
 encapsulated key and the ciphertext. The associated data binds the ciphertext to its row and to
-where it goes: `fournil-provider`, the workspace's id, the provider's id and its base URL, so a
-ciphertext copied to another row or workspace, or left on a row whose base URL changed, does not
-open. Without the public key file, the web UI starts and every change to a provider answers
-409 `no-credentials-key`; a file that holds no X25519 public key in PEM stops it at start-up.
+where it goes: `fournil-provider`, the workspace's id, the provider's id, its kind and its base
+URL, so a ciphertext copied to another row or workspace, or left on a row whose kind or base URL
+changed, does not open. `fournil standalone` opens a credential with the kind and base URL it reads
+in the same query, and the run reaches its provider with those. Without the public key file, the
+web UI starts and every change to a provider answers 409 `no-credentials-key`; a file that holds
+no X25519 public key in PEM, or a low-order point that seals nothing, stops it at start-up.
 [Design decisions](/architecture/design-decisions/#credentials-are-sealed-to-a-public-key) say why.
 
 Before each tick, `fournil standalone` seals again to its current public key every credential

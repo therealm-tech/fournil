@@ -120,6 +120,12 @@ pages it concerns explain the design it follows from.
   provider undo the leak.
 - **The Docker Compose mode mounts every secret in every service**, the private key in
   `fournil ui` included, which reads only the public key.
+- **`fournil ui` runs on the machine of `fournil run`**, whose state directory it reads: whoever
+  takes that machine reaches the private key as well.
+- **A compromised `fournil ui` reads the credentials typed into it**, which it seals: only those
+  already stored stay out of its reach.
+- **The symmetric key of `legacy_key_file` still opens the copies of the database** taken before
+  its credentials were sealed again: destroying the key, or those copies, ends that.
 - **A release run stopped with Fournil has no `run.ended`**: only the release circuit's memory
   knew of it, and the next Fournil runs the release again.
 - **A run that ends just as its ticket stops being tracked can have no `run.ended`**: the

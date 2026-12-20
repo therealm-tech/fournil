@@ -284,7 +284,7 @@ otherwise ignore.
 `fournil ui` seals a credential when a team adds it, and only `fournil standalone` opens one, to start a
 run. Sealing to a public key gives each the key it needs: the UI, which every signed-in person
 reaches, can replace a credential and cannot read the stored ones, and a copy of the database
-opens with nothing short of the private key.
+whose credentials are all sealed to the public key opens with nothing short of the private key.
 
 HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) is the standard for one message
 sealed to a public key with associated data, which binds a credential to its row and base URL; a

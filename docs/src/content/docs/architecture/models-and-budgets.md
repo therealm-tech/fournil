@@ -134,11 +134,13 @@ by variable rather than by value, with the endpoint's URL and prices. The engine
 these variables apart from the others, in a field its `Debug` output redacts, so no log, event,
 error or file that Fournil writes carries the credential. A run pod takes it, as every variable
 of its engine, from the run's own Secret, deleted with the pod: never from its spec, an
-annotation, a log line or an error.
+annotation, a log line or an error. A run container takes it, as every variable of its engine,
+from its own configuration, removed with the container: the engine's API and data root hold it
+while the run lasts, and whoever reaches either controls every container anyway.
 
 The agent, though, runs its tools in that environment, so it reaches the credential like anything
 else it can read: it can print it into its transcript, write it into a file or a commit, and an
-injected prompt can send it out, since a run pod reaches the internet and a local run reaches
+injected prompt can send it out, since a run pod or container reaches the internet and a local run reaches
 whatever its host does. Under the local runner, a run also reads the environment of every other
 run going on, whatever workspace it belongs to. `engines.pi.pass_env` passes through only what Fournil's own environment holds,
 such as a proxy's address.

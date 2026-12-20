@@ -7,7 +7,7 @@ sidebar:
 
 A run is one agent working on one ticket, or on a release, in one role. Three choices make it,
 each separate from the others: the **runner** decides where the agent runs, a process of
-Fournil's host or a Kubernetes pod; the **engine** decides which agent runs, pi; the **model**,
+Fournil's host, a container of its own on a Docker host, or a Kubernetes pod; the **engine** decides which agent runs, pi; the **model**,
 from the ticket's [plan](/architecture/models-and-budgets/#the-models-and-budget-of-a-run), which
 model it calls. What the agent can reach from there is the [run sandbox](/architecture/sandbox/).
 
@@ -18,7 +18,7 @@ flowchart LR
     runner -->|"fetch before each run"| mirrors[("mirrors")]
     broker["broker"]
   end
-  subgraph sandbox["sandbox: a process or a pod, no forge credential"]
+  subgraph sandbox["sandbox: a process, a container or a pod, no forge credential"]
     engine["engine: pi"] -->|"tools"| workspace[("workspace<br/>ticket's repository at its base commit")]
     engine -->|"read-only"| copies[("mirror copies<br/>catalogue.json")]
   end

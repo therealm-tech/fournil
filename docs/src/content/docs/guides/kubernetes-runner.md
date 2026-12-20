@@ -11,8 +11,9 @@ DNS, the broker and the internet. Fournil runs beside the cluster with a kubecon
 under a service account of its own; either way the cluster needs a CNI that enforces
 NetworkPolicies.
 
-An instance that several teams share uses the Kubernetes runner: under the local one, an agent of
-any workspace reads what Fournil's account reads, the other workspaces' runs, transcripts and
+An instance that several teams share uses the Kubernetes runner, or the
+[Docker runner](/guides/docker-runner/) without a cluster: under the local one, an agent of any
+workspace reads what Fournil's account reads, the other workspaces' runs, transcripts and
 credentials included ([Run sandbox](/architecture/sandbox/)).
 
 From a clone of the repository:

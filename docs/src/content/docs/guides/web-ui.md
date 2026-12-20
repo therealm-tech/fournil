@@ -2,7 +2,7 @@
 title: Serve the web UI
 description: "Run fournil ui behind its public URL."
 sidebar:
-  order: 3
+  order: 4
 ---
 
 `fournil ui` serves a web UI that shows, per workspace, the board of a milestone and its live flow from the

@@ -2,7 +2,7 @@
 title: Read what the agents told each other
 description: "fournil messages and the broker."
 sidebar:
-  order: 11
+  order: 12
 ---
 
 In a project whose configuration sets [`broker = true`](/reference/configuration/#projects), the agents working on its tickets

@@ -2,7 +2,7 @@
 title: Write tickets from your agent
 description: "fournil mcp and the fournil-tickets skill."
 sidebar:
-  order: 9
+  order: 10
 ---
 
 `fournil mcp` serves ticket creation to your own coding agent over MCP, on stdio, in the projects

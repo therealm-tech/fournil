@@ -18,9 +18,9 @@ release note, which Fournil checks against the merged pull requests and puts in 
 request; once a person has read it and merged it, Fournil tags it and publishes the release with
 that note.
 
-It works on GitHub and GitLab, runs its agents on the host or in Kubernetes pods, and has a web
-UI where each team, in a workspace of its own, follows its tickets and brings its own models and
-budget.
+It works on GitHub and GitLab, runs its agents on the host, in containers or in Kubernetes pods,
+and has a web UI where each team, in a workspace of its own, follows its tickets and brings its
+own models and budget.
 
 The documentation is at **[fournil.therealm.tech](https://fournil.therealm.tech/)**: the guides,
 the architecture, and the reference of every configuration key. A model reads it from

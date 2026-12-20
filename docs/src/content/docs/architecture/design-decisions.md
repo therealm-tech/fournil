@@ -11,7 +11,8 @@ The choices a newcomer would otherwise question, each with what it gains and wha
 
 Fournil polls the forge and exposes no endpoint: nothing reaches it from the
 outside, on-premises included. The broker listens for the runs Fournil started only: on the
-loopback, or on the pod network behind a NetworkPolicy that admits run pods alone, on its port.
+loopback, or on the pod network behind a NetworkPolicy that admits run pods alone, or on the run
+containers' network behind the host's firewall, on its port.
 Conditional requests keep polling cheap. Webhooks would need an inbound endpoint and would still need polling to recover what was missed while Fournil was down.
 `fournil ui` is the one endpoint reachable from outside, as a process of its own that only
 browsers and API clients call: `fournil run` stays closed, and stopping the UI changes nothing to
@@ -154,6 +155,30 @@ nodes, and the clouds' metadata endpoints. Policies add up, other kinds of polic
 and a CNI may enforce none, so reading the namespace's policies proves little: a run pod started
 at start-up tries the addresses a run must not reach, and Fournil refuses to run agents when it
 reaches one.
+
+## A run container is a pod without a cluster
+
+The Docker runner keeps the Kubernetes runner's
+scheme so that one image, one copy of the run and one reading of its output serve both, and an
+operator without a cluster still gets a run that reaches nothing of Fournil's. It speaks the
+Docker Engine API rather than driving a CLI: Podman serves the same API, and its rootless mode,
+like Docker's, keeps the socket Fournil holds from being root on the host, which a rootful
+Docker's socket is. The run's files go into an anonymous volume, removed with the container, since
+a tmpfs would count them against the run's memory and the container's writable layer is read-only.
+The variables sit in the container's configuration rather than in a file: only a holder of the
+engine's socket reads it, and such a holder already controls every container of the host.
+
+## The Docker host's firewall filters the runs, Fournil checks it does
+
+Docker has no equivalent
+of a NetworkPolicy, and a bridge network reaches the host and every private network the host
+routes to. Rules of the host's firewall, on the bridge the operator names, do what a policy does
+and stay out of reach of a container. Fournil does not write them itself: that takes root on the
+host, which Fournil does not need otherwise. It probes them instead, as it probes a cluster's
+policies, with two containers of its own at every start and with every run's container. The
+port Fournil opens on all of its host's addresses makes the check prove itself: whatever else
+the host serves, a run that reaches the host reaches that port, through the gateway, the host's
+public address under a rootless engine's user-mode network, or any other.
 
 ## The reviewer comments, it does not approve
 

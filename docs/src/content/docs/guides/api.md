@@ -2,7 +2,7 @@
 title: Call the API from a script
 description: "API tokens and the public API."
 sidebar:
-  order: 8
+  order: 9
 ---
 
 A script calls the API with an API token. Create one in the UI, under *API tokens*, for one of

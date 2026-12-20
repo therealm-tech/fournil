@@ -561,6 +561,7 @@ pub struct Endpoint {
 
 /// The Docker or Podman host the runs' containers start on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DockerConfig {
     /// The Unix socket of the engine's API: a rootless Docker's or Podman's, preferably.
@@ -581,15 +582,18 @@ pub struct DockerConfig {
     /// The most memory a run container may use, its `/tmp` included: bytes, or a number and
     /// `k`, `m` or `g`.
     #[serde(default = "docker_memory", with = "byte_size")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub memory: u64,
     /// The CPU a run container may use, in CPUs, such as `1.5`.
     #[serde(default = "docker_cpus", with = "nano_cpus")]
+    #[cfg_attr(test, schemars(with = "f64"))]
     pub cpus: u64,
     /// The most processes a run container may hold.
     #[serde(default = "docker_pids")]
     pub pids: u32,
     /// How long a run container may live: it ends past that, whatever fournil does.
     #[serde(default = "pod_deadline", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub deadline: Duration,
     /// Where the broker listens for the run containers, when a project turns it on: an
     /// address of the host on the runs' network, which its firewall lets them reach.

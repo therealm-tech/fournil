@@ -262,7 +262,8 @@ reach the host, and that its commits come back. They download the Docker image, 
 the first run. `task test:docker` starts the host when it is missing, builds the run image and
 loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
 in it: the runs' network filtered by [runner-docker/firewall.sh](runner-docker/firewall.sh), as
-the README sets it up, a network left unfiltered, a database and services of the host to probe.
+[the Docker runner guide](https://fournil.therealm.tech/guides/docker-runner/) sets it up, a
+network left unfiltered, a database and services of the host to probe.
 The tests refuse a Docker host without that unfiltered network:
 
 ```sh

@@ -2,7 +2,7 @@
 title: Accounts and sign-in
 description: "The super admin, invitations, login providers and the email allowlist."
 sidebar:
-  order: 4
+  order: 5
 ---
 
 Everyone who uses `fournil ui` has an account, and reads the workspaces they are a member of. The

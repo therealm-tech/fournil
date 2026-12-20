@@ -91,7 +91,7 @@ is required. See [Runs](/architecture/runs/#mirrors) for the mirrors and
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
 | `projects[].name` | string | required | `run`, `ui`, `mcp` | Unique on the instance. `fournil messages --project` filters on it. |
-| `projects[].broker` | boolean | `false` | `run` | Lets the project's author runs share facts through the broker while their tickets advance in parallel. With the Kubernetes runner, needs `runner.kubernetes.broker`. |
+| `projects[].broker` | boolean | `false` | `run` | Lets the project's author runs share facts through the broker while their tickets advance in parallel. With the Kubernetes or the Docker runner, needs its `broker`. |
 | `projects[].context[].forge` | forge name | required | `run` | The forge of a repository the agents read, never work on. |
 | `projects[].context[].path` | string | required | `run` | Its path: exact, `group/*` for the repositories right under a namespace, or `group/**` for those at any depth. |
 
@@ -152,7 +152,7 @@ The settings of the engine, [pi](/architecture/runs/#engine).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `engines.pi.pass_env` | list of strings | none | `run`, both runners | The variables of Fournil's own environment the engine receives, such as a proxy's. It gets no other. A run's model credential comes from its workspace's provider, never from here. |
+| `engines.pi.pass_env` | list of strings | none | `run`, every runner | The variables of Fournil's own environment the engine receives, such as a proxy's. It gets no other. A run's model credential comes from its workspace's provider, never from here. |
 
 ```toml
 [engines.pi]
@@ -166,10 +166,10 @@ What every runner shares. See [Runs](/architecture/runs/) and
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `runner.env` | table of strings | none | `run`, both runners; `ui` | Variables every run gets, over everything Fournil sets. `fournil ui` passes them to pi when it lists the models' prices. |
-| `runner.identity.name` | string | `fournil` | `run`, both runners | The name the agents' commits are from. |
-| `runner.identity.email` | string | `fournil@localhost` | `run`, both runners | The email the agents' commits are from. |
-| `runner.stop_grace` | duration | `10s` | `run`, both runners | How long an engine asked to stop has before it is killed. |
+| `runner.env` | table of strings | none | `run`, every runner; `ui` | Variables every run gets, over everything Fournil sets. `fournil ui` passes them to pi when it lists the models' prices. |
+| `runner.identity.name` | string | `fournil` | `run`, every runner | The name the agents' commits are from. |
+| `runner.identity.email` | string | `fournil@localhost` | `run`, every runner | The email the agents' commits are from. |
+| `runner.stop_grace` | duration | `10s` | `run`, every runner | How long an engine asked to stop has before it is killed. |
 
 ```toml
 [runner]
@@ -181,15 +181,15 @@ stop_grace = "10s"
 ## `[runner.local]`
 
 The programs and the home runs start from. The local runner is the default: it runs the agents as
-processes of Fournil's host. The Kubernetes runner prepares each run on that host too, with the
-same git and home.
+processes of Fournil's host. The Kubernetes and Docker runners prepare each run on that host too,
+with the same git and home.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `runner.local.home` | path | an empty home | `run`, both runners | The directory each run's home starts as a copy of, the agents' own dotfiles. The home of the account Fournil runs as is never the agent's. |
-| `runner.local.git` | path | `git` | `run`, both runners | The git Fournil prepares workspaces and bundles with. |
+| `runner.local.home` | path | an empty home | `run`, every runner | The directory each run's home starts as a copy of, the agents' own dotfiles. The home of the account Fournil runs as is never the agent's. |
+| `runner.local.git` | path | `git` | `run`, every runner | The git Fournil prepares workspaces and bundles with. |
 | `runner.local.mise` | path | `mise` | `run`, local runner | The mise that installs each repository's tools for the author and the releaser. |
-| `runner.local.pi.program` | path | `pi` | `run`, both runners; `ui` | pi's binary. A bare name is looked up on the `PATH` when Fournil starts, and every run launches the absolute path found. `fournil run` refuses to start when it is not found or does not start with an empty home: name the binary a launcher such as a version manager's shim runs (`mise which pi`). Under the Kubernetes runner, and in `fournil ui`, it only lists the models and their prices. |
+| `runner.local.pi.program` | path | `pi` | `run`, every runner; `ui` | pi's binary. A bare name is looked up on the `PATH` when Fournil starts, and every run launches the absolute path found. `fournil run` refuses to start when it is not found or does not start with an empty home: name the binary a launcher such as a version manager's shim runs (`mise which pi`). Under the Kubernetes and Docker runners, and in `fournil ui`, it only lists the models and their prices. |
 
 ```toml
 [runner.local]
@@ -241,6 +241,41 @@ pods:
 [runner.kubernetes]
 image = "registry.example.com/fournil-run:1.10.0"
 kubeconfig = "/etc/fournil/kubeconfig"
+```
+
+## `[runner.docker]`
+
+Starts each run in a container of its own on a Docker or Podman host instead of a process of
+Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]`. See
+[Isolate the runs on a Docker host](/guides/docker-runner/) and
+[Run sandbox](/architecture/sandbox/#docker-runner).
+
+| Key | Type | Default | Applies to | Description |
+| --- | --- | --- | --- | --- |
+| `runner.docker.image` | string | required | Docker runner | The image the run containers start from, with pi, Node.js, git and mise: the Kubernetes runner's. |
+| `runner.docker.socket` | path | `/var/run/docker.sock` | Docker runner | The Unix socket of the engine's API, preferably a rootless Docker's or Podman's: whoever holds a rootful Docker's socket is root on the host. |
+| `runner.docker.network` | string | `fournil-runs` | Docker runner | The network of the run containers, which the operator creates, IPv4 only, and filters. |
+| `runner.docker.instance` | string | `fournil` | Docker runner | The name of this instance on the host, which labels its containers: at start, it removes those of the same name its previous run left, and no other's. Lowercase letters, digits and dashes, from a letter or a digit. |
+| `runner.docker.runtime` | string | the engine's default | Docker runner | The OCI runtime the run containers run with, a sandboxing one such as gVisor's `runsc`. |
+| `runner.docker.memory` | size | `4g` | Docker runner | The most memory a run container may use, its `/tmp` included: bytes, or a number and `k`, `m` or `g`. |
+| `runner.docker.cpus` | number | `2` | Docker runner | The CPUs a run container may use, such as `1.5`. |
+| `runner.docker.pids` | integer | `4096` | Docker runner | The most processes a run container may hold. |
+| `runner.docker.deadline` | duration | `24h` | Docker runner | How long a run container may live: it ends past that, and the engine removes it, whatever becomes of Fournil. |
+| `runner.docker.broker.listen` | address | none | Docker runner | Where the broker binds for the run containers: the network's gateway, such as `172.30.0.1:7070`. Needed when a project turns the broker on. |
+| `runner.docker.broker.url` | URL | none | Docker runner | The URL the run containers reach the broker at, which the network's firewall lets through. |
+
+```toml
+[runner.docker]
+image = "fournil-run:1.10.0"
+socket = "/run/user/1000/docker.sock"
+network = "fournil-runs"
+instance = "fournil"
+runtime = "runsc"
+memory = "4g"
+cpus = 2
+pids = 4096
+deadline = "24h"
+broker = { listen = "172.30.0.1:7070", url = "http://172.30.0.1:7070" }
 ```
 
 ## `[timing]`

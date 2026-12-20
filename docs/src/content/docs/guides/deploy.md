@@ -109,4 +109,6 @@ hand the ticket to a person. Fournil reads the labels again before each attempt,
 applies from the next one, and what the ticket spent so far still counts.
 
 The agents run as the account Fournil runs as. An instance several teams share starts each run in
-a pod of its own instead: [Isolate the runs in Kubernetes](/guides/kubernetes-runner/).
+a container or a pod of its own instead:
+[Isolate the runs on a Docker host](/guides/docker-runner/) or
+[in Kubernetes](/guides/kubernetes-runner/).

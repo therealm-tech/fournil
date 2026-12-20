@@ -38,7 +38,7 @@ flowchart LR
   end
 
   forge -->|"poll, conditional requests"| puller
-  runner -->|"process or pod, workspace at base commit"| engine
+  runner -->|"process, container or pod, workspace at base commit"| engine
   runner -->|"fetch before each run"| mirrors[("mirrors")]
   mirrors -->|"read-only, catalogue"| engine
   engine -->|"MCP over HTTP, run token"| broker
@@ -66,8 +66,9 @@ Fournil is one binary with four commands. `fournil run` is the reconciler and th
 that acts on the work; `fournil ui` and `fournil mcp` read and serve, and `fournil messages`
 prints the broker's messages from the event log. `fournil ui` reads the state directory
 `fournil run` writes, so they run on the same machine, and both use the same database. The agents run in a sandbox the
-runner starts: a process of the same host under the local runner, a pod of its own under the
-Kubernetes runner.
+runner starts: a process of the same host under the local runner, a container of its own on the
+same host under the Docker runner, a pod of its own under the Kubernetes runner. The operator
+picks one.
 
 ```mermaid
 flowchart TB
@@ -76,6 +77,7 @@ flowchart TB
     ui["fournil ui"]
     state[("state directory<br/>event log, artifact store, mirrors, clones")]
     local["run processes<br/>local runner"]
+    containers["run containers, one per run<br/>Docker runner"]
   end
   subgraph cluster["Kubernetes cluster, with the Kubernetes runner"]
     pods["run pods<br/>one per run"]
@@ -84,6 +86,7 @@ flowchart TB
   run -->|"read, append"| state
   ui -->|"read"| state
   run -->|"start, stop"| local
+  run -->|"exec through the engine's socket"| containers
   run -->|"exec through the API"| pods
   run -->|"instance lock"| db[("PostgreSQL")]
   ui -->|"accounts, workspaces"| db

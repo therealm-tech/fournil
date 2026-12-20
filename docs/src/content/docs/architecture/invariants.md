@@ -61,10 +61,13 @@ whatever the test suite says.
   local runner, an agent can read another run's token from its environment and speak as that run.
 - **A run mirrors only the managed repositories its own workspace holds**, whatever workspace
   holds the project's others, and no two repositories share a mirror. Under the local runner, the
-  agent can still read the runner's other mirrors on disk; a run pod holds its own alone.
+  agent can still read the runner's other mirrors on disk; a run pod or container holds its own alone.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing
   of the cluster but DNS and the broker's port; `fournil run` starts no run in a namespace whose
   run pods reach the API server, their node or a metadata endpoint.
+- **A run container mounts nothing of the host and reaches neither the host nor another
+  container**, but the broker's port; no run starts in a container that reaches the host, the
+  database, a metadata endpoint or, at start-up, another container of its network.
 - **The broker serves the pod network only from inside the cluster**: `runner.kubernetes.broker`
   is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is

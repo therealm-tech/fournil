@@ -9,7 +9,8 @@ The broker lets the author runs of a project, within one workspace, share facts 
 tickets advance in parallel, such as "`POST /orders` now requires `currency`". The operator turns it on per project, with
 [`projects[].broker`](/reference/configuration/#projects).
 Each author run of such a project reaches it as an MCP server over HTTP, on a port of the
-loopback, or with the Kubernetes runner on the pod network, at the URL the operator gives, with
+loopback, or where the Kubernetes or Docker runner's runs reach it, at the URL the operator
+gives, with
 two tools: `broadcast(message)` posts a fact to the other tickets of the project in the
 workspace,
 and `read_messages()` returns those the ticket has not read yet. A message is a fact, never a

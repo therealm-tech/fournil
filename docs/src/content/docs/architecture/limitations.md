@@ -32,17 +32,25 @@ pages it concerns explain the design it follows from.
   environment of the other runs, their broker tokens included, whatever workspace they belong
   to; the transcripts of every workspace; the operator's configuration and the credentials it
   names, the database's included; and the model providers' key file, which with the database
-  opens every workspace's stored credentials. Under the local runner, the isolation between workspaces
-  holds for people reading through the UI and the API, not for the agents. The Kubernetes runner
-  is the one that isolates a run; which runner an instance uses is the operator's choice.
+  opens every workspace's stored credentials. Under the local runner, the isolation between
+  workspaces holds for people reading through the UI and the API, not for the agents. The
+  Kubernetes and Docker runners are the ones that isolate a run; which runner an instance uses
+  is the operator's choice.
 - **A run pod is as isolated as its cluster makes it.** Its container shares the node's kernel
   unless `runtime_class` names a sandboxing runtime. The start-up check tries the API server,
   the node and the metadata endpoints, not every address of the cluster: a cluster whose pods,
   services or nodes have addresses outside the private ranges, public IPv6 ones for instance,
   adds them to the policy's exceptions itself. The number of processes a pod may start is the
   kubelet's `podPidsLimit`.
-- **A run pod installs its repository's tools on every author and releaser run**: nothing of a
-  run outlives its pod, so a repository with a heavy `mise.toml` pays its download each time.
+- **A run container is as isolated as its host makes it.** It shares the host's kernel unless
+  `runtime` names a sandboxing runtime. The firewall is the host's IPv4 rules, which a reboot
+  drops until the operator applies them again, and the check tries the host, the database, the
+  metadata endpoints and one other container, not every address the host routes to: another
+  machine of the host's network stays out of reach only through the firewall's ranges. Nothing
+  bounds the disk a run's files take but the filesystem of the engine's data root.
+- **A run pod or container installs its repository's tools on every author and releaser run**:
+  nothing of a run outlives its pod or container, so a repository with a heavy `mise.toml` pays
+  its download each time.
 - **A message reaches an agent when it reads.** The unread messages come with each start and
   resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
   with `done`; nothing interrupts it mid-run.
@@ -78,7 +86,8 @@ pages it concerns explain the design it follows from.
   commands it runs, the credential of the run included: the agent can print it into its
   transcript, a file or a commit, and a prompt injected into it can send it wherever the run
   reaches, the internet included. The Kubernetes runner keeps it to the run's own pod, where its
-  Secret is the only one, but not from the agent.
+  Secret is the only one, and the Docker runner to the run's own container, but not from the
+  agent.
 - **The `[env]` of the branch's `mise.toml` reaches the author's and the releaser's pi.** The
   runner gives pi itself the environment mise computes in the checked-out branch, leaving out
   only the variables the run sets. A branch whose `mise.toml` sets `NODE_OPTIONS` or a proxy

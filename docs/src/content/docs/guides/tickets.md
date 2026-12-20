@@ -2,7 +2,7 @@
 title: Follow the tickets
 description: "The Tickets page, the board, and the same lists through the API."
 sidebar:
-  order: 7
+  order: 8
 ---
 
 ## Tickets

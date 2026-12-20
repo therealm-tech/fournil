@@ -3,6 +3,7 @@
 //! back through a meter.
 
 use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
@@ -12,11 +13,12 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use futures_util::StreamExt as _;
-use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use serde_json::json;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
+use crate::request::{self, Rejection};
 use crate::usage::{self, Dialect, Meter};
-use crate::{AnthropicAuth, CallGuard, CallRefusal, Gateway, Upstream};
+use crate::{AnthropicAuth, CallGuard, CallRefusal, Gateway, Reserved, Upstream};
 
 /// Where the gateway is served, under the listener the runs reach.
 pub const PATH: &str = "/models";
@@ -28,46 +30,13 @@ const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 const PENDING_CHUNKS: usize = 64;
 /// How long the answer waits for a run that stopped reading it before going on without it.
 const CLIENT_PATIENCE: Duration = Duration::from_secs(10);
-/// The output a call reserves when it sets no limit of its own.
-const DEFAULT_MAX_OUTPUT: u64 = 32_768;
-/// What a request may not ask of the provider: features billed beside the tokens the gateway
-/// counts, or answered by another model.
-const ANTHROPIC_REFUSED: &[&str] = &[
-    "fallbacks",
-    "mcp_servers",
-    "container",
-    "service_tier",
-    "speed",
-    "inference_geo",
-];
-const OPENAI_REFUSED: &[&str] = &["service_tier", "web_search_options"];
-/// The tools a run may declare: its own, which run on its side and cost only tokens.
-const ANTHROPIC_TOOLS: &[&str] = &["custom"];
-const OPENAI_TOOLS: &[&str] = &["function", "custom"];
+/// How long a run may take to send a request's body.
+const BODY_DEADLINE: Duration = Duration::from_secs(30);
+/// The request bodies all runs together may have the gateway hold at once, in MiB: reading,
+/// checking and forwarding one takes about three times its size.
+pub(crate) const BODIES_MIB: usize = 128;
+const MIB: usize = 1024 * 1024;
 
-/// What a run's request never carries to the provider: the run's own token, what belongs to
-/// one connection, and an `accept-encoding` that would compress the answer the meter reads.
-const DROPPED_REQUEST_HEADERS: &[&str] = &[
-    "authorization",
-    "x-api-key",
-    "proxy-authorization",
-    "cookie",
-    "host",
-    "content-length",
-    "accept-encoding",
-    "connection",
-    "keep-alive",
-    "proxy-connection",
-    "te",
-    "trailer",
-    "transfer-encoding",
-    "upgrade",
-    "forwarded",
-    "x-forwarded-for",
-    "x-forwarded-host",
-    "x-forwarded-proto",
-    "x-real-ip",
-];
 const DROPPED_RESPONSE_HEADERS: &[&str] = &[
     "content-length",
     "content-encoding",
@@ -133,9 +102,9 @@ enum Refusal {
     BudgetSpent,
     /// The run's other calls under way hold the rest of its budget, or are too many.
     Busy,
-    Invalid(&'static str),
-    Unpriced(&'static str),
-    WrongModel(String),
+    Rejected(Rejection),
+    TooLarge,
+    TooSlow,
     Unreachable,
 }
 
@@ -145,7 +114,9 @@ impl Refusal {
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::BudgetSpent => StatusCode::FORBIDDEN,
             Self::Busy => StatusCode::TOO_MANY_REQUESTS,
-            Self::Invalid(_) | Self::Unpriced(_) | Self::WrongModel(_) => StatusCode::BAD_REQUEST,
+            Self::Rejected(_) => StatusCode::BAD_REQUEST,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::TooSlow => StatusCode::REQUEST_TIMEOUT,
             Self::Unreachable => StatusCode::BAD_GATEWAY,
         }
     }
@@ -155,9 +126,13 @@ impl Refusal {
             Self::Unauthorized => "the run's token is unknown or no longer valid".to_owned(),
             Self::BudgetSpent => "the run spent its budget".to_owned(),
             Self::Busy => "the run's other calls under way hold the rest of its budget".to_owned(),
-            Self::Invalid(why) => (*why).to_owned(),
-            Self::Unpriced(what) => format!("a run may not ask for {what}"),
-            Self::WrongModel(model) => format!("the run may only call its own model, not {model}"),
+            Self::Rejected(Rejection::Invalid(why)) => (*why).to_owned(),
+            Self::Rejected(Rejection::Unsupported(what)) => format!("a run may not send {what}"),
+            Self::Rejected(Rejection::WrongModel(model)) => {
+                format!("the run may only call its own model, not {model}")
+            }
+            Self::TooLarge => format!("a request holds {} MiB at most", MAX_REQUEST_BYTES / MIB),
+            Self::TooSlow => "the request's body came too slowly".to_owned(),
             Self::Unreachable => "the model provider cannot be reached".to_owned(),
         }
     }
@@ -168,7 +143,7 @@ impl Refusal {
             Self::Unauthorized => "authentication_error",
             Self::BudgetSpent => "permission_error",
             Self::Busy => "rate_limit_error",
-            Self::Invalid(_) | Self::Unpriced(_) | Self::WrongModel(_) => "invalid_request_error",
+            Self::Rejected(_) | Self::TooLarge | Self::TooSlow => "invalid_request_error",
             Self::Unreachable => "api_error",
         };
         let body = match dialect {
@@ -194,109 +169,50 @@ fn token(headers: &HeaderMap) -> Option<&str> {
         .strip_prefix("Bearer ")
 }
 
-/// A request checked to call the run's model and nothing billed beside its tokens.
-struct Checked {
-    /// The request as the gateway read it, so the provider reads nothing else.
-    body: Bytes,
-    stream: bool,
-    max_output: u64,
-}
-
-fn checked_body(dialect: Dialect, model: &str, body: &Bytes) -> Result<Checked, Refusal> {
-    let mut request: Value =
-        serde_json::from_slice(body).map_err(|_| Refusal::Invalid("the body is not JSON"))?;
-    let object = request
-        .as_object_mut()
-        .ok_or(Refusal::Invalid("the body is not a JSON object"))?;
-    // A provider that matches keys regardless of case would read a model the gateway did not.
-    if object.keys().any(|key| {
-        ["model", "stream"]
-            .iter()
-            .any(|name| key != name && key.eq_ignore_ascii_case(name))
-    }) {
-        return Err(Refusal::Invalid("the body names its model or stream twice"));
-    }
-    match object.get("model").and_then(Value::as_str) {
-        Some(requested) if requested == model => {}
-        requested => {
-            return Err(Refusal::WrongModel(
-                requested.unwrap_or("no model").to_owned(),
-            ));
+/// The body of a run's request, held to [`MAX_REQUEST_BYTES`] and [`BODY_DEADLINE`], with the
+/// share of [`BODIES_MIB`] it takes, which waits for other runs' bodies when they hold it all.
+async fn read_body(
+    body: Body,
+    bodies: &Arc<Semaphore>,
+) -> Result<(Vec<u8>, OwnedSemaphorePermit), Refusal> {
+    let read = async {
+        let mut chunks = body.into_data_stream();
+        let mut read = Vec::new();
+        let mut held = Arc::clone(bodies)
+            .acquire_owned()
+            .await
+            .map_err(|_| Refusal::Unreachable)?;
+        let mut held_mib = 1;
+        while let Some(chunk) = chunks.next().await {
+            let chunk = chunk.map_err(|_| Refusal::TooSlow)?;
+            if read.len() + chunk.len() > MAX_REQUEST_BYTES {
+                return Err(Refusal::TooLarge);
+            }
+            read.extend_from_slice(&chunk);
+            let needed = read.len().div_ceil(MIB);
+            if needed > held_mib {
+                let more = u32::try_from(needed - held_mib).map_err(|_| Refusal::TooLarge)?;
+                held.merge(
+                    Arc::clone(bodies)
+                        .acquire_many_owned(more)
+                        .await
+                        .map_err(|_| Refusal::Unreachable)?,
+                );
+                held_mib = needed;
+            }
         }
-    }
-    let stream = match object.get("stream") {
-        None => false,
-        Some(Value::Bool(stream)) => *stream,
-        Some(_) => return Err(Refusal::Invalid("stream is not a boolean")),
+        Ok((read, held))
     };
-    let (refused, tools) = match dialect {
-        Dialect::Anthropic => (ANTHROPIC_REFUSED, ANTHROPIC_TOOLS),
-        Dialect::Openai => (OPENAI_REFUSED, OPENAI_TOOLS),
-    };
-    if let Some(field) = refused.iter().find(|field| object.contains_key(**field)) {
-        return Err(Refusal::Unpriced(field));
-    }
-    if !declared_tools(object).all(|tool| tool_allowed(tool, tools)) {
-        return Err(Refusal::Unpriced("a tool the provider runs"));
-    }
-    let max_output = match dialect {
-        Dialect::Anthropic => object.get("max_tokens").and_then(Value::as_u64),
-        Dialect::Openai => object
-            .get("max_completion_tokens")
-            .or_else(|| object.get("max_tokens"))
-            .and_then(Value::as_u64),
-    }
-    .unwrap_or(DEFAULT_MAX_OUTPUT);
-    // A stream reports its usage only when asked to.
-    if dialect == Dialect::Openai && stream {
-        object.insert("stream_options".to_owned(), json!({"include_usage": true}));
-    }
-    let body = serde_json::to_vec(&request)
-        .map_err(|_| Refusal::Invalid("the body cannot be forwarded"))?;
-    Ok(Checked {
-        body: Bytes::from(body),
-        stream,
-        max_output,
-    })
-}
-
-/// The tools a request declares: in its list, and those an Anthropic system message adds on
-/// the way.
-fn declared_tools(request: &serde_json::Map<String, Value>) -> impl Iterator<Item = &Value> {
-    let listed = request
-        .get("tools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten();
-    let added = request
-        .get("messages")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|message| message.get("content")?.as_array())
-        .flatten()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_addition"))
-        .map(|block| {
-            block
-                .get("tool")
-                .and_then(|tool| tool.get("definition"))
-                .unwrap_or(&Value::Null)
-        });
-    listed.chain(added)
-}
-
-fn tool_allowed(tool: &Value, types: &[&str]) -> bool {
-    match tool.get("type") {
-        None => tool.is_object(),
-        Some(kind) => kind.as_str().is_some_and(|kind| types.contains(&kind)),
-    }
+    tokio::time::timeout(BODY_DEADLINE, read)
+        .await
+        .map_err(|_| Refusal::TooSlow)?
 }
 
 fn upstream_request(
     gateway: &Gateway,
     upstream: &Upstream,
     query: Option<&str>,
-    headers: &HeaderMap,
+    headers: HeaderMap,
     body: Bytes,
 ) -> reqwest::RequestBuilder {
     let url = match upstream {
@@ -306,13 +222,7 @@ fn upstream_request(
         },
         Upstream::Openai { base_url, .. } => format!("{base_url}/chat/completions"),
     };
-    let mut forwarded = reqwest::header::HeaderMap::new();
-    for (name, value) in headers {
-        if !DROPPED_REQUEST_HEADERS.contains(&name.as_str()) {
-            forwarded.append(name.clone(), value.clone());
-        }
-    }
-    let request = gateway.client().post(url).headers(forwarded).body(body);
+    let request = gateway.client().post(url).headers(headers).body(body);
     match upstream {
         Upstream::Anthropic {
             auth: AnthropicAuth::ApiKey(key),
@@ -355,31 +265,31 @@ async fn forward(
         tracing::debug!(run = %lease.run, "refusing a call past the run's budget");
         return Err(Refusal::BudgetSpent);
     }
-    let body = axum::body::to_bytes(body, MAX_REQUEST_BYTES)
-        .await
-        .map_err(|_| Refusal::Invalid("the body is too large or broke off"))?;
-    let checked = checked_body(dialect, &lease.model, &body)?;
+    let headers = request::forwarded_headers(dialect, &parts.headers).map_err(Refusal::Rejected)?;
+    let (body, held) = read_body(body, gateway.bodies()).await?;
+    let checked = request::checked(dialect, &lease.model, &body).map_err(Refusal::Rejected)?;
     drop(body);
+    drop(held);
     let reservation = usage::reservation(
         lease.prices.as_ref(),
         checked.body.len(),
         checked.max_output,
     );
-    if !call.reserve(reservation) {
-        let lease = call.lease();
-        tracing::debug!(run = %lease.run, "refusing a call its budget cannot hold");
-        return Err(if lease.spent() {
-            Refusal::BudgetSpent
-        } else {
-            Refusal::Busy
-        });
+    match call.reserve(reservation) {
+        Reserved::Yes => {}
+        Reserved::Closed => return Err(Refusal::Unauthorized),
+        Reserved::Spent => return Err(Refusal::BudgetSpent),
+        Reserved::Held => {
+            tracing::debug!(run = %call.lease().run, "holding back a call its budget cannot cover beside the calls under way");
+            return Err(Refusal::Busy);
+        }
     }
     let request_bytes = checked.body.len();
     let upstream = upstream_request(
         gateway,
         &call.lease().upstream,
         query.as_deref(),
-        &parts.headers,
+        headers,
         checked.body,
     );
     let (answered, answer) = oneshot::channel();
@@ -408,7 +318,7 @@ type Answer = (StatusCode, HeaderMap, mpsc::Receiver<io::Result<Bytes>>);
 /// the provider bills a call the run hung up on all the same.
 async fn call_provider(
     upstream: reqwest::RequestBuilder,
-    mut meter: Meter,
+    meter: Meter,
     mut call: CallGuard,
     answered: oneshot::Sender<Result<Answer, Refusal>>,
 ) {
@@ -421,10 +331,10 @@ async fn call_provider(
         Ok(answer) => answer,
         Err(error) => {
             tracing::warn!(run = %call.lease().run, %error, "the model provider cannot be reached");
-            // Past the connection, the provider may have read the request, and bill it.
+            // Past the connection, the provider may have read the request and answered it, and
+            // bill it whole: a call that took too long to answer would otherwise cost nothing.
             if !error.is_connect() {
-                meter.finish();
-                charge(&mut meter, &mut call);
+                call.charge_reserved();
             }
             let _ = answered.send(Err(Refusal::Unreachable));
             return;
@@ -492,11 +402,16 @@ async fn pump(
                 }
             }
             Some(Err(error)) => {
-                tracing::warn!(run = %call.lease().run, %error, "the model provider's answer broke off");
+                tracing::warn!(run = %call.lease().run, %error, "the model provider's answer broke off, charging what the call reserved");
                 if let Some(sender) = &client {
                     let _ = sender.try_send(Err(io::Error::other(error)));
                 }
-                break;
+                if let Some(meter) = &mut meter {
+                    meter.finish();
+                    charge(meter, &mut call);
+                }
+                call.charge_reserved();
+                return;
             }
             None => break,
         }

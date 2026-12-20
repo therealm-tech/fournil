@@ -87,10 +87,15 @@ fn transient(error: reqwest::Error) -> PortError {
 }
 
 fn refused(status: StatusCode) -> PortError {
-    if status == StatusCode::UNAUTHORIZED {
-        PortError::Denied("the gateway refuses fournil's control token".to_owned())
-    } else {
-        PortError::Other(format!("the gateway answered {status}").into())
+    match status {
+        StatusCode::UNAUTHORIZED => {
+            PortError::Denied("the gateway refuses fournil's control token".to_owned())
+        }
+        StatusCode::NOT_FOUND => PortError::NotFound("the run at the gateway".to_owned()),
+        status if status.is_server_error() => {
+            PortError::Transient(format!("the gateway answered {status}").into())
+        }
+        status => PortError::Other(format!("the gateway answered {status}").into()),
     }
 }
 

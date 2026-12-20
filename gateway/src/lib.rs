@@ -7,12 +7,14 @@
 mod command;
 mod control;
 mod remote;
+mod request;
 mod server;
 mod usage;
 mod wire;
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ use domain::run::{ModelAccess, Prices, RunId, RunModel, Usd};
 use domain::secret::Secret;
 use rand::Rng as _;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 pub use crate::command::{Args, CommandError, read_control_token, serve};
 pub use crate::control::{CONTROL_TOKEN_BYTES, control_router};
@@ -94,6 +96,8 @@ pub(crate) struct Lease {
     outstanding: Mutex<Usage>,
     /// The calls under way.
     calls: watch::Sender<usize>,
+    /// Whether the run is being closed: its calls let in already reserve nothing more.
+    released: AtomicBool,
     /// Whether the run was closed before its calls ended: they then count no further.
     closed: watch::Sender<bool>,
 }
@@ -128,14 +132,31 @@ impl CallGuard {
 
     /// Reserves `reservation` for the call, unless what the run used and what its other calls
     /// under way reserved already spend its budget: a run spends at most one call past it.
-    pub(crate) fn reserve(&mut self, reservation: Usage) -> bool {
+    pub(crate) fn reserve(&mut self, reservation: Usage) -> Reserved {
         let mut outstanding = lock(&self.lease.outstanding);
+        if self.lease.released.load(Ordering::SeqCst) {
+            return Reserved::Closed;
+        }
+        if self.lease.spent() {
+            return Reserved::Spent;
+        }
         if (*self.lease.usage.borrow() + *outstanding).spends(self.lease.budget) {
-            return false;
+            return Reserved::Held;
         }
         *outstanding = *outstanding + reservation;
         self.remaining = self.remaining + reservation;
-        true
+        Reserved::Yes
+    }
+
+    /// Charges the run what the call reserved and was not charged yet: what a call that failed
+    /// once the provider had it may have cost.
+    pub(crate) fn charge_reserved(&mut self) {
+        let remaining = std::mem::replace(&mut self.remaining, self.lease.nothing());
+        let mut outstanding = lock(&self.lease.outstanding);
+        *outstanding = minus(*outstanding, remaining);
+        self.lease
+            .usage
+            .send_modify(|usage| *usage = *usage + remaining);
     }
 
     /// Charges `used` to the run, out of what the call reserved.
@@ -171,6 +192,16 @@ fn minus(a: Usage, b: Usage) -> Usage {
     }
 }
 
+/// Whether a call could reserve what it may use.
+pub(crate) enum Reserved {
+    Yes,
+    /// The run is being closed.
+    Closed,
+    Spent,
+    /// The run's other calls under way hold the rest of its budget.
+    Held,
+}
+
 /// Why a call is not let in.
 pub(crate) enum CallRefusal {
     Unknown,
@@ -184,6 +215,7 @@ struct Inner {
     client: reqwest::Client,
     leases: Mutex<HashMap<Digest, Arc<Lease>>>,
     runs: Mutex<HashMap<RunId, Digest>>,
+    bodies: Arc<Semaphore>,
 }
 
 /// The gateway of every run. Cloning it shares it.
@@ -228,6 +260,7 @@ impl Gateway {
                 client,
                 leases: Mutex::default(),
                 runs: Mutex::default(),
+                bodies: Arc::new(Semaphore::new(server::BODIES_MIB)),
             }),
         })
     }
@@ -248,6 +281,10 @@ impl Gateway {
 
     pub(crate) fn client(&self) -> &reqwest::Client {
         &self.inner.client
+    }
+
+    pub(crate) fn bodies(&self) -> &Arc<Semaphore> {
+        &self.inner.bodies
     }
 
     /// The open run `token` belongs to.
@@ -323,16 +360,23 @@ impl Gateway {
     pub(crate) async fn release(&self, run: &RunId) -> Option<Usage> {
         let key = lock(&self.inner.runs).remove(run)?;
         let lease = lock(&self.inner.leases).remove(&key)?;
+        // Under the lock reserving takes, so that no call reserves once this returns.
+        let reserved = lock(&lease.outstanding);
+        lease.released.store(true, Ordering::SeqCst);
+        drop(reserved);
         let mut calls = lease.calls.subscribe();
         if tokio::time::timeout(self.inner.drain, calls.wait_for(|calls| *calls == 0))
             .await
             .is_err()
         {
-            lease.closed.send_replace(true);
-            let outstanding = *lock(&lease.outstanding);
+            // Charged and closed under one lock, so that no call frees what it reserved between.
+            let mut reserved = lock(&lease.outstanding);
+            let outstanding = std::mem::replace(&mut *reserved, lease.nothing());
             lease
                 .usage
                 .send_modify(|usage| *usage = *usage + outstanding);
+            lease.closed.send_replace(true);
+            drop(reserved);
             tracing::warn!(%run, calls = *calls.borrow(), tokens = outstanding.tokens.0, cost = ?outstanding.cost, "the run closed with calls still under way, charged what they reserved");
         }
         let usage = *lease.usage.borrow();
@@ -370,6 +414,7 @@ impl Gateway {
                 cost: model.prices.as_ref().map(|_| Usd::default()),
             }),
             calls: watch::Sender::new(0),
+            released: AtomicBool::new(false),
             closed: watch::Sender::new(false),
         };
         let key = digest(token.expose());

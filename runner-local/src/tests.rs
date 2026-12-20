@@ -549,9 +549,8 @@ async fn opens_the_run_s_access_to_its_model_with_its_budget_and_closes_it_at_th
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 }
 
-#[tokio::test]
-async fn keeps_what_the_gateway_last_counted_when_it_cannot_close_the_run() {
-    let fx = Fixture::new();
+/// A gateway that lets the run in and reports what `fx` counts, with no close expected yet.
+fn gateway_without_close(fx: &Fixture) -> MockModelGateway {
     let mut gateway = MockModelGateway::new();
     gateway.expect_open().returning(|_, _, _| {
         Box::pin(std::future::ready(Ok(GatewayAccess {
@@ -569,24 +568,57 @@ async fn keeps_what_the_gateway_last_counted_when_it_cannot_close_the_run() {
             }
         })
     });
+    gateway
+}
+
+impl Fixture {
+    async fn run_through(&self, gateway: MockModelGateway) -> Manifest {
+        let mut broker = MockBroker::new();
+        broker.expect_close().return_const(());
+        let runner = self.runner_through(
+            self.config(),
+            "echo session; sleep 1; echo needs_input",
+            broker,
+            gateway,
+        );
+        run_to_end(&runner, &self.artifacts, self.spec("r1")).await
+    }
+}
+
+#[tokio::test]
+async fn keeps_what_the_gateway_last_counted_when_it_cannot_close_the_run() {
+    let fx = Fixture::new();
+    let mut gateway = gateway_without_close(&fx);
     gateway.expect_close().returning(|_| {
         Box::pin(std::future::ready(Err(PortError::Other(
             "the gateway is gone".into(),
         ))))
     });
     fx.counting(tokens(600));
-    let mut broker = MockBroker::new();
-    broker.expect_close().return_const(());
-    let runner = fx.runner_through(
-        fx.config(),
-        "echo session; sleep 1; echo needs_input",
-        broker,
-        gateway,
-    );
 
-    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+    let manifest = fx.run_through(gateway).await;
 
     assert_eq!(manifest.usage.tokens, Tokens(600));
+}
+
+#[tokio::test]
+async fn tries_closing_the_run_again_when_the_gateway_fails_for_a_while() {
+    let fx = Fixture::new();
+    let mut gateway = gateway_without_close(&fx);
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    gateway.expect_close().times(2).returning(move |_| {
+        let closed = if failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            Ok(tokens(900))
+        } else {
+            Err(PortError::Transient("the gateway restarts".into()))
+        };
+        Box::pin(std::future::ready(closed))
+    });
+    fx.counting(tokens(600));
+
+    let manifest = fx.run_through(gateway).await;
+
+    assert_eq!(manifest.usage.tokens, Tokens(900));
 }
 
 #[tokio::test]

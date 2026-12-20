@@ -43,6 +43,8 @@ pub use crate::local::{Directory, MiseError, Processes};
 
 const RUNS: &str = "runs";
 const BUNDLE: &str = "bundle";
+/// How long closing a run's access to its model waits before each new try.
+const CLOSE_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 /// How much of a failing command's output a reason keeps.
 const TAIL_BYTES: usize = 2000;
 
@@ -663,12 +665,21 @@ where
     /// says so.
     /// Closes the run's access to its model, and returns what the gateway counted, or `known`
     /// when it cannot say.
+    /// What the gateway counted for `run` once it closed its access, or `known` when it cannot:
+    /// a transient failure is tried again, since the run's token stays good until it closes.
     async fn close_gateway(&self, run: &RunId, known: Usage) -> Usage {
-        match self.gateway.close(run).await {
-            Ok(usage) => usage,
-            Err(error) => {
-                warn!(%run, %error, "cannot close the run's access to its model");
-                known
+        let mut retries = CLOSE_RETRIES.iter();
+        loop {
+            match self.gateway.close(run).await {
+                Ok(usage) => return usage,
+                Err(PortError::Transient(error)) if let Some(delay) = retries.next() => {
+                    warn!(%run, %error, "cannot close the run's access to its model yet, trying again");
+                    tokio::time::sleep(*delay).await;
+                }
+                Err(error) => {
+                    warn!(%run, %error, "cannot close the run's access to its model, its token stays good");
+                    return known;
+                }
             }
         }
     }

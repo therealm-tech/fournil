@@ -13,7 +13,7 @@ futures-util = { version = "=0.3.34", default-features = false }
 rand.workspace = true
 reqwest = { workspace = true, features = ["query", "stream"] }
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 sha2 = "=0.11.3"
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "time"] }

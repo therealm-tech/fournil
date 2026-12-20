@@ -771,3 +771,48 @@ async fn forwards_the_body_as_it_read_it() {
     let forwarded = String::from_utf8_lossy(&forwarded[0].body).into_owned();
     assert!(!forwarded.contains("claude-pricier"), "{forwarded}");
 }
+
+/// A provider that reads a request and hangs up without answering.
+async fn hanging_up() -> String {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut read = vec![0_u8; 64 * 1024];
+            let _ = tokio::io::AsyncReadExt::read(&mut socket, &mut read).await;
+        }
+    });
+    format!("http://{address}")
+}
+
+#[tokio::test]
+async fn charges_what_a_call_reserved_when_the_provider_hangs_up_on_it() {
+    let provider = hanging_up().await;
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let gateway = Gateway::new(format!("http://{address}{PATH}"))
+        .unwrap()
+        .with_anthropic(&provider, Duration::from_secs(5));
+    tokio::spawn(axum::serve(listener, router(gateway.clone())).into_future());
+    let access = gateway
+        .admit(&RunId("r1".to_owned()), &api_key(), dollars(1.0))
+        .unwrap();
+    let body = messages("claude-test");
+    let answer = reqwest::Client::new()
+        .post(format!("{}/v1/messages", access.base_url))
+        .header("x-api-key", access.token.expose())
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 502);
+
+    let usage = gateway.close(&RunId("r1".to_owned())).await.unwrap();
+
+    let request = serde_json::to_vec(&body).unwrap().len() as u64;
+    assert_eq!(usage.tokens, Tokens(request.div_ceil(3) + 10));
+}

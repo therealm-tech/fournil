@@ -13,7 +13,7 @@ access token. The operator names each forge; every repository is a forge and a p
 binary routes each call to the adapter of its forge.
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph fournil["fournil run, fournil ui, fournil mcp"]
     callers["puller, scheduler, publisher,<br/>UI, MCP server"] -->|"Forge port:<br/>Fournil's verbs"| router["route by the repository's forge"]
   end

@@ -44,15 +44,22 @@ export default defineConfig({
 				{ icon: "github", label: "GitHub", href: "https://github.com/therealm-tech/fournil" },
 			],
 			editLink: { baseUrl: "https://github.com/therealm-tech/fournil/edit/main/docs/" },
-			customCss: ["./src/styles/theme.css"],
+			customCss: [
+				"@fontsource-variable/inter",
+				"@fontsource-variable/jetbrains-mono",
+				"./src/styles/theme.css",
+			],
 			components: {
 				Banner: "./src/components/Banner.astro",
 				MarkdownContent: "./src/components/MarkdownContent.astro",
+				PageTitle: "./src/components/PageTitle.astro",
 				SocialIcons: "./src/components/SocialIcons.astro",
 			},
 			sidebar: [
-				{ label: "Guides", items: [{ autogenerate: { directory: "guides" } }] },
-				{ label: "Architecture", items: [{ autogenerate: { directory: "architecture" } }] },
+				{ label: "Run an instance", items: [{ autogenerate: { directory: "operate" } }] },
+				{ label: "Use it with your team", items: [{ autogenerate: { directory: "use" } }] },
+				{ label: "How it works", items: [{ autogenerate: { directory: "architecture" } }] },
+				{ label: "Security", items: [{ autogenerate: { directory: "security" } }] },
 				{ label: "Reference", items: [{ autogenerate: { directory: "reference" } }] },
 			],
 			plugins: [

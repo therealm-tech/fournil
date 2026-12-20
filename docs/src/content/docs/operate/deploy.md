@@ -91,8 +91,8 @@ and the next `fournil run` resumes their sessions.
 
 Fournil works the repositories a workspace holds, once that workspace's defaults set a model for
 every role, and leaves the others alone. So before the first ticket, start
-[the web UI](/guides/web-ui/), create a [workspace](/guides/workspaces/), attach the repositories
-to it, and give it a [model provider and its defaults](/guides/models-and-budgets/).
+[the web UI](/operate/web-ui/), create a [workspace](/use/workspaces/), attach the repositories
+to it, and give it a [model provider and its defaults](/use/models-and-budgets/).
 
 ## Starting a ticket
 
@@ -110,5 +110,5 @@ applies from the next one, and what the ticket spent so far still counts.
 
 The agents run as the account Fournil runs as. An instance several teams share starts each run in
 a container or a pod of its own instead:
-[Isolate the runs on a Docker host](/guides/docker-runner/) or
-[in Kubernetes](/guides/kubernetes-runner/).
+[Isolate the runs on a Docker host](/operate/docker-runner/) or
+[in Kubernetes](/operate/kubernetes-runner/).

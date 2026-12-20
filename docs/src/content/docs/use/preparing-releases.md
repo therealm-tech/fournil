@@ -2,7 +2,7 @@
 title: Prepare a repository for its releases
 description: "What a repository needs for Fournil to release it."
 sidebar:
-  order: 11
+  order: 5
 ---
 
 Fournil makes the release commit, the tag and the forge release; your CI builds and publishes the

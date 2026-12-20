@@ -2,7 +2,7 @@
 title: Models and budgets
 description: "Add a workspace's model providers, and set its default models, profiles and budgets."
 sidebar:
-  order: 7
+  order: 2
 ---
 
 ## Model providers

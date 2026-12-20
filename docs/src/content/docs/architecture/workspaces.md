@@ -2,7 +2,7 @@
 title: Workspaces
 description: "Who reads what: workspaces, roles, the repositories they hold, and what deleting one erases."
 sidebar:
-  order: 9
+  order: 8
 ---
 
 ```mermaid
@@ -21,7 +21,7 @@ erDiagram
 
 A workspace is where a team reads what Fournil does: a name, a slug unique on the instance,
 its members each with a role, and the repositories it holds. What each role reads and manages
-is in the [roles table](/guides/workspaces/#roles). The last owner can
+is in the [roles table](/use/workspaces/#roles). The last owner can
 neither leave nor be demoted, checked under a lock on the workspace's row, so that two owners
 demoting each other at once cannot both succeed. A role change, a removal and a new member
 invitation read the role of the account asking, and of the member it touches, under that same
@@ -62,7 +62,7 @@ seeing whose workspace it is.
 A repository's stays in workspaces decide what each workspace reads of it:
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph time["one repository over time"]
     direction LR
     s1["stay in workspace A<br/>attached, then detached"] --> gap["held by none:<br/>no work"] --> s2["stay in workspace B<br/>attached now"]

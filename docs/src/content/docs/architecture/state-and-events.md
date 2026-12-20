@@ -2,7 +2,7 @@
 title: State and events
 description: "Where state lives, and the event log Fournil appends to."
 sidebar:
-  order: 14
+  order: 11
 ---
 
 Fournil keeps no state of its own that a forge already holds: the label on an issue is a
@@ -10,7 +10,7 @@ ticket's state, and the event log is history, never replayed. A restart is an or
 ([Recovering from a crash](/architecture/ticket-lifecycle/#recovering-from-a-crash)).
 
 ```mermaid
-flowchart LR
+flowchart TB
   forges[("forges<br/>labels, pull requests, CI, releases")] -->|"the state of every ticket"| scheduler["scheduler"]
   artifacts[("artifact store<br/>manifests, bundles, transcripts")] -->|"what each run produced and spent"| scheduler
   runner["runner"] -->|"the runs alive"| scheduler

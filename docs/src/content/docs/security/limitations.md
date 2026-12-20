@@ -2,7 +2,7 @@
 title: Limitations
 description: "What the design does not handle."
 sidebar:
-  order: 18
+  order: 5
 ---
 
 What the design does not handle, as it stands. Each limitation is a property of the system; the

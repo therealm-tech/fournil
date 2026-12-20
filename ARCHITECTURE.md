@@ -29,10 +29,10 @@ any of them can move to its own process without touching the others.
 | [publisher](publisher/) | pushes, opens and merges pull requests, publishes releases | [Components](https://therealm-tech.github.io/fournil/architecture/components/#publisher), [Releases](https://therealm-tech.github.io/fournil/architecture/releases/) |
 | [reviewer](reviewer/) | has an agent review a change | [Components](https://therealm-tech.github.io/fournil/architecture/components/#reviewer) |
 | [notifier-webhook](notifier-webhook/) | posts to Slack, Discord and Teams | [Components](https://therealm-tech.github.io/fournil/architecture/components/#notifier) |
-| [runner-local](runner-local/) | runs agents as processes of the host | [Runs](https://therealm-tech.github.io/fournil/architecture/runs/), [Run sandbox](https://therealm-tech.github.io/fournil/architecture/sandbox/) |
-| [runner-container](runner-container/) | what the Docker and Kubernetes runners share: the image's layout, the archive, the engine driven through commands | [Run sandbox](https://therealm-tech.github.io/fournil/architecture/sandbox/#docker-runner) |
-| [runner-docker](runner-docker/) | runs agents in containers of their own on a Docker or Podman host | [Run sandbox](https://therealm-tech.github.io/fournil/architecture/sandbox/#docker-runner) |
-| [runner-kubernetes](runner-kubernetes/) | runs agents in pods of their own | [Run sandbox](https://therealm-tech.github.io/fournil/architecture/sandbox/#kubernetes-runner) |
+| [runner-local](runner-local/) | runs agents as processes of the host | [Runs](https://therealm-tech.github.io/fournil/architecture/runs/), [Run sandbox](https://therealm-tech.github.io/fournil/security/sandbox/) |
+| [runner-container](runner-container/) | what the Docker and Kubernetes runners share: the image's layout, the archive, the engine driven through commands | [Run sandbox](https://therealm-tech.github.io/fournil/security/sandbox/#docker-runner) |
+| [runner-docker](runner-docker/) | runs agents in containers of their own on a Docker or Podman host | [Run sandbox](https://therealm-tech.github.io/fournil/security/sandbox/#docker-runner) |
+| [runner-kubernetes](runner-kubernetes/) | runs agents in pods of their own | [Run sandbox](https://therealm-tech.github.io/fournil/security/sandbox/#kubernetes-runner) |
 | [engine-pi](engine-pi/) | drives the pi coding agent | [Runs](https://therealm-tech.github.io/fournil/architecture/runs/#engine) |
 | [gateway](gateway/) | holds the model credentials, gives each run a token and counts what it uses | [Model gateway](https://therealm-tech.github.io/fournil/architecture/model-gateway/) |
 | [broker](broker/) | lets the agents of a project share facts | [Broker](https://therealm-tech.github.io/fournil/architecture/broker/) |
@@ -40,7 +40,7 @@ any of them can move to its own process without touching the others.
 | [forge-gitlab](forge-gitlab/) | the GitLab adapter | [Forges](https://therealm-tech.github.io/fournil/architecture/forges/#gitlab) |
 | [artifact-store-local](artifact-store-local/) | bundles, manifests and transcripts on disk | [Runs](https://therealm-tech.github.io/fournil/architecture/runs/#artifact-store) |
 | [event-log-jsonl](event-log-jsonl/) | the append-only event log | [State and events](https://therealm-tech.github.io/fournil/architecture/state-and-events/#the-event-log) |
-| [store-postgres](store-postgres/) | accounts, workspaces, providers, profiles, the instance lock | [Workspaces](https://therealm-tech.github.io/fournil/architecture/workspaces/), [Sign-in and tokens](https://therealm-tech.github.io/fournil/architecture/sign-in/) |
+| [store-postgres](store-postgres/) | accounts, workspaces, providers, profiles, the instance lock | [Workspaces](https://therealm-tech.github.io/fournil/architecture/workspaces/), [Sign-in and tokens](https://therealm-tech.github.io/fournil/security/sign-in/) |
 | [mcp](mcp/) | creates tickets for a person's own agent | [Components](https://therealm-tech.github.io/fournil/architecture/components/#mcp-server-fournil-mcp) |
 | [ui](ui/) | the web UI and its public API | [Web UI](https://therealm-tech.github.io/fournil/architecture/web-ui/) |
 

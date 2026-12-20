@@ -9,10 +9,10 @@ A run is one agent working on one ticket, or on a release, in one role. Three ch
 each separate from the others: the **runner** decides where the agent runs, a process of
 Fournil's host, a container of its own on a Docker host, or a Kubernetes pod; the **engine** decides which agent runs, pi; the **model**,
 from the ticket's [plan](/architecture/models-and-budgets/#the-models-and-budget-of-a-run), which
-model it calls. What the agent can reach from there is the [run sandbox](/architecture/sandbox/).
+model it calls. What the agent can reach from there is the [run sandbox](/security/sandbox/).
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph operator["fournil run: holds the forge credentials"]
     scheduler["scheduler"] -->|"start: role, ticket, model, budget, session"| runner["runner"]
     runner -->|"fetch before each run"| mirrors[("mirrors")]

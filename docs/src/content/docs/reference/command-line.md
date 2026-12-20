@@ -10,11 +10,11 @@ the option on the command line wins over the variable.
 
 | Command | What it does |
 | --- | --- |
-| `fournil run` | Reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/guides/deploy/). |
-| `fournil ui` | Serves the web UI and its API. See [Serve the web UI](/guides/web-ui/). |
-| `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/guides/tickets-from-your-agent/). |
-| `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, which `fournil run` drives. See [Isolate the runs in Kubernetes](/guides/kubernetes-runner/). |
-| `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/guides/agent-messages/). |
+| `fournil run` | Reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/operate/deploy/). |
+| `fournil ui` | Serves the web UI and its API. See [Serve the web UI](/operate/web-ui/). |
+| `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/use/tickets-from-your-agent/). |
+| `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, which `fournil run` drives. See [Isolate the runs in Kubernetes](/operate/kubernetes-runner/). |
+| `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
 
 ## Every command
 

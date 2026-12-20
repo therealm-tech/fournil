@@ -2,7 +2,7 @@
 title: Run sandbox
 description: "What an agent can reach under the local, the Docker and the Kubernetes runner."
 sidebar:
-  order: 5
+  order: 1
 ---
 
 The agent runs where the runner puts it, with whatever its tools can reach from there. The
@@ -24,8 +24,8 @@ runner, the operator's choice in the [configuration](/reference/configuration/#r
 No run gets the workspace's model credential: it gets a token of its own, which reaches its own
 model through the [model gateway](/architecture/model-gateway/), within its budget. Under the
 local runner, though, the agent reads what Fournil's account reads, the key file and the
-database included: the [threat model](/architecture/threat-model/) and the
-[limitations](/architecture/limitations/) say what follows.
+database included: the [threat model](/security/threat-model/) and the
+[limitations](/security/limitations/) say what follows.
 
 ## Local runner
 
@@ -78,7 +78,7 @@ labels of its run and of the instance the operator names, and Fournil removes th
 instance a previous run of it left, so instances sharing a host each name their own.
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph host["the Docker host"]
     fournil["fournil run"]
     socket["the engine's socket<br/>rootless Docker or Podman"]
@@ -101,7 +101,7 @@ flowchart LR
 ## Kubernetes runner
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph cluster["cluster"]
     subgraph fns["Fournil's namespace"]
       fournil["fournil run<br/>service account: role in the run namespace"]
@@ -164,5 +164,5 @@ The runner reaches the API with the cluster's service account, or the kubeconfig
 the operator names, and needs no more than the role of the same directory grants in the run
 namespace.
 
-[Isolate the runs on a Docker host](/guides/docker-runner/) and
-[Isolate the runs in Kubernetes](/guides/kubernetes-runner/) say how to set each one up.
+[Isolate the runs on a Docker host](/operate/docker-runner/) and
+[Isolate the runs in Kubernetes](/operate/kubernetes-runner/) say how to set each one up.

@@ -47,7 +47,7 @@ Fournil runs that loop. The human work is deciding what to build.
 
 - A GitHub App or a GitLab access token, a PostgreSQL database, and a Rust toolchain.
 
-[Deploy Fournil](https://therealm-tech.github.io/fournil/guides/deploy/) gives the details.
+[Deploy Fournil](https://therealm-tech.github.io/fournil/operate/deploy/) gives the details.
 
 ### Installation
 
@@ -102,7 +102,7 @@ fournil ui --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 
 Sign in as the super admin, create a workspace, attach the repositories, add a model provider,
 then label an issue that has a milestone `fournil::ready`. The
-[guides](https://therealm-tech.github.io/fournil/guides/deploy/) take it from there.
+[guides](https://therealm-tech.github.io/fournil/operate/deploy/) take it from there.
 
 ## Contributing
 

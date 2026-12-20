@@ -70,15 +70,21 @@ The site at [therealm-tech.github.io/fournil](https://therealm-tech.github.io/fo
 [Astro Starlight](https://starlight.astro.build/) project in [docs/](docs/), with its dependencies
 pinned in [package-lock.json](docs/package-lock.json); `task setup` installs them. It is the home
 of what Fournil does and how it is built: a change to the code updates its page in the same pull
-request. The pages are Markdown in [docs/src/content/docs/](docs/src/content/docs/): `guides/`
-for the people who run or use an instance, `architecture/` for its design, `reference/` for every
-configuration key and command-line option. A page orders itself in the sidebar with
-`sidebar.order` in its frontmatter.
+request. The pages are Markdown in [docs/src/content/docs/](docs/src/content/docs/), one directory
+per sidebar group: `operate/` for the people who run an instance, `use/` for the teams that use
+one, `architecture/` for how it works, `security/` for the sandbox, the threat model and what
+Fournil does not stop, `reference/` for every configuration key and command-line option. A page
+orders itself in its group with `sidebar.order` in its frontmatter. The home page is MDX, for its
+cards; every other page is plain Markdown. The guides under `operate/` and `use/` show their
+top-level numbered list as steps, and the reference pages show each table row as a key.
 
-- Link another page by its root-absolute path, `/guides/deploy/`, never a relative one: the build
+- Link another page by its root-absolute path, `/operate/deploy/`, never a relative one: the build
   adds the version's path in front. A file of the repository is linked by its `https://` URL on
   GitHub.
-- A diagram is a `mermaid` block; the site's tests parse each one.
+- A diagram is a `mermaid` block; the site's tests parse each one. It is drawn at its own size,
+  no smaller than 70 % of it, so a wide one scrolls: draw a flowchart top to bottom, and keep it
+  to about a dozen boxes.
+- A warning, a note or a check Fournil makes is an aside, `:::caution`, `:::note` or `:::tip`.
 - A key the configuration reads, or an environment variable a command reads, has a row in
   [reference/configuration.md](docs/src/content/docs/reference/configuration.md) or
   [reference/command-line.md](docs/src/content/docs/reference/command-line.md): the Rust tests of
@@ -90,7 +96,7 @@ The site serves the latest release at `/`, the default branch at `/next/`, and e
 release at `/vX.Y/`, each version being the site of the default branch around the pages of its
 tag. With no release, the default branch is served at `/`.
 
-To work on it with hot reload, at `http://localhost:4321`:
+To work on it with hot reload, at `http://localhost:4321/fournil/`:
 
 ```sh
 task docs:dev
@@ -262,7 +268,7 @@ reach the host, and that its commits come back. They download the Docker image, 
 the first run. `task test:docker` starts the host when it is missing, builds the run image and
 loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
 in it: the runs' network filtered by [runner-docker/firewall.sh](runner-docker/firewall.sh), as
-[the Docker runner guide](https://therealm-tech.github.io/fournil/guides/docker-runner/) sets it up, a
+[the Docker runner guide](https://therealm-tech.github.io/fournil/operate/docker-runner/) sets it up, a
 network left unfiltered, a database and services of the host to probe.
 The tests refuse a Docker host without that unfiltered network:
 

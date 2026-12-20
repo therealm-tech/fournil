@@ -2,7 +2,7 @@
 title: Accounts and sign-in
 description: "The super admin, invitations, login providers and the email allowlist."
 sidebar:
-  order: 5
+  order: 3
 ---
 
 Everyone who uses `fournil ui` has an account, and reads the workspaces they are a member of. The
@@ -66,4 +66,4 @@ email_allowlist = ["ada@example.com", "@acme.example"]
 ```
 
 Every key of these sections is in the [configuration reference](/reference/configuration/#auth),
-and how sign-in works in [Sign-in and tokens](/architecture/sign-in/).
+and how sign-in works in [Sign-in and tokens](/security/sign-in/).

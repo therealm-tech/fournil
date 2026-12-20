@@ -2,7 +2,7 @@
 title: Isolate the runs in Kubernetes
 description: "Start each run in a pod of its own."
 sidebar:
-  order: 2
+  order: 5
 ---
 
 The agents run as the account Fournil runs as, unless `[runner.kubernetes]` starts each run in a
@@ -12,9 +12,9 @@ under a service account of its own; either way the cluster needs a CNI that enfo
 NetworkPolicies.
 
 An instance that several teams share uses the Kubernetes runner, or the
-[Docker runner](/guides/docker-runner/) without a cluster: under the local one, an agent of any
+[Docker runner](/operate/docker-runner/) without a cluster: under the local one, an agent of any
 workspace reads what Fournil's account reads, the other workspaces' runs, transcripts and
-credentials included ([Run sandbox](/architecture/sandbox/)).
+credentials included ([Run sandbox](/security/sandbox/)).
 
 From a clone of the repository:
 
@@ -71,6 +71,8 @@ From a clone of the repository:
 6. Set [`[runner.kubernetes]`](/reference/configuration/#runnerkubernetes) in the configuration,
    and start `fournil run` in the cluster, or beside it with `kubeconfig`.
 
+:::note[What Fournil checks]
 `fournil run` refuses to start when no NetworkPolicy of the namespace isolates the run pods, or
 when a run pod it starts there reaches the API server, its node or a cloud's metadata endpoint.
 A run namespace serves one Fournil instance: each deletes, at start, the run pods it finds there.
+:::

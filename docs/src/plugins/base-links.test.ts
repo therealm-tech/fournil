@@ -5,15 +5,15 @@ import { baseLinks, prefixBase } from "./base-links.ts";
 
 describe("prefixBase", () => {
 	it("prefixes a root-absolute path with the base", () => {
-		const url = prefixBase("/guides/deploy/", "/next/");
+		const url = prefixBase("/operate/deploy/", "/next/");
 
-		assert.equal(url, "/next/guides/deploy/");
+		assert.equal(url, "/next/operate/deploy/");
 	});
 
 	it("leaves a path alone when the base is the root", () => {
-		const url = prefixBase("/guides/deploy/", "/");
+		const url = prefixBase("/operate/deploy/", "/");
 
-		assert.equal(url, "/guides/deploy/");
+		assert.equal(url, "/operate/deploy/");
 	});
 
 	it("leaves an external URL alone", () => {

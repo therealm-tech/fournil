@@ -2,12 +2,12 @@
 title: Releases
 description: "How a closed milestone becomes a tagged, published release."
 sidebar:
-  order: 13
+  order: 10
 ---
 
 A repository a Fournil project manages releases through Fournil when a milestone closes. The
 repository itself has to build and publish its artifacts from the tag:
-[Prepare a repository for its releases](/guides/preparing-releases/) says what it needs.
+[Prepare a repository for its releases](/use/preparing-releases/) says what it needs.
 
 Milestones and versions belong to each repository: a release never waits on another repository.
 A release is triggered by a milestone being closed, and nothing else:

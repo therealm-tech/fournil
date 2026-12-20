@@ -20,50 +20,28 @@ project that its workspace holds, and the project's context repositories, throug
 read-only mirrors.
 
 ```mermaid
-flowchart LR
-  user["user's own agent"] -->|"MCP, stdio"| mcp["fournil mcp"]
+flowchart TB
+  agent["a person's agent"] -->|"MCP, stdio"| mcp["fournil mcp"]
   mcp -->|"create issues"| forge["forges<br/>GitHub / GitLab"]
-
-  subgraph core["fournil run: operator side, holds forge credentials"]
-    puller["puller"] -->|"observations"| scheduler["scheduler"]
-    scheduler -->|"start, resume, cancel"| runner["runner"]
-    publisher["publisher"]
-    reviewer["reviewer"]
-    notifier["notifier"]
-    broker["broker"]
-  end
-
-  subgraph sandbox["sandbox: no forge or model credential"]
-    engine["engine<br/>pi"]
-  end
-
-  gateway["model gateway<br/>fournil gateway, or in fournil run for local runs"]
-
-  forge -->|"poll, conditional requests"| puller
-  runner -->|"process, container or pod, workspace at base commit"| engine
-  runner -->|"fetch before each run"| mirrors[("mirrors")]
-  mirrors -->|"read-only, catalogue"| engine
-  engine -->|"MCP over HTTP, run token"| broker
-  engine -->|"bundle, manifest, transcript"| artifacts[("artifact store")]
-  artifacts -->|"bundle"| publisher
-  publisher -->|"push, PR, verdict, merge, release"| forge
-  reviewer -->|"review run"| runner
-  publisher -->|"release run"| runner
-  notifier -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
-  core -->|"append"| events[("event log")]
-  core -->|"migrations, instance lock"| database[("PostgreSQL")]
-
+  forge <-->|"poll; push, PR, merge, release"| run["fournil run<br/>holds the forge credentials"]
+  run -->|"starts: process, container or pod"| engine["engine: pi<br/>sandbox, no forge or model credential"]
+  engine -->|"MCP over HTTP, run token"| run
+  engine -->|"bundle, manifest, transcript"| store[("state directory<br/>event log, artifact store, mirrors")]
+  run -->|"read, append"| store
+  engine -->|"model API, run token"| gateway["model gateway"]
+  run -->|"open, usage, close"| gateway
+  gateway -->|"workspace credential"| models["model providers"]
+  run -->|"instance lock"| db[("PostgreSQL")]
+  run -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
   browser["browser or API client"] -->|"HTTPS"| ui["fournil ui"]
-  events -->|"index, follow"| ui
-  artifacts -->|"transcripts"| ui
+  ui -->|"read"| store
+  ui -->|"accounts, workspaces, credentials"| db
   ui -->|"ticket state"| forge
-  ui -->|"accounts, workspaces, credentials"| database
-  ui -->|"OAuth, OpenID Connect"| providers["login providers"]
-  ui -->|"list models, to prove a credential"| models["model providers<br/>Anthropic / OpenAI-compatible"]
-  runner -->|"open, usage, close"| gateway
-  engine -->|"provider API, run token"| gateway
-  gateway -->|"workspace credential"| models
 ```
+
+Inside `fournil run`, the puller, the scheduler, the runner, the publisher, the reviewer, the
+notifier and the broker each have a part of the work: [Components](/architecture/components/)
+draws them.
 
 ## What runs where
 

@@ -2,7 +2,7 @@
 title: Follow the tickets
 description: "The Tickets page, the board, and the same lists through the API."
 sidebar:
-  order: 8
+  order: 3
 ---
 
 ## Tickets
@@ -25,7 +25,7 @@ The same lists are `GET /api/v1/workspaces/<slug>/tickets`, filtered by `project
 `profileName`, `defaults` naming the tickets on the workspace defaults, and `q`, part of a title
 or an issue number; one ticket is `GET /api/v1/workspaces/<slug>/tickets/<ticketId>`. The
 reference at `/docs` on the UI's address gives every field, and
-[Call the API from a script](/guides/api/) says how to authenticate.
+[Call the API from a script](/use/api/) says how to authenticate.
 
 What the states mean, and what moves a ticket between them, is the
 [ticket lifecycle](/architecture/ticket-lifecycle/).

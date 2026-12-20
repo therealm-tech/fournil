@@ -2,13 +2,13 @@
 title: Threat model
 description: "The assets Fournil protects, the attacks on them, and what stops each."
 sidebar:
-  order: 17
+  order: 3
 ---
 
 The assets Fournil protects, the attacks on each, and what stops them. The trust boundaries:
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph operator["operator side: forge credentials, database credentials, keys"]
     run["fournil run"]
     ui["fournil ui"]
@@ -34,7 +34,7 @@ flowchart LR
 ```
 
 Under the local runner the sandbox is no boundary: the agent reads what Fournil's account reads
-([Run sandbox](/architecture/sandbox/)).
+([Run sandbox](/security/sandbox/)).
 
 | Asset | Attack | What stops it |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | workspace slugs | an account listing them through `slug-taken` | slugs are not secret: one grants nothing without a membership |
 | workspace content | an account attaching repositories it should not read | only an instance admin attaches, and lists the instance's repositories |
 | workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays, and a run or a message through the workspace it was charged to: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
-| workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the Docker runner: a container of its own per run, mounting nothing of the host, on a network that keeps it from the others; the local runner gives none, its agents reading what Fournil's account reads ([Limitations](/architecture/limitations/)) |
+| workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the Docker runner: a container of its own per run, mounting nothing of the host, on a network that keeps it from the others; the local runner gives none, its agents reading what Fournil's account reads ([Limitations](/security/limitations/)) |
 | workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
 | member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
@@ -80,12 +80,12 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
 | model credentials key | a copy of the database without the key file | the credentials stay sealed |
 | model credentials key | the key file leaked | it opens every credential of a database copy: replacing it, and every credential, is the remedy |
-| model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as Fournil's account does, so every stored credential of the instance ([Limitations](/architecture/limitations/)); the Kubernetes and Docker runners give a run neither |
+| model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as Fournil's account does, so every stored credential of the instance ([Limitations](/security/limitations/)); the Kubernetes and Docker runners give a run neither |
 | model credentials | a run of another workspace, under the Kubernetes or Docker runner | no run gets a credential: each gets a gateway token of its own, in a pod and a Secret of its own or a container of its own, which reaches its own model within its own budget; under the local runner, a run reads the environment of every other run going on |
 | model credentials | the logs, events, errors and files Fournil writes | the credential lives in the model gateway's memory, and reaches `fournil gateway` only through its control API; the run's token lives in the engine process's environment alone, reaches a run pod only through the run's own Secret, and a run container only through its own configuration, each deleted with the run, and the `models.json` of a run names its variable, not its value |
 | model credentials | the run's own agent, or a prompt injected into it | under the Kubernetes or Docker runner, the credential never reaches the run: its gateway token does, which the agent can leak, and which spends about one call's reservation beyond the run's budget, nothing once the run is closed; under the Kubernetes runner it works from run pods alone |
 | model credentials | a pod other than a run pod or `fournil run` | the gateway's port admits run pods alone and its control port `fournil run` alone, and every control call carries the control token |
-| budgets | a run's agent reporting less than it used, or nothing | under the Kubernetes or Docker runner, the gateway counts from the provider's answers, never from the run's output, reserves each call's output before forwarding it, meters a call to its end whatever its client does, charges a call that failed at the provider all it reserved, and forwards only the fields, betas and tools pi uses, which the provider bills as tokens; under the local runner, the agent can rewrite what Fournil records, as it reads and writes what Fournil's account does ([Limitations](/architecture/limitations/)) |
+| budgets | a run's agent reporting less than it used, or nothing | under the Kubernetes or Docker runner, the gateway counts from the provider's answers, never from the run's output, reserves each call's output before forwarding it, meters a call to its end whatever its client does, charges a call that failed at the provider all it reserved, and forwards only the fields, betas and tools pi uses, which the provider bills as tokens; under the local runner, the agent can rewrite what Fournil records, as it reads and writes what Fournil's account does ([Limitations](/security/limitations/)) |
 | repositories | a run reading the managed repositories another workspace holds in the same project | a run's mirrors are the managed repositories its own workspace holds and the project's context; under the Kubernetes or Docker runner its pod or container gets nothing else, while under the local runner the agent can read the runner's other mirrors on disk |
 | repositories | two repositories whose names differ by an extension | each has a mirror of its own, named after its whole path, and a run's copy holds only what that mirror's branches and tags reach |
 | broker messages | a run of another workspace sharing the project | a grant names the workspace the run is charged to, and a message reaches only the runs of the workspace that posted it; under the local runner, a run can read another run's token from its environment |

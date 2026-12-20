@@ -2,7 +2,7 @@
 title: Call the API from a script
 description: "API tokens and the public API."
 sidebar:
-  order: 9
+  order: 7
 ---
 
 A script calls the API with an API token. Create one in the UI, under *API tokens*, for one of
@@ -18,4 +18,4 @@ a browser session. Revoke it from the same page; changing the password keeps it 
 leaving the workspace deletes it.
 
 The reference of every endpoint is at `/docs` on the UI's address, and its OpenAPI document at
-`/openapi.json`. How tokens are checked is in [Sign-in and tokens](/architecture/sign-in/#api-tokens).
+`/openapi.json`. How tokens are checked is in [Sign-in and tokens](/security/sign-in/#api-tokens).

@@ -1,8 +1,13 @@
 /* The logo's colours: its bright orange #f28c28 is the accent in dark mode, its rust #c4572e in
    light mode, darkened to #bf552d there for 4.6:1 on white (the logo's own gives 4.4); its cream
-   #f6ebdd and charcoal #2b2b2b warm the grays. */
+   #f6ebdd and charcoal #2b2b2b warm the grays and the panels. */
 
 :root {
+	--sl-font: "Inter Variable", system-ui, sans-serif;
+	--sl-font-mono: "JetBrains Mono Variable", ui-monospace, monospace;
+	--sl-content-width: 48rem;
+	--sl-sidebar-width: 17.5rem;
+
 	--sl-color-accent-low: #3a1d10;
 	--sl-color-accent: #c4572e;
 	--sl-color-accent-high: #f28c28;
@@ -10,24 +15,459 @@
 	--sl-color-gray-1: #f6ebdd;
 	--sl-color-gray-2: #d6cbbd;
 	--sl-color-gray-3: #a59a8c;
-	--sl-color-gray-4: #6b6157;
+	--sl-color-gray-4: #8c8176;
 	--sl-color-gray-5: #4a423b;
 	--sl-color-gray-6: #2e2823;
 	--sl-color-black: #1c1915;
+
+	--fournil-panel: #231e1a;
+	--fournil-panel-border: #3a322b;
+	--fournil-pill: #4a2614;
+	--fournil-pill-text: #ffd9bf;
+	--fournil-step: #f28c28;
+	--fournil-step-text: #1c1915;
+	--fournil-code-inline: #2e2823;
+	--fournil-chip: #2e2823;
+	--fournil-chip-text: #d6cbbd;
+	--fournil-diagram: #201b17;
+	--fournil-caution-bg: #2f2414;
+	--fournil-caution-border: #7a5a24;
+	--fournil-caution-text: #f2c879;
 }
 
 :root[data-theme="light"] {
-	--sl-color-accent-low: #f6ebdd;
+	--sl-color-accent-low: #fbe2d2;
 	--sl-color-accent: #bf552d;
-	--sl-color-accent-high: #5e2814;
+	--sl-color-accent-high: #7d3414;
 	--sl-color-white: #1c1915;
 	--sl-color-gray-1: #2b2b2b;
 	--sl-color-gray-2: #3f3832;
-	--sl-color-gray-3: #6b6157;
-	--sl-color-gray-4: #8c8176;
+	--sl-color-gray-3: #5c5249;
+	--sl-color-gray-4: #6b6157;
 	--sl-color-gray-5: #c2b8ad;
-	--sl-color-gray-6: #ece3d7;
-	--sl-color-gray-7: #f8f3ec;
+	--sl-color-gray-6: #ece2d3;
+	--sl-color-gray-7: #fbf6ef;
 	--sl-color-black: #ffffff;
-	--sl-color-text-accent: var(--sl-color-accent);
+	--sl-color-text-accent: #a8481f;
+
+	--fournil-panel: #fbf6ef;
+	--fournil-panel-border: #ece2d3;
+	--fournil-pill: #fbe2d2;
+	--fournil-pill-text: #7d3414;
+	--fournil-step: #bf552d;
+	--fournil-step-text: #ffffff;
+	--fournil-code-inline: #f6ede2;
+	--fournil-chip: #f3ebdf;
+	--fournil-chip-text: #3f3832;
+	--fournil-diagram: #fffdf9;
+	--fournil-caution-bg: #fdf3e1;
+	--fournil-caution-border: #e8c98f;
+	--fournil-caution-text: #7a4a0c;
+}
+
+/* The header and the sidebar sit on the logo's cream, the content on white. */
+.page > .header {
+	background-color: var(--fournil-panel);
+	border-bottom-color: var(--fournil-panel-border);
+}
+
+.sidebar-pane {
+	background-color: var(--fournil-panel);
+	border-inline-end-color: var(--fournil-panel-border);
+}
+
+.site-title {
+	font-weight: 700;
+	color: var(--sl-color-text-accent);
+}
+
+/* The sidebar's groups read as section labels, its current page as a pill. */
+.sidebar-content .top-level > li > details > summary .large {
+	font-size: 0.75rem;
+	font-weight: 700;
+	letter-spacing: 0.07em;
+	text-transform: uppercase;
+	color: var(--sl-color-gray-4);
+}
+
+.sidebar-content ul ul li {
+	border-inline-start: 0;
+	margin-inline-start: 0;
+	padding-inline-start: 0;
+}
+
+.sidebar-content .top-level > li + li {
+	margin-top: 1.25rem;
+}
+
+.sidebar-content a {
+	border-radius: 0.5rem;
+	padding: 0.4em 0.75rem;
+	font-size: 0.9rem;
+}
+
+.sidebar-content a[aria-current="page"],
+.sidebar-content a[aria-current="page"]:hover,
+.sidebar-content a[aria-current="page"]:focus {
+	color: var(--fournil-pill-text);
+	background-color: var(--fournil-pill);
+}
+
+/* A page's first paragraph is its summary. */
+.sl-markdown-content > p:first-child {
+	font-size: 1.08rem;
+	line-height: 1.6;
+	color: var(--sl-color-gray-2);
+}
+
+.sl-markdown-content h2 {
+	margin-top: 2.5rem;
+	font-size: 1.6rem;
+	letter-spacing: -0.01em;
+}
+
+.sl-markdown-content :not(pre) > code {
+	background-color: var(--fournil-code-inline);
+	border-radius: 0.3rem;
+	padding: 0.1em 0.35em;
+}
+
+.sl-markdown-content h2 code,
+.sl-markdown-content h3 code {
+	background: none;
+	padding: 0;
+	color: var(--sl-color-text-accent);
+}
+
+/* Tables: a rounded frame, a cream header, lines between rows only. */
+.sl-markdown-content table {
+	border-collapse: separate;
+	border-spacing: 0;
+	border: 1px solid var(--fournil-panel-border);
+	border-radius: 0.75rem;
+	font-size: 0.9rem;
+}
+
+.sl-markdown-content th,
+.sl-markdown-content td {
+	border: 0;
+	border-bottom: 1px solid var(--fournil-panel-border);
+	padding: 0.65rem 0.85rem;
+	vertical-align: top;
+}
+
+.sl-markdown-content thead th {
+	background-color: var(--fournil-panel);
+}
+
+.sl-markdown-content tbody tr:last-child > * {
+	border-bottom: 0;
+}
+
+/* The home page's title is for screen readers: its panel takes no room. */
+.content-panel:has(h1.sr-only) {
+	padding: 0;
+	border: 0;
+}
+
+/* Cards in the logo's colours rather than Starlight's rainbow. */
+.sl-markdown-content .card {
+	--sl-card-border: var(--fournil-panel-border);
+	--sl-card-bg: var(--fournil-pill);
+	border-radius: 0.9rem;
+}
+
+.sl-markdown-content .card .icon {
+	color: var(--fournil-pill-text);
+}
+
+/* Asides as soft callouts: a note on the panel colour, a caution in amber, a danger in red. */
+.starlight-aside {
+	border: 1px solid var(--sl-color-asides-border);
+	border-inline-start-width: 0.25rem;
+	border-radius: 0.75rem;
+	background-color: var(--fournil-aside-bg);
+}
+
+.starlight-aside--note,
+.starlight-aside--tip {
+	--sl-color-asides-text-accent: var(--sl-color-text-accent);
+	--sl-color-asides-border: var(--fournil-panel-border);
+	--fournil-aside-bg: var(--fournil-panel);
+}
+
+.starlight-aside--caution {
+	--sl-color-asides-text-accent: var(--fournil-caution-text);
+	--sl-color-asides-border: var(--fournil-caution-border);
+	--fournil-aside-bg: var(--fournil-caution-bg);
+}
+
+.starlight-aside--danger {
+	--fournil-aside-bg: var(--sl-color-red-low);
+}
+
+/* The home page: a headline beside the commands, the flow as cards, then where to start. */
+.fournil-hero {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 2.5rem;
+	margin-bottom: 1rem;
+}
+
+.fournil-hero-text {
+	flex: 1 1 26rem;
+	min-width: 0;
+}
+
+.fournil-hero-code {
+	flex: 1 1 22rem;
+	min-width: 0;
+}
+
+.sl-markdown-content .fournil-eyebrow {
+	font-size: 0.8rem;
+	font-weight: 600;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	color: var(--sl-color-text-accent);
+}
+
+.sl-markdown-content .fournil-headline {
+	margin-top: 0.75rem;
+	font-size: clamp(2rem, 4vw, 3rem);
+	line-height: 1.1;
+	letter-spacing: -0.02em;
+	font-weight: 700;
+	color: var(--sl-color-white);
+}
+
+.sl-markdown-content .fournil-actions p {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.75rem;
+}
+
+.sl-markdown-content .fournil-actions a {
+	display: inline-flex;
+	align-items: center;
+	min-height: 2.75rem;
+	padding: 0 1.25rem;
+	border-radius: 0.6rem;
+	border: 1px solid var(--fournil-panel-border);
+	color: var(--sl-color-white);
+	font-weight: 600;
+	text-decoration: none;
+}
+
+.sl-markdown-content .fournil-actions a:first-child {
+	border-color: var(--fournil-step);
+	background-color: var(--fournil-step);
+	color: var(--fournil-step-text);
+}
+
+.sl-markdown-content .fournil-flow ol {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	padding: 0;
+	list-style: none;
+}
+
+.sl-markdown-content .fournil-flow ol > li {
+	flex: 1 1 10rem;
+	margin: 0;
+	padding: 1rem 1.1rem;
+	border: 1px solid var(--fournil-panel-border);
+	border-radius: 0.75rem;
+	background-color: var(--fournil-panel);
+	font-size: 0.9rem;
+	line-height: 1.5;
+}
+
+.fournil-flow li strong {
+	display: block;
+	margin-bottom: 0.35rem;
+}
+
+.fournil-flow li strong code {
+	background: none;
+	padding: 0;
+	color: var(--sl-color-text-accent);
+}
+
+.sl-markdown-content .fournil-facts ul {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
+	gap: 1px;
+	padding: 0;
+	list-style: none;
+	border: 1px solid var(--fournil-panel-border);
+	border-radius: 0.75rem;
+	overflow: hidden;
+	background-color: var(--fournil-panel-border);
+}
+
+.sl-markdown-content .fournil-facts ul > li {
+	margin: 0;
+	padding: 1rem 1.25rem;
+	background-color: var(--fournil-panel);
+	font-weight: 600;
+}
+
+.fournil-facts li strong {
+	display: block;
+	font-size: 0.72rem;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--sl-color-gray-3);
+}
+
+/* A guide's top-level ordered list is a sequence of numbered steps. */
+.fournil-steps .sl-markdown-content > ol {
+	counter-reset: step;
+	padding-inline-start: 0;
+	list-style: none;
+}
+
+.fournil-steps .sl-markdown-content > ol > li {
+	counter-increment: step;
+	position: relative;
+	padding-inline-start: 3rem;
+	padding-bottom: 1.25rem;
+	margin-top: 0;
+}
+
+.fournil-steps .sl-markdown-content > ol > li::before {
+	content: counter(step);
+	position: absolute;
+	inset-inline-start: 0;
+	top: 0;
+	width: 2rem;
+	height: 2rem;
+	border-radius: 50%;
+	background-color: var(--fournil-step);
+	color: var(--fournil-step-text);
+	font-weight: 700;
+	font-size: 0.95rem;
+	line-height: 2rem;
+	text-align: center;
+}
+
+.fournil-steps .sl-markdown-content > ol > li:not(:last-child)::after {
+	content: "";
+	position: absolute;
+	inset-inline-start: calc(1rem - 1px);
+	top: 2.4rem;
+	bottom: 0.4rem;
+	width: 2px;
+	background-color: var(--fournil-panel-border);
+}
+
+/* Diagrams sit in a frame of their own, as wide as the content. */
+.sl-markdown-content pre.mermaid {
+	padding: 1.25rem;
+	border: 1px solid var(--fournil-panel-border);
+	border-radius: 0.9rem;
+	background-color: var(--fournil-diagram);
+	overflow-x: auto;
+}
+
+/* The reference shows each key as a block: its name, type and default on a line, then what it
+   does. The tables stay tables, which the reference tests read. */
+.fournil-filter input {
+	width: 100%;
+	box-sizing: border-box;
+	margin-bottom: 1rem;
+	padding: 0.6rem 0.85rem;
+	border: 1px solid var(--fournil-panel-border);
+	border-radius: 0.6rem;
+	background-color: var(--sl-color-black);
+	color: var(--sl-color-white);
+	font: inherit;
+}
+
+.fournil-reference .sl-markdown-content table {
+	display: block;
+	width: 100%;
+	overflow: visible;
+}
+
+.fournil-reference .sl-markdown-content thead {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip-path: inset(50%);
+}
+
+.fournil-reference .sl-markdown-content tbody {
+	display: block;
+}
+
+.fournil-reference .sl-markdown-content tbody tr {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 0.35rem 0.5rem;
+	margin: 0;
+	padding: 0.85rem 1.1rem;
+	border-bottom: 1px solid var(--fournil-panel-border);
+}
+
+.fournil-reference .sl-markdown-content tbody tr:last-child {
+	border-bottom: 0;
+}
+
+.fournil-reference .sl-markdown-content tbody tr[hidden] {
+	display: none;
+}
+
+.fournil-reference .sl-markdown-content tbody td {
+	display: block;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	font-size: 0.8rem;
+	color: var(--sl-color-gray-3);
+}
+
+.fournil-reference .sl-markdown-content tbody td:first-child {
+	font-size: 0.95rem;
+	font-weight: 600;
+	color: var(--sl-color-white);
+}
+
+.fournil-reference .sl-markdown-content tbody td:first-child code {
+	background: none;
+	padding: 0;
+}
+
+.fournil-reference .sl-markdown-content tbody td:last-child {
+	flex-basis: 100%;
+	font-size: 0.92rem;
+	color: var(--sl-color-gray-2);
+}
+
+.fournil-reference .sl-markdown-content tbody td:nth-child(2):not(:last-child) {
+	padding: 0.1rem 0.55rem;
+	border-radius: 999px;
+	background-color: var(--fournil-chip);
+	color: var(--fournil-chip-text);
+}
+
+.fournil-reference .sl-markdown-content tbody td.required {
+	padding: 0.1rem 0.55rem;
+	border-radius: 999px;
+	background-color: var(--fournil-pill);
+	color: var(--fournil-pill-text);
+	font-weight: 600;
+}
+
+.fournil-reference td[data-label="Default"]:not(.required)::before {
+	content: "default ";
+}
+
+.fournil-reference td[data-label="Applies to"]::before {
+	content: "· ";
 }

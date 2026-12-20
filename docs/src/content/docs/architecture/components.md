@@ -13,6 +13,25 @@ start the agents, have a page of their own: [Runs](/architecture/runs/); so do t
 [web UI](/architecture/web-ui/).
 
 ```mermaid
+flowchart TB
+  forge["forges"] -->|"poll, conditional requests"| puller["puller"]
+  puller -->|"observations"| scheduler["scheduler"]
+  scheduler -->|"start, resume, cancel"| runner["runner"]
+  reviewer["reviewer"] -->|"review run"| runner
+  publisher["publisher"] -->|"release run"| runner
+  runner -->|"process, container or pod"| engine["engine: pi"]
+  engine -->|"MCP over HTTP, run token"| broker["broker"]
+  engine -->|"bundle, manifest, transcript"| artifacts[("artifact store")]
+  artifacts -->|"bundle"| publisher
+  publisher -->|"push, PR, verdict, merge, release"| forge
+  scheduler -->|"append"| events[("event log")]
+  events -->|"events a person must act on"| notifier["notifier"]
+  notifier -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
+```
+
+Each tick runs in this order:
+
+```mermaid
 sequenceDiagram
   participant F as forges
   participant Pu as puller
@@ -143,5 +162,5 @@ is not open in the ticket's repository, a dependency outside the ticket's projec
 closed without a merge. It opens the issue with no `fournil::*` label, and creates no milestone.
 The skill is [skills/fournil-tickets/SKILL.md](https://github.com/therealm-tech/fournil/blob/main/skills/fournil-tickets/SKILL.md), compiled into
 the binary and sent as the server's instructions to every client, so an agent gets the format
-without installing anything; [Write tickets from your agent](/guides/tickets-from-your-agent/)
+without installing anything; [Write tickets from your agent](/use/tickets-from-your-agent/)
 says how to install it as a skill as well.

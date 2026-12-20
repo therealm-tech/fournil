@@ -2,7 +2,7 @@
 title: Invariants
 description: "What must hold for Fournil to be correct and safe."
 sidebar:
-  order: 16
+  order: 4
 ---
 
 What must hold for Fournil to be correct and safe. A change that breaks one of them is a bug,

@@ -17,7 +17,7 @@ its own. The API pushes what changes as server-sent events, so a page follows a 
 transcript or the board without polling.
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph ui["fournil ui"]
     index["index of the event log,<br/>in memory"]
     snapshot["forges' snapshot,<br/>every poll_interval"]

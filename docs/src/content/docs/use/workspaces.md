@@ -2,7 +2,7 @@
 title: Workspaces
 description: "Create a workspace, attach repositories, invite members."
 sidebar:
-  order: 6
+  order: 1
 ---
 
 ## Creating one

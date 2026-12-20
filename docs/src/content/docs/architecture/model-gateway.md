@@ -2,7 +2,7 @@
 title: Model gateway
 description: "How runs reach their model through a gateway that holds the credential and counts what they use."
 sidebar:
-  order: 8
+  order: 5
 ---
 
 The model gateway, [gateway](https://github.com/therealm-tech/fournil/tree/main/gateway), stands
@@ -101,7 +101,7 @@ gateway counted when the runner closed it.
 ## Where it runs
 
 ```mermaid
-flowchart LR
+flowchart TB
   subgraph host["Fournil's host"]
     run["fournil run<br/>with a gateway inside"]
     local["local runs"]
@@ -143,6 +143,6 @@ its SHA-256. A run's lease lives in the gateway's memory: `fournil gateway` rest
 runs it let in, whose calls it then refuses and whose close it answers with a 404, and
 `fournil run` keeps what it last counted for them.
 
-Setting it up is in [Isolate the runs in Kubernetes](/guides/kubernetes-runner/); why the gateway
+Setting it up is in [Isolate the runs in Kubernetes](/operate/kubernetes-runner/); why the gateway
 exists and why the run pods' one is a process of its own is in
 [Design decisions](/architecture/design-decisions/#what-a-run-used-is-counted-on-the-way-to-its-model-not-from-what-it-says).

@@ -8,7 +8,7 @@ sidebar:
 `fournil run`, `fournil ui` and `fournil mcp` read the operator's configuration from a TOML file,
 `fournil.toml` in the current directory unless [`--config-file`](/reference/command-line/) names
 another. It says what Fournil may do and reach; how a team's tickets run, their models and budgets,
-is each workspace's, set in the UI (see [Models and budgets](/guides/models-and-budgets/)).
+is each workspace's, set in the UI (see [Models and budgets](/use/models-and-budgets/)).
 
 - **Credentials stay in files** the configuration points to, never in the file itself: a key, a
   token, a password, a client secret or a webhook URL is always a `*_file` key.
@@ -115,7 +115,7 @@ The repositories of a project, each in one project only.
 | `projects[].repositories[].auto_release.enabled` | boolean | `false` | `run` | Closes the active milestone once it is complete, which starts its release. |
 | `projects[].repositories[].auto_release.grace` | duration | `1h` | `run` | How long the milestone stays complete before Fournil closes it. |
 | `projects[].repositories[].allowed_authors` | list of strings | anyone | `run` | When set, only the issues of these accounts become tickets. |
-| `projects[].repositories[].sensitive_paths` | list of globs | none | `run` | Paths that turn auto-merge off for a pull request touching them, on top of the [built-in ones](/architecture/invariants/). `**` stands for any number of directories, `*` for any part of a name. |
+| `projects[].repositories[].sensitive_paths` | list of globs | none | `run` | Paths that turn auto-merge off for a pull request touching them, on top of the [built-in ones](/security/invariants/). `**` stands for any number of directories, `*` for any part of a name. |
 | `projects[].repositories[].max_diff_lines` | integer | `1000` | `run` | Above this many changed lines, auto-merge is off for the pull request. |
 
 ```toml
@@ -162,7 +162,7 @@ pass_env = ["HTTPS_PROXY"]
 ## `[runner]`
 
 What every runner shares. See [Runs](/architecture/runs/) and
-[Run sandbox](/architecture/sandbox/).
+[Run sandbox](/security/sandbox/).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
@@ -204,8 +204,8 @@ program = "/usr/local/bin/pi"
 ## `[runner.kubernetes]`
 
 Starts each run in a Kubernetes pod of its own instead of a process of Fournil's host. See
-[Isolate the runs in Kubernetes](/guides/kubernetes-runner/) and
-[Run sandbox](/architecture/sandbox/).
+[Isolate the runs in Kubernetes](/operate/kubernetes-runner/) and
+[Run sandbox](/security/sandbox/).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
@@ -252,8 +252,8 @@ gateway = { url = "http://127.0.0.1:7081", token_file = "/etc/fournil/gateway-to
 
 Starts each run in a container of its own on a Docker or Podman host instead of a process of
 Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]`. See
-[Isolate the runs on a Docker host](/guides/docker-runner/) and
-[Run sandbox](/architecture/sandbox/#docker-runner).
+[Isolate the runs on a Docker host](/operate/docker-runner/) and
+[Run sandbox](/security/sandbox/#docker-runner).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
@@ -322,8 +322,8 @@ url_file = "/run/secrets/slack-webhook"
 
 ## `[auth]`
 
-Who signs in to `fournil ui`, and how. See [Accounts and sign-in](/guides/accounts/) and
-[Sign-in and tokens](/architecture/sign-in/).
+Who signs in to `fournil ui`, and how. See [Accounts and sign-in](/operate/accounts/) and
+[Sign-in and tokens](/security/sign-in/).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |

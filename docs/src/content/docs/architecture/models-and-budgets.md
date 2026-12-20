@@ -2,14 +2,14 @@
 title: Models and budgets
 description: "A workspace's model providers, its defaults and profiles, and the budget a run counts against."
 sidebar:
-  order: 10
+  order: 9
 ---
 
 Each workspace brings its own models and pays for them: the operator's configuration only says
 where an OpenAI-compatible endpoint may be and which key seals the credentials
 ([`[model_providers]`](/reference/configuration/#model_providers)). The workspace's owners and
 admins add the providers and set the defaults and profiles in the UI
-([Models and budgets](/guides/models-and-budgets/)).
+([Models and budgets](/use/models-and-budgets/)).
 
 ```mermaid
 flowchart TD

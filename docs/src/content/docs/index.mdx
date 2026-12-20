@@ -1,0 +1,116 @@
+---
+title: Fournil
+description: A software factory that runs coding agents through your tickets and ships a release when a milestone closes.
+template: splash
+---
+
+import { Card, CardGrid } from "@astrojs/starlight/components";
+
+<div class="fournil-hero not-content-flow">
+<div class="fournil-hero-text">
+
+<p class="fournil-eyebrow">A software factory for GitHub and GitLab</p>
+
+<p class="fournil-headline">Label an issue.<br />Get a reviewed, merged pull request.</p>
+
+Fournil runs coding agents through the tickets of a milestone: an agent writes each change in a
+sandbox, another reviews it, and it is merged once CI is green. When the milestone closes, an
+agent prepares the release pull request; once a person merges it, Fournil tags and publishes the
+release.
+
+<div class="fournil-actions">
+
+[Deploy Fournil](/operate/deploy/) [How it works](/architecture/overview/)
+
+</div>
+</div>
+<div class="fournil-hero-code">
+
+```sh
+# install
+cargo install --locked \
+  --git https://github.com/therealm-tech/fournil fournil
+# start the factory, then the web UI
+fournil run
+fournil ui --public-url https://fournil.example.com
+# then label an issue that has a milestone:
+#   fournil::ready
+```
+
+</div>
+</div>
+
+## How a ticket flows
+
+Every step is a `fournil::<state>` label on the issue, so the forge always shows where a ticket
+stands.
+
+<div class="fournil-flow">
+
+1. **`ready`** A person labels the issue: someone with triage access, on an issue with a
+   milestone.
+2. **`spec-check`** An agent checks the spec: missing information becomes questions on the
+   issue.
+3. **`running`** An agent writes the change, in a sandbox that holds no forge credential.
+4. **`ci` · `review`** CI runs, then an agent reviews: a red CI or requested changes go back to
+   the author.
+5. **`merging`** The forge merges it, or it waits for a person; a closed milestone becomes a
+   release pull request.
+
+</div>
+
+Every state and what moves a ticket between them is in the
+[ticket lifecycle](/architecture/ticket-lifecycle/).
+
+## Where do you start?
+
+<CardGrid>
+<Card title="I run the instance" icon="rocket">
+
+Install it, connect the forges, pick where the agents run, and let people sign in.
+
+- [Deploy Fournil](/operate/deploy/)
+- [Isolate the runs on a Docker host](/operate/docker-runner/) or
+  [in Kubernetes](/operate/kubernetes-runner/)
+- [Sign people in](/operate/accounts/)
+
+</Card>
+<Card title="My team uses it" icon="comment-alt">
+
+Set up a workspace, bring your models and budget, and follow your tickets.
+
+- [Workspaces and roles](/use/workspaces/)
+- [Models and budgets](/use/models-and-budgets/)
+- [Follow the tickets](/use/tickets/)
+
+</Card>
+<Card title="I want to know how it works" icon="open-book">
+
+The components, a run from start to bundle, and what the sandbox keeps out.
+
+- [Overview](/architecture/overview/)
+- [Runs](/architecture/runs/)
+- [Threat model](/security/threat-model/)
+
+</Card>
+<Card title="I look something up" icon="list-format">
+
+Every key of the configuration and every option of the commands.
+
+- [Configuration](/reference/configuration/)
+- [Command line](/reference/command-line/)
+
+</Card>
+</CardGrid>
+
+<div class="fournil-facts">
+
+- **Forges** GitHub · GitLab
+- **Runners** local · Docker · Kubernetes
+- **Coding agent** pi
+- **Models** Anthropic · OpenAI-compatible
+
+</div>
+
+The source is on [GitHub](https://github.com/therealm-tech/fournil), and the whole site is also
+available to a model as [`llms.txt`](/llms.txt).

@@ -2,12 +2,12 @@
 title: Sign-in and tokens
 description: "Accounts, login providers, sessions, API tokens and calls from other sites."
 sidebar:
-  order: 11
+  order: 2
 ---
 
 `fournil ui` has accounts of its own: people sign in to Fournil, not to a forge. Who may sign in,
 and through which providers, is the operator's [`[auth]`](/reference/configuration/#auth)
-section; [Accounts and sign-in](/guides/accounts/) says how to set it up.
+section; [Accounts and sign-in](/operate/accounts/) says how to set it up.
 
 ```mermaid
 flowchart TD

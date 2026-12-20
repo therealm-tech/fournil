@@ -2,7 +2,7 @@
 title: Invariants
 description: "What must hold for Fournil to be correct and safe."
 sidebar:
-  order: 15
+  order: 16
 ---
 
 What must hold for Fournil to be correct and safe. A change that breaks one of them is a bug,
@@ -63,15 +63,22 @@ whatever the test suite says.
   holds the project's others, and no two repositories share a mirror. Under the local runner, the
   agent can still read the runner's other mirrors on disk; a run pod or container holds its own alone.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing
-  of the cluster but DNS and the broker's port; `fournil run` starts no run in a namespace whose
-  run pods reach the API server, their node or a metadata endpoint.
+  of the cluster but DNS, the broker's port and the model gateway's; `fournil run` starts no run
+  in a namespace whose run pods reach the API server, their node or a metadata endpoint.
 - **A run container mounts nothing of the host and reaches neither the host nor another
-  container**, but the broker's port; no run starts in a container that reaches the host, the
-  database, a metadata endpoint or, at start-up, another container of its network.
+  container**, but the broker's port and the model gateway's; no run starts in a container that
+  reaches the host, the database, a metadata endpoint or, at start-up, another container of its
+  network.
 - **The broker serves the pod network only from inside the cluster**: `runner.kubernetes.broker`
   is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
   lost, even in the middle of a tick.
-- **Fournil never handles a model provider login.** The engine takes the credential of its
-  workspace's provider from the environment the runner gives that one run, and Fournil's own
-  environment never holds it.
+- **Fournil never handles a model provider login.** The credential of a workspace's provider
+  lives in the database, sealed, and in the model gateway's memory while a run uses it; Fournil's
+  own environment never holds it.
+- **What a run is charged rests on nothing the run writes.** The model gateway counts it from
+  the provider's answers, and the runner records what the gateway counted; no engine reports a
+  usage. This holds under the Kubernetes and Docker runners: under the local runner, the agent
+  runs as Fournil's account, which writes the artifact store and the database.
+- **No run of the Kubernetes or Docker runner gets a model credential.** It gets a token of its
+  own, which reaches its own model through the gateway, until it ends or spends its budget.

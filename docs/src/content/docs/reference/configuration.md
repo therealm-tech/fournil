@@ -152,7 +152,7 @@ The settings of the engine, [pi](/architecture/runs/#engine).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `engines.pi.pass_env` | list of strings | none | `run`, every runner | The variables of Fournil's own environment the engine receives, such as a proxy's. It gets no other. A run's model credential comes from its workspace's provider, never from here. |
+| `engines.pi.pass_env` | list of strings | none | `run`, every runner | The variables of Fournil's own environment the engine receives, such as a proxy's. It gets no other. A run reaches its model through the [model gateway](/architecture/model-gateway/), with a token of its own, never with anything from here. |
 
 ```toml
 [engines.pi]
@@ -220,6 +220,8 @@ Starts each run in a Kubernetes pod of its own instead of a process of Fournil's
 | `runner.kubernetes.deadline` | duration | `24h` | Kubernetes runner | How long a run pod may live: the cluster kills it past that, whatever becomes of Fournil. |
 | `runner.kubernetes.broker.listen` | address | none | Kubernetes runner | Where the broker binds for the run pods, such as `0.0.0.0:7070`. Needed when a project turns the broker on; refused alongside `kubeconfig`, since Fournil must then run in the cluster. |
 | `runner.kubernetes.broker.url` | URL | none | Kubernetes runner | The URL the run pods reach the broker at, such as a Service's. |
+| `runner.kubernetes.gateway.url` | URL | required | Kubernetes runner | The URL of the control API of [`fournil gateway`](/reference/command-line/#fournil-gateway), which the run pods reach their model through, such as a Service's: `http://fournil-gateway.fournil.svc:7081`. |
+| `runner.kubernetes.gateway.token_file` | path | required | Kubernetes runner | The file holding the control token, the one `fournil gateway` reads. |
 
 ```toml
 [runner.kubernetes]
@@ -232,15 +234,18 @@ storage = "10Gi"
 start_timeout = "5m"
 deadline = "24h"
 broker = { listen = "0.0.0.0:7070", url = "http://fournil-broker.fournil.svc:7070" }
+gateway = { url = "http://fournil-gateway.fournil.svc:7081", token_file = "/run/secrets/fournil-gateway/token" }
 ```
 
-Beside the cluster rather than in it, Fournil names its kubeconfig, and runs no broker for the
-pods:
+Beside the cluster rather than in it, Fournil names its kubeconfig, runs no broker for the pods,
+and reaches the gateway's control port through a way of the operator's that only it takes, such
+as a port-forward:
 
 ```toml
 [runner.kubernetes]
 image = "registry.example.com/fournil-run:1.10.0"
 kubeconfig = "/etc/fournil/kubeconfig"
+gateway = { url = "http://127.0.0.1:7081", token_file = "/etc/fournil/gateway-token" }
 ```
 
 ## `[runner.docker]`
@@ -263,6 +268,8 @@ Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]
 | `runner.docker.deadline` | duration | `24h` | Docker runner | How long a run container may live: it ends past that, and the engine removes it, whatever becomes of Fournil. |
 | `runner.docker.broker.listen` | address | none | Docker runner | Where the broker binds for the run containers: the network's gateway, such as `172.30.0.1:7070`. Needed when a project turns the broker on. |
 | `runner.docker.broker.url` | URL | none | Docker runner | The URL the run containers reach the broker at, which the network's firewall lets through. |
+| `runner.docker.gateway.listen` | address | required | Docker runner | Where the [model gateway](/architecture/model-gateway/) inside `fournil run` listens for the run containers: the network's gateway, on a port of its own, such as `172.30.0.1:7080`. |
+| `runner.docker.gateway.url` | URL | required | Docker runner | The URL the run containers reach the model gateway at, which the network's firewall lets through. |
 
 ```toml
 [runner.docker]
@@ -276,6 +283,7 @@ cpus = 2
 pids = 4096
 deadline = "24h"
 broker = { listen = "172.30.0.1:7070", url = "http://172.30.0.1:7070" }
+gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
 ```
 
 ## `[timing]`

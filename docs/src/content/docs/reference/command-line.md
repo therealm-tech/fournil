@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-Fournil is one binary with four commands. Every option is also set by its environment variable;
+Fournil is one binary with five commands. Every option is also set by its environment variable;
 the option on the command line wins over the variable.
 
 | Command | What it does |
@@ -13,13 +13,14 @@ the option on the command line wins over the variable.
 | `fournil run` | Reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/guides/deploy/). |
 | `fournil ui` | Serves the web UI and its API. See [Serve the web UI](/guides/web-ui/). |
 | `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/guides/tickets-from-your-agent/). |
+| `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, which `fournil run` drives. See [Isolate the runs in Kubernetes](/guides/kubernetes-runner/). |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/guides/agent-messages/). |
 
 ## Every command
 
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
-| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The [configuration](/reference/configuration/) file. `fournil messages` reads none. |
+| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The [configuration](/reference/configuration/) file. `fournil gateway` and `fournil messages` read none. |
 | `FOURNIL_LOG_FILTER` | `--log-filter` | `info` | A [`tracing` filter directive](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives), such as `info,scheduler=debug`. |
 | `FOURNIL_LOG_FORMAT` | `--log-format` | `text` | `text` or `json`, written to standard error. |
 
@@ -41,6 +42,17 @@ it stops the agents still running, and the next `fournil run` resumes their sess
 ## `fournil mcp`
 
 It takes no option of its own.
+
+## `fournil gateway`
+
+| Variable | Option | Default | Description |
+| --- | --- | --- | --- |
+| `FOURNIL_GATEWAY_LISTEN` | `--listen` | `0.0.0.0:7080` | The address the run pods reach the gateway at. |
+| `FOURNIL_GATEWAY_URL` | `--url` | required | The URL the run pods reach that address at, such as a Service's: `http://fournil-gateway.fournil.svc:7080`. |
+| `FOURNIL_GATEWAY_CONTROL_LISTEN` | `--control-listen` | `0.0.0.0:7081` | The address `fournil run` drives the gateway at. |
+| `FOURNIL_GATEWAY_CONTROL_TOKEN_FILE` | `--control-token-file` | required | The file holding the token `fournil run` drives the gateway with, at least 32 bytes after its trailing newline is dropped. `runner.kubernetes.gateway.token_file` names the same token. |
+
+`SIGTERM` or `SIGINT` stops it. It keeps its runs in memory: a restarted gateway forgets them.
 
 ## `fournil messages`
 

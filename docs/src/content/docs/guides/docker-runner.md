@@ -8,7 +8,7 @@ sidebar:
 The agents run as the account Fournil runs as, unless `[runner.docker]` starts each run in a
 container of its own on one host. A run container mounts nothing of the host, runs unprivileged
 on a read-only root filesystem within memory, CPU and process limits, on a network the host's
-firewall filters: it reaches DNS, the broker and the internet, but neither Fournil's host, nor its
+firewall filters: it reaches DNS, the model gateway, the broker and the internet, but neither Fournil's host, nor its
 database, nor another run. An instance that several teams share and that has no Kubernetes
 cluster uses this runner ([Run sandbox](/architecture/sandbox/#docker-runner)).
 
@@ -31,12 +31,12 @@ Linux with `iptables`, from a clone of the repository.
    docker network create --driver bridge --subnet 172.30.0.0/24 --opt com.docker.network.bridge.name=fournil-runs --opt com.docker.network.bridge.enable_icc=false fournil-runs
    ```
 
-3. Filter it, as root, giving the broker's address and port when a project turns the broker on.
-   The rules do not survive a reboot: apply them again once the engine has started, from a
+3. Filter it, as root, giving the model gateway's address and port, and the broker's when a
+   project turns the broker on. The rules do not survive a reboot: apply them again once the engine has started, from a
    systemd unit for instance.
 
    ```sh
-   sudo sh runner-docker/firewall.sh fournil-runs --broker 172.30.0.1:7070
+   sudo sh runner-docker/firewall.sh fournil-runs --gateway 172.30.0.1:7080 --broker 172.30.0.1:7070
    ```
 
    A rootless engine keeps its bridges in a network namespace of its own: run the script there,
@@ -52,8 +52,12 @@ Linux with `iptables`, from a clone of the repository.
    [runner.docker]
    image = "fournil-run:1.10.0"
    socket = "/run/user/1000/docker.sock"
+   gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
    broker = { listen = "172.30.0.1:7070", url = "http://172.30.0.1:7070" }
    ```
+
+   The runs reach their model through the [model gateway](/architecture/model-gateway/) inside
+   `fournil run`, at that address.
 
 The run's files take the disk of the engine's data root, unbounded: give it a filesystem of its
 own, apart from Fournil's state directory and the database. On a cloud whose resolver sits at a

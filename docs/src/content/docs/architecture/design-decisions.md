@@ -2,7 +2,7 @@
 title: Design decisions
 description: "The choices a newcomer would question, and what each trades away."
 sidebar:
-  order: 14
+  order: 15
 ---
 
 The choices a newcomer would otherwise question, each with what it gains and what it gives up.
@@ -10,9 +10,9 @@ The choices a newcomer would otherwise question, each with what it gains and wha
 ## Pull, not push
 
 Fournil polls the forge and exposes no endpoint: nothing reaches it from the
-outside, on-premises included. The broker listens for the runs Fournil started only: on the
-loopback, or on the pod network behind a NetworkPolicy that admits run pods alone, or on the run
-containers' network behind the host's firewall, on its port.
+outside, on-premises included. The broker and the model gateway listen for the runs Fournil
+started only: on the loopback, or on the pod network behind a NetworkPolicy that admits run pods
+alone, or on the run containers' network behind the host's firewall, on their ports.
 Conditional requests keep polling cheap. Webhooks would need an inbound endpoint and would still need polling to recover what was missed while Fournil was down.
 `fournil ui` is the one endpoint reachable from outside, as a process of its own that only
 browsers and API clients call: `fournil run` stays closed, and stopping the UI changes nothing to
@@ -95,8 +95,31 @@ any OpenAI-compatible endpoint, and pi speaks to all of them, with the price of 
 knows; an engine bound to one vendor's models reaches only that vendor. pi also lets each role
 choose, flag by flag, what it loads from the repository, which is what keeps the reviewer and the
 spec check from the instructions of the branch they read. What it lacks, Fournil does around it:
-it caps a run's spending from the cost pi reports, and reads the outcome from the agent's last
-message.
+it caps a run's spending from what the model gateway counts, and reads the outcome from the
+agent's last message.
+
+## What a run used is counted on the way to its model, not from what it says
+
+The agent's commands run as the engine's user and can write to the engine's output, and the
+author's and the releaser's extensions run inside the engine: whatever the engine reports, on its
+output or through any channel the run's processes reach, the agent can forge. The provider's own
+reports are counted per key, after the fact, and cannot stop a run halfway through its budget.
+The [model gateway](/architecture/model-gateway/) sits on the only path from a run to its model
+and holds the credential the run never gets, so the usage it reads in the provider's answers is
+the provider's, and it refuses the next call once the budget is spent. It costs a hop on every
+call and a component to deploy for the run pods.
+
+## The run pods' gateway is a process of its own
+
+`fournil gateway` takes the agents' traffic in a pod that holds no forge credential, no database
+and no key file, only the credentials of the runs under way, and it lives in the cluster, where a
+NetworkPolicy admits the run pods to it, whether `fournil run` runs there or drives the cluster
+through a kubeconfig. `fournil run` drives it through a control API rather than sharing a store
+with it, so the gateway needs nothing of Fournil's configuration. Runs on Fournil's host reach a
+gateway inside `fournil run`: the local runner is no boundary, and a process more would guard
+nothing there. Run containers reach it there too, as they reach the broker: `fournil run` runs on
+their host, which their firewall keeps them from but for those two ports, and a process more
+would draw no boundary the firewall does not already draw.
 
 ## Fournil couples to pi's binary and nothing about how it was installed
 

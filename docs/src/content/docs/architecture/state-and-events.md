@@ -2,7 +2,7 @@
 title: State and events
 description: "Where state lives, and the event log Fournil appends to."
 sidebar:
-  order: 13
+  order: 14
 ---
 
 Fournil keeps no state of its own that a forge already holds: the label on an issue is a
@@ -50,10 +50,10 @@ issue's title and the profile it counts against, `null` for the defaults, and
 run ended (`finished` with the outcome's name,
 `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that died with Fournil), its
 `tokens` and its `costUsd`, null when its model has no price, and when it started and ended. A
-spent budget or cap is reported with its `unit`, what was `spent` and the `limit`. An engine reports a run's cost only when it ends the run by
-itself, with an outcome or on the spent budget; a cancelled or interrupted run records no cost,
-and a crash can come before the engine reports one, so `costComplete` is true only for the
-first two.
+spent budget or cap is reported with its `unit`, what was `spent` and the `limit`. A run's cost is
+what the model gateway counted when the runner closed it, so `costComplete` is true for every
+run that ended; a run whose gateway cannot be closed, and an interrupted run, record what the
+gateway had counted when the runner last read it.
 
 A release run has no ticket and no ticket manifest: its `release.json` records its repository,
 version, workspace and start, and nothing the caps count. The release circuit reports its

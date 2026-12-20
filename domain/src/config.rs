@@ -551,6 +551,7 @@ pub struct GatewayControl {
 
 /// Where a server of fournil's listens for the runs, and the URL they reach it at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
     /// The address the server binds, such as `0.0.0.0:7070`.

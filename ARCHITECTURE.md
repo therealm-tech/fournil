@@ -23,7 +23,7 @@ any of them can move to its own process without touching the others.
 | Crate | Role | Design |
 | --- | --- | --- |
 | [domain](domain/) | events, the ticket lifecycle, the ports, the configuration | [Ticket lifecycle](https://therealm-tech.github.io/fournil/architecture/ticket-lifecycle/), [State and events](https://therealm-tech.github.io/fournil/architecture/state-and-events/) |
-| [fournil](fournil/) | the binary: `run`, `ui`, `mcp`, `messages` | [Overview](https://therealm-tech.github.io/fournil/architecture/overview/) |
+| [fournil](fournil/) | the binary: `run`, `ui`, `mcp`, `gateway`, `messages` | [Overview](https://therealm-tech.github.io/fournil/architecture/overview/) |
 | [puller](puller/) | reads the forges into observations | [Components](https://therealm-tech.github.io/fournil/architecture/components/#puller) |
 | [scheduler](scheduler/) | decides each ticket's next step | [Components](https://therealm-tech.github.io/fournil/architecture/components/#scheduler) |
 | [publisher](publisher/) | pushes, opens and merges pull requests, publishes releases | [Components](https://therealm-tech.github.io/fournil/architecture/components/#publisher), [Releases](https://therealm-tech.github.io/fournil/architecture/releases/) |
@@ -34,6 +34,7 @@ any of them can move to its own process without touching the others.
 | [runner-docker](runner-docker/) | runs agents in containers of their own on a Docker or Podman host | [Run sandbox](https://therealm-tech.github.io/fournil/architecture/sandbox/#docker-runner) |
 | [runner-kubernetes](runner-kubernetes/) | runs agents in pods of their own | [Run sandbox](https://therealm-tech.github.io/fournil/architecture/sandbox/#kubernetes-runner) |
 | [engine-pi](engine-pi/) | drives the pi coding agent | [Runs](https://therealm-tech.github.io/fournil/architecture/runs/#engine) |
+| [gateway](gateway/) | holds the model credentials, gives each run a token and counts what it uses | [Model gateway](https://therealm-tech.github.io/fournil/architecture/model-gateway/) |
 | [broker](broker/) | lets the agents of a project share facts | [Broker](https://therealm-tech.github.io/fournil/architecture/broker/) |
 | [forge-github](forge-github/) | the GitHub adapter | [Forges](https://therealm-tech.github.io/fournil/architecture/forges/#github) |
 | [forge-gitlab](forge-gitlab/) | the GitLab adapter | [Forges](https://therealm-tech.github.io/fournil/architecture/forges/#gitlab) |

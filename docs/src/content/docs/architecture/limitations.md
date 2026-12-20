@@ -2,7 +2,7 @@
 title: Limitations
 description: "What the design does not handle."
 sidebar:
-  order: 17
+  order: 18
 ---
 
 What the design does not handle, as it stands. Each limitation is a property of the system; the
@@ -77,25 +77,37 @@ pages it concerns explain the design it follows from.
 - **A purge leaves a release run that names no workspace and has no `run.ended`.** Nothing ties
   such a run to a workspace, so its directory stays in the artifact store.
 - **A closed milestone whose title is not semver is not released.**
-- **Costs are the engines' own estimates** and can differ from the provider's bill: pi prices a
-  model's tokens with the catalogue of the pinned version.
+- **Costs are the model gateway's estimates** and can differ from the provider's bill: it
+  prices the tokens the provider reports with the prices of pi's catalogue of the pinned version,
+  or those an endpoint declares, and counts an answer that reports no usage from its size.
+- **The model gateway speaks the APIs pi uses**: Anthropic's messages and `OpenAI`'s chat
+  completions. An engine that calls another endpoint of a provider is refused it.
+- **A run's token and the workspace's credential cross the runs' network in clear**: the run
+  pods and containers reach the model gateway, and `fournil run` the control API of `fournil
+  gateway`, over HTTP, guarded by the NetworkPolicies, the Docker host's firewall and the tokens,
+  not by TLS.
+- **`fournil gateway` keeps its runs in memory**: when it restarts, the runs under way lose
+  their model and crash, and what they used past the last count `fournil run` read is lost. A
+  run whose `fournil run` is gone, or whose close keeps failing, keeps its token until its
+  gateway restarts, within its budget.
+- **A run's reservation counts its input by its bytes**: images, documents and a thread's
+  earlier messages cost more tokens than that, so concurrent calls can take a run that much
+  further past its budget before the provider's counts arrive.
+- **The model gateway limits each run's calls, not its connections**: it sets no cap on the
+  connections a run pod opens, nor a deadline on the headers that open a request.
+- **The model gateway forwards what the pinned version of pi sends**: a version that sends a new
+  field, beta or tool type has its calls refused until the gateway lets it through.
 - **pi does not read `.claude/skills`.** A repository's skills reach the author and the releaser
   from `.agents/skills` and `.pi/skills`; its `CLAUDE.md` is read only where it has no
   `AGENTS.md`.
-- **The agent reads the model provider's credential.** pi passes its environment on to the
-  commands it runs, the credential of the run included: the agent can print it into its
-  transcript, a file or a commit, and a prompt injected into it can send it wherever the run
-  reaches, the internet included. The Kubernetes runner keeps it to the run's own pod, where its
-  Secret is the only one, and the Docker runner to the run's own container, but not from the
-  agent.
 - **The `[env]` of the branch's `mise.toml` reaches the author's and the releaser's pi.** The
   runner gives pi itself the environment mise computes in the checked-out branch, leaving out
   only the variables the run sets. A branch whose `mise.toml` sets `NODE_OPTIONS` or a proxy
-  variable runs code inside pi, credential included. The spec check and the reviewer run no mise.
+  variable runs code inside pi, gateway token included. The spec check and the reviewer run no mise.
 - **The outcome is text the model writes.** No model is held to the outcome's schema: a last
   message without a valid outcome ends the run as crashed, and the attempt counts.
-- **A run stopped before its engine reports its usage records less than it spent**: nothing when
-  it is cancelled or dies with Fournil, and the budgets and caps count what it records.
+- **A run that dies with Fournil records what the gateway had counted** when its manifest was
+  last saved, and the budgets and caps count that.
 - **A new credentials key leaves the stored credentials sealed.** There is no rotation: each
   provider's credential is entered again under the new key.
 - **A release run stopped with Fournil has no `run.ended`**: only the release circuit's memory

@@ -18,15 +18,18 @@ flowchart LR
     runner -->|"fetch before each run"| mirrors[("mirrors")]
     broker["broker"]
   end
+  gateway["model gateway<br/>holds the workspace's credential"]
   subgraph sandbox["sandbox: a process, a container or a pod, no forge credential"]
     engine["engine: pi"] -->|"tools"| workspace[("workspace<br/>ticket's repository at its base commit")]
     engine -->|"read-only"| copies[("mirror copies<br/>catalogue.json")]
   end
   runner -->|"prepare, then start"| engine
   mirrors -->|"copy"| copies
-  engine -->|"usage so far, outcome"| runner
+  engine -->|"outcome"| runner
   engine -->|"MCP over HTTP, run token<br/>author runs of a broker project"| broker
-  engine -->|"model API, the workspace's credential"| model["model provider"]
+  engine -->|"model API, run token"| gateway
+  runner -->|"open, usage, close"| gateway
+  gateway -->|"the workspace's credential"| model["model provider"]
   runner -->|"manifest, bundle, transcript"| artifacts[("artifact store")]
   artifacts -->|"result"| scheduler
 ```
@@ -45,9 +48,16 @@ that session alone, which the engine names (`Engine::holds_session`), copied fro
 state of the run that held it: the transcript, and nothing the engine loads as configuration or
 code, which that run's agent could have written there for every later run of the ticket to load.
 A session the run kept no file of cannot be resumed, nor one a run charged to another workspace
-held. Before it starts the engine, the runner
-writes the files the engine asks for into the run's engine state. It stops a run whose engine
-reports the budget spent, since the engine does not stop by itself.
+held. Before it starts the engine, the runner writes the files the engine asks for into the run's
+engine state, and opens the run at the [model gateway](/architecture/model-gateway/) with its
+model and budget, which gives the run a token of its own. While the run goes on, it follows what
+the gateway counts the run used, saves it in the manifest, and stops the run once it spends the
+budget, since the engine does not stop by itself. Once the engine ends, it closes the run at the
+gateway, which refuses its token from then on, and records what the gateway counted, whatever
+the run printed; a run that crashed once the gateway refused it a call on its spent budget ends
+as having spent it. A close that fails for a while is tried twice again; when the gateway still
+cannot close it, the run keeps what it last counted, and its token stays good until the gateway
+restarts.
 
 ## Mirrors
 
@@ -85,11 +95,11 @@ says which models have a price:
 | releaser | `done{note}`, `failed{reason}` |
 
 An engine builds the command the runner starts and reads the lines it prints; it runs nothing
-itself. What a run used is a `Usage` ([`domain/src/budget.rs`](https://github.com/therealm-tech/fournil/blob/main/domain/src/budget.rs)): its tokens,
-and its cost in dollars when its model has a price, none otherwise. The engine reports the usage
-so far while the run goes on, and the runner stops the run once that usage spends the budget; the
-end of the run reports the final usage. It reads a run's lines with a reader of that run's own,
-which keeps what earlier lines said: what the run used so far and the agent's last message.
+itself. It reads a run's lines with a reader of that run's own, which keeps what earlier lines
+said: the agent's last message. It reports no usage: the agent's commands run as the engine's
+user and can write to its output, and the author's and releaser's extensions run inside the
+engine, so nothing a run prints says what it used. The
+[model gateway](/architecture/model-gateway/) counts that instead.
 
 ## pi
 
@@ -102,25 +112,25 @@ session forks it into its own (`--fork <session>`), which carries the whole conv
 The session is one file, `sessions/<workspace>/<time>_<session>.jsonl`, and it is all a resumed
 run gets of the agent directory before it: the author runs with `--approve`, so an `AGENTS.md`,
 an extension or a `settings.json` left there would be loaded, and a `models.json` would send the
-run's requests, and its credential, to another endpoint. A session id that could name a path
+run's requests, and its gateway token, to another endpoint. A session id that could name a path
 holds no file, since `--fork` reads a session from a path. What pi would restore from a session,
 its model, tools and thinking level, the resumed run sets itself: `--model`, `--tools`, and
 `--thinking medium`, pi's default, unless the model's name carries a level.
-`PI_OFFLINE` keeps pi from calling pi.dev: it prices messages with the model catalogue of the
-pinned version. The message goes on standard input; the role's instructions go through
+`PI_OFFLINE` keeps pi from calling pi.dev. The message goes on standard input; the role's instructions go through
 `--append-system-prompt`, and end with the JSON schema of the role's outcome. pi has no
 schema-constrained output: the agent ends with a last message holding its outcome as a JSON object
 in a `json` fence, which the engine reads back into the domain's outcome types and refuses when it
 does not match.
 
-The engine reads each `message_end` and `compaction_end`, sums their `usage` into the run's tokens
-and their `usage.cost.total` into its cost, and reports the usage so far after each: pi has no
-spending cap, in dollars or in tokens, so the runner stops the run once the usage spends its
-budget. An Anthropic model has a price when pi's catalogue gives it one: at start-up, the engine
-asks pi in RPC mode for the models a placeholder Anthropic key reaches (`get_available_models`),
-and a model it does not list, or lists with no price, gets a cost of `n/a`; an endpoint's model
-has the prices its provider declares, which pi reads from the run's `models.json`. pi exits with 0 even when a
-run was aborted:
+The run's `models.json` sends pi to the model gateway: Anthropic's built-in provider gets the
+gateway's base URL, and an endpoint's model is declared under a provider of Fournil's own whose
+base URL is the gateway's, with the API of `OpenAI`. An Anthropic model has a price when pi's
+catalogue gives it one, its cache rates and the tiers of a long request included: at start-up,
+the engine asks pi in RPC mode for the models a placeholder Anthropic key reaches
+(`get_available_models`), and a model it does not list, or lists with no price, gets a cost of
+`n/a`; an endpoint's model has the input and output prices its provider declares, a cache read
+or write costing what an input does. pi has no spending cap, in dollars or in tokens. pi exits
+with 0 even when a run was aborted:
 `agent_settled` ends the run, and the stop reason of the agent's last message says whether it
 finished, hit the model's output limit or failed on an error.
 
@@ -139,8 +149,8 @@ they read declares reaches them. The runner runs no mise for them either, so the
 variable of the branch's `mise.toml`. The author and the releaser get `bash`, `edit` and `write` on
 top, and run with `--approve`: they follow the repository's `AGENTS.md`, its `.agents/skills`
 and what it declares under `.pi/`. pi asks no one before a tool call. With an agent directory of
-its own, pi reads no login of the operator's account: its credential is the one the runner sets
-for the run, from the workspace's provider. The model is set per role, by the ticket's plan.
+its own, pi reads no login of the operator's account: its key is the run's gateway token. The
+model is set per role, by the ticket's plan.
 
 The run's MCP servers are written to `mcp.json` in its agent directory: none, or for an author
 run of a project with a broker that one server, its endpoint and an `Authorization` header that

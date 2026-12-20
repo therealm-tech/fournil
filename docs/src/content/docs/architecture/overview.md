@@ -33,9 +33,11 @@ flowchart LR
     broker["broker"]
   end
 
-  subgraph sandbox["sandbox: no forge credential"]
+  subgraph sandbox["sandbox: no forge or model credential"]
     engine["engine<br/>pi"]
   end
+
+  gateway["model gateway<br/>fournil gateway, or in fournil run for local runs"]
 
   forge -->|"poll, conditional requests"| puller
   runner -->|"process, container or pod, workspace at base commit"| engine
@@ -58,13 +60,17 @@ flowchart LR
   ui -->|"accounts, workspaces, credentials"| database
   ui -->|"OAuth, OpenID Connect"| providers["login providers"]
   ui -->|"list models, to prove a credential"| models["model providers<br/>Anthropic / OpenAI-compatible"]
+  runner -->|"open, usage, close"| gateway
+  engine -->|"provider API, run token"| gateway
+  gateway -->|"workspace credential"| models
 ```
 
 ## What runs where
 
-Fournil is one binary with four commands. `fournil run` is the reconciler and the only command
-that acts on the work; `fournil ui` and `fournil mcp` read and serve, and `fournil messages`
-prints the broker's messages from the event log. `fournil ui` reads the state directory
+Fournil is one binary with five commands. `fournil run` is the reconciler and the only command
+that acts on the work; `fournil ui` and `fournil mcp` read and serve, `fournil gateway` serves
+the model gateway to the run pods, and `fournil messages` prints the broker's messages from the
+event log. `fournil ui` reads the state directory
 `fournil run` writes, so they run on the same machine, and both use the same database. The agents run in a sandbox the
 runner starts: a process of the same host under the local runner, a container of its own on the
 same host under the Docker runner, a pod of its own under the Kubernetes runner. The operator
@@ -81,6 +87,7 @@ flowchart TB
   end
   subgraph cluster["Kubernetes cluster, with the Kubernetes runner"]
     pods["run pods<br/>one per run"]
+    gateway["fournil gateway"]
   end
   laptop["a person's agent"] -->|"stdio"| mcp["fournil mcp"]
   run -->|"read, append"| state
@@ -88,6 +95,8 @@ flowchart TB
   run -->|"start, stop"| local
   run -->|"exec through the engine's socket"| containers
   run -->|"exec through the API"| pods
+  pods -->|"model API, run token"| gateway
+  run -->|"control API"| gateway
   run -->|"instance lock"| db[("PostgreSQL")]
   ui -->|"accounts, workspaces"| db
   run -->|"poll, push, merge"| forges["forges"]

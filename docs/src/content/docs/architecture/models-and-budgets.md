@@ -2,7 +2,7 @@
 title: Models and budgets
 description: "A workspace's model providers, its defaults and profiles, and the budget a run counts against."
 sidebar:
-  order: 9
+  order: 10
 ---
 
 Each workspace brings its own models and pays for them: the operator's configuration only says
@@ -104,7 +104,7 @@ flowchart TD
   labels -->|"two, or an unknown name"| human1["needs-human:<br/>profile_labels_conflict or unknown_profile"]
   plan_d --> open{"open the model's credential;<br/>a dollar budget needs a price"}
   plan_p --> open
-  open -->|"ok"| run["the run, its credential in its engine's environment alone"]
+  open -->|"ok"| run["the run, opened at the model gateway:<br/>a token of its own, its budget"]
   open -->|"no key file, or it does not open"| human2["needs-human: model_unavailable"]
   open -->|"no price"| human3["needs-human: model_unpriced"]
 ```
@@ -126,21 +126,31 @@ a model that lost its price sends the ticket to a person with `model_unpriced`.
 
 ## Where the credential goes
 
-Fournil hands the credential to the run and to nothing else. The runner sets it in the
-environment of that run's engine process alone, never in Fournil's own: an Anthropic API key as
-`ANTHROPIC_API_KEY`, a subscription token as `ANTHROPIC_OAUTH_TOKEN`, an endpoint's key as
-`FOURNIL_MODEL_API_KEY`, which the `models.json` the runner writes in the run's engine state names
-by variable rather than by value, with the endpoint's URL and prices. The engine's invocation keeps
-these variables apart from the others, in a field its `Debug` output redacts, so no log, event,
-error or file that Fournil writes carries the credential. A run pod takes it, as every variable
-of its engine, from the run's own Secret, deleted with the pod: never from its spec, an
-annotation, a log line or an error. A run container takes it, as every variable of its engine,
-from its own configuration, removed with the container: the engine's API and data root hold it
-while the run lasts, and whoever reaches either controls every container anyway.
+Fournil hands the credential to the [model gateway](/architecture/model-gateway/) and to nothing
+else: the gateway in its own memory for a run on its host, `fournil gateway` through its control
+API for a run pod. The run gets its gateway token in place of the credential, in the environment
+of its engine process alone: as `ANTHROPIC_API_KEY` for an Anthropic API key, as
+`ANTHROPIC_OAUTH_TOKEN` for a subscription, as `FOURNIL_MODEL_API_KEY` for an endpoint, which the
+`models.json` the runner writes in the run's engine state names by variable rather than by value.
+The engine's invocation keeps these variables apart from the others, in a field its `Debug`
+output redacts, so no log, event, error or file that Fournil writes carries the token. A run pod
+takes it, as every variable of its engine, from the run's own Secret, deleted with the pod: never
+from its spec, an annotation, a log line or an error. A run container takes it, as every variable
+of its engine, from its own configuration, removed with the container: the engine's API and data
+root hold it while the run lasts, and whoever reaches either controls every container anyway.
 
-The agent, though, runs its tools in that environment, so it reaches the credential like anything
-else it can read: it can print it into its transcript, write it into a file or a commit, and an
-injected prompt can send it out, since a run pod or container reaches the internet and a local run reaches
-whatever its host does. Under the local runner, a run also reads the environment of every other
-run going on, whatever workspace it belongs to. `engines.pi.pass_env` passes through only what Fournil's own environment holds,
-such as a proxy's address.
+The agent runs its tools in that environment, so it reaches the token like anything else it can
+read, and can print it, write it down or send it out. The token reaches the run's model alone,
+through the gateway alone, until the run ends or spends its budget. Under the local runner, a run
+also reads the environment of every other run going on, whatever workspace it belongs to, and
+what Fournil's account reads, the key file and the database included. `engines.pi.pass_env`
+passes through only what Fournil's own environment holds, such as a proxy's address.
+
+## What a run is charged
+
+What a run used is a `Usage`
+([`domain/src/budget.rs`](https://github.com/therealm-tech/fournil/blob/main/domain/src/budget.rs)):
+its tokens, and its cost in dollars when its model has a price, none otherwise. The model gateway
+counts it from the provider's answers; the runner follows it while the run goes on, stops the run
+once it spends the budget, and records what the gateway counted when it closes the run. Nothing
+the run prints changes it.

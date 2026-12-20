@@ -7,7 +7,7 @@ sidebar:
 
 The agents run as the account Fournil runs as, unless `[runner.kubernetes]` starts each run in a
 pod of its own, with no Secret but its own, no service account token, and a network limited to
-DNS, the broker and the internet. Fournil runs beside the cluster with a kubeconfig, or in it
+DNS, the model gateway, the broker and the internet. Fournil runs beside the cluster with a kubeconfig, or in it
 under a service account of its own; either way the cluster needs a CNI that enforces
 NetworkPolicies.
 
@@ -27,9 +27,10 @@ From a clone of the repository:
    ```
 
 2. Apply the run namespace, the role Fournil's service account `fournil/fournil` gets there, the
-   default limits of a run pod and the NetworkPolicies, after adjusting the broker's port and the labels of Fournil's pod,
-   `app.kubernetes.io/name: fournil` and `app.kubernetes.io/component: reconciler`, to your
-   deployment:
+   default limits of a run pod and the NetworkPolicies, after adjusting the ports of the broker
+   and the model gateway, the labels of Fournil's pod, `app.kubernetes.io/name: fournil` and
+   `app.kubernetes.io/component: reconciler`, and those of the gateway's,
+   `app.kubernetes.io/component: gateway`, to your deployment:
 
    ```sh
    kubectl apply --filename runner-kubernetes/manifests/namespace.yaml --filename runner-kubernetes/manifests
@@ -38,10 +39,36 @@ From a clone of the repository:
    `kubectl` applies the files of a directory alphabetically, so the namespace is applied first on
    its own: the other manifests need it to exist.
 
-3. With the broker on, give run pods a Service in front of Fournil's pod on the broker's port,
+3. Draw the control token `fournil run` drives the gateway with, and keep it in a Secret that
+   both pods mount:
+
+   ```sh
+   openssl rand -hex -out fournil-gateway-token 32
+   ```
+
+   ```sh
+   kubectl create secret generic fournil-gateway --namespace fournil --from-file=token=fournil-gateway-token
+   ```
+
+4. Run [`fournil gateway`](/reference/command-line/#fournil-gateway), the
+   [model gateway](/architecture/model-gateway/) the run pods reach their model through, in a pod
+   of the `fournil` namespace with the gateway's labels, from an image holding the `fournil`
+   binary, the Secret mounted under `/run/secrets/fournil-gateway`, behind a Service
+   `fournil-gateway` on its two ports:
+
+   ```sh
+   fournil gateway --url http://fournil-gateway.fournil.svc:7080 --control-token-file /run/secrets/fournil-gateway/token
+   ```
+
+   Set the control URL and the token's path in `runner.kubernetes.gateway`. Beside the cluster,
+   Fournil reaches the control port through a way of yours that only it takes, such as
+   `kubectl port-forward service/fournil-gateway 7081 --namespace fournil` and
+   `url = "http://127.0.0.1:7081"`.
+
+5. With the broker on, give run pods a Service in front of Fournil's pod on the broker's port,
    and set its URL in `runner.kubernetes.broker`.
 
-4. Set [`[runner.kubernetes]`](/reference/configuration/#runnerkubernetes) in the configuration,
+6. Set [`[runner.kubernetes]`](/reference/configuration/#runnerkubernetes) in the configuration,
    and start `fournil run` in the cluster, or beside it with `kubeconfig`.
 
 `fournil run` refuses to start when no NetworkPolicy of the namespace isolates the run pods, or

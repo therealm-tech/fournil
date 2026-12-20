@@ -2,7 +2,7 @@
 title: Sign-in and tokens
 description: "Accounts, login providers, sessions, API tokens and calls from other sites."
 sidebar:
-  order: 10
+  order: 11
 ---
 
 `fournil ui` has accounts of its own: people sign in to Fournil, not to a forge. Who may sign in,

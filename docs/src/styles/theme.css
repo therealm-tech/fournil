@@ -1,0 +1,33 @@
+/* The logo's colours: its bright orange #f28c28 is the accent in dark mode, its rust #c4572e in
+   light mode, darkened to #bf552d there for 4.6:1 on white (the logo's own gives 4.4); its cream
+   #f6ebdd and charcoal #2b2b2b warm the grays. */
+
+:root {
+	--sl-color-accent-low: #3a1d10;
+	--sl-color-accent: #c4572e;
+	--sl-color-accent-high: #f28c28;
+	--sl-color-white: #ffffff;
+	--sl-color-gray-1: #f6ebdd;
+	--sl-color-gray-2: #d6cbbd;
+	--sl-color-gray-3: #a59a8c;
+	--sl-color-gray-4: #6b6157;
+	--sl-color-gray-5: #4a423b;
+	--sl-color-gray-6: #2e2823;
+	--sl-color-black: #1c1915;
+}
+
+:root[data-theme="light"] {
+	--sl-color-accent-low: #f6ebdd;
+	--sl-color-accent: #bf552d;
+	--sl-color-accent-high: #5e2814;
+	--sl-color-white: #1c1915;
+	--sl-color-gray-1: #2b2b2b;
+	--sl-color-gray-2: #3f3832;
+	--sl-color-gray-3: #6b6157;
+	--sl-color-gray-4: #8c8176;
+	--sl-color-gray-5: #c2b8ad;
+	--sl-color-gray-6: #ece3d7;
+	--sl-color-gray-7: #f8f3ec;
+	--sl-color-black: #ffffff;
+	--sl-color-text-accent: var(--sl-color-accent);
+}

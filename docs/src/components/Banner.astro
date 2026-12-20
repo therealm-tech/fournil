@@ -1,0 +1,34 @@
+---
+import Default from "@astrojs/starlight/components/Banner.astro";
+import { readSiteBuild } from "../versions.ts";
+
+const { versions, current } = readSiteBuild(process.env);
+const latest = versions.find((v) => v.latest);
+const notice =
+	current && !current.latest && latest
+		? current.label === "next"
+			? "the unreleased development version"
+			: "an older release"
+		: undefined;
+---
+
+{
+	notice && latest && (
+		<div class="sl-banner version-banner" data-pagefind-ignore>
+			This is the documentation of {notice}. <a href={latest.path}>Read the latest release's</a>.
+		</div>
+	)
+}
+<Default />
+
+<style>
+	.version-banner {
+		padding: var(--sl-nav-pad-y) var(--sl-nav-pad-x);
+		background-color: var(--sl-color-bg-accent);
+		color: var(--sl-color-text-invert);
+		text-align: center;
+	}
+	.version-banner a {
+		color: var(--sl-color-text-invert);
+	}
+</style>

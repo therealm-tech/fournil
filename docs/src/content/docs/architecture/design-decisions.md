@@ -1,0 +1,240 @@
+---
+title: Design decisions
+description: "The choices a newcomer would question, and what each trades away."
+sidebar:
+  order: 14
+---
+
+The choices a newcomer would otherwise question, each with what it gains and what it gives up.
+
+## Pull, not push
+
+Fournil polls the forge and exposes no endpoint: nothing reaches it from the
+outside, on-premises included. The broker listens for the runs Fournil started only: on the
+loopback, or on the pod network behind a NetworkPolicy that admits run pods alone, on its port.
+Conditional requests keep polling cheap. Webhooks would need an inbound endpoint and would still need polling to recover what was missed while Fournil was down.
+`fournil ui` is the one endpoint reachable from outside, as a process of its own that only
+browsers and API clients call: `fournil run` stays closed, and stopping the UI changes nothing to
+the work.
+
+## The UI reads, the forge decides
+
+Everything the UI shows stays possible without it, and it
+holds no state of its own: an answer, a label or a merge happens on the forge, where the people
+working on the issue see it and where Fournil reads it back. A button in the UI would be a second
+way to change a ticket that the forge's permissions and history do not cover.
+
+## The API first, the UI its first client
+
+The single-page app reads only the public API, so
+anything it shows, another UI or a script can show too, and the API cannot fall behind it.
+
+## The UI has accounts of its own
+
+People sign in to Fournil, not to a forge: a team adopts it
+without an OAuth client on each forge, and a login provider is a convenience on top of a local
+account rather than the only door. Credentials live in PostgreSQL, which Fournil already needs,
+so that a token can be listed and revoked by its owner and every session of an account dropped
+at once; a signed token would need a key per instance and a revocation list in the
+configuration. Every secret is stored as a hash, so the database holds nothing that signs in.
+
+## Sessions are signed, and checked against the account
+
+A signed cookie keeps the UI free of a
+session table, yet a session is never longer-lived than its account's state: each request reads
+the account, and the epoch it carries makes "log this person out everywhere" one counter rather
+than a list of sessions to find. The price is a database read per request, which the API's reads
+already outweigh.
+
+## The forge holds the state, the event log holds the history
+
+Labels are visible to the people
+working on the issues and survive any crash of Fournil. Event sourcing would give Fournil a second
+truth to reconcile with the forge each time a person changes a label by hand.
+
+## One port per forge, shaped by Fournil's verbs
+
+GitHub and GitLab differ on scoped labels,
+checks versus pipelines, dependency links and group milestones. A port mirroring either API would
+make the other adapter a translation layer; a port listing what Fournil needs keeps both adapters
+honest. Several forges at once are several adapters behind the same port.
+
+## A ticket is one repository
+
+A ticket ends in one pull request, which one forge merges on its
+own gates. A ticket spanning repositories would need a merge atomic across them, which no forge
+offers; several tickets linked by `Depends-on:` merge in order instead, each through its own
+gates.
+
+## Context is mirrored, not lent
+
+Agents read other repositories through mirrors that the runner
+fetches with the operator's credential, outside the sandbox. A credential inside it, even a
+read-only one, could be exfiltrated and would reach everything it sees. Which repositories a
+project reads is the operator's setting: a repository declaring its own context would let a pull
+request widen what the next agent reads.
+
+## Runner, engine and model are three separate choices
+
+The runner decides where an agent runs,
+the engine which agent, the model which model inside it. Any runner works with any engine, and
+anyone can add an engine without touching how runs are scheduled or sandboxed. Being agnostic at
+the model level instead would mean writing an agent loop of Fournil's own; engines bring theirs.
+
+## Engines are CLIs run as subprocesses
+
+A process per run contains its crashes, and the CLI's
+JSON stream carries the session, the cost and the outcome. Embedding a language-specific agent SDK
+would tie Fournil to that language and to one vendor.
+
+## pi is the engine
+
+A model provider is an Anthropic API key, a Claude subscription token or
+any OpenAI-compatible endpoint, and pi speaks to all of them, with the price of the models it
+knows; an engine bound to one vendor's models reaches only that vendor. pi also lets each role
+choose, flag by flag, what it loads from the repository, which is what keeps the reviewer and the
+spec check from the instructions of the branch they read. What it lacks, Fournil does around it:
+it caps a run's spending from the cost pi reports, and reads the outcome from the agent's last
+message.
+
+## Fournil couples to pi's binary and nothing about how it was installed
+
+`[runner.local.pi]`
+names the binary, a bare name resolved on the `PATH` once, at start-up, so that every run launches the
+same absolute path. Fournil starts it once with the `PATH` and an empty home, as a run does, and
+refuses to start when that fails: a launcher that reads its configuration from `HOME`, such as a
+version manager's shim, would otherwise fail in every run. The operator names the real binary in
+that case; settings of another engine would sit in a section of their own beside pi's.
+
+## The agent writes, Fournil publishes
+
+The sandbox never holds a forge credential: any
+credential an agent can reach, an injected prompt can exfiltrate. The agent's only output is a git
+bundle. A bundle carries commits and nothing else, no hooks and no git configuration, so fetching
+it into the publisher's own clone runs nothing the agent wrote. The publisher can also sign what it
+pushes, which the agent cannot.
+
+## Agents share facts through the broker, not requests
+
+Tickets of one project often meet at
+a contract, an API one repository serves and another calls, while they run in parallel. A fact
+posted once and kept in the log costs nothing to the agents it does not concern and survives any
+restart; a request would make one agent wait on another, which `Depends-on:` already expresses
+and the forge enforces. A message stays within its project, like the mirrors: projects share no
+context.
+
+## The broker is the sandbox's only way to the other agents, and it is an MCP server
+
+An engine already speaks
+MCP, so the broker needs nothing engine-specific beyond mounting a server. It carries text and
+acts on nothing: no forge call, no other project's data, nothing a run could use to widen its
+power. A token per run, revoked when the run ends, makes it safe to reach from a runner that
+isolates the agent, whatever else that runner exposes. A message travels from one agent to every
+other of the project, so it is the one way an injected prompt could spread: every message is
+framed as untrusted data, the reviewer never sees one, and only the author, whose change the
+reviewer and the CI still check, can post one.
+
+## A run pod sleeps, the runner drives it
+
+Starting the engine through `exec` into a pod already
+up keeps the local runner's lifecycle whole: the same layout, the same reading of the output, the
+same bundle and state checks, with the pod as one more place to run in. The run's files travel as
+an archive over the API instead of through a shared volume, so a run pod mounts nothing another
+run or Fournil can see, and a node needs no storage of Fournil's. The pod's variables sit in a
+Secret of the run's own because a pod spec is readable by whoever can list pods; the mise
+environment, which holds no credential, goes on the engine's command line.
+
+## The cluster enforces the network, Fournil checks it does
+
+A NetworkPolicy is the one egress
+control every conformant cluster offers, and the CNI applies it outside the pod, where an agent
+cannot undo it. The internet is allowed as the address ranges outside the private and reserved
+ones, since a policy cannot name domains; those ranges hold the cluster's pods, services and
+nodes, and the clouds' metadata endpoints. Policies add up, other kinds of policy can allow more,
+and a CNI may enforce none, so reading the namespace's policies proves little: a run pod started
+at start-up tries the addresses a run must not reach, and Fournil refuses to run agents when it
+reaches one.
+
+## The reviewer comments, it does not approve
+
+On both forges the author of a pull request
+cannot approve it, and the publisher opens it. An AI approval must not satisfy a human review
+requirement either.
+
+## Auto-merge is the forge's
+
+When Fournil's gates pass it enables the forge's native
+auto-merge (GitHub auto-merge, GitLab merge when pipeline succeeds or merge trains) instead of
+calling merge itself. The forge evaluates branch protection at the moment of the merge, not
+seconds before, and a repository that requires a human approval gets "merged as soon as a person
+approves" without Fournil knowing its rules.
+
+## A closed milestone triggers the release
+
+One path covers both modes: `auto_release` only
+decides who closes the milestone. A person closing it is an explicit decision, which removes the
+race with a ticket added at the last moment and the case of a freshly created, still empty
+milestone.
+
+## An agent makes the release commit, the repository's CI publishes
+
+What a release bumps
+depends on the stack (`pyproject.toml` and `uv.lock`, `Cargo.toml`, a chart's `Chart.yaml`), and
+no convention for it is shared widely enough for Fournil to require one of the repositories it
+manages. The releaser is an agent, so it reads how the repository releases from its own skill or
+`AGENTS.md`, and falls back on the ecosystem's standard tools. It runs in the sandbox like the
+author, without a forge credential, and its commit reaches the default branch through a pull
+request: the repository's CI checks it, and a person merges it, since the version manifests are
+sensitive paths. Building and publishing the artifacts stays with the repository's CI, started by
+the tag: Fournil holds no registry credential and runs no build step on the operator side. The
+tag goes on the merge commit, because a squash or a merge commit is not the commit the releaser
+made.
+
+## A release run goes on in the background
+
+It takes as long as an agent takes; run within the
+tick, it would hold every ticket of every repository until it ended. The circuit keeps the run
+in memory, so a restart only starts it again.
+
+## Release notes come from git, written by the releaser and checked by Fournil
+
+The tag
+contains everything merged on the default branch; notes built from the milestone's issues would
+leave out whatever landed outside it. The releaser writes them for the project's users, from the
+pull requests merged since the previous tag, listed when the release run starts. A note is
+published to the outside and must not invent anything, so each line cites its pull requests,
+Fournil checks the citations against that list before anything is published, renders the links
+itself, and puts the note in the release pull request for a person to read and edit before
+merging. A note that does not check out falls back on the pull requests' titles and labels,
+which a model does not write.
+
+## A budget counts in one unit
+
+Dollars measure what a run costs, tokens what a model with no
+price, a local one for instance, consumes: a budget in either says what it caps, while a sum of
+both would mean nothing. Every run records its tokens, and its dollars when its model has a price,
+so the UI and the API show both side by side and a budget in tokens counts every run. A budget in
+dollars refuses a model with no price, which it could not count. The scheduler reads the
+workspaces' budgets again before each pass over the tickets, so a workspace raises or lowers a
+budget without a restart: a ticket's next attempt gets what the new budget leaves of what its
+runs already spent, and a ticket already past it stops. A change of unit counts that spend in the
+new unit, tokens always being known; when a run of the ticket has no price, its spend has no
+dollar value, and the ticket goes to a person.
+
+## Models and budgets belong to the workspace, not to the operator's file
+
+A team picks its
+providers, pays for its models and caps its spending; the operator's file says what Fournil may
+reach, never what a team spends. `fournil run` refuses a file that still sets `[roles]` or
+`[budgets]`, naming the workspace's *Profiles* page, rather than running on settings it would
+otherwise ignore.
+
+## Skills live in the repository
+
+Fournil fetches nothing: the instructions an agent follows are
+files at a commit, and the commit is recorded in the run's events.
+
+## Rust, one static binary
+
+The CLI, the reconciler, the MCP server and the UI ship as one
+binary, deployable on-premises without a runtime: the UI's built assets are embedded in it.

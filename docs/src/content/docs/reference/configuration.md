@@ -1,13 +1,13 @@
 ---
 title: Configuration
-description: Every key of fournil.toml, its type, its default, what reads it, and an example.
+description: "Every key of fournil.toml, its type, its default, what reads it, and an example."
 sidebar:
   order: 1
 ---
 
 `fournil run`, `fournil ui` and `fournil mcp` read the operator's configuration from a TOML file,
 `fournil.toml` in the current directory unless [`--config-file`](/reference/command-line/) names
-another. It says what fournil may do and reach; how a team's tickets run, their models and budgets,
+another. It says what Fournil may do and reach; how a team's tickets run, their models and budgets,
 is each workspace's, set in the UI (see [Models and budgets](/guides/models-and-budgets/)).
 
 - **Credentials stay in files** the configuration points to, never in the file itself: a key, a
@@ -43,7 +43,7 @@ The PostgreSQL database that holds the instance lock, the UI's accounts and the 
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `database.url` | string | required | `run`, `ui` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The account owns the database: fournil creates its tables there. |
+| `database.url` | string | required | `run`, `ui` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The account owns the database: Fournil creates its tables there. |
 | `database.password_file` | path | none | `run`, `ui` | The password, when the server asks for one. |
 
 ```toml
@@ -54,7 +54,7 @@ password_file = "/run/secrets/postgres-password"
 
 ## `[forges.<name>]`
 
-Each forge fournil reads or manages, named by the operator: a repository is a forge's name and a
+Each forge Fournil reads or manages, named by the operator: a repository is a forge's name and a
 path. At least one is required. See [Forges](/architecture/forges/).
 
 | Key | Type | Default | Applies to | Description |
@@ -62,7 +62,7 @@ path. At least one is required. See [Forges](/architecture/forges/).
 | `forges.<name>.kind` | `github` or `gitlab` | required | `run`, `ui`, `mcp` | Which adapter speaks to it. |
 | `forges.<name>.url` | URL | `https://github.com` for `github`; required for `gitlab` | `run`, `ui`, `mcp` | Where the forge serves its web pages. A GitLab instance must be served over `https`. |
 | `forges.<name>.api_url` | URL | `https://api.github.com` | `github` | The REST API of a GitHub Enterprise Server. |
-| `forges.<name>.app_id` | integer | required for `github` | `github` | The GitHub App fournil authenticates as. |
+| `forges.<name>.app_id` | integer | required for `github` | `github` | The GitHub App Fournil authenticates as. |
 | `forges.<name>.private_key_file` | path | required for `github` | `github` | The GitHub App's private key, a PEM file. |
 | `forges.<name>.token_file` | path | required for `gitlab` | `gitlab` | An access token with the `api` scope and the Maintainer role on the managed projects. |
 
@@ -80,11 +80,11 @@ token_file = "/run/secrets/gitlab-token"
 
 The GitHub App has read and write access to contents, issues, pull requests, actions and
 workflows, and read access to checks, commit statuses and metadata, and is installed on every
-owner whose repositories fournil reads or manages.
+owner whose repositories Fournil reads or manages.
 
 ## `[[projects]]`
 
-The repositories fournil manages, grouped into projects whose agents share a context. At least one
+The repositories Fournil manages, grouped into projects whose agents share a context. At least one
 is required. See [Runs](/architecture/runs/#mirrors) for the mirrors and
 [Broker](/architecture/broker/).
 
@@ -113,7 +113,7 @@ The repositories of a project, each in one project only.
 | `projects[].repositories[].concurrency` | integer ≥ 1 | `1` | `run` | How many of its tickets run at once. |
 | `projects[].repositories[].auto_merge` | boolean | `false` | `run` | Enables the forge's native auto-merge once every gate passes. Needs a required CI check on the repository. |
 | `projects[].repositories[].auto_release.enabled` | boolean | `false` | `run` | Closes the active milestone once it is complete, which starts its release. |
-| `projects[].repositories[].auto_release.grace` | duration | `1h` | `run` | How long the milestone stays complete before fournil closes it. |
+| `projects[].repositories[].auto_release.grace` | duration | `1h` | `run` | How long the milestone stays complete before Fournil closes it. |
 | `projects[].repositories[].allowed_authors` | list of strings | anyone | `run` | When set, only the issues of these accounts become tickets. |
 | `projects[].repositories[].sensitive_paths` | list of globs | none | `run` | Paths that turn auto-merge off for a pull request touching them, on top of the [built-in ones](/architecture/invariants/). `**` stands for any number of directories, `*` for any part of a name. |
 | `projects[].repositories[].max_diff_lines` | integer | `1000` | `run` | Above this many changed lines, auto-merge is off for the pull request. |
@@ -152,7 +152,7 @@ The settings of the engine, [pi](/architecture/runs/#engine).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `engines.pi.pass_env` | list of strings | none | `run`, both runners | The variables of fournil's own environment the engine receives, such as a proxy's. It gets no other. A run's model credential comes from its workspace's provider, never from here. |
+| `engines.pi.pass_env` | list of strings | none | `run`, both runners | The variables of Fournil's own environment the engine receives, such as a proxy's. It gets no other. A run's model credential comes from its workspace's provider, never from here. |
 
 ```toml
 [engines.pi]
@@ -166,7 +166,7 @@ What every runner shares. See [Runs](/architecture/runs/) and
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `runner.env` | table of strings | none | `run`, both runners; `ui` | Variables every run gets, over everything fournil sets. `fournil ui` passes them to pi when it lists the models' prices. |
+| `runner.env` | table of strings | none | `run`, both runners; `ui` | Variables every run gets, over everything Fournil sets. `fournil ui` passes them to pi when it lists the models' prices. |
 | `runner.identity.name` | string | `fournil` | `run`, both runners | The name the agents' commits are from. |
 | `runner.identity.email` | string | `fournil@localhost` | `run`, both runners | The email the agents' commits are from. |
 | `runner.stop_grace` | duration | `10s` | `run`, both runners | How long an engine asked to stop has before it is killed. |
@@ -181,15 +181,15 @@ stop_grace = "10s"
 ## `[runner.local]`
 
 The programs and the home runs start from. The local runner is the default: it runs the agents as
-processes of fournil's host. The Kubernetes runner prepares each run on that host too, with the
+processes of Fournil's host. The Kubernetes runner prepares each run on that host too, with the
 same git and home.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `runner.local.home` | path | an empty home | `run`, both runners | The directory each run's home starts as a copy of, the agents' own dotfiles. The home of the account fournil runs as is never the agent's. |
-| `runner.local.git` | path | `git` | `run`, both runners | The git fournil prepares workspaces and bundles with. |
+| `runner.local.home` | path | an empty home | `run`, both runners | The directory each run's home starts as a copy of, the agents' own dotfiles. The home of the account Fournil runs as is never the agent's. |
+| `runner.local.git` | path | `git` | `run`, both runners | The git Fournil prepares workspaces and bundles with. |
 | `runner.local.mise` | path | `mise` | `run`, local runner | The mise that installs each repository's tools for the author and the releaser. |
-| `runner.local.pi.program` | path | `pi` | `run`, both runners; `ui` | pi's binary. A bare name is looked up on the `PATH` when fournil starts, and every run launches the absolute path found. `fournil run` refuses to start when it is not found or does not start with an empty home: name the binary a launcher such as a version manager's shim runs (`mise which pi`). Under the Kubernetes runner, and in `fournil ui`, it only lists the models and their prices. |
+| `runner.local.pi.program` | path | `pi` | `run`, both runners; `ui` | pi's binary. A bare name is looked up on the `PATH` when Fournil starts, and every run launches the absolute path found. `fournil run` refuses to start when it is not found or does not start with an empty home: name the binary a launcher such as a version manager's shim runs (`mise which pi`). Under the Kubernetes runner, and in `fournil ui`, it only lists the models and their prices. |
 
 ```toml
 [runner.local]
@@ -203,7 +203,7 @@ program = "/usr/local/bin/pi"
 
 ## `[runner.kubernetes]`
 
-Starts each run in a Kubernetes pod of its own instead of a process of fournil's host. See
+Starts each run in a Kubernetes pod of its own instead of a process of Fournil's host. See
 [Isolate the runs in Kubernetes](/guides/kubernetes-runner/) and
 [Run sandbox](/architecture/sandbox/).
 
@@ -211,14 +211,14 @@ Starts each run in a Kubernetes pod of its own instead of a process of fournil's
 | --- | --- | --- | --- | --- |
 | `runner.kubernetes.image` | string | required | Kubernetes runner | The image the run pods start from, with pi, Node.js, git and mise. |
 | `runner.kubernetes.namespace` | string | `fournil-runs` | Kubernetes runner | The namespace of the run pods, which holds nothing else and serves one instance. |
-| `runner.kubernetes.kubeconfig` | path | the cluster fournil runs in | Kubernetes runner | A kubeconfig, its current context used, when fournil runs beside the cluster. |
+| `runner.kubernetes.kubeconfig` | path | the cluster Fournil runs in | Kubernetes runner | A kubeconfig, its current context used, when Fournil runs beside the cluster. |
 | `runner.kubernetes.runtime_class` | string | none | Kubernetes runner | The `RuntimeClass` the run pods run with, a sandboxing runtime such as gVisor's. |
 | `runner.kubernetes.requests` | table of strings | none | Kubernetes runner | The resources each run pod requests, as Kubernetes quantities. |
 | `runner.kubernetes.limits` | table of strings | none | Kubernetes runner | The resource limits of each run pod, as Kubernetes quantities. |
 | `runner.kubernetes.storage` | string | none | Kubernetes runner | The most disk a run's files may take, as a Kubernetes quantity: the size of the pod's two empty directories. |
 | `runner.kubernetes.start_timeout` | duration | `5m` | Kubernetes runner | How long a run pod may take to start, its image pulled. |
-| `runner.kubernetes.deadline` | duration | `24h` | Kubernetes runner | How long a run pod may live: the cluster kills it past that, whatever becomes of fournil. |
-| `runner.kubernetes.broker.listen` | address | none | Kubernetes runner | Where the broker binds for the run pods, such as `0.0.0.0:7070`. Needed when a project turns the broker on; refused alongside `kubeconfig`, since fournil must then run in the cluster. |
+| `runner.kubernetes.deadline` | duration | `24h` | Kubernetes runner | How long a run pod may live: the cluster kills it past that, whatever becomes of Fournil. |
+| `runner.kubernetes.broker.listen` | address | none | Kubernetes runner | Where the broker binds for the run pods, such as `0.0.0.0:7070`. Needed when a project turns the broker on; refused alongside `kubeconfig`, since Fournil must then run in the cluster. |
 | `runner.kubernetes.broker.url` | URL | none | Kubernetes runner | The URL the run pods reach the broker at, such as a Service's. |
 
 ```toml
@@ -234,7 +234,7 @@ deadline = "24h"
 broker = { listen = "0.0.0.0:7070", url = "http://fournil-broker.fournil.svc:7070" }
 ```
 
-Beside the cluster rather than in it, fournil names its kubeconfig, and runs no broker for the
+Beside the cluster rather than in it, Fournil names its kubeconfig, and runs no broker for the
 pods:
 
 ```toml
@@ -247,7 +247,7 @@ kubeconfig = "/etc/fournil/kubeconfig"
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `timing.poll_interval` | duration | `1m` | `run`, `ui` | How often fournil reads the forges. `fournil ui` reads them at the same pace, which adds to what `fournil run` spends of their API quota. |
+| `timing.poll_interval` | duration | `1m` | `run`, `ui` | How often Fournil reads the forges. `fournil ui` reads them at the same pace, which adds to what `fournil run` spends of their API quota. |
 | `timing.ci_timeout` | duration | `1h` | `run` | How long CI may stay pending before the ticket goes to `needs-human`. |
 | `timing.reminder_interval` | duration | `24h` | `run`, `ui` | How often an unanswered question is recalled on the issue. |
 | `timing.close_unanswered_after` | duration | never | `run` | Closes an issue whose question stays unanswered this long. |

@@ -1,16 +1,16 @@
 ---
 title: Command line
-description: fournil's commands, their options and the environment variables that set them.
+description: "Fournil's commands, their options and the environment variables that set them."
 sidebar:
   order: 2
 ---
 
-fournil is one binary with four commands. Every option is also set by its environment variable;
+Fournil is one binary with four commands. Every option is also set by its environment variable;
 the option on the command line wins over the variable.
 
 | Command | What it does |
 | --- | --- |
-| `fournil run` | Reconciles the forges with the tickets on every tick, until stopped. See [Deploy fournil](/guides/deploy/). |
+| `fournil run` | Reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/guides/deploy/). |
 | `fournil ui` | Serves the web UI and its API. See [Serve the web UI](/guides/web-ui/). |
 | `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/guides/tickets-from-your-agent/). |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/guides/agent-messages/). |
@@ -46,7 +46,7 @@ It takes no option of its own.
 
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
-| `FOURNIL_STATE_DIR` | `--state-dir` | required | fournil's state directory, which holds the event log. |
+| `FOURNIL_STATE_DIR` | `--state-dir` | required | Fournil's state directory, which holds the event log. |
 | `FOURNIL_MESSAGES_PROJECT` | `--project` | all | Only the messages of this project. |
 | `FOURNIL_MESSAGES_FORGE` | `--forge` | all | Only the messages posted from this forge. |
 | `FOURNIL_MESSAGES_REPOSITORY` | `--repository` | all | Only the messages posted from this repository, its path on its forge. |

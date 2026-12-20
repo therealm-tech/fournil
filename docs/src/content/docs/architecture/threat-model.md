@@ -1,0 +1,98 @@
+---
+title: Threat model
+description: "The assets Fournil protects, the attacks on them, and what stops each."
+sidebar:
+  order: 16
+---
+
+The assets Fournil protects, the attacks on each, and what stops them. The trust boundaries:
+
+```mermaid
+flowchart LR
+  subgraph operator["operator side: forge credentials, database credentials, keys"]
+    run["fournil run"]
+    ui["fournil ui"]
+    files[("configuration and the files it names")]
+  end
+  subgraph sandbox["run sandbox: the run's model credential and broker token alone"]
+    agent["agent"]
+  end
+  subgraph outside["outside"]
+    browser["browsers and API clients"]
+    forges["forges: issues anyone may write"]
+    internet["internet"]
+  end
+  browser -->|"session or API token, origin checked"| ui
+  forges -->|"issues, comments, labels: untrusted text"| run
+  run -->|"bundle in, nothing out but the run's own files"| agent
+  agent -->|"whatever the run reaches"| internet
+  agent -->|"MCP with a run token"| run
+```
+
+Under the local runner the sandbox is no boundary: the agent reads what Fournil's account reads
+([Run sandbox](/architecture/sandbox/)).
+
+| Asset | Attack | What stops it |
+| --- | --- | --- |
+| passwords | a copy of the database | Argon2id with a salt per hash; no password, link or token is stored in a form that signs in |
+| passwords | guessing online | in 15 minutes, 5 failures per account and address, 50 per account and 20 per address, counted before the check; a decoy verification, the same 401 for every refusal |
+| passwords | locking a person out | one address takes at most 5 tries at an account; the account's own limit takes 50 |
+| passwords | exhausting the host with Argon2 | as many hashes at once as cores; links checked before hashing |
+| passwords | a person who knows the old one | a change drops every session of the account; a reset also deletes its API tokens and linked identities |
+| invitation and reset links | a copy of the database, or of the logs | only their SHA-256 is stored; neither the secret nor the URL is logged |
+| invitation and reset links | interception or replay | 256 bits, after the `#`, used once, valid seven days, a new reset link or a password change voiding the pending ones |
+| invitation and reset links | an admin's session stolen, or an admin removed | no link sets the super admin's password; every link dies with its creator's admin role, active account or session epoch |
+| the super admin | an account registered with its email ahead of the configuration | that account loses its identities, tokens and reset links as it becomes the super admin |
+| API tokens | a copy of the database | only their SHA-256 is stored |
+| API tokens | a token leaked | one workspace, its owner's role there, 1 to 90 days, revoked by its owner or with their membership, refused once the account is disabled, spotted by its prefix |
+| API tokens | a stolen token escalating | no token creates a token, nor manages any account |
+| linked identities | a provider account claiming someone's email | sign-up only on a verified email the allowlist names, never onto an existing account |
+| linked identities | linking the attacker's identity to a victim's account | linking takes the victim's session and the UI's own page, and the `state` of the login cookie |
+| linked identities | one identity on two accounts | unique per provider and subject |
+| session cookies | forgery or tampering | HMAC-SHA256 under a key derived for cookies only |
+| session cookies | theft | `HttpOnly`, `Secure` and `__Host-` over https, eight hours, logout revocation, the epoch |
+| session cookies | another site acting as the person | `SameSite=Lax`, the origin check on every change, a CSP with no inline script |
+| workspace content | a stranger guessing slugs | 404 alike for a missing workspace and one the caller is not a member of, before any redirect |
+| workspace content | a removed member's session or API token | the membership read on every request and before every batch of an open update stream; their tokens for the workspace deleted |
+| workspace content | an admin raising themselves or a friend | admins manage members and viewers only; owners alone grant admin or owner |
+| workspace content | an old link leading to another workspace | a slug stays its workspace's for good, and taken by none once it is deleted |
+| workspace slugs | an account listing them through `slug-taken` | slugs are not secret: one grants nothing without a membership |
+| workspace content | an account attaching repositories it should not read | only an instance admin attaches, and lists the instance's repositories |
+| workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays, and a run or a message through the workspace it was charged to: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
+| workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the local runner gives none, its agents reading what Fournil's account reads ([Limitations](/architecture/limitations/)) |
+| workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
+| what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
+| member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
+| member invitations | a workspace admin letting in someone the allowlist refuses | a member invitation creates no account |
+| member invitations | an admin demoted or removed | a link works only while its creator still grants its role |
+| member invitations | a look-alike workspace joining a person who opens its link | the page shows the workspace's name and the role, and joins only on a click |
+| member invitations | the secret left in the browser or a URL during a provider login | it goes in the login form's body and, as its SHA-256, in the sealed login cookie of that login alone, never in storage, a URL or a log |
+| provider logins | another site starting a login, to sign a browser in to an account it controls | a login starts only from a form the UI's own pages post, checked by its `Origin` |
+| model credentials | a copy of the database | AES-256-GCM under a key that lives in a file of the operator's, never in the database |
+| model credentials | a sealed row copied to another provider or workspace | the associated data names the workspace and the provider: it does not open there |
+| model credentials | an admin, or a stolen admin session, moving an endpoint's base URL to send its stored key elsewhere | a new base URL takes the key again, refused before any request without it; the associated data names the base URL, so the stored key does not open for another |
+| model credentials | an admin, or a stolen admin session, reading one back | no answer, log or error carries it; a change only replaces it |
+| Anthropic keys and Claude tokens | anyone owning a workspace trying keys in bulk from the server's address | 10 checks per account and 20 per workspace in 10 minutes |
+| model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
+| model credentials key | a copy of the database without the key file | the credentials stay sealed |
+| model credentials key | the key file leaked | it opens every credential of a database copy: replacing it, and every credential, is the remedy |
+| model credentials | an agent of any workspace under the local runner | none: it reads the key file and the database credentials as Fournil's account does, so every stored credential of the instance ([Limitations](/architecture/limitations/)); the Kubernetes runner gives a run neither |
+| model credentials | a run of another workspace, under the Kubernetes runner | each run gets its own provider's credential, opened at its start, in a pod and a Secret of its own; under the local runner, a run reads the environment of every other run going on |
+| model credentials | the logs, events, errors and files Fournil writes | the credential lives in the engine process's environment alone, and reaches a run pod only through the run's own Secret, deleted with it; the `models.json` of a run names its variable, not its value |
+| model credentials | the run's own agent, or a prompt injected into it | none: the agent's tools run in the engine's environment, so the agent can write the credential into its transcript, a file or a commit, or send it wherever the run reaches, the internet included |
+| repositories | a run reading the managed repositories another workspace holds in the same project | a run's mirrors are the managed repositories its own workspace holds and the project's context; under the Kubernetes runner its pod gets nothing else, while under the local runner the agent can read the runner's other mirrors on disk |
+| repositories | two repositories whose names differ by an extension | each has a mirror of its own, named after its whole path, and a run's copy holds only what that mirror's branches and tags reach |
+| broker messages | a run of another workspace sharing the project | a grant names the workspace the run is charged to, and a message reaches only the runs of the workspace that posted it; under the local runner, a run can read another run's token from its environment |
+| conversations and budgets | a ticket whose repository moves to another workspace | its next run starts a session of its own: neither the scheduler nor the runner resumes a session a run of another workspace held, and the new workspace counts only its own runs' attempts and spending |
+| workspace content | a run started while its repository changes workspace | a run, its end and its broker messages show to the workspace they were charged to alone; the stays decide only for events that name no workspace |
+| budgets | an outsider labelling an issue with a costly profile | a profile label counts only when someone with triage access or more applied it last |
+| a deleted workspace's data | another workspace attaching the repository | the purge erases the deleted workspace's runs, and keeps what the other makes |
+| a deleted workspace's data | a release run still being prepared when the purge comes | its manifest, naming its workspace, is written before anything is prepared, so the purge cancels it, being prepared or running, and erases its directory |
+
+What it does not stop: a run's agent reads its model credential, and can leak it as above; a
+person who holds an admin's session invites anyone while it lasts; a
+stolen cookie works until it expires, the account's epoch changes, or the person logs out on that
+instance, and what it created in the meantime, an API token or a linked identity, stays until
+its owner removes it or an admin resets the account. The
+failure counts and the logout revocations live in each process's memory, so a restart forgets
+them, and several instances of the UI each count their own.

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod command_line_reference;
 mod config;
 mod events;
 mod forges;

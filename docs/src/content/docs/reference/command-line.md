@@ -1,0 +1,56 @@
+---
+title: Command line
+description: fournil's commands, their options and the environment variables that set them.
+sidebar:
+  order: 2
+---
+
+fournil is one binary with four commands. Every option is also set by its environment variable;
+the option on the command line wins over the variable.
+
+| Command | What it does |
+| --- | --- |
+| `fournil run` | Reconciles the forges with the tickets on every tick, until stopped. See [Deploy fournil](/guides/deploy/). |
+| `fournil ui` | Serves the web UI and its API. See [Serve the web UI](/guides/web-ui/). |
+| `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/guides/tickets-from-your-agent/). |
+| `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/guides/agent-messages/). |
+
+## Every command
+
+| Variable | Option | Default | Description |
+| --- | --- | --- | --- |
+| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The [configuration](/reference/configuration/) file. `fournil messages` reads none. |
+| `FOURNIL_LOG_FILTER` | `--log-filter` | `info` | A [`tracing` filter directive](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives), such as `info,scheduler=debug`. |
+| `FOURNIL_LOG_FORMAT` | `--log-format` | `text` | `text` or `json`, written to standard error. |
+
+## `fournil run`
+
+It takes no option of its own. `SIGTERM` or `SIGINT` stops it once the current tick has ended:
+it stops the agents still running, and the next `fournil run` resumes their sessions.
+
+## `fournil ui`
+
+| Variable | Option | Default | Description |
+| --- | --- | --- | --- |
+| `FOURNIL_UI_LISTEN` | `--listen` | `127.0.0.1:8080` | The address it listens on. |
+| `FOURNIL_UI_PUBLIC_URL` | `--public-url` | `http://` and the listen address, on a loopback address only | The URL people reach it at, which login providers send them back to and the links it creates point at. Required on any other address. |
+| `FOURNIL_UI_SESSION_KEY_FILE` | `--session-key-file` | a key drawn at start-up | The key that signs session cookies, at least 32 random bytes. Without it, a restart logs everyone out. |
+| `FOURNIL_UI_ALLOWED_ORIGINS` | `--allowed-origin` | none | Origins, such as `https://dash.example.com`, whose pages may read the API with the person's session. The option repeats; the variable separates them with commas. |
+| `FOURNIL_UI_CLIENT_IP_HEADER` | `--client-ip-header` | the connection's address | The header the reverse proxy in front writes the client's address in, such as `X-Forwarded-For`, its last entry read. The failed-login limits count per address. |
+
+## `fournil mcp`
+
+It takes no option of its own.
+
+## `fournil messages`
+
+| Variable | Option | Default | Description |
+| --- | --- | --- | --- |
+| `FOURNIL_STATE_DIR` | `--state-dir` | required | fournil's state directory, which holds the event log. |
+| `FOURNIL_MESSAGES_PROJECT` | `--project` | all | Only the messages of this project. |
+| `FOURNIL_MESSAGES_FORGE` | `--forge` | all | Only the messages posted from this forge. |
+| `FOURNIL_MESSAGES_REPOSITORY` | `--repository` | all | Only the messages posted from this repository, its path on its forge. |
+| `FOURNIL_MESSAGES_ISSUE` | `--issue` | all | Only the messages posted from this issue. |
+| `FOURNIL_MESSAGES_RUN` | `--run` | all | Only the messages posted by this run. |
+| `FOURNIL_MESSAGES_MILESTONE` | `--milestone` | all | Only the messages posted from tickets of this milestone. |
+| `FOURNIL_MESSAGES_FORMAT` | `--format` | `text` | `text`: one block per message, its text escaped, then who read it. `json`: the matching `message.posted` events and the `message.read` events that delivered them, as CloudEvents, one per line. |

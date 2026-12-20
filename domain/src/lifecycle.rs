@@ -274,7 +274,8 @@ mod tests {
         T::ModelUnpriced,
     ];
 
-    /// Every arrow of the ticket lifecycle in ARCHITECTURE.md, with an allowance left.
+    /// Every arrow of the state diagram in `docs/…/architecture/ticket-lifecycle.md`, with an
+    /// allowance left.
     const ARROWS: [(TicketState, Trigger, TicketState); 34] = [
         (S::Ready, T::SpecCheckStarted, S::SpecCheck),
         (S::SpecCheck, T::SpecQuestions, S::WaitingUser),

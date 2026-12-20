@@ -1,7 +1,8 @@
 #!/bin/sh
 # Prepares the disposable Docker host of the Docker runner's tests, inside it: the runs' network
-# filtered as the README says, a network left unfiltered, a database on another network, and
-# services on the host itself, the model gateway and the broker among them. Running it twice changes nothing.
+# filtered as the site's Docker Compose guide says, a network left unfiltered, a database on
+# another network, and services on the host itself, the model gateway and the broker among them.
+# Running it twice changes nothing.
 set -eu
 
 image=fournil-run:dev

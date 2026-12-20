@@ -857,6 +857,7 @@ dependencies = [
  "humantime-serde",
  "jiff 1.1.1",
  "mockall",
+ "schemars",
  "serde",
  "serde_json",
  "thiserror",

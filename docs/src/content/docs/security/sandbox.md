@@ -1,0 +1,168 @@
+---
+title: Run sandbox
+description: "What an agent can reach under the local, the Docker and the Kubernetes runner."
+sidebar:
+  order: 1
+---
+
+The agent runs where the runner puts it, with whatever its tools can reach from there. The
+sandbox's first rule holds under every runner: **no forge credential enters it**. The agent's only
+output is a git bundle that Fournil's publisher pushes, and the other repositories it reads are
+mirrors fetched outside it (see [Runs](/architecture/runs/)). What else it reaches depends on the
+runner, the operator's choice in the [configuration](/reference/configuration/#runner):
+
+| | Local runner | Docker runner | Kubernetes runner |
+| --- | --- | --- | --- |
+| Runs as | a process of Fournil's host, as Fournil's account | a container of its own, an unprivileged user | a pod of its own, an unprivileged user of its own user namespace |
+| Home | a directory of the run's own | the same, copied into the container | the same, copied into the pod |
+| Environment | emptied, then the run's own variables | the container's own configuration, removed with it | the run's own Secret, deleted with the pod |
+| Reads on disk | what Fournil's account reads, other runs and workspaces included | its own files only | its own files only |
+| Model | through the gateway inside `fournil run`, with a token of the run's own | the same, at the host's address on the runs' network | through `fournil gateway`, with a token of the run's own |
+| Network | what the host reaches | DNS, the model gateway's and the broker's ports and the internet, by the host's firewall | DNS, the model gateway's and the broker's ports and the internet, by NetworkPolicy |
+| A boundary between runs and workspaces | no | yes | yes |
+
+No run gets the workspace's model credential: it gets a token of its own, which reaches its own
+model through the [model gateway](/architecture/model-gateway/), within its budget. Under the
+local runner, though, the agent reads what Fournil's account reads, the key file and the
+database included: the [threat model](/security/threat-model/) and the
+[limitations](/security/limitations/) say what follows.
+
+## Local runner
+
+The local process runner runs the engine as a child process in a process group of its own, with
+an emptied environment: `PATH`, the locale, for the author and the releaser what `mise` sets for
+the repository's tools and where mise keeps them, the variables the operator passes through, and
+the engine's own, the run's gateway token and broker token among them. Its `HOME` is a
+directory of the run's own, so nothing in the home of Fournil's account, its git configuration,
+SSH keys or CLI logins, is in reach of the agent. What a run starts with is the
+operator's: the home starts as a copy of a template directory, empty without one, and the
+variables the operator sets go over all the others, so an operator shapes the agents' machine
+without a change to Fournil. Stopping a run stops the whole
+group, and so whatever the agent started. When Fournil stops, it stops its children and leaves
+their manifests without an end: the next scheduler resumes their sessions. It keeps a bare cache
+of every repository it fetches; each run gets its own copy, from which the workspace is cloned,
+and its directory is removed once the manifest is written. The fetch reads the operator's
+credential from its own environment, through a credential helper given on its command line, so
+the token is written to no git configuration and no command line. Git runs without the
+configuration of Fournil's account, which keeps its credential helpers, signing keys and hooks
+away from the agent, and commits under the runner's own identity: through `GIT_CONFIG_GLOBAL`
+for Fournil's own git commands, through the run's home for the agent's.
+
+## Docker runner
+
+The Docker runner, [runner-docker](https://github.com/therealm-tech/fournil/tree/main/runner-docker), starts each run in a container of its own on
+one host, through the Docker Engine API, which Podman also serves, at the Unix socket the
+operator names. It follows the Kubernetes runner's scheme, from the same image: the container's
+first process sleeps until the run's deadline, after which the container ends and the engine
+removes it whatever becomes of Fournil; the runner copies the run in as one archive through an
+exec, installs the tools for the runs that get them, starts the engine through another exec, and
+brings the bundle and the engine's state back with the same checks and the same caps. What the two runners share lives in
+[runner-container](https://github.com/therealm-tech/fournil/tree/main/runner-container): the image's layout, the archive, the commands run in the
+container and the engine driven through them, each runner giving only the way it starts a
+command, starts the container and takes it down. A run container takes its variables from its own
+configuration, mounts no file of the host and no volume but an anonymous one for the run's files
+and a tmpfs for `/tmp`, runs as an unprivileged user on a read-only root filesystem with every
+capability dropped and no new privilege, within the memory, CPU and process limits the operator
+sets, under the runtime the operator names, a sandboxing one such as gVisor's `runsc`. It sits on
+a network of the operator's, which [runner-docker/firewall.sh](https://github.com/therealm-tech/fournil/blob/main/runner-docker/firewall.sh)
+filters: a run reaches DNS, the model gateway and the broker on their ports, and the internet
+outside the private, carrier-grade NAT, link-local and reserved ranges, and neither the host nor
+another container of the network. `fournil run` refuses to start when the image or the network is missing, when the
+network has IPv6 addresses, which the firewall does not filter, or when a container it starts
+there has one, or reaches a port Fournil opens on every address of its host, the host's SSH,
+Docker API or database ports, the database, a cloud's metadata endpoint, or a second container
+it starts listening beside it; every run's container passes the same check before anything is
+copied in, so a firewall lost while Fournil runs fails the runs instead of exposing the host. A
+run container writes no log on the host. Every container carries the
+labels of its run and of the instance the operator names, and Fournil removes those of its
+instance a previous run of it left, so instances sharing a host each name their own.
+
+```mermaid
+flowchart TB
+  subgraph host["the Docker host"]
+    fournil["fournil run"]
+    socket["the engine's socket<br/>rootless Docker or Podman"]
+    subgraph net["the runs' network, filtered by the host's firewall"]
+      container["run container<br/>read-only root, no capability,<br/>runtime, limits, deadline"]
+      hostaddr["the host's address on the network:<br/>the model gateway's and the broker's ports"]
+    end
+    db[("database, SSH, the engine's API")]
+  end
+  fournil -->|"Docker Engine API"| socket
+  socket -->|"create, exec: archive in, engine, bundle out"| container
+  container -->|"model API, gateway token; MCP, broker token"| hostaddr
+  hostaddr --> fournil
+  container -->|"public IPv4 addresses only"| internet["internet"]
+  container -.->|"refused by the firewall"| db
+  container -.->|"refused by the firewall"| other["another run container"]
+  container -.->|"refused by the firewall"| metadata["cloud metadata endpoint"]
+```
+
+## Kubernetes runner
+
+```mermaid
+flowchart TB
+  subgraph cluster["cluster"]
+    subgraph fns["Fournil's namespace"]
+      fournil["fournil run<br/>service account: role in the run namespace"]
+      svc["broker Service"]
+      gw["fournil gateway<br/>its Service"]
+    end
+    subgraph runs["run namespace: nothing but run pods"]
+      pod["run pod<br/>read-only root, no capability,<br/>RuntimeClass, deadline"]
+      secret["the run's Secret<br/>gateway token, broker token"]
+    end
+    api["API server, kubelet"]
+  end
+  fournil -->|"exec: archive in, engine, bundle out"| pod
+  secret -->|"environment"| pod
+  pod -->|"MCP, broker token"| svc
+  pod -->|"model API, gateway token"| gw
+  fournil -->|"control API, control token"| gw
+  gw -->|"the workspace's credential"| provider["model provider"]
+  pod -->|"DNS"| dns["cluster DNS"]
+  pod -->|"public addresses only"| internet["internet"]
+  pod -.->|"refused by NetworkPolicy"| api
+  pod -.->|"refused by NetworkPolicy"| metadata["cloud metadata endpoint"]
+```
+
+The Kubernetes runner, [runner-kubernetes](https://github.com/therealm-tech/fournil/tree/main/runner-kubernetes), lays each run out the same way,
+then starts it in a pod of its own, in a namespace that holds nothing but run pods. The pod's
+first process sleeps; the runner copies the run's directory in, the ticket's repository, the
+workspace, the mirrors, the home and the engine's state, as one archive through `exec`, installs
+the repository's tools with mise there for the author and the releaser, then starts the engine
+through another `exec`, whose output it reads as the local runner reads a child's. The engine
+there is the image's pi; the binary `[runner.local.pi]` names still lists the models and their
+prices at start-up. The engine's variables, the run's gateway token and broker token among
+them, come from a Secret of the run's own, which the pod owns, so that the cluster deletes it
+with the pod: the pod mounts no
+other Secret, no service account token, no host path and no volume but two empty directories of
+the configured size, runs as an unprivileged user of a user namespace of its own on a read-only
+root filesystem with every capability dropped, under the `RuntimeClass` the operator names, a
+sandboxing runtime such as gVisor, and is killed by the cluster past its deadline whatever
+becomes of Fournil. When the engine ends, the runner kills whatever it left, the pod makes a
+bundle of the agent's commits, and the runner fetches it into the run's copy of the ticket's
+repository once it reads as a git bundle, objects checked, and bundles from there as the local
+runner does; it copies the engine's state back, extracting regular files and directories only,
+then deletes the pod. Every command the runner runs in a pod has a deadline and a cap on what it
+prints, past which its connection is dropped rather than drained, and the engine's lines and
+logs are capped too: nothing an agent writes holds Fournil up or fills its memory or its disk.
+
+### Network
+
+A NetworkPolicy of the run namespace, in
+[runner-kubernetes/manifests](https://github.com/therealm-tech/fournil/tree/main/runner-kubernetes/manifests), lets a run pod reach DNS, the broker
+and the model gateway on their ports, and the internet outside the private, carrier-grade NAT and
+link-local ranges, and nothing reach it. Another admits to the pod of `fournil gateway` the run
+pods on its port and `fournil run` alone on its control port. `fournil run` refuses to start when no policy of the namespace selects the run
+pods both ways, or when a run pod it starts there reaches the API server, its node's kubelet or
+API port, or a cloud's metadata endpoint. Every run pod waits until it reaches none of them before
+anything is copied in, since a CNI applies a policy to a new pod some time after it starts, and
+a pod still reaching one after thirty seconds fails its run; it deletes the run pods and Secrets a previous
+instance left there, since their runs died with it, so a run namespace serves one instance.
+The runner reaches the API with the cluster's service account, or the kubeconfig
+the operator names, and needs no more than the role of the same directory grants in the run
+namespace.
+
+[Docker Compose](/modes/docker-compose/) and
+[Kubernetes](/modes/kubernetes/) say how to set each one up.

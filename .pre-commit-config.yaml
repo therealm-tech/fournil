@@ -73,6 +73,18 @@ repos:
         language: system
         files: ^ui/web/.*\.(ts|tsx|json)$
         pass_filenames: false
+      - id: docs-biome
+        name: biome (documentation site)
+        entry: npm --prefix docs run --silent lint
+        language: system
+        files: ^docs/
+        pass_filenames: false
+      - id: astro-check
+        name: astro check
+        entry: npm --prefix docs run --silent check
+        language: system
+        files: ^docs/
+        pass_filenames: false
       - id: web-types
         name: web UI types match the API
         entry: task web:types
@@ -112,6 +124,18 @@ repos:
         language: system
         pass_filenames: false
         files: ^runner-kubernetes/Dockerfile$
+      - id: trivy-dockerfile-fournil
+        name: trivy config (fournil/Dockerfile)
+        entry: trivy config --exit-code 1 --quiet fournil/Dockerfile
+        language: system
+        pass_filenames: false
+        files: ^fournil/Dockerfile$
+      - id: trivy-dockerfile-runner-docker
+        name: trivy config (runner-docker/Dockerfile)
+        entry: trivy config --exit-code 1 --quiet runner-docker/Dockerfile
+        language: system
+        pass_filenames: false
+        files: ^runner-docker/Dockerfile$
       - id: zizmor
         name: zizmor
         entry: zizmor --offline --strict-collection --no-progress

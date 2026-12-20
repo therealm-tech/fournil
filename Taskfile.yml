@@ -24,16 +24,18 @@ tasks:
     silent: true
 
   setup:
-    desc: Deploy the agent skills, install the web UI's dependencies and the git hooks
+    desc: Deploy the agent skills, install the web UI's and the site's dependencies and the git hooks
     cmds:
       - task: skills
       - task: web:install
+      - task: docs:install
       - pre-commit install
 
   skills:
     desc: Deploy the agent skills pollen.yaml declares
     sources:
       - pollen.yaml
+      - .agents/project-skills/**/*
     generates:
       - .claude/skills/.pollen.json
       - .agents/skills/.pollen.json
@@ -59,7 +61,7 @@ tasks:
       - docker compose up --detach --wait postgres
 
   test:
-    desc: Run the Rust and the web UI test suites
+    desc: Run the Rust, the web UI and the documentation site test suites
     deps:
       - db
     env:
@@ -68,6 +70,7 @@ tasks:
     cmds:
       - cargo test --workspace --all-features --locked {{.CLI_ARGS}}
       - task: web:test
+      - task: docs:test
 
   test:sandbox:github:
     desc: Run the GitHub adapter against the sandbox repository, which the tests clean up after
@@ -261,3 +264,38 @@ tasks:
     dir: ui/web
     cmds:
       - cat coverage/summary.txt
+
+  docs:install:
+    desc: Install the documentation site's dependencies from its lockfile
+    dir: docs
+    sources:
+      - package.json
+      - package-lock.json
+    generates:
+      - node_modules/.package-lock.json
+    cmds:
+      - npm ci --no-fund --no-audit
+
+  docs:dev:
+    desc: Serve the documentation site with hot reload
+    dir: docs
+    deps:
+      - docs:install
+    cmds:
+      - npm run dev -- {{.CLI_ARGS}}
+
+  docs:build:
+    desc: Build every version of the documentation site into docs/dist, from the release tags
+    dir: docs
+    deps:
+      - docs:install
+    cmds:
+      - npm run build:versions
+
+  docs:test:
+    desc: Run the documentation site's tests
+    dir: docs
+    deps:
+      - docs:install
+    cmds:
+      - npm test

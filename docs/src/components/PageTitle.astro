@@ -1,0 +1,8 @@
+---
+import Default from "@astrojs/starlight/components/PageTitle.astro";
+
+// The home page draws its own headline, so its title stays for screen readers and the tab alone.
+const isHome = Astro.locals.starlightRoute.id === "" || Astro.locals.starlightRoute.id === "index";
+---
+
+{isHome ? <h1 id="_top" class="sr-only">{Astro.locals.starlightRoute.entry.data.title}</h1> : <Default />}

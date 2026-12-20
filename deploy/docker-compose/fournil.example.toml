@@ -1,0 +1,31 @@
+# The configuration of the Docker Compose mode, which the reference lists key by key:
+# https://therealm-tech.github.io/fournil/reference/configuration/
+# Copy it to fournil.toml, then set the forges and the projects.
+state_dir = "/var/lib/fournil"
+
+[database]
+url = "postgres://fournil@localhost/fournil?host=/run/postgresql"
+password_file = "/run/secrets/postgres-password"
+
+[forges.github]
+kind = "github"
+app_id = 123456
+private_key_file = "/run/secrets/github-app.pem"
+
+[[projects]]
+name = "shop"
+
+[[projects.repositories]]
+forge = "github"
+path = "acme/shop"
+
+[model_providers]
+key_file = "/run/secrets/model-credentials.key"
+
+[runner.docker]
+image = "fournil-run:1.10.0"
+gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
+broker = { listen = "172.30.0.1:7070", url = "http://172.30.0.1:7070" }
+
+[auth]
+super_admin = { email = "ops@example.com", password_file = "/run/secrets/super-admin-password" }

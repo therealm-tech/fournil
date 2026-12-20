@@ -1,0 +1,218 @@
+---
+title: Runs
+description: "How a runner prepares a workspace, starts the engine, and hands back what the agent wrote."
+sidebar:
+  order: 4
+---
+
+A run is one agent working on one ticket, or on a release, in one role. Three choices make it,
+each separate from the others: the **runner** decides where the agent runs, a process of
+Fournil's host, a container of its own on a Docker host, or a Kubernetes pod; the **engine** decides which agent runs, pi; the **model**,
+from the ticket's [plan](/workflow/models-and-budgets/#the-models-and-budget-of-a-run), which
+model it calls. What the agent can reach from there is the [run sandbox](/security/sandbox/).
+
+```mermaid
+flowchart TB
+  subgraph operator["fournil run: holds the forge credentials"]
+    scheduler["scheduler"] -->|"start: role, ticket, model, budget, session"| runner["runner"]
+    runner -->|"fetch before each run"| mirrors[("mirrors")]
+    broker["broker"]
+  end
+  gateway["model gateway<br/>holds the workspace's credential"]
+  subgraph sandbox["sandbox: a process, a container or a pod, no forge credential"]
+    engine["engine: pi"] -->|"tools"| workspace[("workspace<br/>ticket's repository at its base commit")]
+    engine -->|"read-only"| copies[("mirror copies<br/>catalogue.json")]
+  end
+  runner -->|"prepare, then start"| engine
+  mirrors -->|"copy"| copies
+  engine -->|"outcome"| runner
+  engine -->|"MCP over HTTP, run token<br/>author runs of a broker project"| broker
+  engine -->|"model API, run token"| gateway
+  runner -->|"open, usage, close"| gateway
+  gateway -->|"the workspace's credential"| model["model provider"]
+  runner -->|"manifest, bundle, transcript"| artifacts[("artifact store")]
+  artifacts -->|"result"| scheduler
+```
+
+## Runner
+
+Where an agent runs: it prepares a workspace at the ticket's base commit, starts the
+engine in it, and reports the runs still alive (`list_active`) so a restarted scheduler reattaches
+to them instead of starting them again. When the engine ends, the runner writes the run's manifest
+to the artifact store, with the bundle of the commits on top of the base commit after a `done`:
+the scheduler reads a run's result there. The manifest is written before `start` returns and
+names the run's session as soon as the engine reports it; a run stays in `list_active` until its
+final manifest is written. Only the author works on a branch, `fournil/<issue>`; the spec check
+and the reviewer get their commit detached. A run that resumes a session starts from the files of
+that session alone, which the engine names (`Engine::holds_session`), copied from the engine
+state of the run that held it: the transcript, and nothing the engine loads as configuration or
+code, which that run's agent could have written there for every later run of the ticket to load.
+A session the run kept no file of cannot be resumed, nor one a run charged to another workspace
+held. Before it starts the engine, the runner writes the files the engine asks for into the run's
+engine state, and opens the run at the [model gateway](/architecture/model-gateway/) with its
+model and budget, which gives the run a token of its own. While the run goes on, it follows what
+the gateway counts the run used, saves it in the manifest, and stops the run once it spends the
+budget, since the engine does not stop by itself. Once the engine ends, it closes the run at the
+gateway, which refuses its token from then on, and records what the gateway counted, whatever
+the run printed; a run that crashed once the gateway refused it a call on its spent budget ends
+as having spent it. A close that fails for a while is tried twice again; when the gateway still
+cannot close it, the run keeps what it last counted, and its token stays good until the gateway
+restarts.
+
+## Mirrors
+
+The runner also keeps a local mirror of every repository the run's project reads: its managed
+repositories that the run's workspace holds, and its context, the context's patterns resolved
+against what the operator's credential sees. Each repository has a mirror of its own, named after
+its whole path, and the copy a run gets holds only what the mirror's branches and tags reach. It fetches them before each run, records their heads in the manifest, and hands
+the workspace the mirrors directory, read-only, with a catalogue of each repository's name,
+description, default branch and head, `catalogue.json`. Each mirror is a bare repository whose
+default branch sits at the head the scheduler gave. The agent clones from there what it needs;
+only the ticket's repository goes into the bundle.
+
+## Release runs
+
+A release run is the engine as the releaser, run to its end within a timeout, in a workspace
+prepared like an author's but on the default branch at the release's base commit, whose `origin`
+is a local copy holding that branch at the same commit and the forge's tags. It gets no mirror
+and no broker. The runner saves the bundle of the commit the releaser makes, under the branch
+`fournil/release-<version>`, any tag left out, keeps its transcript in the artifact store, and
+returns how the releaser ended and what it spent, with the bundle once it is done; a releaser
+that runs out of time, or whose commit cannot be bundled, ends as crashed.
+
+## Engine
+
+Which agent runs: it receives a role (spec check, author, reviewer, releaser), the
+ticket or the release, the model, a budget in dollars or in tokens and, to continue a
+conversation, a session to resume. It returns a stream of events and one structured outcome, and
+says which models have a price:
+
+| Role | Outcomes |
+| --- | --- |
+| spec check | `ready`, `needs_input{questions}` |
+| author | `done{summary}`, `needs_input{questions}`, `nothing_to_do{reason}`, `flaky{reason}`, `failed{reason}` |
+| reviewer | `approve`, `request_changes{comments}`, `needs_human{reason}` |
+| releaser | `done{note}`, `failed{reason}` |
+
+An engine builds the command the runner starts and reads the lines it prints; it runs nothing
+itself. It reads a run's lines with a reader of that run's own, which keeps what earlier lines
+said: the agent's last message. It reports no usage: the agent's commands run as the engine's
+user and can write to its output, and the author's and releaser's extensions run inside the
+engine, so nothing a run prints says what it used. The
+[model gateway](/architecture/model-gateway/) counts that instead.
+
+## pi
+
+The engine is [pi](https://github.com/earendil-works/pi), run as `pi --mode json`, the version
+Fournil's [`mise.toml`](https://github.com/therealm-tech/fournil/blob/main/mise.toml) pins. Each run gets its own agent directory inside the artifact store
+(`--agent-dir`): its settings, its MCP servers and its session, which is its transcript. The
+session is named after the run (`--session-id`). pi looks a session id up among the sessions of
+the working directory only, and each run has a workspace of its own, so a run that resumes a
+session forks it into its own (`--fork <session>`), which carries the whole conversation over.
+The session is one file, `sessions/<workspace>/<time>_<session>.jsonl`, and it is all a resumed
+run gets of the agent directory before it: the author runs with `--approve`, so an `AGENTS.md`,
+an extension or a `settings.json` left there would be loaded, and a `models.json` would send the
+run's requests, and its gateway token, to another endpoint. A session id that could name a path
+holds no file, since `--fork` reads a session from a path. What pi would restore from a session,
+its model, tools and thinking level, the resumed run sets itself: `--model`, `--tools`, and
+`--thinking medium`, pi's default, unless the model's name carries a level.
+`PI_OFFLINE` keeps pi from calling pi.dev. The message goes on standard input; the role's instructions go through
+`--append-system-prompt`, and end with the JSON schema of the role's outcome. pi has no
+schema-constrained output: the agent ends with a last message holding its outcome as a JSON object
+in a `json` fence, which the engine reads back into the domain's outcome types and refuses when it
+does not match.
+
+The run's `models.json` sends pi to the model gateway: Anthropic's built-in provider gets the
+gateway's base URL, and an endpoint's model is declared under a provider of Fournil's own whose
+base URL is the gateway's, with the API of `OpenAI`. An Anthropic model has a price when pi's
+catalogue gives it one, its cache rates and the tiers of a long request included: at start-up,
+the engine asks pi in RPC mode for the models a placeholder Anthropic key reaches
+(`get_available_models`), and a model it does not list, or lists with no price, gets a cost of
+`n/a`; an endpoint's model has the input and output prices its provider declares, a cache read
+or write costing what an input does. pi has no spending cap, in dollars or in tokens. pi exits
+with 0 even when a run was aborted:
+`agent_settled` ends the run, and the stop reason of the agent's last message says whether it
+finished, hit the model's output limit or failed on an error.
+
+## What each role loads
+
+| Role | Tools | Loads from the repository | mise |
+| --- | --- | --- | --- |
+| spec check | `read`, `grep`, `find`, `ls` | nothing | none |
+| author | read-only tools, `bash`, `edit`, `write` | `AGENTS.md`, `.agents/skills`, `.pi/`, from its working branch | install and environment |
+| reviewer | `read`, `grep`, `find`, `ls` | nothing | none |
+| releaser | read-only tools, `bash`, `edit`, `write` | `AGENTS.md`, `.agents/skills`, `.pi/`, from the default branch | install and environment |
+
+The spec check and the reviewer get the read-only tools, `read`, `grep`, `find` and `ls`, and run
+with `--no-context-files --no-skills --no-extensions --no-mcp --no-approve`: nothing the branch
+they read declares reaches them. The runner runs no mise for them either, so their pi gets no
+variable of the branch's `mise.toml`. The author and the releaser get `bash`, `edit` and `write` on
+top, and run with `--approve`: they follow the repository's `AGENTS.md`, its `.agents/skills`
+and what it declares under `.pi/`. pi asks no one before a tool call. With an agent directory of
+its own, pi reads no login of the operator's account: its key is the run's gateway token. The
+model is set per role, by the ticket's plan.
+
+The run's MCP servers are written to `mcp.json` in its agent directory: none, or for an author
+run of a project with a broker that one server, its endpoint and an `Authorization` header that
+pi reads from `FOURNIL_BROKER_TOKEN` in its environment, so the run's token is never written to
+the artifact store. Its tools are exposed `direct`, declared to the model like the built-in ones;
+the system prompt says when to use them, and the message ends with the messages the ticket has
+not read.
+
+## Artifact store
+
+Holds, per run, the git bundle of the agent's commits, the manifest (base
+commit, session, cost, outcome) and the session transcript. The local store is a directory:
+`runs/<run>/` holds `manifest.json`, the `bundle`, and the engine's state in `engine/`, where the
+runner also copies the engine's standard output and error.
+
+## Implementing a ticket
+
+```mermaid
+sequenceDiagram
+  participant F as forge
+  participant S as scheduler
+  participant R as runner + engine
+  participant A as artifact store
+  participant P as publisher
+  participant V as reviewer
+
+  S->>F: label running
+  S->>R: start author run at base commit
+  R->>R: mise install, then the engine
+  R->>A: bundle, manifest, transcript
+  R-->>S: done
+  S->>P: publish
+  P->>A: fetch bundle
+  P->>F: push branch fournil/N, open pull request
+  F-->>S: CI green
+  S->>V: review
+  V->>R: reviewer run on the base branch, diff as input
+  R-->>V: approve
+  V-->>P: verdict
+  P->>F: review comment, enable native auto-merge
+  F-->>S: merged, issue closed
+```
+
+## Preparing the workspace
+
+The workspace is prepared before the engine starts: the ticket's repository at the base commit,
+the mirrors updated, then, for the author and the releaser, `mise install` from the ticket
+repository's own `mise.toml`, with the same privileges as the agent: the runner trusts that file
+for the install alone, through `MISE_TRUSTED_CONFIG_PATHS`, and `mise` gets none of the variables
+passed through to the engine. `mise env` gives the engine the tools' environment, the `[env]` of
+that file included. The spec check and the reviewer get neither: they run no command, so they need
+no tool, and the branch they read is an agent's. An environment its `mise.toml` sets would reach
+their pi, a `NODE_OPTIONS` that loads a file of the branch, or a proxy with
+`NODE_TLS_REJECT_UNAUTHORIZED=0`, and code running in the reviewer's pi could write its verdict.
+The skills and the `AGENTS.md` the author and the releaser load are the
+ones committed in the ticket's repository: the author reads them from its working branch, the
+releaser from the default branch. Nothing in a mirror is loaded or installed.
+
+## Every loop resumes the author
+
+Every loop goes back to the author's session, forked into the new run: a red CI with the failing logs, a
+`request_changes` with the reviewer's comments, a rebase conflict with the conflicting files, a
+person's change request on the pull request. Each one counts as an attempt, and every attempt
+spends from the same ticket budget. A clean rebase is mechanical: it reruns CI and consumes no
+attempt, and the reviewer then reviews the rebased change again.

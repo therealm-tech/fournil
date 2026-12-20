@@ -11,6 +11,7 @@ use crate::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoPattern, RepoRef};
 /// What fournil may do, set by the operator and out of reach of any repository. Credentials
 /// are files, never values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperatorConfig {
     pub forges: BTreeMap<ForgeId, ForgeConfig>,
@@ -34,6 +35,7 @@ pub struct OperatorConfig {
 
 /// The PostgreSQL database fournil keeps its own records in, and locks the instance on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DatabaseConfig {
     /// `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as
@@ -45,6 +47,7 @@ pub struct DatabaseConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ForgeConfig {
     Github {
@@ -89,6 +92,7 @@ impl ForgeConfig {
 
 /// Repositories fournil manages together, and the repositories their agents may read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
     pub name: String,
@@ -117,6 +121,7 @@ impl ProjectConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RepositoryConfig {
     pub forge: ForgeId,
@@ -352,12 +357,14 @@ impl OperatorConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AutoRelease {
     #[serde(default)]
     pub enabled: bool,
     /// How long a milestone stays complete before fournil closes it.
     #[serde(default = "release_grace", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub grace: Duration,
 }
 
@@ -366,6 +373,7 @@ fn release_grace() -> Duration {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Engines {
     #[serde(default)]
@@ -373,6 +381,7 @@ pub struct Engines {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct PiConfig {
     /// The variables of fournil's environment the engine receives, such as a proxy's. It gets
@@ -383,6 +392,7 @@ pub struct PiConfig {
 
 /// What every runner shares: the agents' commits and variables, and how long they have to stop.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RunnerConfig {
     /// Variables every run gets, over all those fournil sets.
@@ -393,6 +403,7 @@ pub struct RunnerConfig {
     pub identity: GitIdentity,
     /// How long an engine asked to stop has before it is killed.
     #[serde(default = "stop_grace", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub stop_grace: Duration,
     /// The local runner, which runs the agents as processes of fournil's own host.
     #[serde(default)]
@@ -435,6 +446,7 @@ impl Default for RunnerConfig {
 
 /// What only the local runner needs: the programs and the home it starts runs from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LocalRunnerSettings {
     /// The directory each run's home starts as a copy of, the agents' own dotfiles; an empty
@@ -462,6 +474,7 @@ impl Default for LocalRunnerSettings {
 
 /// pi as the local runner finds it on the host.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LocalPi {
     /// pi's binary. A bare name is looked up on the `PATH` when fournil starts, and every run
@@ -486,6 +499,7 @@ fn pi_program() -> PathBuf {
 
 /// The cluster the runs' pods start in.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KubernetesConfig {
     /// The cluster's kubeconfig, its current context used; the cluster fournil runs in when
@@ -510,9 +524,11 @@ pub struct KubernetesConfig {
     pub storage: Option<String>,
     /// How long a run pod may take to start, its image pulled.
     #[serde(default = "start_timeout", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub start_timeout: Duration,
     /// How long a run pod may live: the cluster kills it past that, whatever fournil does.
     #[serde(default = "pod_deadline", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub deadline: Duration,
     /// Where the broker listens for the run pods, when a project turns it on. fournil must run
     /// in the cluster, where a `NetworkPolicy` admits the run pods alone to it.
@@ -524,6 +540,7 @@ pub struct KubernetesConfig {
 
 /// How fournil drives the model gateway of the run pods.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GatewayControl {
     /// The URL of its control API, such as a Service's: `http://fournil-gateway.fournil.svc:7081`.
@@ -534,6 +551,7 @@ pub struct GatewayControl {
 
 /// Where a server of fournil's listens for the runs, and the URL they reach it at.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Endpoint {
     /// The address the server binds, such as `0.0.0.0:7070`.
@@ -544,6 +562,7 @@ pub struct Endpoint {
 
 /// The Docker or Podman host the runs' containers start on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DockerConfig {
     /// The Unix socket of the engine's API: a rootless Docker's or Podman's, preferably.
@@ -564,15 +583,18 @@ pub struct DockerConfig {
     /// The most memory a run container may use, its `/tmp` included: bytes, or a number and
     /// `k`, `m` or `g`.
     #[serde(default = "docker_memory", with = "byte_size")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub memory: u64,
     /// The CPU a run container may use, in CPUs, such as `1.5`.
     #[serde(default = "docker_cpus", with = "nano_cpus")]
+    #[cfg_attr(test, schemars(with = "f64"))]
     pub cpus: u64,
     /// The most processes a run container may hold.
     #[serde(default = "docker_pids")]
     pub pids: u32,
     /// How long a run container may live: it ends past that, whatever fournil does.
     #[serde(default = "pod_deadline", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub deadline: Duration,
     /// Where the broker listens for the run containers, when a project turns it on: an
     /// address of the host on the runs' network, which its firewall lets them reach.
@@ -722,6 +744,7 @@ fn stop_grace() -> Duration {
 
 /// Who the commits made in a workspace are from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct GitIdentity {
     pub name: String,
@@ -738,22 +761,28 @@ impl Default for GitIdentity {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Timing {
     #[serde(default = "poll_interval", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub poll_interval: Duration,
     /// How long CI may stay pending before the ticket needs a human.
     #[serde(default = "ci_timeout", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub ci_timeout: Duration,
     /// How often an unanswered question is recalled.
     #[serde(default = "reminder_interval", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub reminder_interval: Duration,
     /// Closes an issue whose question stays unanswered this long; never when unset.
     #[serde(default, with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub close_unanswered_after: Option<Duration>,
     /// How long a ticket stays blocked on another repository's milestone that is not active
     /// yet before `MilestoneStuck` is sent.
     #[serde(default = "stuck_after", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
     pub stuck_after: Duration,
 }
 
@@ -786,6 +815,7 @@ fn stuck_after() -> Duration {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ChatKind {
     Slack,
@@ -794,6 +824,7 @@ pub enum ChatKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Webhook {
     pub kind: ChatKind,
@@ -804,6 +835,7 @@ pub struct Webhook {
 /// The workspaces' model providers: the key their credentials are sealed under, and where an
 /// OpenAI-compatible one may point.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelProvidersConfig {
     /// 32 bytes or more, read as they are. Without it, no provider can be created or changed;
@@ -864,6 +896,7 @@ fn host_and_port(entry: &str) -> Option<(&str, u16)> {
 /// Who signs in to `fournil ui`, and how. Local accounts need nothing here: an instance admin
 /// invites them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
     /// The instance's first admin, written to the database at every start of `fournil ui`.
@@ -879,6 +912,7 @@ pub struct AuthConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SuperAdmin {
     pub email: String,
@@ -888,6 +922,7 @@ pub struct SuperAdmin {
 
 /// An OAuth client fournil signs people in with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct LoginProvider {
     /// In its URLs, `/auth/<id>/login`, and in each identity it links: never renamed.
@@ -911,6 +946,7 @@ pub struct LoginProvider {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum LoginProviderKind {
     /// Any `OpenID` Connect provider, found by discovery.
@@ -1007,6 +1043,9 @@ impl LoginProvider {
         })
     }
 }
+
+#[cfg(test)]
+mod reference;
 
 #[cfg(test)]
 mod tests {

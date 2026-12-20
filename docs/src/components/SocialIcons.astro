@@ -1,0 +1,53 @@
+---
+import Default from "@astrojs/starlight/components/SocialIcons.astro";
+import { underRoot } from "../site.ts";
+import { readSiteBuild } from "../versions.ts";
+
+const { versions, current } = readSiteBuild(process.env);
+const options = versions.map((v) => ({
+	label: v.label,
+	value: underRoot(v.path),
+	selected: v === current,
+}));
+---
+
+{
+	versions.length > 1 && current && (
+		<label class="version-picker" data-base={underRoot(current.path)}>
+			<span class="sr-only">Version</span>
+			<select autocomplete="off">
+				{options.map((o) => (
+					<option value={o.value} selected={o.selected}>
+						{o.label}
+					</option>
+				))}
+			</select>
+		</label>
+	)
+}
+<Default />
+
+<script>
+	import { switchVersion } from "../switch.ts";
+
+	for (const picker of document.querySelectorAll<HTMLElement>(".version-picker")) {
+		const select = picker.querySelector("select");
+		const from = picker.dataset.base;
+		if (!select || from === undefined) continue;
+		select.addEventListener("change", () => {
+			window.location.pathname = switchVersion(window.location.pathname, from, select.value);
+		});
+	}
+</script>
+
+<style>
+	.version-picker select {
+		border: 1px solid var(--sl-color-gray-5);
+		border-radius: 0.25rem;
+		padding: 0.25rem 0.5rem;
+		background-color: var(--sl-color-bg-nav);
+		color: var(--sl-color-gray-2);
+		font-size: var(--sl-text-sm);
+		cursor: pointer;
+	}
+</style>

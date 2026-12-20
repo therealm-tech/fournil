@@ -7,6 +7,7 @@ use crate::ticket::{IssueNumber, TicketId};
 
 /// The operator's name for one forge instance, the key of `forges` in the configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct ForgeId(pub String);
 
@@ -50,6 +51,7 @@ impl fmt::Display for RepoRef {
 /// Repositories of one forge: an exact path, `namespace/*` for the repositories right under a
 /// namespace, or `namespace/**` for those at any depth, such as a GitLab group's subgroups.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct RepoPattern {
     pub forge: ForgeId,

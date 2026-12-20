@@ -1,0 +1,34 @@
+---
+import Default from "@astrojs/starlight/components/MarkdownContent.astro";
+import { pageKind } from "../page-kind.ts";
+
+const kind = pageKind(Astro.locals.starlightRoute.id);
+---
+
+<div class:list={{ "fournil-steps": kind === "guide", "fournil-reference": kind === "reference" }}>
+	{
+		kind === "reference" && (
+			<label class="fournil-filter">
+				<span class="sr-only">Filter</span>
+				<input type="search" placeholder="Filter the keys, such as memory or broker" data-fournil-filter />
+			</label>
+		)
+	}
+	<Default><slot /></Default>
+</div>
+
+<script>
+	import { drawDiagrams } from "../mermaid-client.ts";
+	import { labelReferenceCells, wireReferenceFilter } from "../reference-client.ts";
+
+	drawDiagrams();
+	labelReferenceCells();
+	wireReferenceFilter();
+</script>
+
+<style is:global>
+	pre.mermaid {
+		white-space: pre;
+		text-align: center;
+	}
+</style>

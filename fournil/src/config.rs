@@ -244,6 +244,17 @@ url_file = "/run/secrets/slack-webhook"
     }
 
     #[test]
+    fn loads_the_docker_compose_example() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../deploy/docker-compose/fournil.example.toml");
+
+        let loaded = load(&path);
+
+        let config = loaded.unwrap();
+        assert!(config.runner.docker.is_some());
+    }
+
+    #[test]
     fn names_the_file_it_cannot_read() {
         let path = Path::new("/nonexistent/fournil.toml");
 

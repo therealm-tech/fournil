@@ -37,8 +37,12 @@ repos:
       - path: security-policy-conventions
       - path: signal-handling-conventions
       - path: sql-conventions
+      - path: starlight-conventions
       - path: task-conventions
       - path: test-conventions
       - path: ui-copy-conventions
       - path: web-layout-conventions
       - path: yaml-conventions
+  - repo: local
+    skills:
+      - path: .agents/project-skills

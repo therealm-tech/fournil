@@ -17,7 +17,7 @@ function llmsDetails(): string | undefined {
 		.filter((v) => v !== build.current)
 		.map((v) => `${v.label}: ${SITE}${v.path}llms.txt`)
 		.join(", ");
-	return `This file covers fournil ${build.current.label}. Other versions: ${others}.`;
+	return `This file covers Fournil ${build.current.label}. Other versions: ${others}.`;
 }
 
 const details = llmsDetails();
@@ -34,7 +34,7 @@ export default defineConfig({
 		starlight({
 			title: "Fournil",
 			description:
-				"A headless software factory: coding agents work through your tickets, and a closed milestone ships a release.",
+				"A software factory: coding agents work through your tickets, and a closed milestone ships a release.",
 			logo: { src: "../assets/logo.svg" },
 			favicon: "/favicon.svg",
 			social: [

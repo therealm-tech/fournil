@@ -4,7 +4,7 @@
 
 FROM jdxcode/mise:2026.12.14@sha256:68ceb7211167d149314203a33d18f004085412d61b0187b2923b564b43586ea7 AS mise
 
-FROM debian:13.8-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS toolchain
+FROM debian:13.8-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS toolchain
 
 # hadolint ignore=DL3008
 RUN apt-get update \
@@ -45,7 +45,7 @@ RUN --mount=type=cache,target=/root/.cargo/registry \
     FOURNIL_UI_REQUIRE_WEB=1 mise exec -- cargo build --release --locked --package fournil \
  && cp target/release/fournil /usr/local/bin/fournil
 
-FROM debian:13.8-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
+FROM debian:13.8-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # hadolint ignore=DL3008
 RUN apt-get update \

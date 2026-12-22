@@ -1,4 +1,4 @@
-//! The workspaces as `fournil run` reads them before each tick: which repository each one
+//! The workspaces as `fournil standalone` reads them before each tick: which repository each one
 //! holds, and the models and budgets its defaults and profiles give the tickets there.
 
 use std::collections::BTreeMap;

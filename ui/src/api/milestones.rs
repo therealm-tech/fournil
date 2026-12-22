@@ -160,8 +160,8 @@ fn span(duration: Duration) -> String {
 }
 
 /// What stands between `milestone`, the active one of `repo`, and its release, by the rules
-/// `fournil run` closes it on. The grace delay counts from the poll that first found it
-/// complete, as `fournil run` counts it from its own tick.
+/// `fournil standalone` closes it on. The grace delay counts from the poll that first found it
+/// complete, as `fournil standalone` counts it from its own tick.
 fn readiness(
     view: &View<'_>,
     repo: &RepoRef,

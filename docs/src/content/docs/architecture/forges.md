@@ -14,7 +14,7 @@ binary routes each call to the adapter of its forge.
 
 ```mermaid
 flowchart TB
-  subgraph fournil["fournil run, fournil ui, fournil mcp"]
+  subgraph fournil["fournil standalone, fournil ui, fournil mcp"]
     callers["puller, scheduler, publisher,<br/>UI, MCP server"] -->|"Forge port:<br/>Fournil's verbs"| router["route by the repository's forge"]
   end
   router --> gh["forge-github<br/>GitHub App, installation tokens"]

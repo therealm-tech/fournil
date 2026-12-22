@@ -1,14 +1,13 @@
 ---
 title: Standalone
-description: "Fournil and its agents on one host, each run a process under Fournil's account."
+description: "Fournil, its web UI and its agents in one process on one host, each run a process under Fournil's account."
 sidebar:
   order: 1
 ---
 
-In this mode, the default, `fournil run` starts each run as a process of its own host, under the
+In this mode, the default, `fournil standalone` starts each run as a process of its own host, under the
 account Fournil runs as, whenever the configuration sets neither `[runner.docker]` nor
-`[runner.kubernetes]`. The model gateway and the broker run inside `fournil run`. It is the shortest way to a working instance, for one team on repositories
-it trusts.
+`[runner.kubernetes]`. `fournil standalone` is every component of Fournil in one process: it serves the web UI, and runs the puller, the scheduler, the runner, the publisher, the model gateway and the broker. It is the shortest way to a working instance, for one team on repositories it trusts.
 
 :::caution[The sandbox is no boundary here]
 An agent reads what Fournil's account reads: the configuration, the key file that seals the
@@ -27,11 +26,13 @@ instance that several teams share, or that works repositories it does not trust,
 3. Start Fournil:
 
    ```sh
-   fournil run
+   fournil standalone
    ```
 
+   The web UI listens on `127.0.0.1:8080`; `--listen` and the other options of [`fournil standalone`](/reference/command-line/#fournil-standalone) move it, and [Serve the web UI](/operate/web-ui/) sets its public URL.
+
 :::note[What Fournil checks]
-`fournil run` starts pi with an empty home before it starts, and refuses to start when pi is not
+`fournil standalone` starts pi with an empty home before it starts, and refuses to start when pi is not
 found or fails there.
 :::
 

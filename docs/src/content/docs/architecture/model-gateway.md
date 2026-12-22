@@ -103,7 +103,7 @@ gateway counted when the runner closed it.
 ```mermaid
 flowchart TB
   subgraph host["Fournil's host"]
-    run["fournil run<br/>with a gateway inside"]
+    run["fournil standalone<br/>with a gateway inside"]
     local["local runs"]
     containers["run containers<br/>Docker runner"]
   end
@@ -119,17 +119,17 @@ flowchart TB
   gw -->|"the workspace's credential"| provider
 ```
 
-Runs on Fournil's host reach a gateway inside `fournil run`, on a free port of the loopback. Run
+Runs on Fournil's host reach a gateway inside `fournil standalone`, on a free port of the loopback. Run
 containers reach that same gateway at the address of the Docker host on their network,
 [`runner.docker.gateway`](/reference/configuration/#runnerdocker), whose port their firewall lets
 them reach. Run pods reach [`fournil gateway`](/reference/command-line/#fournil-gateway), a
 process of its own in the cluster: a pod that holds no forge credential, no database and no key
 file, only the credentials of the runs under way. A NetworkPolicy admits the run pods on its
-port and `fournil run` alone on its control port.
+port and `fournil standalone` alone on its control port.
 
 ## The control channel
 
-`fournil run` drives `fournil gateway` through a control API on another port, set in
+`fournil standalone` drives `fournil gateway` through a control API on another port, set in
 [`runner.kubernetes.gateway`](/reference/configuration/#runnerkubernetes):
 
 | Call | What it does |
@@ -141,7 +141,7 @@ port and `fournil run` alone on its control port.
 Every control call carries a token of 32 bytes or more, from a file both sides read, compared by
 its SHA-256. A run's lease lives in the gateway's memory: `fournil gateway` restarted forgets the
 runs it let in, whose calls it then refuses and whose close it answers with a 404, and
-`fournil run` keeps what it last counted for them.
+`fournil standalone` keeps what it last counted for them.
 
 Setting it up is in [the Kubernetes mode](/modes/kubernetes/); why the gateway
 exists and why the run pods' one is a process of its own is in

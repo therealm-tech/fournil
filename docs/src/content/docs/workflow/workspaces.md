@@ -101,7 +101,7 @@ titles and why it is stuck, the free-text fields of events, broker messages and 
 
 ## The workspace a ticket runs for
 
-`fournil run` works a ticket for the workspace that holds its repository when the tick reads it:
+`fournil standalone` works a ticket for the workspace that holds its repository when the tick reads it:
 before each pass the scheduler reads, through the `Workspaces` port that
 [fournil/src/workspaces.rs](https://github.com/therealm-tech/fournil/blob/main/fournil/src/workspaces.rs) implements over the database, which
 workspace holds each repository, with its defaults and profiles. A configured repository no
@@ -122,7 +122,7 @@ resets the count anyway, so moving a repository frees nothing a maintainer could
 
 Deleting a workspace records, in the transaction that deletes it, one row of
 `repository_purges` per stay of a repository in it: the repository, and when the stay began and
-ended. `fournil run` takes the pending purges before each pass
+ended. `fournil standalone` takes the pending purges before each pass
 ([fournil/src/purge.rs](https://github.com/therealm-tech/fournil/blob/main/fournil/src/purge.rs)): it cancels the workspace's runs still going on
 the repository, release runs included, erases the directory of each run the workspace made
 there, bundle, manifests, transcript and engine state, and, unless another workspace holds the

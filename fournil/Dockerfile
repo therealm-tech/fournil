@@ -1,4 +1,4 @@
-# The image of Fournil itself, which the Docker Compose mode runs `fournil run` and `fournil ui`
+# The image of Fournil itself, which the Docker Compose mode runs `fournil standalone`
 # from: the binary with its web UI, and the git and pi it calls. Built from the repository's
 # root, whose mise.toml and mise.lock pin rust, node and pi.
 

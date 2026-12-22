@@ -17,7 +17,7 @@ runner, the operator's choice in the [configuration](/reference/configuration/#r
 | Home | a directory of the run's own | the same, copied into the container | the same, copied into the pod |
 | Environment | emptied, then the run's own variables | the container's own configuration, removed with it | the run's own Secret, deleted with the pod |
 | Reads on disk | what Fournil's account reads, other runs and workspaces included | its own files only | its own files only |
-| Model | through the gateway inside `fournil run`, with a token of the run's own | the same, at the host's address on the runs' network | through `fournil gateway`, with a token of the run's own |
+| Model | through the gateway inside `fournil standalone`, with a token of the run's own | the same, at the host's address on the runs' network | through `fournil gateway`, with a token of the run's own |
 | Network | what the host reaches | DNS, the model gateway's and the broker's ports and the internet, by the host's firewall | DNS, the model gateway's and the broker's ports and the internet, by NetworkPolicy |
 | A boundary between runs and workspaces | no | yes | yes |
 
@@ -67,7 +67,7 @@ sets, under the runtime the operator names, a sandboxing one such as gVisor's `r
 a network of the operator's, which [runner-docker/firewall.sh](https://github.com/therealm-tech/fournil/blob/main/runner-docker/firewall.sh)
 filters: a run reaches DNS, the model gateway and the broker on their ports, and the internet
 outside the private, carrier-grade NAT, link-local and reserved ranges, and neither the host nor
-another container of the network. `fournil run` refuses to start when the image or the network is missing, when the
+another container of the network. `fournil standalone` refuses to start when the image or the network is missing, when the
 network has IPv6 addresses, which the firewall does not filter, or when a container it starts
 there has one, or reaches a port Fournil opens on every address of its host, the host's SSH,
 Docker API or database ports, the database, a cloud's metadata endpoint, or a second container
@@ -80,7 +80,7 @@ instance a previous run of it left, so instances sharing a host each name their 
 ```mermaid
 flowchart TB
   subgraph host["the Docker host"]
-    fournil["fournil run"]
+    fournil["fournil standalone"]
     socket["the engine's socket<br/>rootless Docker or Podman"]
     subgraph net["the runs' network, filtered by the host's firewall"]
       container["run container<br/>read-only root, no capability,<br/>runtime, limits, deadline"]
@@ -104,7 +104,7 @@ flowchart TB
 flowchart TB
   subgraph cluster["cluster"]
     subgraph fns["Fournil's namespace"]
-      fournil["fournil run<br/>service account: role in the run namespace"]
+      fournil["fournil standalone<br/>service account: role in the run namespace"]
       svc["broker Service"]
       gw["fournil gateway<br/>its Service"]
     end
@@ -154,7 +154,7 @@ A NetworkPolicy of the run namespace, in
 [runner-kubernetes/manifests](https://github.com/therealm-tech/fournil/tree/main/runner-kubernetes/manifests), lets a run pod reach DNS, the broker
 and the model gateway on their ports, and the internet outside the private, carrier-grade NAT and
 link-local ranges, and nothing reach it. Another admits to the pod of `fournil gateway` the run
-pods on its port and `fournil run` alone on its control port. `fournil run` refuses to start when no policy of the namespace selects the run
+pods on its port and `fournil standalone` alone on its control port. `fournil standalone` refuses to start when no policy of the namespace selects the run
 pods both ways, or when a run pod it starts there reaches the API server, its node's kubelet or
 API port, or a cloud's metadata endpoint. Every run pod waits until it reaches none of them before
 anything is copied in, since a CNI applies a policy to a new pod some time after it starts, and

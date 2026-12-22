@@ -1,5 +1,5 @@
 # Cargo sets these only for what it spawns (`cargo run`, `cargo test`), not for
-# ./target/debug/fournil run by hand or in a container. A variable already set wins.
+# ./target/debug/fournil standalone by hand or in a container. A variable already set wins.
 [env]
 # The database of docker-compose.yaml, where `#[sqlx::test]` creates one database per test.
 DATABASE_URL = "postgres://fournil@localhost:5435/fournil"

@@ -5,10 +5,11 @@ sidebar:
   order: 3
 ---
 
-Fournil is one binary with five commands. `fournil run` is the reconciler and the only command
-that acts on the work; `fournil ui` and `fournil mcp` read and serve, `fournil gateway` serves
-the model gateway to the run pods, and `fournil messages` prints the broker's messages from the
-event log. `fournil ui` reads the state directory `fournil run` writes, so they run on the same
+Fournil is one binary with five commands. `fournil standalone` runs every component in one process,
+the web UI included, and is the only command that acts on the work; `fournil ui` serves the web
+UI alone, `fournil gateway` serves the model gateway to the run pods, `fournil mcp` serves ticket
+creation to a person's agent, and `fournil messages` prints the broker's messages from the event
+log. `fournil ui` reads the state directory `fournil standalone` writes, so they run on the same
 machine, and both use the same database. `fournil mcp` runs where a person's agent does, with
 the configuration and the forge credentials.
 
@@ -18,22 +19,20 @@ each run goes, and what stands between it and the rest.
 ## Standalone
 
 Every run is a process of Fournil's host, under Fournil's account. The model gateway and the
-broker run inside `fournil run` and listen on the loopback.
+broker run inside `fournil standalone` and listen on the loopback; the web UI listens on its own
+address, `--listen`.
 
 ```mermaid
 flowchart TB
   subgraph host["Fournil's host, one account"]
-    run["fournil run<br/>model gateway, broker"]
-    ui["fournil ui"]
+    run["fournil standalone<br/>model gateway, broker, web UI"]
     state[("state directory")]
     procs["run processes, one per run<br/>pi, git, mise"]
   end
   run -->|"start, stop"| procs
   procs -->|"model API, broker, loopback"| run
   run -->|"read, append"| state
-  ui -->|"read"| state
   run -->|"SQL"| db[("PostgreSQL")]
-  ui -->|"SQL"| db
   run -->|"model API"| providers["model providers"]
   run -->|"poll, push, merge"| forges["forges"]
 ```
@@ -43,15 +42,15 @@ Nothing stands between a run and the host: it reads what Fournil's account reads
 ## Docker Compose
 
 Compose runs Fournil and its database in containers of one host, and Fournil starts each run in
-a container of its own, on a network the host's firewall filters. `fournil run` and `fournil ui`
-share the host's network, so that the model gateway and the broker listen on that network's
-gateway, `172.30.0.1`; PostgreSQL has no network and answers on a Unix socket the two share.
+a container of its own, on a network the host's firewall filters. `fournil standalone` shares the
+host's network, so that the model gateway and the broker listen on that network's gateway,
+`172.30.0.1`, and the web UI on the host's loopback; PostgreSQL has no network and answers on a
+Unix socket it shares with Fournil.
 
 ```mermaid
 flowchart TB
   subgraph host["the host"]
-    run["fournil run<br/>model gateway, broker"]
-    ui["fournil ui"]
+    run["fournil standalone<br/>model gateway, broker, web UI"]
     db[("PostgreSQL<br/>no network")]
     engine["Docker Engine"]
     firewall["firewall<br/>iptables rules"]
@@ -64,7 +63,6 @@ flowchart TB
   containers -->|"model API, broker, 172.30.0.1"| run
   firewall -.->|"filters"| runs
   run -->|"Unix socket"| db
-  ui -->|"Unix socket"| db
   run -->|"model API"| providers["model providers"]
   run -->|"poll, push, merge"| forges["forges"]
 ```
@@ -75,13 +73,12 @@ nor another run.
 ## Kubernetes
 
 Fournil starts each run in a pod of its own, in a namespace whose NetworkPolicies limit what the
-pods reach. `fournil run` runs in the cluster, or beside it with a kubeconfig; the model gateway
-is `fournil gateway`, a pod of its own that `fournil run` drives with a control token.
+pods reach. `fournil standalone` runs in the cluster, or beside it with a kubeconfig; the model gateway
+is `fournil gateway`, a pod of its own that `fournil standalone` drives with a control token.
 
 ```mermaid
 flowchart TB
-  run["fournil run<br/>broker"]
-  ui["fournil ui"]
+  run["fournil standalone<br/>broker, web UI"]
   subgraph cluster["Kubernetes cluster"]
     api["API server"]
     gateway["fournil gateway<br/>namespace fournil"]
@@ -96,7 +93,6 @@ flowchart TB
   pods -->|"broker, through a Service"| run
   gateway -->|"model API"| providers["model providers"]
   run -->|"SQL"| db[("PostgreSQL")]
-  ui -->|"SQL"| db
 ```
 
 A run pod has no service account token and no Secret but its own, and reaches DNS, the model

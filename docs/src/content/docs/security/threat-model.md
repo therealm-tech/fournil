@@ -9,9 +9,9 @@ The assets Fournil protects, the attacks on each, and what stops them. The trust
 
 ```mermaid
 flowchart TB
-  subgraph operator["operator side: forge credentials, database credentials, keys"]
-    run["fournil run"]
-    ui["fournil ui"]
+  subgraph operator["operator side: forge credentials, database credentials, keys, the engine's socket"]
+    run["fournil standalone"]
+    ui["web UI: in fournil standalone,<br/>or fournil ui apart"]
     files[("configuration and the files it names")]
   end
   subgraph sandbox["run sandbox: the run's gateway token and broker token alone"]
@@ -84,7 +84,7 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | model credentials | a run of another workspace, under the Kubernetes or Docker runner | no run gets a credential: each gets a gateway token of its own, in a pod and a Secret of its own or a container of its own, which reaches its own model within its own budget; under the local runner, a run reads the environment of every other run going on |
 | model credentials | the logs, events, errors and files Fournil writes | the credential lives in the model gateway's memory, and reaches `fournil gateway` only through its control API; the run's token lives in the engine process's environment alone, reaches a run pod only through the run's own Secret, and a run container only through its own configuration, each deleted with the run, and the `models.json` of a run names its variable, not its value |
 | model credentials | the run's own agent, or a prompt injected into it | under the Kubernetes or Docker runner, the credential never reaches the run: its gateway token does, which the agent can leak, and which spends about one call's reservation beyond the run's budget, nothing once the run is closed; under the Kubernetes runner it works from run pods alone |
-| model credentials | a pod other than a run pod or `fournil run` | the gateway's port admits run pods alone and its control port `fournil run` alone, and every control call carries the control token |
+| model credentials | a pod other than a run pod or `fournil standalone` | the gateway's port admits run pods alone and its control port `fournil standalone` alone, and every control call carries the control token |
 | budgets | a run's agent reporting less than it used, or nothing | under the Kubernetes or Docker runner, the gateway counts from the provider's answers, never from the run's output, reserves each call's output before forwarding it, meters a call to its end whatever its client does, charges a call that failed at the provider all it reserved, and forwards only the fields, betas and tools pi uses, which the provider bills as tokens; under the local runner, the agent can rewrite what Fournil records, as it reads and writes what Fournil's account does ([Limitations](/security/limitations/)) |
 | repositories | a run reading the managed repositories another workspace holds in the same project | a run's mirrors are the managed repositories its own workspace holds and the project's context; under the Kubernetes or Docker runner its pod or container gets nothing else, while under the local runner the agent can read the runner's other mirrors on disk |
 | repositories | two repositories whose names differ by an extension | each has a mirror of its own, named after its whole path, and a run's copy holds only what that mirror's branches and tags reach |

@@ -63,7 +63,7 @@ whatever the test suite says.
   holds the project's others, and no two repositories share a mirror. Under the local runner, the
   agent can still read the runner's other mirrors on disk; a run pod or container holds its own alone.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing
-  of the cluster but DNS, the broker's port and the model gateway's; `fournil run` starts no run
+  of the cluster but DNS, the broker's port and the model gateway's; `fournil standalone` starts no run
   in a namespace whose run pods reach the API server, their node or a metadata endpoint.
 - **A run container mounts nothing of the host and reaches neither the host nor another
   container**, but the broker's port and the model gateway's; no run starts in a container that

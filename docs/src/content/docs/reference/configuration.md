@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`fournil run`, `fournil ui` and `fournil mcp` read the operator's configuration from a TOML file,
+`fournil standalone`, `fournil ui` and `fournil mcp` read the operator's configuration from a TOML file,
 `fournil.toml` in the current directory unless [`--config-file`](/reference/command-line/) names
 another. It says what Fournil may do and reach; how a team's tickets run, their models and budgets,
 is each workspace's, set in the UI (see [Models and budgets](/use/models-and-budgets/)).
@@ -15,7 +15,7 @@ is each workspace's, set in the UI (see [Models and budgets](/use/models-and-bud
 - **An unknown key is refused**, and so is the file, so a typo never goes unnoticed.
 - **`[roles]` and `[budgets]` are refused** with a message naming the workspace's *Profiles*
   page: models and budgets belong to each workspace. A file that still has them moves them to a
-  workspace before `fournil run` starts again: in `fournil ui`, create a workspace, attach the
+  workspace before `fournil standalone` starts again: in the web UI, create a workspace, attach the
   repositories to it under *Admin* as an instance admin, add a model provider under *Model
   providers*, and set the default models and budget under *Profiles*. Then remove the two
   sections from the file.
@@ -30,7 +30,7 @@ engine, which of them it sets.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `state_dir` | path | required | `run`, `ui` | Holds the event log, the artifact store, the runner's workspaces and mirrors, and the publisher's clones. `fournil ui` reads the event log and the artifact store there, so it runs on the same machine as `fournil run`. |
+| `state_dir` | path | required | `standalone`, `ui` | Holds the event log, the artifact store, the runner's workspaces and mirrors, and the publisher's clones. `fournil ui` reads the event log and the artifact store there, so it runs on the same machine as the `fournil standalone` that writes them. |
 
 ```toml
 state_dir = "/var/lib/fournil"
@@ -43,8 +43,8 @@ The PostgreSQL database that holds the instance lock, the UI's accounts and the 
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `database.url` | string | required | `run`, `ui` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The account owns the database: Fournil creates its tables there. |
-| `database.password_file` | path | none | `run`, `ui` | The password, when the server asks for one. |
+| `database.url` | string | required | `standalone`, `ui` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The account owns the database: Fournil creates its tables there. |
+| `database.password_file` | path | none | `standalone`, `ui` | The password, when the server asks for one. |
 
 ```toml
 [database]
@@ -59,8 +59,8 @@ path. At least one is required. See [Forges](/architecture/forges/).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `forges.<name>.kind` | `github` or `gitlab` | required | `run`, `ui`, `mcp` | Which adapter speaks to it. |
-| `forges.<name>.url` | URL | `https://github.com` for `github`; required for `gitlab` | `run`, `ui`, `mcp` | Where the forge serves its web pages. A GitLab instance must be served over `https`. |
+| `forges.<name>.kind` | `github` or `gitlab` | required | `standalone`, `ui`, `mcp` | Which adapter speaks to it. |
+| `forges.<name>.url` | URL | `https://github.com` for `github`; required for `gitlab` | `standalone`, `ui`, `mcp` | Where the forge serves its web pages. A GitLab instance must be served over `https`. |
 | `forges.<name>.api_url` | URL | `https://api.github.com` | `github` | The REST API of a GitHub Enterprise Server. |
 | `forges.<name>.app_id` | integer | required for `github` | `github` | The GitHub App Fournil authenticates as. |
 | `forges.<name>.private_key_file` | path | required for `github` | `github` | The GitHub App's private key, a PEM file. |
@@ -90,10 +90,10 @@ is required. See [Runs](/architecture/runs/#mirrors) for the mirrors and
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `projects[].name` | string | required | `run`, `ui`, `mcp` | Unique on the instance. `fournil messages --project` filters on it. |
-| `projects[].broker` | boolean | `false` | `run` | Lets the project's author runs share facts through the broker while their tickets advance in parallel. With the Kubernetes or the Docker runner, needs its `broker`. |
-| `projects[].context[].forge` | forge name | required | `run` | The forge of a repository the agents read, never work on. |
-| `projects[].context[].path` | string | required | `run` | Its path: exact, `group/*` for the repositories right under a namespace, or `group/**` for those at any depth. |
+| `projects[].name` | string | required | `standalone`, `ui`, `mcp` | Unique on the instance. `fournil messages --project` filters on it. |
+| `projects[].broker` | boolean | `false` | `standalone` | Lets the project's author runs share facts through the broker while their tickets advance in parallel. With the Kubernetes or the Docker runner, needs its `broker`. |
+| `projects[].context[].forge` | forge name | required | `standalone` | The forge of a repository the agents read, never work on. |
+| `projects[].context[].path` | string | required | `standalone` | Its path: exact, `group/*` for the repositories right under a namespace, or `group/**` for those at any depth. |
 
 ```toml
 [[projects]]
@@ -108,15 +108,15 @@ The repositories of a project, each in one project only.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `projects[].repositories[].forge` | forge name | required | `run`, `ui`, `mcp` | The forge it lives on. |
-| `projects[].repositories[].path` | string | required | `run`, `ui`, `mcp` | Its path there, `owner/name` or `group/subgroup/name`. |
-| `projects[].repositories[].concurrency` | integer ≥ 1 | `1` | `run` | How many of its tickets run at once. |
-| `projects[].repositories[].auto_merge` | boolean | `false` | `run` | Enables the forge's native auto-merge once every gate passes. Needs a required CI check on the repository. |
-| `projects[].repositories[].auto_release.enabled` | boolean | `false` | `run` | Closes the active milestone once it is complete, which starts its release. |
-| `projects[].repositories[].auto_release.grace` | duration | `1h` | `run` | How long the milestone stays complete before Fournil closes it. |
-| `projects[].repositories[].allowed_authors` | list of strings | anyone | `run` | When set, only the issues of these accounts become tickets. |
-| `projects[].repositories[].sensitive_paths` | list of globs | none | `run` | Paths that turn auto-merge off for a pull request touching them, on top of the [built-in ones](/security/invariants/). `**` stands for any number of directories, `*` for any part of a name. |
-| `projects[].repositories[].max_diff_lines` | integer | `1000` | `run` | Above this many changed lines, auto-merge is off for the pull request. |
+| `projects[].repositories[].forge` | forge name | required | `standalone`, `ui`, `mcp` | The forge it lives on. |
+| `projects[].repositories[].path` | string | required | `standalone`, `ui`, `mcp` | Its path there, `owner/name` or `group/subgroup/name`. |
+| `projects[].repositories[].concurrency` | integer ≥ 1 | `1` | `standalone` | How many of its tickets run at once. |
+| `projects[].repositories[].auto_merge` | boolean | `false` | `standalone` | Enables the forge's native auto-merge once every gate passes. Needs a required CI check on the repository. |
+| `projects[].repositories[].auto_release.enabled` | boolean | `false` | `standalone` | Closes the active milestone once it is complete, which starts its release. |
+| `projects[].repositories[].auto_release.grace` | duration | `1h` | `standalone` | How long the milestone stays complete before Fournil closes it. |
+| `projects[].repositories[].allowed_authors` | list of strings | anyone | `standalone` | When set, only the issues of these accounts become tickets. |
+| `projects[].repositories[].sensitive_paths` | list of globs | none | `standalone` | Paths that turn auto-merge off for a pull request touching them, on top of the [built-in ones](/security/invariants/). `**` stands for any number of directories, `*` for any part of a name. |
+| `projects[].repositories[].max_diff_lines` | integer | `1000` | `standalone` | Above this many changed lines, auto-merge is off for the pull request. |
 
 ```toml
 [[projects.repositories]]
@@ -137,8 +137,8 @@ What the operator allows of the workspaces' model providers. See
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `model_providers.key_file` | path | none | `run`, `ui` | 32 random bytes or more, distinct from the session key, that seal the workspaces' model credentials. Without it, no provider with a credential can be added or changed, and no run on one starts. Replacing it leaves every stored credential unreadable. |
-| `model_providers.openai_compatible_hosts` | list of strings | none | `ui` | Where an OpenAI-compatible endpoint may be, over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets. Empty, no workspace can add one. |
+| `model_providers.key_file` | path | none | `standalone`, `ui` | 32 random bytes or more, distinct from the session key, that seal the workspaces' model credentials. Without it, no provider with a credential can be added or changed, and no run on one starts. Replacing it leaves every stored credential unreadable. |
+| `model_providers.openai_compatible_hosts` | list of strings | none | `standalone`, `ui` | Where an OpenAI-compatible endpoint may be, over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets. Empty, no workspace can add one. |
 
 ```toml
 [model_providers]
@@ -152,7 +152,7 @@ The settings of the engine, [pi](/architecture/runs/#engine).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `engines.pi.pass_env` | list of strings | none | `run`, every runner | The variables of Fournil's own environment the engine receives, such as a proxy's. It gets no other. A run reaches its model through the [model gateway](/architecture/model-gateway/), with a token of its own, never with anything from here. |
+| `engines.pi.pass_env` | list of strings | none | `standalone`, every runner | The variables of Fournil's own environment the engine receives, such as a proxy's. It gets no other. A run reaches its model through the [model gateway](/architecture/model-gateway/), with a token of its own, never with anything from here. |
 
 ```toml
 [engines.pi]
@@ -166,10 +166,10 @@ What every runner shares. See [Runs](/architecture/runs/) and
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `runner.env` | table of strings | none | `run`, every runner; `ui` | Variables every run gets, over everything Fournil sets. `fournil ui` passes them to pi when it lists the models' prices. |
-| `runner.identity.name` | string | `fournil` | `run`, every runner | The name the agents' commits are from. |
-| `runner.identity.email` | string | `fournil@localhost` | `run`, every runner | The email the agents' commits are from. |
-| `runner.stop_grace` | duration | `10s` | `run`, every runner | How long an engine asked to stop has before it is killed. |
+| `runner.env` | table of strings | none | `standalone`, every runner; `ui` | Variables every run gets, over everything Fournil sets. The web UI passes them to pi when it lists the models' prices. |
+| `runner.identity.name` | string | `fournil` | `standalone`, every runner | The name the agents' commits are from. |
+| `runner.identity.email` | string | `fournil@localhost` | `standalone`, every runner | The email the agents' commits are from. |
+| `runner.stop_grace` | duration | `10s` | `standalone`, every runner | How long an engine asked to stop has before it is killed. |
 
 ```toml
 [runner]
@@ -186,10 +186,10 @@ with the same git and home.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `runner.local.home` | path | an empty home | `run`, every runner | The directory each run's home starts as a copy of, the agents' own dotfiles. The home of the account Fournil runs as is never the agent's. |
-| `runner.local.git` | path | `git` | `run`, every runner | The git Fournil prepares workspaces and bundles with. |
-| `runner.local.mise` | path | `mise` | `run`, local runner | The mise that installs each repository's tools for the author and the releaser. |
-| `runner.local.pi.program` | path | `pi` | `run`, every runner; `ui` | pi's binary. A bare name is looked up on the `PATH` when Fournil starts, and every run launches the absolute path found. `fournil run` refuses to start when it is not found or does not start with an empty home: name the binary a launcher such as a version manager's shim runs (`mise which pi`). Under the Kubernetes and Docker runners, and in `fournil ui`, it only lists the models and their prices. |
+| `runner.local.home` | path | an empty home | `standalone`, every runner | The directory each run's home starts as a copy of, the agents' own dotfiles. The home of the account Fournil runs as is never the agent's. |
+| `runner.local.git` | path | `git` | `standalone`, every runner | The git Fournil prepares workspaces and bundles with. |
+| `runner.local.mise` | path | `mise` | `standalone`, local runner | The mise that installs each repository's tools for the author and the releaser. |
+| `runner.local.pi.program` | path | `pi` | `standalone`, every runner; `ui` | pi's binary. A bare name is looked up on the `PATH` when Fournil starts, and every run launches the absolute path found. `fournil standalone` refuses to start when it is not found or does not start with an empty home: name the binary a launcher such as a version manager's shim runs (`mise which pi`). Under the Kubernetes and Docker runners, and in `fournil ui`, it only lists the models and their prices. |
 
 ```toml
 [runner.local]
@@ -268,7 +268,7 @@ Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]
 | `runner.docker.deadline` | duration | `24h` | Docker runner | How long a run container may live: it ends past that, and the engine removes it, whatever becomes of Fournil. |
 | `runner.docker.broker.listen` | address | none | Docker runner | Where the broker binds for the run containers: the network's gateway, such as `172.30.0.1:7070`. Needed when a project turns the broker on. |
 | `runner.docker.broker.url` | URL | none | Docker runner | The URL the run containers reach the broker at, which the network's firewall lets through. |
-| `runner.docker.gateway.listen` | address | required | Docker runner | Where the [model gateway](/architecture/model-gateway/) inside `fournil run` listens for the run containers: the network's gateway, on a port of its own, such as `172.30.0.1:7080`. |
+| `runner.docker.gateway.listen` | address | required | Docker runner | Where the [model gateway](/architecture/model-gateway/) inside `fournil standalone` listens for the run containers: the network's gateway, on a port of its own, such as `172.30.0.1:7080`. |
 | `runner.docker.gateway.url` | URL | required | Docker runner | The URL the run containers reach the model gateway at, which the network's firewall lets through. |
 
 ```toml
@@ -290,11 +290,11 @@ gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `timing.poll_interval` | duration | `1m` | `run`, `ui` | How often Fournil reads the forges. `fournil ui` reads them at the same pace, which adds to what `fournil run` spends of their API quota. |
-| `timing.ci_timeout` | duration | `1h` | `run` | How long CI may stay pending before the ticket goes to `needs-human`. |
-| `timing.reminder_interval` | duration | `24h` | `run`, `ui` | How often an unanswered question is recalled on the issue. |
-| `timing.close_unanswered_after` | duration | never | `run` | Closes an issue whose question stays unanswered this long. |
-| `timing.stuck_after` | duration | `7d` | `run` | How long a ticket stays blocked on a milestone that is not active yet before `MilestoneStuck` is sent. |
+| `timing.poll_interval` | duration | `1m` | `standalone`, `ui` | How often Fournil reads the forges. The web UI reads them at the same pace, which adds to what the factory spends of their API quota. |
+| `timing.ci_timeout` | duration | `1h` | `standalone` | How long CI may stay pending before the ticket goes to `needs-human`. |
+| `timing.reminder_interval` | duration | `24h` | `standalone`, `ui` | How often an unanswered question is recalled on the issue. |
+| `timing.close_unanswered_after` | duration | never | `standalone` | Closes an issue whose question stays unanswered this long. |
+| `timing.stuck_after` | duration | `7d` | `standalone` | How long a ticket stays blocked on a milestone that is not active yet before `MilestoneStuck` is sent. |
 
 ```toml
 [timing]
@@ -311,8 +311,8 @@ The chat webhooks the [notifier](/architecture/components/#notifier) posts to.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `webhooks[].kind` | `slack`, `discord` or `teams` | required | `run` | A text message for Slack and Discord, an Adaptive Card for a Teams Workflows webhook. |
-| `webhooks[].url_file` | path | required | `run` | The webhook's URL, `https` only. A webhook URL grants posting, so it is a credential. |
+| `webhooks[].kind` | `slack`, `discord` or `teams` | required | `standalone` | A text message for Slack and Discord, an Adaptive Card for a Teams Workflows webhook. |
+| `webhooks[].url_file` | path | required | `standalone` | The webhook's URL, `https` only. A webhook URL grants posting, so it is a credential. |
 
 ```toml
 [[webhooks]]
@@ -322,14 +322,14 @@ url_file = "/run/secrets/slack-webhook"
 
 ## `[auth]`
 
-Who signs in to `fournil ui`, and how. See [Accounts and sign-in](/operate/accounts/) and
+Who signs in to the web UI, and how. See [Accounts and sign-in](/operate/accounts/) and
 [Sign-in and tokens](/security/sign-in/).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `auth.super_admin.email` | string | none, required by `ui` | `ui` | The instance's first admin, written to the database at every start of `fournil ui`. An account that already has this email becomes the super admin, and loses its API tokens and linked identities. |
-| `auth.super_admin.password_file` | path | none, required by `ui` | `ui` | Its password, 12 characters or more: the file wins over any change made from the UI. |
-| `auth.email_allowlist` | list of strings | none | `ui` | The emails a first sign-in through a login provider may create an account for: an address, or `@` and a domain for every address there. Empty, nobody signs up that way. |
+| `auth.super_admin.email` | string | none, required by `standalone` and `ui` | `standalone`, `ui` | The instance's first admin, written to the database at every start of the web UI. An account that already has this email becomes the super admin, and loses its API tokens and linked identities. |
+| `auth.super_admin.password_file` | path | none, required by `standalone` and `ui` | `standalone`, `ui` | Its password, 12 characters or more: the file wins over any change made from the UI. |
+| `auth.email_allowlist` | list of strings | none | `standalone`, `ui` | The emails a first sign-in through a login provider may create an account for: an address, or `@` and a domain for every address there. Empty, nobody signs up that way. |
 
 ```toml
 [auth]
@@ -344,14 +344,14 @@ is `<public URL>/auth/<id>/callback`.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `auth.login_providers[].id` | string | required | `ui` | Lowercase letters, digits and `-`. It is in the provider's URLs and in each identity it links: never renamed. |
-| `auth.login_providers[].kind` | `oidc`, `github` or `gitlab` | required | `ui` | Any OpenID Connect provider, found by discovery; GitHub, through an OAuth App or a GitHub App with the *Email addresses* read permission; GitLab, through an OAuth application with the `openid`, `email` and `profile` scopes. |
-| `auth.login_providers[].name` | string | `SSO`, `GitHub` or `GitLab` | `ui` | What the login page shows. |
+| `auth.login_providers[].id` | string | required | `standalone`, `ui` | Lowercase letters, digits and `-`. It is in the provider's URLs and in each identity it links: never renamed. |
+| `auth.login_providers[].kind` | `oidc`, `github` or `gitlab` | required | `standalone`, `ui` | Any OpenID Connect provider, found by discovery; GitHub, through an OAuth App or a GitHub App with the *Email addresses* read permission; GitLab, through an OAuth application with the `openid`, `email` and `profile` scopes. |
+| `auth.login_providers[].name` | string | `SSO`, `GitHub` or `GitLab` | `standalone`, `ui` | What the login page shows. |
 | `auth.login_providers[].issuer` | URL | required for `oidc` | `oidc` | The issuer, whose `/.well-known/openid-configuration` describes it. |
 | `auth.login_providers[].url` | URL | `https://github.com` or `https://gitlab.com` | `github`, `gitlab` | The instance. |
 | `auth.login_providers[].api_url` | URL | `https://api.github.com` | `github` | The REST API of a GitHub Enterprise Server. |
-| `auth.login_providers[].client_id` | string | required | `ui` | The OAuth client's id. |
-| `auth.login_providers[].client_secret_file` | path | required | `ui` | The OAuth client's secret. |
+| `auth.login_providers[].client_id` | string | required | `standalone`, `ui` | The OAuth client's id. |
+| `auth.login_providers[].client_secret_file` | path | required | `standalone`, `ui` | The OAuth client's secret. |
 
 Every URL is `https://`.
 

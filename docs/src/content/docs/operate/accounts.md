@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-Everyone who uses `fournil ui` has an account, and reads the workspaces they are a member of. The
+Everyone who uses the web UI has an account, and reads the workspaces they are a member of. The
 first account is the super admin, set in the configuration file and written to the database at every
 start: its password is the file's content, which a restart restores.
 

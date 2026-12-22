@@ -20,8 +20,15 @@ pages it concerns explain the design it follows from.
   with the lowest version, and releases by tagging the default branch, so it cannot backport a fix
   to an earlier version or work on two versions at once. Lifting this takes maintenance branches
   per version.
+- **`fournil standalone` serves the web UI beside the engine's socket.** The UI listens in the
+  process that holds the run tokens and credentials in the gateway's memory and, in the Docker
+  mode, the engine's socket: a flaw in the UI or its API that runs code reaches the engine, which
+  is root on the host with a rootful Docker. `fournil ui` as a process of its own holds the
+  forge credentials, the key file and the configuration, but neither the engine nor the runs'
+  tokens. Everything a person reaches goes through a session or an API token, and the listener
+  is on the loopback unless `--listen` says otherwise.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
-  ticket. The instance lock keeps a second `fournil run` on the same database off, from any
+  ticket. The instance lock keeps a second `fournil standalone` on the same database off, from any
   machine, but not one on another database sharing the state directory. An instance notices it
   lost the lock at its next check, up to six seconds later: if the server ended its session and
   another instance took the lock in that window, both may start a run. An instance that takes
@@ -83,12 +90,12 @@ pages it concerns explain the design it follows from.
 - **The model gateway speaks the APIs pi uses**: Anthropic's messages and `OpenAI`'s chat
   completions. An engine that calls another endpoint of a provider is refused it.
 - **A run's token and the workspace's credential cross the runs' network in clear**: the run
-  pods and containers reach the model gateway, and `fournil run` the control API of `fournil
+  pods and containers reach the model gateway, and `fournil standalone` the control API of `fournil
   gateway`, over HTTP, guarded by the NetworkPolicies, the Docker host's firewall and the tokens,
   not by TLS.
 - **`fournil gateway` keeps its runs in memory**: when it restarts, the runs under way lose
-  their model and crash, and what they used past the last count `fournil run` read is lost. A
-  run whose `fournil run` is gone, or whose close keeps failing, keeps its token until its
+  their model and crash, and what they used past the last count `fournil standalone` read is lost. A
+  run whose `fournil standalone` is gone, or whose close keeps failing, keeps its token until its
   gateway restarts, within its budget.
 - **A run's reservation counts its input by its bytes**: images, documents and a thread's
   earlier messages cost more tokens than that, so concurrent calls can take a run that much

@@ -5,7 +5,7 @@ sidebar:
   order: 9
 ---
 
-`fournil ui` is a separate process that shows what Fournil observed and did, per
+The web UI, which `fournil standalone` serves from its own listener and `fournil ui` serves as a process of its own, shows what Fournil observed and did, per
 workspace, and changes no ticket: every action it offers on the work is a link to the issue or
 the pull request on the forge. What it changes is its own: accounts and workspaces.
 It serves a public JSON API under `/api/v1`, its OpenAPI document at `/openapi.json` and its
@@ -18,7 +18,7 @@ transcript or the board without polling.
 
 ```mermaid
 flowchart TB
-  subgraph ui["fournil ui"]
+  subgraph ui["web UI"]
     index["index of the event log,<br/>in memory"]
     snapshot["forges' snapshot,<br/>every poll_interval"]
     view["View: the workspace's bounds"]
@@ -74,7 +74,7 @@ published, once, for its notes; the closed milestones above the latest version t
 published, highest first until it finds one, which are the releases still to come; and the CI
 of the default branch of each repository with an open milestone. A release's state comes from
 the log, its releaser runs' spend from their `run.ended`. The checks of the next release are
-the rules `fournil run` closes a milestone on, the grace delay counted from the poll that first
+the rules `fournil standalone` closes a milestone on, the grace delay counted from the poll that first
 found the milestone complete. A forge that rate-limits the UI is left alone until the next
 poll. A title read stays known while the UI runs, so a
 merged ticket shows its title until a restart. A transcript is read from the run's engine state,

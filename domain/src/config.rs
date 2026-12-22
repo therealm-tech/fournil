@@ -28,6 +28,10 @@ pub struct OperatorConfig {
     pub auth: AuthConfig,
     #[serde(default)]
     pub model_providers: ModelProvidersConfig,
+    /// The hosts a workspace may point fournil at: an OpenAI-compatible provider, a GitLab
+    /// instance. Empty, none.
+    #[serde(default)]
+    pub allowed_hosts: AllowedHosts,
     /// Holds the artifact store, the event log and the workspaces.
     pub state_dir: PathBuf,
     pub database: DatabaseConfig,
@@ -374,8 +378,8 @@ pub enum ConfigError {
          it: drop `runner.kubernetes.kubeconfig`"
     )]
     BrokerOutsideTheCluster,
-    #[error("`{0}` in `model_providers.openai_compatible_hosts` is not `host` or `host:port`")]
-    OpenaiCompatibleHost(String),
+    #[error("`{0}` in `allowed_hosts` is not `host` or `host:port`, with at most a leading `*.`")]
+    AllowedHost(String),
     #[error("`runner.kubernetes` and `runner.docker` are both set: pick one runner")]
     TwoRunners,
     #[error(
@@ -439,7 +443,7 @@ impl OperatorConfig {
             return Err(ConfigError::BrokerOutsideTheCluster);
         }
         self.database.validate()?;
-        self.model_providers.validate()?;
+        self.allowed_hosts.validate()?;
         self.auth.validate()
     }
 
@@ -951,19 +955,19 @@ pub struct Webhook {
     pub url_file: PathBuf,
 }
 
-/// The workspaces' model providers: the keys their credentials are sealed with, and where an
-/// OpenAI-compatible one may point.
+/// The workspaces' model providers and forge connections: the keys their credentials are sealed
+/// with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelProvidersConfig {
     /// The X25519 public key credentials are sealed to, in PEM, which `fournil ui` reads.
-    /// Without it, no provider can be created or changed.
+    /// Without it, no model provider or forge connection can be created or changed.
     #[serde(default)]
     pub public_key_file: Option<PathBuf>,
     /// The X25519 private key of `public_key_file`, in PEM (PKCS#8), which `fournil standalone`
     /// reads: the only key that opens the credentials. Without it, no run starts on a provider
-    /// with a credential.
+    /// with a credential, and no forge connection is checked again.
     #[serde(default)]
     pub private_key_file: Option<PathBuf>,
     /// The private keys of the pairs `private_key_file` replaces: `fournil standalone` seals again to
@@ -974,34 +978,47 @@ pub struct ModelProvidersConfig {
     /// under with AES-256-GCM: `fournil standalone` seals again to the public key what it opens.
     #[serde(default)]
     pub legacy_key_file: Option<PathBuf>,
-    /// The hosts an OpenAI-compatible provider may point at, over `https` only: `host` for its
-    /// port 443, `host:port` for another, an IPv6 address in brackets. Empty, none.
-    #[serde(default)]
-    pub openai_compatible_hosts: Vec<String>,
 }
 
-impl ModelProvidersConfig {
+/// The hosts a URL a workspace gives may point at, over `https` only: `host` for its port 443,
+/// `host:port` for another, an IPv6 address in brackets, and `*.` in front of a domain for
+/// every host under it, at any depth, but not the domain itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub struct AllowedHosts(pub Vec<String>);
+
+impl AllowedHosts {
     fn validate(&self) -> Result<(), ConfigError> {
-        for entry in &self.openai_compatible_hosts {
+        for entry in &self.0 {
             if host_and_port(entry).is_none() {
-                return Err(ConfigError::OpenaiCompatibleHost(entry.clone()));
+                return Err(ConfigError::AllowedHost(entry.clone()));
             }
         }
         Ok(())
     }
 
-    /// Whether an OpenAI-compatible provider may point at `host` on `port`.
+    /// Whether a URL a workspace gives may point at `host` on `port`.
     #[must_use]
     pub fn allows(&self, host: &str, port: u16) -> bool {
-        self.openai_compatible_hosts.iter().any(|entry| {
+        let host = host.to_ascii_lowercase();
+        self.0.iter().any(|entry| {
             host_and_port(entry).is_some_and(|(allowed, allowed_port)| {
-                allowed.eq_ignore_ascii_case(host) && allowed_port == port
+                let allowed = allowed.to_ascii_lowercase();
+                let matches = match allowed.strip_prefix("*.") {
+                    Some(domain) => host
+                        .strip_suffix(domain)
+                        .and_then(|label| label.strip_suffix('.'))
+                        .is_some_and(|label| !label.is_empty() && !label.ends_with('.')),
+                    None => allowed == host,
+                };
+                matches && allowed_port == port
             })
         })
     }
 }
 
-/// The host and the port of an entry of `openai_compatible_hosts`, 443 when it names none.
+/// The host and the port of an entry of `allowed_hosts`, 443 when it names none.
 fn host_and_port(entry: &str) -> Option<(&str, u16)> {
     const HTTPS: u16 = 443;
     let (host, port) = if let Some(rest) = entry.strip_prefix('[') {
@@ -1018,8 +1035,11 @@ fn host_and_port(entry: &str) -> Option<(&str, u16)> {
             None => (entry, HTTPS),
         }
     };
-    let shaped = !host.is_empty()
-        && host
+    let name = host.strip_prefix("*.").unwrap_or(host);
+    let shaped = !name.is_empty()
+        && !name.starts_with('.')
+        && (name.len() == host.len() || !name.starts_with('['))
+        && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'[' | b']' | b':'));
     (shaped && port != 0).then_some((host, port))
@@ -1513,44 +1533,82 @@ mod tests {
         }
     }
 
-    fn hosts(entries: &[&str]) -> ModelProvidersConfig {
-        ModelProvidersConfig {
-            openai_compatible_hosts: entries.iter().map(|&e| e.to_owned()).collect(),
-            ..ModelProvidersConfig::default()
-        }
+    fn hosts(entries: &[&str]) -> AllowedHosts {
+        AllowedHosts(entries.iter().map(|&e| e.to_owned()).collect())
     }
 
     #[test]
     fn allows_a_host_listed_without_a_port_on_443_only() {
-        let providers = hosts(&["llm.internal.example"]);
+        let hosts = hosts(&["llm.internal.example"]);
 
-        let allowed = [443, 8443].map(|port| providers.allows("llm.internal.example", port));
+        let allowed = [443, 8443].map(|port| hosts.allows("llm.internal.example", port));
 
         assert_eq!(allowed, [true, false]);
     }
 
     #[test]
     fn allows_a_host_on_the_port_it_is_listed_with() {
-        let providers = hosts(&["llm.internal.example:8443", "[fd00::1]:9000"]);
+        let hosts = hosts(&["llm.internal.example:8443", "[fd00::1]:9000"]);
 
-        assert!(providers.allows("LLM.internal.example", 8443));
-        assert!(providers.allows("[fd00::1]", 9000));
-        assert!(!providers.allows("other.example", 8443));
+        assert!(hosts.allows("LLM.internal.example", 8443));
+        assert!(hosts.allows("[fd00::1]", 9000));
+        assert!(!hosts.allows("other.example", 8443));
     }
 
     #[test]
-    fn refuses_a_host_entry_with_a_scheme_or_a_path() {
+    fn allows_every_host_under_a_wildcard_domain_at_any_depth() {
+        let hosts = hosts(&["*.git.example"]);
+
+        let allowed =
+            ["gitlab.git.example", "eu.gitlab.GIT.example"].map(|host| hosts.allows(host, 443));
+
+        assert_eq!(allowed, [true, true]);
+    }
+
+    #[test]
+    fn keeps_the_wildcard_domain_itself_and_its_lookalikes_out() {
+        let hosts = hosts(&["*.git.example"]);
+
+        let allowed = [
+            "git.example",
+            "evilgit.example",
+            "git.example.evil",
+            ".git.example",
+            "a..git.example",
+        ]
+        .map(|host| hosts.allows(host, 443));
+
+        assert_eq!(allowed, [false; 5]);
+    }
+
+    #[test]
+    fn holds_a_wildcard_to_its_port() {
+        let hosts = hosts(&["*.git.example:8443"]);
+
+        let allowed = [443, 8443].map(|port| hosts.allows("gitlab.git.example", port));
+
+        assert_eq!(allowed, [false, true]);
+    }
+
+    #[test]
+    fn refuses_a_host_entry_with_a_scheme_a_path_or_a_wildcard_inside() {
         for entry in [
             "https://llm.example",
             "llm.example/v1",
             "llm.example:port",
             "",
+            "*",
+            "*.",
+            "**.example",
+            "gitlab.*.example",
+            "*example",
+            "*.[fd00::1]",
         ] {
             let checked = hosts(&[entry]).validate();
 
             assert_eq!(
                 checked,
-                Err(ConfigError::OpenaiCompatibleHost(entry.into())),
+                Err(ConfigError::AllowedHost(entry.into())),
                 "{entry}"
             );
         }

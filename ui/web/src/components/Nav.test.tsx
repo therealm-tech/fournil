@@ -81,7 +81,15 @@ describe("Nav", () => {
       within(settings)
         .getAllByRole("link")
         .map((link) => link.textContent?.trim()),
-    ).toEqual(["Members", "Repositories", "Model providers", "Profiles", "Budget", "Settings"]);
+    ).toEqual([
+      "Members",
+      "Repositories",
+      "Forge connections",
+      "Model providers",
+      "Profiles",
+      "Budget",
+      "Settings",
+    ]);
   });
 
   it("offers a member the budget alone of the settings pages", async () => {

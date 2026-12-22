@@ -3,9 +3,9 @@ use std::fmt::Write;
 use domain::budget::Unit;
 use domain::config::ChatKind;
 use domain::event::{
-    DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, MilestoneStuck, QuestionsPosted,
-    ReleasePublished, ReleasePullRequestOpened, Spending, Ticket, TicketBudgetExceeded,
-    TicketEscalated,
+    ConnectionExpiring, DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, MilestoneStuck,
+    QuestionsPosted, ReleasePublished, ReleasePullRequestOpened, Spending, Ticket,
+    TicketBudgetExceeded, TicketEscalated,
 };
 use domain::repo::ForgeDirectory;
 use serde_json::{Value, json};
@@ -62,25 +62,7 @@ impl Message {
                 details: vec![spent(spending)],
                 link: None,
             },
-            EventKind::MilestoneBudgetExceeded(MilestoneBudgetExceeded {
-                repository,
-                milestone,
-                profile,
-                spending,
-            }) => Self {
-                headline: match profile {
-                    Some(profile) => format!(
-                        "Milestone {milestone} of {} spent the budget of profile {profile}",
-                        repository.repository
-                    ),
-                    None => format!(
-                        "Milestone {milestone} of {} spent its budget",
-                        repository.repository
-                    ),
-                },
-                details: vec![spent(spending)],
-                link: None,
-            },
+            EventKind::MilestoneBudgetExceeded(exceeded) => Self::milestone_budget(exceeded),
             EventKind::MilestoneStuck(MilestoneStuck {
                 repository,
                 milestone,
@@ -118,6 +100,7 @@ impl Message {
                     url: url.clone(),
                 }),
             },
+            EventKind::ConnectionExpiring(expiring) => Self::expiring(expiring),
             // Listed rather than matched with `_`, so a new event a person must act on cannot
             // go unannounced: it fails to compile here until it has a message.
             EventKind::TicketObserved(_)
@@ -135,6 +118,52 @@ impl Message {
             | EventKind::MessageRead(_) => return None,
         };
         Some(message.cut_details())
+    }
+
+    fn milestone_budget(exceeded: &MilestoneBudgetExceeded) -> Self {
+        let MilestoneBudgetExceeded {
+            repository,
+            milestone,
+            profile,
+            spending,
+        } = exceeded;
+        Self {
+            headline: match profile {
+                Some(profile) => format!(
+                    "Milestone {milestone} of {} spent the budget of profile {profile}",
+                    repository.repository
+                ),
+                None => format!(
+                    "Milestone {milestone} of {} spent its budget",
+                    repository.repository
+                ),
+            },
+            details: vec![spent(spending)],
+            link: None,
+        }
+    }
+
+    fn expiring(expiring: &ConnectionExpiring) -> Self {
+        let ConnectionExpiring {
+            workspace_slug,
+            connection_name,
+            forge_url,
+            account,
+            expires_at,
+            days,
+            ..
+        } = expiring;
+        Self {
+            headline: format!(
+                "The forge connection {connection_name} of workspace {workspace_slug} expires \
+                 within {days} days"
+            ),
+            details: vec![format!(
+                "{account} on {forge_url}, until {}: give it a new credential before then",
+                expires_at.strftime("%Y-%m-%d %H:%M UTC")
+            )],
+            link: None,
+        }
     }
 
     fn cut_details(mut self) -> Self {
@@ -445,6 +474,36 @@ mod tests {
             Message {
                 headline: "Milestone 2.0.0 of acme/billing is stuck".into(),
                 details: vec!["closed with 2 open issues".into()],
+                link: None,
+            }
+        );
+    }
+
+    #[test]
+    fn says_which_connection_expires_and_when_never_its_credential() {
+        let kind = ConnectionExpiring {
+            workspace_id: uuid::Uuid::nil(),
+            workspace_slug: "acme".into(),
+            connection_id: uuid::Uuid::nil(),
+            connection_name: "GitLab".into(),
+            forge_url: "https://gitlab.example".into(),
+            account: "project_7_bot".into(),
+            expires_at: "2027-01-01T00:00:00Z".parse().unwrap(),
+            days: 3,
+        };
+
+        let message = message(kind);
+
+        assert_eq!(
+            message,
+            Message {
+                headline: "The forge connection GitLab of workspace acme expires within 3 days"
+                    .into(),
+                details: vec![
+                    "project_7_bot on https://gitlab.example, until 2027-01-01 00:00 UTC: give \
+                     it a new credential before then"
+                        .into()
+                ],
                 link: None,
             }
         );

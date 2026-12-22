@@ -61,6 +61,10 @@ export type ReleasesQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspac
 /** One page of any collection. */
 export type Page<Item> = Omit<z.infer<typeof schemas.zPage>, "items"> & { items: Item[] };
 
+export type ForgeConnectionResponse = z.infer<typeof schemas.zForgeConnectionResponse>;
+export type ForgeConnectionKind = z.infer<typeof schemas.zForgeConnectionKindResponse>;
+export type CreateForgeConnectionRequest = z.input<typeof schemas.zCreateForgeConnectionRequest>;
+export type UpdateForgeConnectionRequest = z.input<typeof schemas.zUpdateForgeConnectionRequest>;
 export type ModelProviderResponse = z.infer<typeof schemas.zModelProviderResponse>;
 export type ModelProviderKind = z.infer<typeof schemas.zModelProviderKindResponse>;
 export type ModelResponse = z.infer<typeof schemas.zModelResponse>;

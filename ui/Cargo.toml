@@ -16,6 +16,8 @@ base64 = "=0.23.1"
 clap.workspace = true
 domain = { path = "../domain" }
 event-log-jsonl = { path = "../event-log-jsonl" }
+forge-github = { path = "../forge-github" }
+forge-gitlab = { path = "../forge-gitlab" }
 hkdf = "=0.13.0"
 hmac = "=0.13.0"
 jiff.workspace = true

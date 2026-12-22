@@ -1,0 +1,544 @@
+//! The forge connections of each workspace: what kind each is, the forge it reaches, its
+//! credential, sealed to the operator's [`SealingKey`] before it reaches the database, and what the
+//! forge said of that credential when last asked.
+
+#[cfg(test)]
+mod tests;
+
+use domain::connection::{ConnectionKind, CredentialFacts};
+use domain::secret::Secret;
+use jiff::Timestamp;
+use sqlx::PgPool;
+use sqlx::types::time::OffsetDateTime;
+use uuid::Uuid;
+
+use crate::accounts::{Page, StoreError, StoreResult, Window, offset, timestamp, violates};
+use crate::credentials::{ConnectionBinding, CredentialError, Keyring, Sealed, SealingKey};
+
+fn kind_str(kind: ConnectionKind) -> &'static str {
+    match kind {
+        ConnectionKind::GithubToken => "github_token",
+        ConnectionKind::GitlabToken => "gitlab_token",
+    }
+}
+
+fn parse_kind(value: &str) -> ConnectionKind {
+    match value {
+        "github_token" => ConnectionKind::GithubToken,
+        _ => ConnectionKind::GitlabToken,
+    }
+}
+
+/// A connection as the API shows it: never its credential.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Connection {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: ConnectionKind,
+    /// The forge's web address.
+    pub url: String,
+    pub account: String,
+    pub scopes: Vec<String>,
+    pub expires_at: Option<Timestamp>,
+    pub checked_at: Timestamp,
+    /// Why the forge refused the credential when last asked; `None` while it serves.
+    pub unusable_reason: Option<String>,
+    /// Absent once that account is gone.
+    pub created_by: Option<Uuid>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// A connection to create, its credential checked at `checked_at`.
+#[derive(Debug)]
+pub struct NewConnection<'a> {
+    pub name: &'a str,
+    pub kind: ConnectionKind,
+    pub url: &'a str,
+    pub credential: &'a Secret,
+    pub facts: &'a CredentialFacts,
+    pub checked_at: Timestamp,
+    pub created_by: Uuid,
+}
+
+/// A credential that replaces a connection's, checked at `checked_at`.
+#[derive(Debug)]
+pub struct Replacement<'a> {
+    pub credential: &'a Secret,
+    pub facts: &'a CredentialFacts,
+    pub checked_at: Timestamp,
+}
+
+/// A connection whose credential is due for another check.
+#[derive(Debug, Clone)]
+pub struct Due {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub kind: ConnectionKind,
+    pub url: String,
+    sealed: Sealed,
+}
+
+impl Due {
+    /// Its credential, opened with `keyring`.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::NoKey`] for one sealed to a key the keyring lacks,
+    /// [`CredentialError::Open`] for one sealed for another row or URL.
+    pub fn credential(&self, keyring: &Keyring) -> Result<Secret, CredentialError> {
+        keyring.open_connection(binding(self.workspace_id, self.id, &self.url), &self.sealed)
+    }
+}
+
+fn binding(workspace: Uuid, connection: Uuid, url: &str) -> ConnectionBinding<'_> {
+    ConnectionBinding {
+        workspace,
+        connection,
+        url,
+    }
+}
+
+/// A credential [`ForgeConnections::reseal`] could not seal again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unopened {
+    pub workspace: Uuid,
+    pub connection: Uuid,
+    pub error: CredentialError,
+}
+
+/// What [`ForgeConnections::reseal`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Resealed {
+    pub resealed: u64,
+    pub unopened: Vec<Unopened>,
+}
+
+/// A connection close enough to its expiry to warn about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Expiring {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub workspace_slug: String,
+    pub name: String,
+    pub kind: ConnectionKind,
+    pub url: String,
+    pub account: String,
+    pub expires_at: Timestamp,
+    /// The last warning given for this credential, in days before its expiry.
+    pub warned_days: Option<u8>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectionError {
+    #[error("another connection of the workspace has this name")]
+    NameTaken,
+    #[error(transparent)]
+    Credential(#[from] CredentialError),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+impl From<sqlx::Error> for ConnectionError {
+    fn from(error: sqlx::Error) -> Self {
+        if violates(&error, "forge_connections_name") {
+            Self::NameTaken
+        } else {
+            Self::Store(StoreError(error))
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ConnectionRow {
+    id: Uuid,
+    display_name: String,
+    connection_kind: String,
+    web_url: String,
+    account_name: String,
+    scopes: Vec<String>,
+    expires_at: Option<OffsetDateTime>,
+    checked_at: OffsetDateTime,
+    unusable_reason: Option<String>,
+    created_by: Option<Uuid>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+    total: i64,
+}
+
+impl From<ConnectionRow> for Connection {
+    fn from(row: ConnectionRow) -> Self {
+        Self {
+            id: row.id,
+            name: row.display_name,
+            kind: parse_kind(&row.connection_kind),
+            url: row.web_url,
+            account: row.account_name,
+            scopes: row.scopes,
+            expires_at: row.expires_at.map(timestamp),
+            checked_at: timestamp(row.checked_at),
+            unusable_reason: row.unusable_reason,
+            created_by: row.created_by,
+            created_at: timestamp(row.created_at),
+            updated_at: timestamp(row.updated_at),
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct DueRow {
+    id: Uuid,
+    workspace_id: Uuid,
+    connection_kind: String,
+    web_url: String,
+    recipient: Vec<u8>,
+    encapsulated_key: Vec<u8>,
+    ciphertext: Vec<u8>,
+}
+
+impl From<DueRow> for Due {
+    fn from(row: DueRow) -> Self {
+        Self {
+            id: row.id,
+            workspace_id: row.workspace_id,
+            kind: parse_kind(&row.connection_kind),
+            url: row.web_url,
+            sealed: Sealed {
+                recipient: row.recipient,
+                encapsulated_key: row.encapsulated_key,
+                ciphertext: row.ciphertext,
+            },
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ExpiringRow {
+    id: Uuid,
+    workspace_id: Uuid,
+    workspace_slug: String,
+    display_name: String,
+    connection_kind: String,
+    web_url: String,
+    account_name: String,
+    expires_at: OffsetDateTime,
+    warned_days: Option<i32>,
+}
+
+/// The forge connections, on the pool of the database.
+#[derive(Debug, Clone)]
+pub struct ForgeConnections {
+    pool: PgPool,
+}
+
+impl ForgeConnections {
+    #[must_use]
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    /// Creates a connection in the workspace, its credential sealed to `key` for its row and
+    /// its forge.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectionError::NameTaken`], a credential that cannot be sealed, or the database's.
+    pub async fn create(
+        &self,
+        key: &SealingKey,
+        workspace: Uuid,
+        new: NewConnection<'_>,
+    ) -> Result<Connection, ConnectionError> {
+        let id = Uuid::now_v7();
+        let sealed = key.seal_connection(binding(workspace, id, new.url), new.credential)?;
+        sqlx::query(include_str!("../queries/connections/insert_connection.sql"))
+            .bind(id)
+            .bind(workspace)
+            .bind(new.name)
+            .bind(kind_str(new.kind))
+            .bind(new.url)
+            .bind(&sealed.recipient)
+            .bind(&sealed.encapsulated_key)
+            .bind(&sealed.ciphertext)
+            .bind(&new.facts.account)
+            .bind(&new.facts.scopes)
+            .bind(new.facts.expires_at.map(offset))
+            .bind(offset(new.checked_at))
+            .bind(new.created_by)
+            .execute(&self.pool)
+            .await?;
+        self.connection(workspace, id)
+            .await?
+            .ok_or(ConnectionError::Store(StoreError(sqlx::Error::RowNotFound)))
+    }
+
+    /// The workspace's connections, by name.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn connections(
+        &self,
+        workspace: Uuid,
+        window: Window,
+    ) -> StoreResult<Page<Connection>> {
+        let rows = sqlx::query_as::<_, ConnectionRow>(include_str!(
+            "../queries/connections/connections.sql"
+        ))
+        .bind(workspace)
+        .bind(window.limit)
+        .bind(window.offset)
+        .fetch_all(&self.pool)
+        .await?;
+        let total = rows.first().map_or(0, |r| r.total);
+        Ok(Page {
+            items: rows.into_iter().map(Connection::from).collect(),
+            total,
+        })
+    }
+
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn connection(&self, workspace: Uuid, id: Uuid) -> StoreResult<Option<Connection>> {
+        let row = sqlx::query_as::<_, ConnectionRow>(include_str!(
+            "../queries/connections/connection.sql"
+        ))
+        .bind(workspace)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(Connection::from))
+    }
+
+    /// Renames the connection, and replaces its credential when `replacement` holds one:
+    /// sealed to `key` for its row and its forge, with what the forge said of it, and no
+    /// warning given yet. `None` for a connection the workspace does not have.
+    ///
+    /// # Errors
+    ///
+    /// [`ConnectionError::NameTaken`], a credential that cannot be sealed, or the database's.
+    pub async fn update(
+        &self,
+        key: &SealingKey,
+        workspace: Uuid,
+        id: Uuid,
+        name: Option<&str>,
+        replacement: Option<Replacement<'_>>,
+    ) -> Result<Option<Connection>, ConnectionError> {
+        let mut tx = self.pool.begin().await.map_err(StoreError)?;
+        let Some(url): Option<String> =
+            sqlx::query_scalar(include_str!("../queries/connections/lock_connection.sql"))
+                .bind(workspace)
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(name) = name {
+            sqlx::query(include_str!("../queries/connections/rename_connection.sql"))
+                .bind(workspace)
+                .bind(id)
+                .bind(name)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if let Some(replacement) = replacement {
+            let sealed =
+                key.seal_connection(binding(workspace, id, &url), replacement.credential)?;
+            sqlx::query(include_str!(
+                "../queries/connections/replace_credential.sql"
+            ))
+            .bind(workspace)
+            .bind(id)
+            .bind(&sealed.recipient)
+            .bind(&sealed.encapsulated_key)
+            .bind(&sealed.ciphertext)
+            .bind(&replacement.facts.account)
+            .bind(&replacement.facts.scopes)
+            .bind(replacement.facts.expires_at.map(offset))
+            .bind(offset(replacement.checked_at))
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await.map_err(StoreError)?;
+        Ok(self.connection(workspace, id).await?)
+    }
+
+    /// Deletes the connection with its credential; one the workspace does not have changes
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn delete(&self, workspace: Uuid, id: Uuid) -> StoreResult<()> {
+        sqlx::query(include_str!("../queries/connections/delete_connection.sql"))
+            .bind(workspace)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Up to `limit` connections of every workspace last checked before `before`, the longest
+    /// waiting first.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn due(&self, before: Timestamp, limit: i64) -> StoreResult<Vec<Due>> {
+        let rows = sqlx::query_as::<_, DueRow>(include_str!("../queries/connections/due.sql"))
+            .bind(offset(before))
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(Due::from).collect())
+    }
+
+    /// Seals again to the keyring's current public key every credential sealed to a previous
+    /// one, so that a rotation ends without a restart. One replaced meanwhile is left as it is.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn reseal(&self, keyring: &Keyring) -> StoreResult<Resealed> {
+        let rows = sqlx::query_as::<_, DueRow>(include_str!(
+            "../queries/connections/stale_credentials.sql"
+        ))
+        .bind(keyring.sealing_key().to_bytes())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut done = Resealed::default();
+        for due in rows.into_iter().map(Due::from) {
+            let sealed = due.credential(keyring).and_then(|credential| {
+                keyring
+                    .sealing_key()
+                    .seal_connection(binding(due.workspace_id, due.id, &due.url), &credential)
+            });
+            let sealed = match sealed {
+                Ok(sealed) => sealed,
+                Err(error) => {
+                    done.unopened.push(Unopened {
+                        workspace: due.workspace_id,
+                        connection: due.id,
+                        error,
+                    });
+                    continue;
+                }
+            };
+            let updated = sqlx::query(include_str!("../queries/connections/reseal_credential.sql"))
+                .bind(due.workspace_id)
+                .bind(due.id)
+                .bind(&sealed.recipient)
+                .bind(&sealed.encapsulated_key)
+                .bind(&sealed.ciphertext)
+                .bind(&due.sealed.ciphertext)
+                .execute(&self.pool)
+                .await?;
+            done.resealed += updated.rows_affected();
+        }
+        Ok(done)
+    }
+
+    /// What the forge said at `at` of the credential `due` read: it serves again, and a new
+    /// expiry calls for its warnings again. Nothing changes once the credential was replaced.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn record_facts(
+        &self,
+        due: &Due,
+        facts: &CredentialFacts,
+        at: Timestamp,
+    ) -> StoreResult<()> {
+        sqlx::query(include_str!("../queries/connections/record_facts.sql"))
+            .bind(due.id)
+            .bind(&facts.account)
+            .bind(&facts.scopes)
+            .bind(facts.expires_at.map(offset))
+            .bind(offset(at))
+            .bind(&due.sealed.ciphertext)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The forge refused at `at`, for `reason`, the credential `due` read, unless it was replaced.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn record_refusal(&self, due: &Due, reason: &str, at: Timestamp) -> StoreResult<()> {
+        sqlx::query(include_str!("../queries/connections/record_refusal.sql"))
+            .bind(due.id)
+            .bind(offset(at))
+            .bind(reason)
+            .bind(&due.sealed.ciphertext)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The credential `due` read was asked about at `at` and nothing was learned: it waits its
+    /// turn again.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn record_attempt(&self, due: &Due, at: Timestamp) -> StoreResult<()> {
+        sqlx::query(include_str!("../queries/connections/record_attempt.sql"))
+            .bind(due.id)
+            .bind(offset(at))
+            .bind(&due.sealed.ciphertext)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The connections of every workspace expiring by `by` that have not given the warning of
+    /// `days` days, or a later one, yet.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn expiring(&self, by: Timestamp, days: u8) -> StoreResult<Vec<Expiring>> {
+        let rows =
+            sqlx::query_as::<_, ExpiringRow>(include_str!("../queries/connections/expiring.sql"))
+                .bind(offset(by))
+                .bind(i32::from(days))
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| Expiring {
+                id: row.id,
+                workspace_id: row.workspace_id,
+                workspace_slug: row.workspace_slug,
+                name: row.display_name,
+                kind: parse_kind(&row.connection_kind),
+                url: row.web_url,
+                account: row.account_name,
+                expires_at: timestamp(row.expires_at),
+                warned_days: row.warned_days.and_then(|d| u8::try_from(d).ok()),
+            })
+            .collect())
+    }
+
+    /// Records the warning of `days` days given for the credential expiring at `expires_at`:
+    /// one replaced since keeps its own.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn mark_warned(&self, id: Uuid, expires_at: Timestamp, days: u8) -> StoreResult<()> {
+        sqlx::query(include_str!("../queries/connections/mark_warned.sql"))
+            .bind(id)
+            .bind(offset(expires_at))
+            .bind(i32::from(days))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}

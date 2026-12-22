@@ -25,6 +25,7 @@ import {
   stateDetail,
 } from "../board";
 import { useNow } from "../clock";
+import { ConnectionsNotice } from "../components/ConnectionsNotice";
 import { Cost } from "../components/cost";
 import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
 import { NoDefaults } from "../components/NoDefaults";
@@ -259,12 +260,17 @@ export function Board() {
 
   if (error) return <Failure error={error} />;
   if (project === undefined) return <Loading />;
-  const idle = project.defaultModels ? null : <NoDefaults />;
+  const notices = (
+    <>
+      <ConnectionsNotice />
+      {project.defaultModels ? null : <NoDefaults />}
+    </>
+  );
   if (open.data && title === undefined) {
     return (
       <main className="page">
         <h1>Board</h1>
-        {idle}
+        {notices}
         <NoOpenMilestone project={project} />
       </main>
     );
@@ -278,7 +284,7 @@ export function Board() {
 
   return (
     <main className="page">
-      {idle}
+      {notices}
       <Loaded query={milestone}>
         {(current) => {
           const days = day(current, now);

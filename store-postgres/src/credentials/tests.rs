@@ -349,6 +349,75 @@ fn hides_the_private_key_from_debug() {
     assert_eq!(printed, "OpeningKey(***)");
 }
 
+const GITLAB: &str = "https://gitlab.example";
+
+fn connection(workspace: Uuid, connection: Uuid, url: &str) -> ConnectionBinding<'_> {
+    ConnectionBinding {
+        workspace,
+        connection,
+        url,
+    }
+}
+
+fn sealed_connection(key: &SealingKey, workspace: Uuid, row: Uuid) -> Sealed {
+    key.seal_connection(
+        connection(workspace, row, GITLAB),
+        &Secret::new("glpat-secret"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn opens_a_connection_s_credential_for_the_same_row_and_url() {
+    let key = OpeningKey::generate();
+    let keyring = Keyring::new(key.clone(), Vec::new(), None);
+    let (workspace, row) = (Uuid::now_v7(), Uuid::now_v7());
+    let sealed = sealed_connection(key.sealing_key(), workspace, row);
+
+    let opened = keyring.open_connection(connection(workspace, row, GITLAB), &sealed);
+
+    assert_eq!(opened.unwrap().expose(), "glpat-secret");
+}
+
+#[test]
+fn does_not_open_a_connection_s_credential_for_another_url() {
+    let key = OpeningKey::generate();
+    let keyring = Keyring::new(key.clone(), Vec::new(), None);
+    let (workspace, row) = (Uuid::now_v7(), Uuid::now_v7());
+    let sealed = sealed_connection(key.sealing_key(), workspace, row);
+
+    let opened = keyring.open_connection(
+        connection(workspace, row, "https://gitlab.evil.example"),
+        &sealed,
+    );
+
+    assert_eq!(opened.unwrap_err(), CredentialError::Open);
+}
+
+#[test]
+fn does_not_open_a_provider_s_credential_as_a_connection_s() {
+    let key = OpeningKey::generate();
+    let keyring = Keyring::new(key.clone(), Vec::new(), None);
+    let (workspace, row) = (Uuid::now_v7(), Uuid::now_v7());
+    let sealed = sealed(key.sealing_key(), workspace, row);
+
+    let opened = keyring.open_connection(connection(workspace, row, BASE_URL.unwrap()), &sealed);
+
+    assert_eq!(opened.unwrap_err(), CredentialError::Open);
+}
+
+#[test]
+fn opens_with_the_previous_key_a_connection_s_credential_sealed_to_it() {
+    let previous = OpeningKey::generate();
+    let keyring = Keyring::new(OpeningKey::generate(), vec![previous.clone()], None);
+    let (workspace, row) = (Uuid::now_v7(), Uuid::now_v7());
+    let sealed = sealed_connection(previous.sealing_key(), workspace, row);
+
+    let opened = keyring.open_connection(connection(workspace, row, GITLAB), &sealed);
+
+    assert_eq!(opened.unwrap().expose(), "glpat-secret");
+}
+
 #[test]
 fn opens_with_the_previous_key_what_is_sealed_to_it() {
     let previous = OpeningKey::generate();

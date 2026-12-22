@@ -20,7 +20,9 @@ jiff.workspace = true
 mcp = { path = "../mcp" }
 notifier-webhook = { path = "../notifier-webhook" }
 publisher = { path = "../publisher" }
+futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 puller = { path = "../puller" }
+reqwest.workspace = true
 reviewer = { path = "../reviewer" }
 runner-container = { path = "../runner-container" }
 runner-docker = { path = "../runner-docker" }
@@ -36,6 +38,7 @@ toml = "=1.2.3"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 ui = { path = "../ui" }
+url = "=2.5.9"
 uuid.workspace = true
 
 [dev-dependencies]

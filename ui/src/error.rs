@@ -25,7 +25,7 @@ pub enum ApiError {
     WrongCredentials,
     #[error("too many failed logins: try again later")]
     TooManyAttempts(jiff::SignedDuration),
-    #[error("too many model provider checks: try again later")]
+    #[error("too many credential checks: try again later")]
     TooManyChecks(jiff::SignedDuration),
     /// An invitation or a reset link unknown, used or expired.
     #[error("this link no longer works")]
@@ -58,7 +58,7 @@ pub enum ApiError {
     #[error("another workspace holds this repository")]
     HeldElsewhere,
     /// The operator set no `model_providers.public_key_file`.
-    #[error("the operator has set no key for model credentials")]
+    #[error("the operator has set no key for credentials")]
     NoCredentialsKey,
     #[error("another one of the workspace has this name")]
     NameTaken,

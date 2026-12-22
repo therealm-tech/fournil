@@ -81,6 +81,7 @@ catalogue! {
     ReleasePublished(ReleasePublished) = "tech.therealm.fournil.release.published",
     MessagePosted(MessagePosted) = "tech.therealm.fournil.message.posted",
     MessageRead(MessageRead) = "tech.therealm.fournil.message.read",
+    ConnectionExpiring(ConnectionExpiring) = "tech.therealm.fournil.connection.expiring",
 }
 
 impl EventKind {
@@ -142,6 +143,9 @@ impl EventKind {
                 version,
                 ..
             }) => format!("release/{}@{version}", repository.name()),
+            Self::ConnectionExpiring(ConnectionExpiring { connection_id, .. }) => {
+                format!("connection/{connection_id}")
+            }
         }
     }
 
@@ -158,6 +162,7 @@ impl EventKind {
                 | Self::MilestoneStuck(_)
                 | Self::ReleasePullRequestOpened(_)
                 | Self::ReleasePublished(_)
+                | Self::ConnectionExpiring(_)
         )
     }
 }
@@ -615,6 +620,25 @@ pub struct CiRestarted {
     #[serde(flatten)]
     pub ticket: Ticket,
     pub pull_request: u64,
+}
+
+/// A workspace's forge connection expires within `days` days: someone must give it a new
+/// credential before then, or its repositories stop being read. Never the credential itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionExpiring {
+    pub workspace_id: Uuid,
+    /// As the workspace was named when the warning was given.
+    pub workspace_slug: String,
+    pub connection_id: Uuid,
+    pub connection_name: String,
+    /// The forge's web address.
+    pub forge_url: String,
+    /// The account the credential acts as.
+    pub account: String,
+    pub expires_at: jiff::Timestamp,
+    /// 14, then 3.
+    pub days: u8,
 }
 
 /// The day's runs, in UTC, spent the daily cap: no run starts until midnight.

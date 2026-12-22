@@ -1,9 +1,9 @@
-//! The model providers' credentials, sealed with HPKE (RFC 9180) to the operator's public key,
-//! in its base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM: whoever holds
-//! the public key seals, only the private key opens. Each ciphertext is bound to its row and to
-//! where it goes: its workspace, its provider, the provider's kind and its base URL are the
-//! associated data, so that one copied to another row, or left on a row whose kind or base URL
-//! changed, does not open.
+//! The model providers' and the forge connections' credentials, sealed with HPKE (RFC 9180) to
+//! the operator's public key, in its base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and
+//! AES-256-GCM: whoever holds the public key seals, only the private key opens. Each ciphertext
+//! is bound to its row and to where it goes: the table, its workspace, its row, and the
+//! provider's kind and base URL or the forge's URL are the associated data, so that one copied
+//! to another row or another table, or left on a row whose kind or URL changed, does not open.
 
 mod legacy;
 #[cfg(test)]
@@ -32,6 +32,7 @@ type EncappedKey = <Kem as hpke::Kem>::EncappedKey;
 
 const INFO: &[u8] = b"fournil model credentials v2";
 const AAD_PREFIX: &[u8] = b"fournil-provider";
+const CONNECTION_AAD_PREFIX: &[u8] = b"fournil-forge-connection";
 
 const PRIVATE_KEY_TAG: &str = "PRIVATE KEY";
 const PUBLIC_KEY_TAG: &str = "PUBLIC KEY";
@@ -85,6 +86,15 @@ pub struct Binding<'a> {
     pub provider: Uuid,
     pub kind: ProviderKind,
     pub base_url: Option<&'a str>,
+}
+
+/// The forge connection a credential belongs to and the forge it goes to, which its associated
+/// data names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionBinding<'a> {
+    pub workspace: Uuid,
+    pub connection: Uuid,
+    pub url: &'a str,
 }
 
 /// A credential sealed with HPKE, as the database keeps it.
@@ -152,13 +162,33 @@ impl SealingKey {
         binding: Binding<'_>,
         credential: &Secret,
     ) -> Result<Sealed, CredentialError> {
-        let aad = associated_data(binding);
+        self.seal_for(&associated_data(binding), credential)
+    }
+
+    /// Seals a forge connection's `credential` for `binding`, under a fresh ephemeral key.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::Seal`] when HPKE fails, which it does not with a valid public key.
+    ///
+    /// # Panics
+    ///
+    /// The system's random generator failed.
+    pub fn seal_connection(
+        &self,
+        binding: ConnectionBinding<'_>,
+        credential: &Secret,
+    ) -> Result<Sealed, CredentialError> {
+        self.seal_for(&connection_associated_data(binding), credential)
+    }
+
+    fn seal_for(&self, aad: &[u8], credential: &Secret) -> Result<Sealed, CredentialError> {
         let (encapsulated_key, ciphertext) = hpke::single_shot_seal::<Aead, Kdf, Kem>(
             &OpModeS::Base,
             &self.0,
             INFO,
             credential.expose().as_bytes(),
-            &aad,
+            aad,
         )
         .map_err(|_| CredentialError::Seal)?;
         Ok(Sealed {
@@ -249,19 +279,22 @@ impl OpeningKey {
     /// [`CredentialError::NoKey`] for one sealed to another public key,
     /// [`CredentialError::Open`] for one sealed for another binding, or altered.
     pub fn open(&self, binding: Binding<'_>, sealed: &Sealed) -> Result<Secret, CredentialError> {
+        self.open_for(&associated_data(binding), sealed)
+    }
+
+    fn open_for(&self, aad: &[u8], sealed: &Sealed) -> Result<Secret, CredentialError> {
         if sealed.recipient != self.public.to_bytes() {
             return Err(CredentialError::NoKey);
         }
         let encapsulated_key =
             EncappedKey::from_bytes(&sealed.encapsulated_key).map_err(|_| CredentialError::Open)?;
-        let aad = associated_data(binding);
         let plaintext = hpke::single_shot_open::<Aead, Kdf, Kem>(
             &OpModeR::Base,
             &self.private,
             &encapsulated_key,
             INFO,
             &sealed.ciphertext,
-            &aad,
+            aad,
         )
         .map_err(|_| CredentialError::Open)?;
         String::from_utf8(plaintext)
@@ -339,6 +372,25 @@ impl Keyring {
                 .open(binding, sealed),
         }
     }
+
+    /// Opens a forge connection's credential with the private key of the public key it is
+    /// sealed to. No forge connection is ever sealed with the symmetric key.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::NoKey`] when the keyring lacks the key it is sealed to,
+    /// [`CredentialError::Open`] when that key does not open it for `binding`.
+    pub fn open_connection(
+        &self,
+        binding: ConnectionBinding<'_>,
+        sealed: &Sealed,
+    ) -> Result<Secret, CredentialError> {
+        std::iter::once(&self.current)
+            .chain(&self.previous)
+            .find(|key| key.public.to_bytes() == sealed.recipient)
+            .ok_or(CredentialError::NoKey)?
+            .open_for(&connection_associated_data(binding), sealed)
+    }
 }
 
 fn read(path: &Path) -> Result<Zeroizing<String>, KeyError> {
@@ -396,6 +448,18 @@ fn associated_data(binding: Binding<'_>) -> Vec<u8> {
         &[kind_len],
         kind,
         &base_url_bytes(binding.base_url),
+    ]
+    .concat()
+}
+
+/// The prefixes differ before either ends and the ids have a fixed length, so that no binding
+/// of a connection makes the bytes of another, or of a provider's.
+fn connection_associated_data(binding: ConnectionBinding<'_>) -> Vec<u8> {
+    [
+        CONNECTION_AAD_PREFIX,
+        binding.workspace.as_bytes(),
+        binding.connection.as_bytes(),
+        binding.url.as_bytes(),
     ]
     .concat()
 }

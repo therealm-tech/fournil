@@ -20,7 +20,8 @@ which no run on a provider with a credential can start: it opens the credential 
 run, and hands it to that run's model gateway alone.
 
 The operator sets the key pair in [`model_providers`](/reference/configuration/#model_providers),
-and the hosts an OpenAI-compatible endpoint may be on in `openai_compatible_hosts`. A rotation of
+and the hosts an OpenAI-compatible endpoint may be on in
+[`allowed_hosts`](/reference/configuration/#allowed_hosts). A rotation of
 the key pair seals the stored credentials again: nobody enters them again.
 
 ## Defaults and profiles

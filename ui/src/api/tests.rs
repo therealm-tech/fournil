@@ -264,6 +264,8 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/workspaces/{workspaceSlug}/costs",
             "/api/v1/workspaces/{workspaceSlug}/defaults",
             "/api/v1/workspaces/{workspaceSlug}/events",
+            "/api/v1/workspaces/{workspaceSlug}/forge-connections",
+            "/api/v1/workspaces/{workspaceSlug}/forge-connections/{connectionId}",
             "/api/v1/workspaces/{workspaceSlug}/invitations",
             "/api/v1/workspaces/{workspaceSlug}/invitations/{invitationId}",
             "/api/v1/workspaces/{workspaceSlug}/members",

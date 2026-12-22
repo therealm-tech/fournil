@@ -1,6 +1,7 @@
 #[cfg(test)]
 mod command_line_reference;
 mod config;
+mod connections;
 mod events;
 mod forges;
 mod key_pair;

@@ -355,6 +355,12 @@ impl Accounts {
         crate::providers::ModelProviders::new(self.pool.clone())
     }
 
+    /// The workspaces' forge connections, on the same database.
+    #[must_use]
+    pub fn connections(&self) -> crate::connections::ForgeConnections {
+        crate::connections::ForgeConnections::new(self.pool.clone())
+    }
+
     /// The workspaces' defaults and profiles, on the same database.
     #[must_use]
     pub fn profiles(&self) -> crate::profiles::Profiles {

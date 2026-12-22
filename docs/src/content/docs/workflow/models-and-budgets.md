@@ -2,7 +2,7 @@
 title: Models and budgets
 description: "A workspace's model providers, its defaults and profiles, and the budget a run counts against."
 sidebar:
-  order: 3
+  order: 4
 ---
 
 Each workspace brings its own models and pays for them: the operator's configuration only says
@@ -44,8 +44,8 @@ on the field to fix, and nothing is saved. Each check is a call from the server'
 a key someone typed, so the UI's limiter counts them as it counts failed logins, in memory: 10 per
 account and 20 per workspace in 10 minutes, past which a creation or a change waits with a 429
 `too-many-checks` and its `Retry-After`. An endpoint's base URL is refused before any request
-unless it is `https://`, carries no user, query or fragment, and its host and port are listed in
-`model_providers.openai_compatible_hosts`: a workspace admin cannot point Fournil at an internal
+unless it is `https://`, carries no user, query or fragment, and its host and port match
+`allowed_hosts`: a workspace admin cannot point Fournil at an internal
 service the operator did not name. The check sits behind the `ProviderCheck` trait of
 [ui/src/models.rs](https://github.com/therealm-tech/fournil/blob/main/ui/src/models.rs), which the tests replace.
 

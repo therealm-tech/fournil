@@ -4,7 +4,7 @@ use std::io::Write as _;
 use argon2::Params;
 use axum::body::Body;
 use axum::http::{Method, Request};
-use domain::config::{LoginProvider, LoginProviderKind, SuperAdmin};
+use domain::config::{AllowedHosts, LoginProvider, LoginProviderKind, SuperAdmin};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt as _;
@@ -89,7 +89,7 @@ impl Instance {
             login_providers: setup.providers,
             email_allowlist: setup.allowlist,
         };
-        config.model_providers.openai_compatible_hosts = vec![MODEL_HOST.to_owned()];
+        config.allowed_hosts = AllowedHosts(vec![MODEL_HOST.to_owned()]);
         let settings = Settings {
             public_url: PUBLIC_URL,
             allowed_origins: &BTreeSet::new(),

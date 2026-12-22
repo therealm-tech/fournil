@@ -48,6 +48,7 @@ const ITEMS: readonly Item[] = [
 const SETTINGS: readonly Item[] = [
   { label: "Members", path: "/members", icon: "members", matches: [] },
   { label: "Repositories", path: "/repositories", icon: "repositories", matches: [] },
+  { label: "Forge connections", path: "/connections", icon: "connections", matches: [] },
   { label: "Model providers", path: "/providers", icon: "providers", matches: [] },
   { label: "Profiles", path: "/profiles", icon: "profiles", matches: [] },
   { label: "Budget", path: "/budget", icon: "budget", matches: [], everyone: true },

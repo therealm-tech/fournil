@@ -79,6 +79,12 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | model credentials | an admin, or a stolen admin session, reading one back | no answer, log or error carries it; a change only replaces it |
 | Anthropic keys and Claude tokens | anyone owning a workspace trying keys in bulk from the server's address | 10 checks per account and 20 per workspace in 10 minutes |
 | model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
+| forge connection tokens | a copy of the database | sealed to the same public key as model credentials |
+| forge connection tokens | a sealed row copied to another connection, workspace or provider | the associated data names the purpose, the workspace, the connection and its forge URL: it does not open there |
+| forge connection tokens | an admin, or a stolen admin session, reading one back | no answer, log, error or event carries it; a change only replaces it |
+| forge connection tokens | a workspace admin aiming a GitLab connection at an internal service | https to a host and port `allowed_hosts` lists, no user in the URL, no redirect followed, checked before any request and again at each hourly check |
+| forge connection tokens | anyone owning a workspace trying tokens in bulk from the server's address | the model providers' limiter: 10 checks per account and 20 per workspace in 10 minutes |
+| ticks of every workspace | a workspace admin pointing many connections at an allowed host that answers slowly | the hourly checks run together, each left behind after 15 seconds, 20 a tick at most, and an answer over 64 KiB is dropped |
 | model credentials key | a copy of the database without the private key | the credentials stay sealed |
 | model credentials key | the private key leaked | it opens every credential of a database copy: a [rotation](/operate/deploy/#rotating-the-credentials-key-pair) and a new credential for every provider are the remedy |
 | model credentials | an agent of any workspace under the local runner | none: it reads the private key and the database credentials as Fournil's account does, so every stored credential of the instance ([Limitations](/security/limitations/)); the Kubernetes and Docker runners give a run neither |

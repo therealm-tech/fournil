@@ -5,7 +5,9 @@ use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadHalf, SimplexStream, WriteHalf};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWriteExt, ReadHalf, SimplexStream, WriteHalf, split,
+};
 use tokio::task::JoinHandle;
 use tracing::debug;
 
@@ -53,6 +55,16 @@ pub struct Attached<C> {
     pub exit: JoinHandle<Result<i32, String>>,
     /// Holds the connection to the command: dropping it ends its streams.
     pub connection: C,
+}
+
+/// A pipe holding up to [`BUFFER`] bytes, for one of a command's streams.
+///
+/// Not `tokio_util::io::simplex`, which tokio recommends over a split `SimplexStream`: its
+/// types are not the ones `kube` hands out, and dropping its writer ends the stream, which
+/// would close a command's stdin once its input is written.
+#[must_use]
+pub fn pipe() -> (ReadHalf<SimplexStream>, WriteHalf<SimplexStream>) {
+    split(SimplexStream::new_unsplit(BUFFER))
 }
 
 /// How fournil starts commands in one run's container.
@@ -204,8 +216,6 @@ async fn collect(
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use tokio::io::{AsyncWriteExt, simplex};
-
     use super::*;
 
     /// A container whose every command prints `stdout` and `stderr`, reads its input into
@@ -241,9 +251,9 @@ mod tests {
             _command: Vec<String>,
             stdin: bool,
         ) -> impl Future<Output = Result<Attached<()>, ExecError>> + Send {
-            let (stdout, mut out) = simplex(BUFFER);
-            let (stderr, mut err) = simplex(BUFFER);
-            let (mut input, writer) = simplex(BUFFER);
+            let (stdout, mut out) = pipe();
+            let (stderr, mut err) = pipe();
+            let (mut input, writer) = pipe();
             let (printed, errors, code) = (self.stdout.clone(), self.stderr.clone(), self.code);
             let received = self.received.clone();
             let exit = tokio::spawn(async move {
@@ -272,6 +282,16 @@ mod tests {
 
     fn command() -> Vec<String> {
         vec!["true".to_owned()]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn keeps_a_pipe_open_once_its_writer_is_dropped() {
+        let (mut reader, writer) = pipe();
+
+        drop(writer);
+        let read = tokio::time::timeout(QUICK, reader.read_u8()).await;
+
+        assert!(read.is_err(), "{read:?}");
     }
 
     #[tokio::test]

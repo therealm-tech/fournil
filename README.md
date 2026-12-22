@@ -68,6 +68,12 @@ state_dir = "/var/lib/fournil"
 url = "postgres://fournil@db.example.com:5432/fournil?sslmode=verify-full"
 password_file = "/run/secrets/postgres-password"
 
+[database.roles.scheduler]
+password_file = "/run/secrets/postgres-scheduler-password"
+
+[database.roles.ui]
+password_file = "/run/secrets/postgres-ui-password"
+
 [forges.github]
 kind = "github"
 app_id = 123456
@@ -93,7 +99,12 @@ Every other key is in the
 
 ### Usage
 
-Start the factory and its web UI:
+Migrate the database, which also gives each component its role, then start the factory and its
+web UI:
+
+```sh
+fournil migrate
+```
 
 ```sh
 fournil standalone --listen 0.0.0.0:8080 --public-url https://fournil.example.com

@@ -41,8 +41,11 @@ needs. The [standalone](/modes/standalone/) and [Kubernetes](/modes/kubernetes/)
   npm install --global @earendil-works/pi-coding-agent@1.10.0
   ```
 
-- A PostgreSQL database, and an account that owns it: Fournil creates its tables there when it
-  starts.
+- A PostgreSQL database, 16 or later, and an account that owns it and may create roles
+  (`CREATEROLE`): [`fournil migrate`](#migrating-the-database) creates the tables there, and a
+  role for each component. On a cluster upgraded from PostgreSQL 14 or older, take back the
+  right of every role to create in the schema `public` first, with
+  `REVOKE CREATE ON SCHEMA public FROM PUBLIC`.
 - A Rust toolchain, to build Fournil:
 
   ```sh
@@ -61,6 +64,12 @@ state_dir = "/var/lib/fournil"
 [database]
 url = "postgres://fournil@db.example.com:5432/fournil?sslmode=verify-full"
 password_file = "/run/secrets/postgres-password"
+
+[database.roles.scheduler]
+password_file = "/run/secrets/postgres-scheduler-password"
+
+[database.roles.ui]
+password_file = "/run/secrets/postgres-ui-password"
 
 [forges.github]
 kind = "github"
@@ -82,7 +91,9 @@ private_key_file = "/run/secrets/fournil-model-credentials.pem"
 super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil-admin" }
 ```
 
-The [configuration reference](/reference/configuration/) lists every other key: auto-merge and
+`database.url` names the owner, which only `fournil migrate` connects as; `fournil standalone`
+connects as the scheduler's role and the UI's, and `fournil ui` as the UI's, each role with its
+own password file. The [configuration reference](/reference/configuration/) lists every other key: auto-merge and
 auto-release, the runners, the timings, the chat webhooks and the login providers. A key pair
 seals the workspaces' model credentials: the web UI is given only its public key, which seals,
 and the loop of `fournil standalone` its private key, which alone opens them.
@@ -93,6 +104,13 @@ fournil key-pair --private-key-file /run/secrets/fournil-model-credentials.pem -
 
 `openssl genpkey -algorithm X25519`, with OpenSSL 1.1.1 or later, writes the same private key,
 and `openssl pkey -pubout` its public key.
+
+The roles' passwords are drawn at random too, one file each, readable only by the account the
+component runs as:
+
+```sh
+for role in scheduler ui; do openssl rand -base64 -out "/run/secrets/postgres-$role-password" 24; done
+```
 
 ### Rotating the credentials key pair
 
@@ -115,14 +133,36 @@ again the same way: name that file in `model_providers.legacy_key_file` beside t
 and remove it once a tick has passed with no such warning. The symmetric key still opens the
 copies of the database taken before: destroy it, or them.
 
+## Migrating the database
+
+```sh
+fournil migrate
+```
+
+It applies the migrations the database lacks, as the owner, then gives each component its role
+([Database roles](/architecture/components/#database-roles)): it creates the roles that are
+missing, sets each role's password from its file, and grants each role its tables and nothing
+else. Run it before the first start and after every upgrade, before the other commands start:
+they refuse a database whose schema is not the one of their build, and one already running goes
+on with the schema it started on, so stop them before migrating to a new release. Running it
+again sets each password from its file and grants each role anew, so it also applies a new
+password file.
+
+When the roles come from elsewhere, such as a PostgreSQL operator that keeps their passwords,
+name them in `database.roles.<component>.user` and leave their `password_file` out of the
+configuration `fournil migrate` reads: it then grants the roles it finds their tables, and the
+owner needs no `CREATEROLE`. It sets the password of none but the roles it created, and refuses
+a role it did not create whose `password_file` the configuration names.
+
 ## Running Fournil
 
 ```sh
 fournil standalone
 ```
 
-It first applies the database migrations it lacks, then serves [the web UI](/operate/web-ui/) on `127.0.0.1:8080`. Only one `fournil standalone` works on a database at
-a time: a second one refuses to start. It then polls the forges every
+It first checks that `fournil migrate` brought the database to the schema of its build, then
+serves [the web UI](/operate/web-ui/) on `127.0.0.1:8080`. Only one `fournil standalone` works on
+a database at a time: a second one refuses to start. It then polls the forges every
 [`timing.poll_interval`](/reference/configuration/#timing) and moves each ticket a step further.
 `SIGTERM` or `SIGINT` stops the web UI and the loop together, once the current tick has ended: it stops the agents still running,
 and the next `fournil standalone` resumes their sessions.

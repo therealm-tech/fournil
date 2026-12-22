@@ -38,6 +38,7 @@ uuid.workspace = true
 validator = { version = "=0.21.0", features = ["derive"] }
 
 [dev-dependencies]
+store-postgres = { path = "../store-postgres", features = ["testing"] }
 domain = { path = "../domain", features = ["mock"] }
 mockall.workspace = true
 sqlx.workspace = true

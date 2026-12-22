@@ -36,6 +36,15 @@ pages it concerns explain the design it follows from.
   another instance took the lock in that window, both may start a run. An instance that takes
   the lock over from another machine does not see the runs the other left going, and resumes
   their sessions beside them.
+- **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
+  workspace, and the scheduler's reads every workspace's sealed model credentials: what keeps one
+  workspace from another's rows is the code of the component, not the database.
+- **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
+  newer `fournil migrate` comes goes on with the schema it started on until it stops.
+- **`fournil standalone` holds two roles.** It runs the web UI and the scheduler in one process,
+  so it connects as both, and a takeover of its web UI reaches the scheduler's tables too.
+- **`fournil migrate` holds every role's password.** It sets each role's password from the file
+  the configuration names, so its job mounts all of them, beside the owner's.
 - **The local process runner is not a security boundary, between runs or between workspaces.**
   The agent runs as the same user as Fournil and can read what that user can read: the
   environment of the other runs, their broker tokens included, whatever workspace they belong

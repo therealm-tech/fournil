@@ -10,6 +10,7 @@ the option on the command line wins over the variable.
 
 | Command | What it does |
 | --- | --- |
+| `fournil migrate` | Brings the database to the schema of this build and gives each component its role, then exits. See [Deploy Fournil](/operate/deploy/#migrating-the-database). |
 | `fournil standalone` | Runs every component in one process, the web UI included: it reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/operate/deploy/). |
 | `fournil ui` | Serves the web UI and its API alone, from the state directory and the database a `fournil standalone` keeps. See [Serve the web UI](/operate/web-ui/). |
 | `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/use/tickets-from-your-agent/). |
@@ -25,14 +26,27 @@ the option on the command line wins over the variable.
 | `FOURNIL_LOG_FILTER` | `--log-filter` | `info` | A [`tracing` filter directive](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives), such as `info,scheduler=debug`. |
 | `FOURNIL_LOG_FORMAT` | `--log-format` | `text` | `text` or `json`, written to standard error. |
 
+## `fournil migrate`
+
+It takes no option of its own. It connects as the owner `database.url` names, on PostgreSQL 16 or
+later, applies the migrations the database lacks, creates each component's role when it is
+missing, sets the password of each role it created whose `password_file` the configuration
+names, and grants every role its tables. It exits non-zero when any of it fails. Two `fournil migrate` started together wait for
+each other.
+
 ## `fournil standalone`
 
-It takes the options of [`fournil ui`](#fournil-ui), which configure the web UI it serves, and the
+It connects as the scheduler's role and as the UI's, and refuses to start until `fournil migrate`
+has brought the database to the schema of its build. It takes the options of
+[`fournil ui`](#fournil-ui), which configure the web UI it serves, and the
 same variables. `SIGTERM` or `SIGINT` stops the web UI and the loop together, once the current tick
 has ended: it stops the agents still running, and the next `fournil standalone` resumes their
 sessions. When the web UI cannot listen, or stops on its own, it stops too.
 
 ## `fournil ui`
+
+It connects as the UI's role, and refuses to start until `fournil migrate` has brought the
+database to the schema of its build.
 
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |

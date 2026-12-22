@@ -39,6 +39,7 @@ ui = { path = "../ui" }
 uuid.workspace = true
 
 [dev-dependencies]
+store-postgres = { path = "../store-postgres", features = ["testing"] }
 domain = { path = "../domain", features = ["mock"] }
 mockall.workspace = true
 nix.workspace = true

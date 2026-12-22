@@ -56,7 +56,7 @@ around each run.
    ```
 
    ```sh
-   for password in postgres-password super-admin-password; do openssl rand -base64 -out "secrets/$password" 24; done
+   for password in postgres-password postgres-scheduler-password postgres-ui-password super-admin-password; do openssl rand -base64 -out "secrets/$password" 24; done
    ```
 
    ```sh
@@ -67,6 +67,11 @@ around each run.
    sudo chown -R 65532:65532 secrets && sudo chmod 0600 secrets/*
    ```
 
+   Each service mounts only the files of `secrets/` it reads, which `docker-compose.yaml` lists
+   under `secrets`: the owner's password reaches `fournil migrate` and PostgreSQL alone. A
+   secret the configuration adds, such as a GitLab token in place of the GitHub App's key, goes
+   there too, and in the services that read it.
+
 3. Start it, with the group that owns the engine's socket:
 
    ```sh
@@ -76,6 +81,12 @@ around each run.
 The web UI listens on `http://127.0.0.1:8080`: put a reverse proxy in front, and give its public
 URL in `FOURNIL_PUBLIC_URL` when starting Compose ([Serve the web UI](/operate/web-ui/)). Then
 sign in as the super admin, with the password in `secrets/super-admin-password`.
+
+Before `fournil standalone` starts, Compose runs `fournil migrate` once, as the database's owner:
+it brings the schema to the one of the image, and gives `fournil standalone` the scheduler's role
+and the UI's, with the passwords in `secrets/`
+([Database roles](/architecture/components/#database-roles)). Each `docker compose up` of a new
+image migrates the same way.
 
 Compose builds three images from the repository: Fournil's, the one every run starts from, and the
 firewall's, which filters the runs' network before Fournil starts, and again whenever the host

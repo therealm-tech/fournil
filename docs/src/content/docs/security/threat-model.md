@@ -95,6 +95,12 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | budgets | an outsider labelling an issue with a costly profile | a profile label counts only when someone with triage access or more applied it last |
 | a deleted workspace's data | another workspace attaching the repository | the purge erases the deleted workspace's runs, and keeps what the other makes |
 | a deleted workspace's data | a release run still being prepared when the purge comes | its manifest, naming its workspace, is written before anything is prepared, so the purge cancels it, being prepared or running, and erases its directory |
+| database | a component's role password leaked, or the component taken over | the role reaches its component's tables alone, never the schema; only `fournil migrate` holds the owner's password, and no long-running process does: in the Docker Compose mode, each service mounts its own secrets alone |
+| database | a role's password in the server's logs, or in Fournil's | `fournil migrate` sends a SCRAM-SHA-256 verifier it computes itself, never the password, and logs none of the statements it runs |
+| database | a component started on a schema its build does not know | it checks the schema's version first and refuses to start |
+| database | a role of another instance on the same server given this database's tables | a role `fournil migrate` creates names its database in its comment, and a role naming another is refused |
+| database | a component's role shared through another role: a group whose members inherit it, or a member of a role that can do more | `fournil migrate` refuses a role that belongs to a role, or that has a member other than the owner who created it |
+| database | a role, or a password, of another application on the same server named as a component's | `fournil migrate` sets the password of none but the roles it created for this database, and refuses a role that can do more than log in: owning an object, creating in the database or in its schema, or an attribute beyond `LOGIN` |
 
 What it does not stop: a run's agent reads its gateway token, and another run that gets it
 spends the first one's budget while it lasts; a

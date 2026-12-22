@@ -295,9 +295,7 @@ mod tests {
 
     /// The lock of `pool`'s database, whose connection was just dropped: its lease reads lost.
     async fn lost_lock(pool: PgPool) -> InstanceLock {
-        let lock = Database::migrate(pool.clone())
-            .await
-            .unwrap()
+        let lock = Database::from_pool(pool.clone())
             .lock_instance(HEARTBEAT)
             .await
             .unwrap();

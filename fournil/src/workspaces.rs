@@ -247,6 +247,8 @@ mod tests {
     use store_postgres::profiles::{Budget, ModelChoice as StoredChoice};
     use store_postgres::providers::{DeclaredModel, NewProvider};
 
+    use domain::config::Component;
+
     use super::*;
 
     const HASH: &str =
@@ -264,7 +266,7 @@ mod tests {
 
     /// A workspace holding `acme/shop`, with an OpenAI-compatible provider.
     async fn acme(pool: &PgPool) -> (Database, Uuid, Uuid, Uuid) {
-        let database = Database::migrate(pool.clone()).await.unwrap();
+        let database = Database::from_pool(pool.clone());
         let owner = database
             .accounts()
             .make_super_admin("root@fournil.example", HASH, false)
@@ -332,8 +334,10 @@ mod tests {
         }
     }
 
-    fn workspaces(database: Database, keyring: Option<Keyring>) -> Workspaces {
-        Workspaces::new(database, keyring, Pi::new("pi"))
+    /// The scheduler's port, as the scheduler's role reaches `database`.
+    async fn workspaces(database: Database, keyring: Option<Keyring>) -> Workspaces {
+        let pool = store_postgres::testing::as_component(database.pool(), Component::Scheduler);
+        Workspaces::new(Database::from_pool(pool.await), keyring, Pi::new("pi"))
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -345,7 +349,7 @@ mod tests {
             .await
             .unwrap();
 
-        let directory = workspaces(database, None).directory().await.unwrap();
+        let directory = workspaces(database, None).await.directory().await.unwrap();
 
         let workspace = directory
             .workspace_of(&RepoRef::new("github", "acme/shop"))
@@ -363,7 +367,7 @@ mod tests {
             .await
             .unwrap();
 
-        let directory = workspaces(database, None).directory().await.unwrap();
+        let directory = workspaces(database, None).await.directory().await.unwrap();
 
         assert_eq!(directory.workspaces[&acme].defaults, None);
     }
@@ -377,6 +381,7 @@ mod tests {
         };
 
         let model = workspaces(database, Some(keyring()))
+            .await
             .model(acme, &choice)
             .await;
 
@@ -401,7 +406,7 @@ mod tests {
             model: "qwen3-coder".into(),
         };
 
-        let model = workspaces(database, None).model(acme, &choice).await;
+        let model = workspaces(database, None).await.model(acme, &choice).await;
 
         assert_eq!(model.unwrap(), Err(Unavailable::NoKeyFile));
     }
@@ -415,7 +420,10 @@ mod tests {
         };
         let other = Keyring::new(OpeningKey::generate(), Vec::new(), None);
 
-        let model = workspaces(database, Some(other)).model(acme, &choice).await;
+        let model = workspaces(database, Some(other))
+            .await
+            .model(acme, &choice)
+            .await;
 
         assert_eq!(model.unwrap(), Err(Unavailable::Unreadable));
     }
@@ -427,6 +435,7 @@ mod tests {
         let rotated = Keyring::new(current.clone(), vec![OPENING.clone()], None);
 
         workspaces(database.clone(), Some(rotated))
+            .await
             .directory()
             .await
             .unwrap();

@@ -19,7 +19,8 @@ pub async fn serve_alone(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Box<dyn Error>> {
     let config = config::load(config_file)?;
-    let database = store_postgres::Database::connect(&config.database).await?;
+    let database =
+        store_postgres::Database::connect(&config.database, domain::config::Component::Ui).await?;
     let forges = Forges::from_config(&config)?;
     let artifacts_dir = config.state_dir.join("artifacts");
     let artifacts = LocalArtifactStore::new(&artifacts_dir).map_err(|error| {
@@ -91,6 +92,9 @@ impl ui::ModelCatalogue for PiCatalogue {
 mod tests {
     use clap::Parser;
 
+    use domain::config::Component;
+    use store_postgres::testing::as_component;
+
     use super::*;
     use crate::{Cli, Command, testing};
 
@@ -136,7 +140,7 @@ mod tests {
                 config,
                 forges,
                 artifacts,
-                Accounts::new(pool),
+                Accounts::new(as_component(&pool, Component::Ui).await),
                 args,
                 async {
                     stopped.await.ok();
@@ -147,5 +151,35 @@ mod tests {
 
         assert!(served.is_ok(), "{served:?}");
         assert_eq!(answer, Some(reqwest::StatusCode::OK));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn refuses_to_serve_the_ui_on_a_database_fournil_migrate_has_not_brought_up_to_date(
+        pool: sqlx::PgPool,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut database = testing::database_of(&pool);
+        database
+            .roles
+            .retain(|component, _| *component == Component::Ui);
+        let file = testing::config_file(dir.path(), &database);
+        let cli = Cli::try_parse_from(["fournil", "ui"]).unwrap();
+        let Command::Ui(args) = cli.command else {
+            panic!("not the ui subcommand: {:?}", cli.command);
+        };
+
+        let served = serve_alone(&file, args, std::future::ready(())).await;
+
+        let error = served.unwrap_err();
+        assert!(
+            matches!(
+                error.downcast_ref(),
+                Some(store_postgres::DatabaseError::Schema {
+                    source: store_postgres::SchemaError::Behind(_),
+                    ..
+                })
+            ),
+            "{error:?}"
+        );
     }
 }

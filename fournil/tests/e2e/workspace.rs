@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use domain::budget::{Amount, Unit};
-use domain::config::OperatorConfig;
+use domain::config::{Component, OperatorConfig};
 use domain::run::Usd;
 use domain::secret::Secret;
 use store_postgres::Database;
@@ -19,7 +19,7 @@ use crate::sandbox::{ForgeSection, setting_or};
 const UNUSABLE_HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";
 
-/// Writes a fresh key pair to `config`'s key files, then creates the workspace `e2e-<suffix>`,
+/// Writes a fresh key pair to `config`'s key files, migrates the database, then creates the workspace `e2e-<suffix>`,
 /// taking the sandbox repository from whichever workspace an earlier scenario left it in.
 pub async fn seed(config: &OperatorConfig, forge: &ForgeSection, suffix: &str) {
     let providers = &config.model_providers;
@@ -29,7 +29,10 @@ pub async fn seed(config: &OperatorConfig, forge: &ForgeSection, suffix: &str) {
         providers.public_key_file.as_ref().unwrap(),
     )
     .unwrap();
-    let database = Database::connect(&config.database).await.unwrap();
+    store_postgres::migrate(&config.database).await.unwrap();
+    let database = Database::connect(&config.database, Component::Ui)
+        .await
+        .unwrap();
     let now = jiff::Timestamp::now();
     let owner = database
         .accounts()

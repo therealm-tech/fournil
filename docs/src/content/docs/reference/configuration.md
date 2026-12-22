@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`fournil standalone`, `fournil ui` and `fournil mcp` read the operator's configuration from a TOML file,
+`fournil migrate`, `fournil standalone`, `fournil ui` and `fournil mcp` read the operator's configuration from a TOML file,
 `fournil.toml` in the current directory unless [`--config-file`](/reference/command-line/) names
 another. It says what Fournil may do and reach; how a team's tickets run, their models and budgets,
 is each workspace's, set in the UI (see [Models and budgets](/use/models-and-budgets/)).
@@ -38,19 +38,30 @@ state_dir = "/var/lib/fournil"
 
 ## `[database]`
 
-The PostgreSQL database that holds the instance lock, the UI's accounts and the workspaces. See
-[State and events](/architecture/state-and-events/).
+The PostgreSQL database that holds the instance lock, the UI's accounts and the workspaces, and
+the role each component connects as. See [State and events](/architecture/state-and-events/) and
+[Database roles](/architecture/components/#database-roles).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `database.url` | string | required | `standalone`, `ui` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The account owns the database: Fournil creates its tables there. |
-| `database.password_file` | path | none | `standalone`, `ui` | The password, when the server asks for one. |
+| `database.url` | string | required | `migrate`, `standalone`, `ui` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The user owns the schema, and only `fournil migrate` connects as it; the components reach the same server and database as their own roles. |
+| `database.password_file` | path | none | `migrate` | The owner's password, when the server asks for one. |
+| `database.roles.<name>.user` | string | `fournil_<name>` | `migrate`, `standalone`, `ui` | The role the component `<name>` connects as: `puller`, `scheduler`, `publisher`, `runner`, `broker`, `gateway` or `ui`. Lowercase letters, digits and `_`, from a letter or `_`. Each component has a role of its own, never the owner's. Role names span the server: two instances on one server give theirs different names. |
+| `database.roles.<name>.password_file` | path | none | `migrate`, `standalone`, `ui` | The role's password, which the component connects with and `fournil migrate` sets, on a role it created only. An empty file is refused. Without it, `fournil migrate` leaves the role's password as it is. |
 
 ```toml
 [database]
 url = "postgres://fournil@db.example.com:5432/fournil?sslmode=verify-full"
 password_file = "/run/secrets/postgres-password"
+
+[database.roles.scheduler]
+password_file = "/run/secrets/postgres-scheduler-password"
+
+[database.roles.ui]
+password_file = "/run/secrets/postgres-ui-password"
 ```
+
+`fournil standalone` connects as the scheduler and as the UI, `fournil ui` as the UI.
 
 ## `[forges.<name>]`
 

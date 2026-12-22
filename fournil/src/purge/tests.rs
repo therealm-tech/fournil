@@ -1,5 +1,6 @@
 use artifact_store_local::LocalArtifactStore;
 use domain::budget::Usage;
+use domain::config::Component;
 use domain::event::{Cause, NewEvent, Repository, RunEnded, Source};
 use domain::outcome::Role;
 use domain::ports::event_log::EventLog;
@@ -85,13 +86,15 @@ fn past(id: &str, hour: i64) -> PastRelease {
 /// workspace: the event log alone tells them. Every run left a transcript.
 struct World {
     database: Database,
+    /// The database as the scheduler's role, which the purger runs as, reaches it.
+    scheduler: Database,
     artifacts: LocalArtifactStore,
     _dir: tempfile::TempDir,
 }
 
 impl World {
     async fn new(pool: &PgPool, held: bool) -> Self {
-        let database = Database::migrate(pool.clone()).await.unwrap();
+        let database = Database::from_pool(pool.clone());
         let owner = database
             .accounts()
             .make_super_admin("root@fournil.example", HASH, false)
@@ -132,8 +135,10 @@ impl World {
             let state = artifacts.engine_state_dir(&RunId(id.into())).await.unwrap();
             std::fs::write(state.join("transcript.jsonl"), "{}").unwrap();
         }
+        let scheduler = store_postgres::testing::as_component(pool, Component::Scheduler).await;
         Self {
             database,
+            scheduler: Database::from_pool(scheduler),
             artifacts,
             _dir: dir,
         }
@@ -154,8 +159,8 @@ impl World {
             ])
         });
         Purger::new(
-            self.database.purges(),
-            self.database.workspaces(),
+            self.scheduler.purges(),
+            self.scheduler.workspaces(),
             runner,
             self.artifacts.clone(),
             copies,

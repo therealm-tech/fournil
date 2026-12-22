@@ -71,6 +71,14 @@ whatever the test suite says.
   network.
 - **The broker serves the pod network only from inside the cluster**: `runner.kubernetes.broker`
   is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
+- **Only `fournil migrate` connects as the database's owner.** Every other command connects as
+  its component's role, granted the tables its component needs and nothing else; the broker's
+  and the gateway's roles reach no table but the schema's version. `fournil migrate` refuses a
+  component's role that is the owner, that can do more than its grants, or that serves another
+  database ([Database roles](/architecture/components/#database-roles)).
+- **No component starts on a schema its build does not expect**: `fournil standalone` and
+  `fournil ui` refuse to start until `fournil migrate` has applied every migration of their build, and none
+  other.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
   lost, even in the middle of a tick.
 - **Only the loop of `fournil standalone` opens a model credential.** The web UI, served by

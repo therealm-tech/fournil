@@ -3,6 +3,7 @@ SELECT
     workspace_id,
     connection_kind,
     web_url,
+    app_id,
     recipient,
     encapsulated_key,
     ciphertext

@@ -19,12 +19,24 @@ fn kind_str(kind: ConnectionKind) -> &'static str {
     match kind {
         ConnectionKind::GithubToken => "github_token",
         ConnectionKind::GitlabToken => "gitlab_token",
+        ConnectionKind::GithubApp => "github_app",
     }
+}
+
+/// GitHub's app ids fit a `bigint` many times over; one that does not is refused by the
+/// table's check, as an app without an id is.
+fn app_column(app: Option<u64>) -> Option<i64> {
+    app.and_then(|id| i64::try_from(id).ok())
+}
+
+fn parse_app(column: Option<i64>) -> Option<u64> {
+    column.and_then(|id| u64::try_from(id).ok())
 }
 
 fn parse_kind(value: &str) -> ConnectionKind {
     match value {
         "github_token" => ConnectionKind::GithubToken,
+        "github_app" => ConnectionKind::GithubApp,
         _ => ConnectionKind::GitlabToken,
     }
 }
@@ -37,6 +49,8 @@ pub struct Connection {
     pub kind: ConnectionKind,
     /// The forge's web address.
     pub url: String,
+    /// A GitHub App's id; `None` for a token.
+    pub app: Option<u64>,
     pub account: String,
     pub scopes: Vec<String>,
     pub expires_at: Option<Timestamp>,
@@ -55,9 +69,14 @@ pub struct NewConnection<'a> {
     pub name: &'a str,
     pub kind: ConnectionKind,
     pub url: &'a str,
+    /// A GitHub App's id, whose private key `credential` is; `None` for a token.
+    pub app: Option<u64>,
     pub credential: &'a Secret,
     pub facts: &'a CredentialFacts,
     pub checked_at: Timestamp,
+    /// Why the forge refused the credential, for one kept all the same: a GitHub App's key,
+    /// which GitHub gives once.
+    pub unusable_reason: Option<&'a str>,
     pub created_by: Uuid,
 }
 
@@ -76,6 +95,7 @@ pub struct Due {
     pub workspace_id: Uuid,
     pub kind: ConnectionKind,
     pub url: String,
+    pub app: Option<u64>,
     sealed: Sealed,
 }
 
@@ -164,6 +184,7 @@ struct ConnectionRow {
     display_name: String,
     connection_kind: String,
     web_url: String,
+    app_id: Option<i64>,
     account_name: String,
     scopes: Vec<String>,
     expires_at: Option<OffsetDateTime>,
@@ -182,6 +203,7 @@ impl From<ConnectionRow> for Connection {
             name: row.display_name,
             kind: parse_kind(&row.connection_kind),
             url: row.web_url,
+            app: parse_app(row.app_id),
             account: row.account_name,
             scopes: row.scopes,
             expires_at: row.expires_at.map(timestamp),
@@ -200,6 +222,7 @@ struct DueRow {
     workspace_id: Uuid,
     connection_kind: String,
     web_url: String,
+    app_id: Option<i64>,
     recipient: Vec<u8>,
     encapsulated_key: Vec<u8>,
     ciphertext: Vec<u8>,
@@ -212,6 +235,7 @@ impl From<DueRow> for Due {
             workspace_id: row.workspace_id,
             kind: parse_kind(&row.connection_kind),
             url: row.web_url,
+            app: parse_app(row.app_id),
             sealed: Sealed {
                 recipient: row.recipient,
                 encapsulated_key: row.encapsulated_key,
@@ -275,11 +299,28 @@ impl ForgeConnections {
             .bind(new.facts.expires_at.map(offset))
             .bind(offset(new.checked_at))
             .bind(new.created_by)
+            .bind(app_column(new.app))
+            .bind(new.unusable_reason)
             .execute(&self.pool)
             .await?;
         self.connection(workspace, id)
             .await?
             .ok_or(ConnectionError::Store(StoreError(sqlx::Error::RowNotFound)))
+    }
+
+    /// Whether a connection of the workspace has this name.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn named(&self, workspace: Uuid, name: &str) -> StoreResult<bool> {
+        Ok(
+            sqlx::query_scalar(include_str!("../queries/connections/named.sql"))
+                .bind(workspace)
+                .bind(name)
+                .fetch_one(&self.pool)
+                .await?,
+        )
     }
 
     /// The workspace's connections, by name.

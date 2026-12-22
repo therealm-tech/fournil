@@ -13,6 +13,7 @@ import { Board } from "./pages/Board";
 import { Budget } from "./pages/Budget";
 import { Connections } from "./pages/Connections";
 import { Flow } from "./pages/Flow";
+import { GithubAppCallback } from "./pages/GithubAppCallback";
 import { History } from "./pages/History";
 import { Home } from "./pages/Home";
 import { Invite } from "./pages/Invite";
@@ -94,6 +95,7 @@ export function AppRoutes() {
             <Route path="members" element={<Members />} />
             <Route path="repositories" element={<Repositories />} />
             <Route path="connections" element={<Connections />} />
+            <Route path="connections/github-app" element={<GithubAppCallback />} />
             <Route path="providers" element={<ModelProviders />} />
             <Route path="profiles" element={<Profiles />} />
             <Route path="settings" element={<Settings />} />

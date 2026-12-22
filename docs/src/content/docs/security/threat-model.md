@@ -79,6 +79,9 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | model credentials | an admin, or a stolen admin session, reading one back | no answer, log or error carries it; a change only replaces it |
 | Anthropic keys and Claude tokens | anyone owning a workspace trying keys in bulk from the server's address | 10 checks per account and 20 per workspace in 10 minutes |
 | model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
+| GitHub App connections | a link carrying another app's manifest code, to connect a workspace to an app someone else controls | the code goes to the API only when GitHub returns the state the same tab sent, 32 random bytes kept in its session storage; the code works once |
+| GitHub App connections | a workspace admin spending the anonymous GitHub calls of the server's address on bogus manifest codes | 5 conversions in 10 minutes for the whole instance, a code checked as alphanumeric before any request |
+| GitHub App connections | the app's private key or its client and webhook secrets | the key is sealed as a token is; the secrets GitHub returns beside it are never kept |
 | forge connection tokens | a copy of the database | sealed to the same public key as model credentials |
 | forge connection tokens | a sealed row copied to another connection, workspace or provider, or its kind or URL changed to send it to another forge | the associated data names the purpose, the workspace, the connection, its kind and its forge URL: it does not open there |
 | forge connection tokens | an admin, or a stolen admin session, reading one back | no answer, log, error or event carries it; a change only replaces it |

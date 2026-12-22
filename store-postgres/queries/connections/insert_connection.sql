@@ -12,6 +12,8 @@ INSERT INTO
         scopes,
         expires_at,
         checked_at,
-        created_by
+        created_by,
+        app_id,
+        unusable_reason
     )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)

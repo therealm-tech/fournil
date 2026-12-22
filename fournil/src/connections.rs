@@ -165,7 +165,12 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
             )
         })?;
         self.check
-            .check(connection.kind, &connection.url, &credential)
+            .check(
+                connection.kind,
+                &connection.url,
+                connection.app,
+                &credential,
+            )
             .await
     }
 

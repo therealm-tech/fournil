@@ -48,9 +48,11 @@ async fn gitlab(
                 name: "GitLab",
                 kind: ConnectionKind::GitlabToken,
                 url: GITLAB,
+                app: None,
                 credential: &Secret::new("glpat-secret"),
                 facts: &facts(expires_at),
                 checked_at: at("2026-12-20T10:00:00Z"),
+                unusable_reason: None,
                 created_by: owner,
             },
         )
@@ -122,9 +124,11 @@ async fn opens_a_due_credential_only_for_the_row_it_was_sealed_for(pool: PgPool)
                 name: "Other",
                 kind: ConnectionKind::GitlabToken,
                 url: GITLAB,
+                app: None,
                 credential: &Secret::new("glpat-other"),
                 facts: &facts(None),
                 checked_at: at("2026-12-20T10:00:00Z"),
+                unusable_reason: None,
                 created_by: owner,
             },
         )
@@ -332,9 +336,11 @@ async fn refuses_a_second_connection_of_the_same_name(pool: PgPool) {
                 name: "GitLab",
                 kind: ConnectionKind::GithubToken,
                 url: domain::connection::GITHUB_URL,
+                app: None,
                 credential: &Secret::new("github_pat_x"),
                 facts: &facts(None),
                 checked_at: at("2026-12-20T10:00:00Z"),
+                unusable_reason: None,
                 created_by: owner,
             },
         )
@@ -411,4 +417,58 @@ async fn reports_a_credential_no_key_of_the_keyring_opens(pool: PgPool) {
             error: CredentialError::NoKey,
         }]
     );
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn gives_the_check_a_github_app_s_id(pool: PgPool) {
+    let (workspace, owner) = workspace(&pool, "acme").await;
+    let connections = ForgeConnections::new(pool);
+    connections
+        .create(
+            key(),
+            workspace,
+            NewConnection {
+                name: "fournil-acme",
+                kind: ConnectionKind::GithubApp,
+                url: "https://github.com",
+                app: Some(7),
+                credential: &Secret::new("app-private-key-pem"),
+                facts: &facts(None),
+                checked_at: at("2026-12-20T10:00:00Z"),
+                unusable_reason: None,
+                created_by: owner,
+            },
+        )
+        .await
+        .unwrap();
+
+    let due = read_due(&connections).await;
+
+    assert_eq!((due.kind, due.app), (ConnectionKind::GithubApp, Some(7)));
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn refuses_a_github_app_without_its_id(pool: PgPool) {
+    let (workspace, owner) = workspace(&pool, "acme").await;
+    let connections = ForgeConnections::new(pool);
+
+    let created = connections
+        .create(
+            key(),
+            workspace,
+            NewConnection {
+                name: "fournil-acme",
+                kind: ConnectionKind::GithubApp,
+                url: "https://github.com",
+                app: None,
+                credential: &Secret::new("app-private-key-pem"),
+                facts: &facts(None),
+                checked_at: at("2026-12-20T10:00:00Z"),
+                unusable_reason: None,
+                created_by: owner,
+            },
+        )
+        .await;
+
+    assert!(matches!(created, Err(ConnectionError::Store(_))));
 }

@@ -326,6 +326,9 @@ export function createHandlers(data: FakeData) {
       if (found === undefined) return notFound("workspace");
       if (!managesWorkspace(found.role)) return forbidden();
       const body = (await request.json()) as CreateForgeConnectionRequest;
+      if (body.manifestCode === "used") {
+        return problem(422, "invalid", "manifestCode: GitHub no longer holds this manifest code");
+      }
       if (body.credential === "refused") {
         return problem(422, "invalid", "credential: GitLab refused this token");
       }
@@ -338,7 +341,11 @@ export function createHandlers(data: FakeData) {
         name: body.name,
         kind: body.kind,
         url: body.kind === "gitlabToken" ? (body.url ?? "") : "https://github.com",
-        account: "fake-bot",
+        account: body.kind === "githubApp" ? body.name : "fake-bot",
+        installUrl:
+          body.kind === "githubApp"
+            ? `https://github.com/apps/${body.name}/installations/new`
+            : null,
         scopes: body.kind === "gitlabToken" ? ["api"] : [],
         expiresAt: null,
         expiresWithinDays: null,

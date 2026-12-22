@@ -5,7 +5,7 @@ use std::future::Future;
 
 use crate::secret::Secret;
 
-/// The web address of GitHub, the only GitHub a token connection reaches.
+/// The web address of GitHub, the only GitHub a token or app connection reaches.
 pub const GITHUB_URL: &str = "https://github.com";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +14,8 @@ pub enum ConnectionKind {
     GithubToken,
     /// A GitLab access token with the `api` scope, on an instance.
     GitlabToken,
+    /// A GitHub App the workspace created for itself: its private key, and its id beside it.
+    GithubApp,
 }
 
 /// What the forge says of a credential it accepted.
@@ -25,6 +27,14 @@ pub struct CredentialFacts {
     pub scopes: Vec<String>,
     /// `None` for a credential that never expires.
     pub expires_at: Option<jiff::Timestamp>,
+}
+
+/// The GitHub App GitHub created from a workspace's manifest, with the only copy of its private
+/// key.
+pub struct CreatedApp {
+    pub id: u64,
+    pub slug: String,
+    pub private_key: Secret,
 }
 
 /// The most a forge's answer to a check may weigh: an instance the operator allows can still
@@ -72,13 +82,21 @@ pub enum CheckFailure {
 /// Asks a forge what a credential is.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait ConnectionCheck: Send + Sync {
-    /// `url` is the forge's web address: [`GITHUB_URL`], or the GitLab instance's.
+    /// `url` is the forge's web address: [`GITHUB_URL`], or the GitLab instance's. `app` is
+    /// the id of a GitHub App, whose private key `credential` is; `None` for a token.
     fn check(
         &self,
         kind: ConnectionKind,
         url: &str,
+        app: Option<u64>,
         credential: &Secret,
     ) -> impl Future<Output = Result<CredentialFacts, CheckFailure>> + Send;
+
+    /// Turns the one-time `code` GitHub's manifest flow hands back into the app it created.
+    fn create_app(
+        &self,
+        code: &str,
+    ) -> impl Future<Output = Result<CreatedApp, CheckFailure>> + Send;
 }
 
 /// The days before its expiry at which a connection warns, the earliest first: each once.

@@ -11,15 +11,18 @@ import { Confirm } from "../components/Confirm";
 import { ModelFailure } from "../components/models";
 import { Empty, Loaded } from "../components/states";
 import { date } from "../format";
+import { APP_NAME_MAX, createOnGithub, ORGANIZATION_PATTERN } from "../githubApp";
+import { useWorkspace } from "../workspace";
 
-const KINDS: readonly ForgeConnectionKind[] = ["githubToken", "gitlabToken"];
+const KINDS: readonly ForgeConnectionKind[] = ["githubApp", "githubToken", "gitlabToken"];
 
 export const CONNECTION_KIND_LABELS: Record<ForgeConnectionKind, string> = {
+  githubApp: "GitHub App",
   githubToken: "GitHub fine-grained token",
   gitlabToken: "GitLab token",
 };
 
-const TOKEN_HINTS: Record<ForgeConnectionKind, string> = {
+const TOKEN_HINTS: Record<Exclude<ForgeConnectionKind, "githubApp">, string> = {
   githubToken: "A fine-grained personal access token, github_pat_…",
   gitlabToken: "A project, group or personal access token with the api scope.",
 };
@@ -49,7 +52,7 @@ function Field({
 }
 
 /** Why a connection was refused, or the usual failure. */
-function ConnectionFailure({ error }: { error: unknown }) {
+export function ConnectionFailure({ error }: { error: unknown }) {
   if (error instanceof ApiError && error.kind === "forge-unavailable") {
     return (
       <p className="error" role="alert">
@@ -84,9 +87,109 @@ function TokenInput({
   );
 }
 
+/** Creates the app on GitHub, which sends the browser back with the code that makes it a connection. */
+function AddGithubApp({ onDone }: { onDone: () => void }) {
+  const { slug } = useWorkspace();
+  const [name, setName] = useState(`fournil-${slug}`.slice(0, APP_NAME_MAX));
+  const [organization, setOrganization] = useState("");
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    createOnGithub(slug, name.trim(), organization.trim());
+  };
+
+  return (
+    <form className="stack-l" onSubmit={submit}>
+      <Field label="App name" hint="Unique on GitHub.">
+        {(id, describedBy) => (
+          <input
+            id={id}
+            required
+            maxLength={APP_NAME_MAX}
+            aria-describedby={describedBy}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        )}
+      </Field>
+      <Field
+        label="Organization"
+        hint="Its owners manage the app on GitHub. Left empty, the app is yours, and stays yours if you leave the workspace."
+      >
+        {(id, describedBy) => (
+          <input
+            id={id}
+            className="mono"
+            maxLength={39}
+            pattern={ORGANIZATION_PATTERN}
+            aria-describedby={describedBy}
+            value={organization}
+            onChange={(event) => setOrganization(event.target.value)}
+          />
+        )}
+      </Field>
+      <span className="row">
+        <button type="submit" className="button primary">
+          Create on GitHub
+        </button>
+        <button type="button" className="button" onClick={onDone}>
+          Cancel
+        </button>
+      </span>
+      <p className="meta">
+        GitHub asks you to confirm, then sends you back here. Fournil keeps the app's private key,
+        encrypted; you then install the app on the accounts whose repositories it reaches.
+      </p>
+    </form>
+  );
+}
+
+function KindPicker({
+  kind,
+  onChange,
+}: {
+  kind: ForgeConnectionKind;
+  onChange: (kind: ForgeConnectionKind) => void;
+}) {
+  return (
+    <div className="row" role="radiogroup" aria-label="Kind">
+      {KINDS.map((option) => (
+        <label key={option} className="row">
+          <input
+            type="radio"
+            name="kind"
+            checked={kind === option}
+            onChange={() => onChange(option)}
+          />
+          {CONNECTION_KIND_LABELS[option]}
+        </label>
+      ))}
+    </div>
+  );
+}
+
 function AddConnection({ onDone }: { onDone: () => void }) {
+  const [kind, setKind] = useState<ForgeConnectionKind>("githubApp");
+  return (
+    <div className="stack-l">
+      <KindPicker kind={kind} onChange={setKind} />
+      {kind === "githubApp" ? (
+        <AddGithubApp onDone={onDone} />
+      ) : (
+        <AddToken key={kind} kind={kind} onDone={onDone} />
+      )}
+    </div>
+  );
+}
+
+function AddToken({
+  kind,
+  onDone,
+}: {
+  kind: Exclude<ForgeConnectionKind, "githubApp">;
+  onDone: () => void;
+}) {
   const create = useCreateForgeConnection();
-  const [kind, setKind] = useState<ForgeConnectionKind>("githubToken");
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [credential, setCredential] = useState("");
@@ -102,19 +205,6 @@ function AddConnection({ onDone }: { onDone: () => void }) {
 
   return (
     <form className="stack-l" onSubmit={submit}>
-      <div className="row" role="radiogroup" aria-label="Kind">
-        {KINDS.map((option) => (
-          <label key={option} className="row">
-            <input
-              type="radio"
-              name="kind"
-              checked={kind === option}
-              onChange={() => setKind(option)}
-            />
-            {CONNECTION_KIND_LABELS[option]}
-          </label>
-        ))}
-      </div>
       <Field label="Name">
         {(id) => (
           <input
@@ -201,18 +291,38 @@ function EditConnection({
           />
         )}
       </Field>
-      <Field label="New token" hint="Leave empty to keep the current one.">
-        {(id, describedBy) => (
-          <input
-            id={id}
-            type="password"
-            autoComplete="off"
-            aria-describedby={describedBy}
-            value={credential}
-            onChange={(event) => setCredential(event.target.value)}
-          />
-        )}
-      </Field>
+      {connection.kind === "githubApp" ? (
+        <Field
+          label="New private key"
+          hint="A key generated in the app's settings on GitHub, in PEM. Leave empty to keep the current one."
+        >
+          {(id, describedBy) => (
+            <textarea
+              id={id}
+              className="mono"
+              autoComplete="off"
+              spellCheck={false}
+              rows={4}
+              aria-describedby={describedBy}
+              value={credential}
+              onChange={(event) => setCredential(event.target.value)}
+            />
+          )}
+        </Field>
+      ) : (
+        <Field label="New token" hint="Leave empty to keep the current one.">
+          {(id, describedBy) => (
+            <input
+              id={id}
+              type="password"
+              autoComplete="off"
+              aria-describedby={describedBy}
+              value={credential}
+              onChange={(event) => setCredential(event.target.value)}
+            />
+          )}
+        </Field>
+      )}
       <span className="row">
         <button type="submit" className="button primary" disabled={update.isPending}>
           {update.isPending && credential ? "Checking…" : "Save"}
@@ -274,6 +384,11 @@ function ConnectionRow({
       </td>
       <td className="right">
         <span className="row">
+          {connection.installUrl ? (
+            <a className="button small" href={connection.installUrl}>
+              Install on GitHub
+            </a>
+          ) : null}
           <button type="button" className="button small" onClick={onEdit}>
             Edit
           </button>

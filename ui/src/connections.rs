@@ -3,10 +3,12 @@
 
 use std::time::Duration;
 
-use domain::connection::{CheckFailure, ConnectionCheck, ConnectionKind, CredentialFacts};
+use domain::connection::{
+    CheckFailure, ConnectionCheck, ConnectionKind, CreatedApp, CredentialFacts,
+};
 use domain::secret::Secret;
 
-/// GitHub's REST API, which every GitHub token connection reaches.
+/// GitHub's REST API, which every GitHub token and app connection reaches.
 const GITHUB_API: &str = "https://api.github.com";
 
 #[derive(Debug, Clone)]
@@ -35,16 +37,27 @@ impl ConnectionCheck for HttpConnectionCheck {
         &self,
         kind: ConnectionKind,
         url: &str,
+        app: Option<u64>,
         credential: &Secret,
     ) -> Result<CredentialFacts, CheckFailure> {
-        match kind {
-            ConnectionKind::GithubToken => {
+        match (kind, app) {
+            (ConnectionKind::GithubToken, _) => {
                 forge_github::check_token(&self.http, GITHUB_API, credential).await
             }
-            ConnectionKind::GitlabToken => {
+            (ConnectionKind::GitlabToken, _) => {
                 forge_gitlab::check_token(&self.http, url, credential).await
             }
+            (ConnectionKind::GithubApp, Some(app)) => {
+                forge_github::check_app(&self.http, GITHUB_API, app, credential).await
+            }
+            (ConnectionKind::GithubApp, None) => Err(CheckFailure::Refused(
+                "this GitHub App connection has no app id".to_owned(),
+            )),
         }
+    }
+
+    async fn create_app(&self, code: &str) -> Result<CreatedApp, CheckFailure> {
+        forge_github::convert_manifest(&self.http, GITHUB_API, code).await
     }
 }
 
@@ -61,12 +74,21 @@ impl ConnectionCheck for ForgeChecker {
         &self,
         kind: ConnectionKind,
         url: &str,
+        app: Option<u64>,
         credential: &Secret,
     ) -> Result<CredentialFacts, CheckFailure> {
         match self {
-            Self::Http(http) => http.check(kind, url, credential).await,
+            Self::Http(http) => http.check(kind, url, app, credential).await,
             #[cfg(test)]
-            Self::Mock(mock) => mock.check(kind, url, credential).await,
+            Self::Mock(mock) => mock.check(kind, url, app, credential).await,
+        }
+    }
+
+    async fn create_app(&self, code: &str) -> Result<CreatedApp, CheckFailure> {
+        match self {
+            Self::Http(http) => http.create_app(code).await,
+            #[cfg(test)]
+            Self::Mock(mock) => mock.create_app(code).await,
         }
     }
 }

@@ -3,6 +3,7 @@ SELECT
     display_name,
     connection_kind,
     web_url,
+    app_id,
     account_name,
     scopes,
     expires_at,

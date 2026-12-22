@@ -1,7 +1,7 @@
 # The firewall of the Docker Compose mode: firewall.sh and the iptables it calls, which Compose
 # runs once in the host's network namespace before Fournil starts. Built from runner-docker/.
 
-FROM debian:13.8-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
+FROM debian:13.8-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 
 # hadolint ignore=DL3008
 RUN apt-get update \

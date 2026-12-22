@@ -3,6 +3,7 @@ mod command_line_reference;
 mod config;
 mod events;
 mod forges;
+mod key_pair;
 mod mcp;
 mod messages;
 mod ports;
@@ -68,6 +69,8 @@ enum Command {
     /// Serve the model gateway the run pods reach their model through, which `fournil standalone`
     /// drives
     Gateway(gateway::Args),
+    /// Write a new key pair that seals the model providers' credentials
+    KeyPair(key_pair::Args),
 }
 
 fn init_tracing(cli: &Cli) -> Result<(), tracing_subscriber::filter::ParseError> {
@@ -116,6 +119,7 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Gateway(args) => {
             gateway::serve(args, standalone::stop_on_signal().cancelled_owned()).await?;
         }
+        Command::KeyPair(args) => key_pair::run(&args)?,
     }
     Ok(())
 }
@@ -211,6 +215,28 @@ mod tests {
         assert_eq!(
             ui.public_url.as_deref(),
             Some("https://fournil.acme.example")
+        );
+    }
+
+    #[test]
+    fn parses_the_key_pair_subcommand_with_its_two_files() {
+        let args = [
+            "fournil",
+            "key-pair",
+            "--private-key-file",
+            "/run/secrets/credentials.pem",
+            "--public-key-file",
+            "/run/secrets/credentials.pub",
+        ];
+
+        let cli = Cli::try_parse_from(args).unwrap();
+
+        let Command::KeyPair(key_pair) = cli.command else {
+            panic!("not the key-pair subcommand: {:?}", cli.command);
+        };
+        assert_eq!(
+            key_pair.private_key_file,
+            PathBuf::from("/run/secrets/credentials.pem")
         );
     }
 

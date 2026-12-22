@@ -5,8 +5,9 @@ INSERT INTO
         display_name,
         provider_kind,
         base_url,
-        nonce,
+        recipient,
+        encapsulated_key,
         ciphertext,
         created_by
     )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

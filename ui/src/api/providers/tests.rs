@@ -1,7 +1,12 @@
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
+
+use domain::secret::Secret;
 use sqlx::PgPool;
-use store_postgres::credentials::CredentialKey;
+use store_postgres::credentials::{Keyring, OpeningKey};
+use store_postgres::providers::ModelProviders;
+use uuid::Uuid;
 
 use crate::api::workspaces::tests::{team, workspace};
 use crate::auth::limiter::CHECKS_PER_ACCOUNT;
@@ -23,9 +28,12 @@ pub(crate) fn anthropic() -> Vec<CatalogueModel> {
     ]
 }
 
-/// A UI with a credentials key and pi's Anthropic models, whose checks `check` answers.
+/// The key pair whose public key the [`instance`] seals to.
+static OPENING: LazyLock<OpeningKey> = LazyLock::new(OpeningKey::generate);
+
+/// A UI with the public key and pi's Anthropic models, whose checks `check` answers.
 pub(crate) async fn instance(pool: PgPool, check: MockProviderCheck) -> Instance {
-    let key = CredentialKey::derive(&[7; 32]).unwrap();
+    let key = OPENING.sealing_key().clone();
     Instance::with_models(pool, Models::mocked(Some(key), check, anthropic())).await
 }
 
@@ -84,6 +92,28 @@ async fn proves_an_api_key_before_storing_it(pool: PgPool) {
         "{:?}",
         answer.body
     );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn seals_a_credential_that_its_private_key_opens(pool: PgPool) {
+    let ui = instance(pool.clone(), passing()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+
+    let id = provider(&ui, &mut owner, api_key()).await;
+
+    let id = Uuid::parse_str(&id).unwrap();
+    let workspace = sqlx::query_scalar("SELECT workspace_id FROM model_providers WHERE id = $1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let keyring = Keyring::new(OPENING.clone(), Vec::new(), None);
+    let opened = ModelProviders::new(pool)
+        .credential(&keyring, workspace, id)
+        .await
+        .unwrap();
+    assert_eq!(opened.map(|o| o.credential), Some(Secret::new(API_KEY)));
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -218,7 +248,7 @@ async fn refuses_to_delete_a_provider_the_defaults_use(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn creates_no_provider_without_a_credentials_key(pool: PgPool) {
+async fn creates_no_provider_without_a_public_key(pool: PgPool) {
     let ui = Instance::new(pool).await;
     let mut owner = ui.root().await;
     workspace(&ui, &mut owner, "acme").await;

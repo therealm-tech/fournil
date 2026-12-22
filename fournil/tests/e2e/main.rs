@@ -123,7 +123,7 @@ async fn scenario<S, Fut>(
         .await;
     let config = config::operator(
         dir.path().join("state"),
-        secrets.path().join("credential-key"),
+        secrets.path().join("credentials.pem"),
         &[&forge],
         vec![repository.on(&forge)],
     );

@@ -114,7 +114,7 @@ call and a component to deploy for the run pods.
 ## The run pods' gateway is a process of its own
 
 `fournil gateway` takes the agents' traffic in a pod that holds no forge credential, no database
-and no key file, only the credentials of the runs under way, and it lives in the cluster, where a
+and no model providers' key, only the credentials of the runs under way, and it lives in the cluster, where a
 NetworkPolicy admits the run pods to it, whether `fournil standalone` runs there or drives the cluster
 through a kubeconfig. `fournil standalone` drives it through a control API rather than sharing a store
 with it, so the gateway needs nothing of Fournil's configuration. Runs on Fournil's host reach a
@@ -278,6 +278,27 @@ providers, pays for its models and caps its spending; the operator's file says w
 reach, never what a team spends. `fournil standalone` refuses a file that still sets `[roles]` or
 `[budgets]`, naming the workspace's *Profiles* page, rather than running on settings it would
 otherwise ignore.
+
+## Credentials are sealed to a public key
+
+The web UI seals a credential when a team adds it, and only the loop of `fournil standalone` opens
+one, to start a run. Sealing to a public key gives each the key it needs: the UI's code, which
+every signed-in person reaches, can replace a credential and is given no key that reads the stored
+ones, and a copy of the database
+whose credentials are all sealed to the public key opens with nothing short of the private key.
+
+HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) is the standard for one message
+sealed to a public key with associated data, which binds a credential to its row and base URL; a
+libsodium sealed box takes none. Its suite here is X25519, at 128 bits of security, with
+HKDF-SHA256 and AES-256-GCM. The [`hpke`](https://github.com/rozbb/rust-hpke) crate implements
+it in pure Rust, tested against the RFC's vectors, on the RustCrypto primitives Fournil already
+builds with: `aes-gcm`, `hkdf` and `sha2`, and `x25519-dalek`. The crate itself has had no paid
+audit, and Cloudflare reviewed its composition; its primitives were audited on their own, in
+earlier versions: the AEADs by
+[NCC Group](https://www.nccgroup.com/research/public-report-rustcrypto-aesgcm-and-chacha20pluspoly1305-implementation-review/),
+`curve25519-dalek` by [Quarkslab](https://blog.quarkslab.com/security-audit-of-dalek-libraries.html).
+`aws-lc-rs` exposes no HPKE, and the HPKE of rustls serves Encrypted Client Hello from inside a
+TLS provider. The keys are PEM files in the formats OpenSSL writes, so either tool makes them.
 
 ## Skills live in the repository
 

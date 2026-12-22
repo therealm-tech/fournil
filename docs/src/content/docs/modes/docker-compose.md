@@ -44,7 +44,15 @@ around each run.
    ```
 
    ```sh
-   for key in model-credentials.key ui-session.key; do openssl rand -out "secrets/$key" 32; done
+   openssl rand -out secrets/ui-session.key 32
+   ```
+
+   ```sh
+   openssl genpkey -algorithm X25519 -out secrets/model-credentials.pem
+   ```
+
+   ```sh
+   openssl pkey -in secrets/model-credentials.pem -pubout -out secrets/model-credentials.pub
    ```
 
    ```sh

@@ -137,12 +137,16 @@ What the operator allows of the workspaces' model providers. See
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `model_providers.key_file` | path | none | `standalone`, `ui` | 32 random bytes or more, distinct from the session key, that seal the workspaces' model credentials. Without it, no provider with a credential can be added or changed, and no run on one starts. Replacing it leaves every stored credential unreadable. |
+| `model_providers.public_key_file` | path | none | `standalone`, `ui` | The X25519 public key the workspaces' model credentials are sealed to, in PEM, as [`fournil key-pair`](/reference/command-line/#fournil-key-pair) writes it. It seals and cannot open. Without it, no provider with a credential can be added or changed. |
+| `model_providers.private_key_file` | path | none | `standalone` | The private key of `public_key_file`, in PEM (PKCS#8): the only key that opens the stored credentials. Without it, no run on a provider with a credential starts. |
+| `model_providers.previous_private_key_files` | list of paths | none | `standalone` | The private keys a [rotation](/operate/deploy/#rotating-the-credentials-key-pair) replaced. Before each tick, `fournil standalone` seals again to the current public key what they open. |
+| `model_providers.legacy_key_file` | path | none | `standalone` | A symmetric key, 32 bytes or more read as they are, that credentials are sealed under with AES-256-GCM. Before each tick, `fournil standalone` seals again to the public key what it opens. |
 | `model_providers.openai_compatible_hosts` | list of strings | none | `standalone`, `ui` | Where an OpenAI-compatible endpoint may be, over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets. Empty, no workspace can add one. |
 
 ```toml
 [model_providers]
-key_file = "/run/secrets/fournil-model-credentials.key"
+public_key_file = "/run/secrets/fournil-model-credentials.pub"
+private_key_file = "/run/secrets/fournil-model-credentials.pem"
 openai_compatible_hosts = ["llm.internal.example", "gpu.internal.example:8443"]
 ```
 

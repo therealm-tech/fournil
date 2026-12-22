@@ -21,11 +21,13 @@ pages it concerns explain the design it follows from.
   to an earlier version or work on two versions at once. Lifting this takes maintenance branches
   per version.
 - **`fournil standalone` serves the web UI beside the engine's socket.** The UI listens in the
-  process that holds the run tokens and credentials in the gateway's memory and, in the Docker
-  mode, the engine's socket: a flaw in the UI or its API that runs code reaches the engine, which
-  is root on the host with a rootful Docker. `fournil ui` as a process of its own holds the
-  forge credentials, the key file and the configuration, but neither the engine nor the runs'
-  tokens. Everything a person reaches goes through a session or an API token, and the listener
+  process that holds the run tokens and credentials in the gateway's memory, the private key that
+  opens every stored model credential and, in the Docker mode, the engine's socket: a flaw in the
+  UI or its API that runs code reaches all of them, and the engine is root on the host with a
+  rootful Docker. `fournil ui` as a process of its own holds the forge credentials, the public key
+  and the configuration, but neither the engine, the runs' tokens nor the private key; it runs on
+  the machine of `fournil standalone`, whose state directory it reads, so whoever takes that
+  machine reaches the private key as well. Everything a person reaches goes through a session or an API token, and the listener
   is on the loopback unless `--listen` says otherwise.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
   ticket. The instance lock keeps a second `fournil standalone` on the same database off, from any
@@ -38,7 +40,7 @@ pages it concerns explain the design it follows from.
   The agent runs as the same user as Fournil and can read what that user can read: the
   environment of the other runs, their broker tokens included, whatever workspace they belong
   to; the transcripts of every workspace; the operator's configuration and the credentials it
-  names, the database's included; and the model providers' key file, which with the database
+  names, the database's included; and the model providers' private key, which with the database
   opens every workspace's stored credentials. Under the local runner, the isolation between
   workspaces holds for people reading through the UI and the API, not for the agents. The
   Kubernetes and Docker runners are the ones that isolate a run; which runner an instance uses
@@ -115,8 +117,15 @@ pages it concerns explain the design it follows from.
   message without a valid outcome ends the run as crashed, and the attempt counts.
 - **A run that dies with Fournil records what the gateway had counted** when its manifest was
   last saved, and the budgets and caps count that.
-- **A new credentials key leaves the stored credentials sealed.** There is no rotation: each
-  provider's credential is entered again under the new key.
+- **A rotation keeps a leaked private key from nothing already copied.** Every credential a copy
+  of the database holds opens with the key it was sealed to: only new credentials at each
+  provider undo the leak.
+- **The Docker Compose mode mounts every secret in PostgreSQL's container too**, the private key
+  included.
+- **A compromised `fournil ui` reads the credentials typed into it**, which it seals: only those
+  already stored stay out of its reach.
+- **The symmetric key of `legacy_key_file` still opens the copies of the database** taken before
+  its credentials were sealed again: destroying the key, or those copies, ends that.
 - **A release run stopped with Fournil has no `run.ended`**: only the release circuit's memory
   knew of it, and the next Fournil runs the release again.
 - **A run that ends just as its ticket stops being tracked can have no `run.ended`**: the

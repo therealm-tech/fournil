@@ -832,16 +832,29 @@ pub struct Webhook {
     pub url_file: PathBuf,
 }
 
-/// The workspaces' model providers: the key their credentials are sealed under, and where an
+/// The workspaces' model providers: the keys their credentials are sealed with, and where an
 /// OpenAI-compatible one may point.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ModelProvidersConfig {
-    /// 32 bytes or more, read as they are. Without it, no provider can be created or changed;
-    /// replacing it leaves every stored credential unreadable.
+    /// The X25519 public key credentials are sealed to, in PEM, which `fournil ui` reads.
+    /// Without it, no provider can be created or changed.
     #[serde(default)]
-    pub key_file: Option<PathBuf>,
+    pub public_key_file: Option<PathBuf>,
+    /// The X25519 private key of `public_key_file`, in PEM (PKCS#8), which `fournil standalone`
+    /// reads: the only key that opens the credentials. Without it, no run starts on a provider
+    /// with a credential.
+    #[serde(default)]
+    pub private_key_file: Option<PathBuf>,
+    /// The private keys of the pairs `private_key_file` replaces: `fournil standalone` seals again to
+    /// the current public key what they open.
+    #[serde(default)]
+    pub previous_private_key_files: Vec<PathBuf>,
+    /// A symmetric key of 32 bytes or more, read as they are, that credentials may be sealed
+    /// under with AES-256-GCM: `fournil standalone` seals again to the public key what it opens.
+    #[serde(default)]
+    pub legacy_key_file: Option<PathBuf>,
     /// The hosts an OpenAI-compatible provider may point at, over `https` only: `host` for its
     /// port 443, `host:port` for another, an IPv6 address in brackets. Empty, none.
     #[serde(default)]
@@ -1383,8 +1396,8 @@ mod tests {
 
     fn hosts(entries: &[&str]) -> ModelProvidersConfig {
         ModelProvidersConfig {
-            key_file: None,
             openai_compatible_hosts: entries.iter().map(|&e| e.to_owned()).collect(),
+            ..ModelProvidersConfig::default()
         }
     }
 

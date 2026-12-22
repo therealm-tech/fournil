@@ -52,13 +52,28 @@ service the operator did not name. The check sits behind the `ProviderCheck` tra
 ## Sealing a credential
 
 A credential is sealed by [store-postgres/src/credentials.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/credentials.rs)
-with AES-256-GCM, a fresh 96-bit nonce from the OS for each seal, under a key HKDF-SHA256 derives
-from `model_providers.key_file` with the info `fournil model credentials v1`, so it shares
-nothing with the session key. The associated data binds the ciphertext to its row and to where
-it goes: `fournil-provider`, the workspace's id, the provider's id and its base URL, so a
-ciphertext copied to another row or workspace, or left on a row whose base URL changed, does not
-open. Without the key file, the web UI starts and every change to a
-provider answers 409 `no-credentials-key`; a key file under 32 bytes stops it at start-up.
+with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) in its base mode, with
+DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, to the public key of
+`model_providers.public_key_file`: each seal draws an ephemeral key from the OS, and the info
+`fournil model credentials v2` keeps it apart from any other use of the key pair. The web UI is
+given only the public key, which seals and opens nothing; the loop of `fournil standalone` holds
+the private key, which alone opens. A row keeps the public key its credential is sealed to beside the
+encapsulated key and the ciphertext. The associated data binds the ciphertext to its row and to
+where it goes: `fournil-provider`, the workspace's id, the provider's id, its kind and its base
+URL, so a ciphertext copied to another row or workspace, or left on a row whose kind or base URL
+changed, does not open. `fournil standalone` opens a credential with the kind and base URL it reads
+in the same query, and the run reaches its provider with those. Without the public key file, the
+web UI starts and every change to a provider answers 409 `no-credentials-key`; a file that holds
+no X25519 public key in PEM, or a low-order point that seals nothing, stops it at start-up.
+[Design decisions](/architecture/design-decisions/#credentials-are-sealed-to-a-public-key) say why.
+
+Before each tick, `fournil standalone` seals again to its current public key every credential
+sealed otherwise, which it opens with a key of `previous_private_key_files`, or with the symmetric
+key of `legacy_key_file` under AES-256-GCM, derived with HKDF-SHA256 and the info
+`fournil model credentials v1`. Only a row still holding what it read changes, so a credential
+replaced meanwhile keeps its replacement. One that no configured key opens stays as it is, and
+`fournil standalone` logs it once. [Deploy Fournil](/operate/deploy/#rotating-the-credentials-key-pair)
+gives the steps of a rotation.
 
 ## Models and prices
 
@@ -105,7 +120,7 @@ flowchart TD
   plan_d --> open{"open the model's credential;<br/>a dollar budget needs a price"}
   plan_p --> open
   open -->|"ok"| run["the run, opened at the model gateway:<br/>a token of its own, its budget"]
-  open -->|"no key file, or it does not open"| human2["needs-human: model_unavailable"]
+  open -->|"no private key, or it does not open"| human2["needs-human: model_unavailable"]
   open -->|"no price"| human3["needs-human: model_unpriced"]
 ```
 
@@ -118,8 +133,8 @@ per-milestone caps count the runs that recorded that profile, and the defaults' 
 recorded none; no cap spans the whole workspace.
 
 The model of each attempt is opened at its start. A provider with a credential needs
-`[model_providers] key_file`: without it, or when the credential does not open under it, the
-ticket goes to a person with `model_unavailable`, and the log says which. A budget in dollars
+`[model_providers] private_key_file`: without it, or when no configured key opens the
+credential, the ticket goes to a person with `model_unavailable`, and the log says which. A budget in dollars
 needs the model's price at that moment: pi's catalogue for the Anthropic kinds, which
 `fournil standalone` reads at start-up as the web UI does, the declared prices for an endpoint's model;
 a model that lost its price sends the ticket to a person with `model_unpriced`.
@@ -143,7 +158,7 @@ The agent runs its tools in that environment, so it reaches the token like anyth
 read, and can print it, write it down or send it out. The token reaches the run's model alone,
 through the gateway alone, until the run ends or spends its budget. Under the local runner, a run
 also reads the environment of every other run going on, whatever workspace it belongs to, and
-what Fournil's account reads, the key file and the database included. `engines.pi.pass_env`
+what Fournil's account reads, the private key and the database included. `engines.pi.pass_env`
 passes through only what Fournil's own environment holds, such as a proxy's address.
 
 ## What a run is charged

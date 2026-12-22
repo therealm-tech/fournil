@@ -57,7 +57,7 @@ pub enum ApiError {
     LastOwner,
     #[error("another workspace holds this repository")]
     HeldElsewhere,
-    /// The operator set no `model_providers.key_file`.
+    /// The operator set no `model_providers.public_key_file`.
     #[error("the operator has set no key for model credentials")]
     NoCredentialsKey,
     #[error("another one of the workspace has this name")]
@@ -68,7 +68,7 @@ pub enum ApiError {
     /// The dollar profiles a change would leave on a model with no price, by name.
     #[error("dollar profiles would follow a model with no price")]
     UnpricedProfiles(Vec<String>),
-    /// A stored credential that the key file no longer opens: it was replaced.
+    /// A stored credential that no configured key opens.
     #[error("the stored credential does not open with the current key: enter it again")]
     CredentialUnreadable,
     #[error("the model provider did not answer")]

@@ -73,6 +73,9 @@ whatever the test suite says.
   is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
   lost, even in the middle of a tick.
+- **Only the loop of `fournil standalone` opens a model credential.** The web UI, served by
+  `fournil ui` or by `fournil standalone`, seals one to the public key and is given no private
+  key; the private key never enters the database.
 - **Fournil never handles a model provider login.** The credential of a workspace's provider
   lives in the database, sealed, and in the model gateway's memory while a run uses it; Fournil's
   own environment never holds it.

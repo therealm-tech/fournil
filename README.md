@@ -81,7 +81,8 @@ forge = "github"
 path = "acme/shop"
 
 [model_providers]
-key_file = "/run/secrets/fournil-model-credentials.key"
+public_key_file = "/run/secrets/fournil-model-credentials.pub"
+private_key_file = "/run/secrets/fournil-model-credentials.pem"
 
 [auth]
 super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil-admin" }

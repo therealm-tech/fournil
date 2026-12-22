@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use domain::config::ModelProvidersConfig;
 use domain::secret::Secret;
-use store_postgres::credentials::CredentialKey;
+use store_postgres::credentials::SealingKey;
 use url::Url;
 
 use crate::auth::limiter::ProviderChecks;
@@ -191,12 +191,13 @@ impl ProviderCheck for Checker {
     }
 }
 
-/// The model providers' runtime: the key, the checks and how often they run, the Anthropic
+/// The model providers' runtime: the public key, the checks and how often they run, the Anthropic
 /// catalogue.
 #[derive(Debug)]
 pub struct Models {
-    /// `None` without `model_providers.key_file`: no provider can then be created or changed.
-    pub key: Option<CredentialKey>,
+    /// `None` without `model_providers.public_key_file`: no provider can then be created or
+    /// changed.
+    pub key: Option<SealingKey>,
     pub checker: Checker,
     pub checks: ProviderChecks,
     pub anthropic: Vec<CatalogueModel>,
@@ -209,7 +210,7 @@ impl Models {
     ///
     /// The HTTP client cannot be built.
     pub fn new(
-        key: Option<CredentialKey>,
+        key: Option<SealingKey>,
         anthropic: Vec<CatalogueModel>,
     ) -> Result<Self, reqwest::Error> {
         Ok(Self {
@@ -229,7 +230,7 @@ impl Models {
     }
 
     pub fn mocked(
-        key: Option<CredentialKey>,
+        key: Option<SealingKey>,
         check: MockProviderCheck,
         anthropic: Vec<CatalogueModel>,
     ) -> Self {

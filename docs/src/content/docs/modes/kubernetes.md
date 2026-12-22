@@ -70,7 +70,25 @@ From a clone of the repository:
 5. With the broker on, give run pods a Service in front of Fournil's pod on the broker's port,
    and set its URL in `runner.kubernetes.broker`.
 
-6. Set [`[runner.kubernetes]`](/reference/configuration/#runnerkubernetes) in the configuration,
+6. Keep the database owner's password and each role's in Secrets of their own, and run
+   [`fournil migrate`](/operate/deploy/#migrating-the-database) once, as a Job from Fournil's
+   image that mounts the owner's Secret and the roles', or beside the cluster, before
+   `fournil standalone` starts, and again after each upgrade. Fournil's pod mounts the
+   scheduler's and the UI's Secrets, never the owner's.
+
+   ```sh
+   for role in scheduler ui; do openssl rand -base64 -out "postgres-$role-password" 24; done
+   ```
+
+   ```sh
+   kubectl create secret generic fournil-postgres-scheduler --namespace fournil --from-file=password=postgres-scheduler-password
+   ```
+
+   ```sh
+   kubectl create secret generic fournil-postgres-ui --namespace fournil --from-file=password=postgres-ui-password
+   ```
+
+7. Set [`[runner.kubernetes]`](/reference/configuration/#runnerkubernetes) in the configuration,
    and start `fournil standalone` in the cluster, or beside it with `kubeconfig`.
 
 :::note[What Fournil checks]

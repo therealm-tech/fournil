@@ -112,12 +112,77 @@ is posted twice. The event stays in the log and the state on the issue.
 ## Database
 
 [store-postgres](https://github.com/therealm-tech/fournil/tree/main/store-postgres) connects to the PostgreSQL database the
-operator's `[database]` section names, its password read from a file, never from the URL. The
-migrations are SQL files under [store-postgres/migrations](https://github.com/therealm-tech/fournil/tree/main/store-postgres/migrations), embedded in
-the binary; `fournil standalone` and `fournil ui` apply those the database lacks before anything else,
-and sqlx holds a lock of its own while it migrates, so two processes starting together migrate
-once. The `Accounts` store holds the UI's accounts and every credential proving one, each query a
-SQL file under [store-postgres/queries/accounts](https://github.com/therealm-tech/fournil/tree/main/store-postgres/queries/accounts).
+operator's `[database]` section names, each password read from a file, never from the URL. The
+`Accounts` store holds the UI's accounts and every credential proving one, each query a SQL file
+under [store-postgres/queries/accounts](https://github.com/therealm-tech/fournil/tree/main/store-postgres/queries/accounts).
+
+The migrations are SQL files under [store-postgres/migrations](https://github.com/therealm-tech/fournil/tree/main/store-postgres/migrations), embedded in
+the binary. `fournil migrate` alone applies them, as the owner of `database.url`; sqlx holds a
+lock of its own while it migrates, so two `fournil migrate` started together migrate once. Every
+other command connects as its component's role and first checks the schema: every migration of
+its build applied, none failed, none changed and none it does not know. Otherwise it refuses to
+start and says why: a database behind asks for `fournil migrate`, one ahead for the newer release
+that migrated it.
+
+### Database roles
+
+```mermaid
+flowchart TB
+  migrate["fournil migrate"] -->|"owner: migrations, roles, GRANT"| db[("PostgreSQL")]
+  standalone["fournil standalone"] -->|"scheduler's role, UI's role"| db
+  ui["fournil ui"] -->|"UI's role"| db
+```
+
+Each component connects as a role of its own, `database.roles.<component>` in the
+[configuration](/reference/configuration/#database). `fournil migrate` refuses a server older than
+PostgreSQL 16, where `CREATEROLE` reaches every role but the superusers, and a database where
+every role may create schemas, or objects in the schema `public`, as a cluster upgraded from
+PostgreSQL 14 or older allows. After the migrations, in
+one transaction, it:
+
+- creates each role that is missing, able to log in and nothing more, its comment naming the
+  database it serves; this takes `CREATEROLE`;
+- sets the password of each role whose `password_file` the configuration names, as a
+  SCRAM-SHA-256 verifier it computes itself, and logs none of these statements; it refuses to
+  for a role it did not create for this database, which may serve another application;
+- refuses a role that can do more than its grants: a superuser, a role with `CREATEROLE`,
+  `CREATEDB`, `REPLICATION` or `BYPASSRLS`, a member of another role, a role with a member other
+  than the owner who created it, the owner of a database or of an object of one, a role that may
+  create schemas in the database or objects in the schema `public`; and a role whose comment
+  names another database;
+- takes back every privilege each role holds on the schema's tables and sequences, then grants it
+  those its component needs, and nothing else.
+
+`fournil standalone` holds a pool for each of the two components it runs that read the database:
+the scheduler's, which its purger shares, and the UI's; `fournil ui` holds the UI's alone. The UI writes the accounts, the workspaces, their providers and
+profiles, and requests the purges of a deleted workspace; the scheduler reads the workspaces,
+their models and budgets, seals a credential again to the current public key, and marks a purge
+done. The other components reach the schema's version
+alone:
+
+| Table | `ui` | `scheduler` | `puller`, `publisher`, `runner`, `broker`, `gateway` |
+| --- | --- | --- | --- |
+| `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
+| `users` | SELECT, INSERT, UPDATE | | |
+| `identities` | SELECT, INSERT, UPDATE, DELETE | | |
+| `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | |
+| `invitations` | SELECT, INSERT, UPDATE, DELETE | | |
+| `password_resets` | SELECT, INSERT, UPDATE, DELETE | | |
+| `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | |
+| `workspace_slugs` | SELECT, INSERT, UPDATE | | |
+| `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | |
+| `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | |
+| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | |
+| `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | |
+| `provider_models` | SELECT, INSERT, DELETE | SELECT | |
+| `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | |
+| `profile_models` | SELECT, INSERT, DELETE | SELECT | |
+| `repository_purges` | INSERT | SELECT, UPDATE (done_at) | |
+
+[store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
+holds these grants, and a test fails when this table and the code differ, or when a table of the
+schema is granted to no component. The tests of the UI and of the scheduler reach the database as
+their component's role, so a query outside its grants fails there as it would in production.
 
 ## The instance lock
 
@@ -126,7 +191,7 @@ stateDiagram-v2
   state "held" as held
   state "lost" as lost
   state "refused" as refused
-  [*] --> held : advisory lock taken after the migrations
+  [*] --> held : advisory lock taken once the schema is checked
   [*] --> refused : another instance holds it
   refused --> [*] : fournil standalone does not start
   held --> lost : a check fails or takes over five seconds
@@ -137,8 +202,8 @@ stateDiagram-v2
   end note
 ```
 
-The instance lock is a PostgreSQL advisory lock, taken by `fournil standalone` right after the
-migrations, on a connection of its own outside the pool. The lock belongs to that connection's
+The instance lock is a PostgreSQL advisory lock, taken by `fournil standalone` once it has checked
+the schema, on a connection of its own outside the pool. The lock belongs to that connection's
 session, so it lasts exactly as long as the connection: an instance that crashes or loses the
 network loses it once the server ends its session, and the next instance needs no cleanup. A
 second `fournil standalone` on the same database finds the lock taken and refuses to start. A task

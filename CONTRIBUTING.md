@@ -129,8 +129,13 @@ task db
 [.cargo/config.toml](.cargo/config.toml) points `DATABASE_URL` at it for what Cargo runs; a
 `DATABASE_URL` in the environment wins. A migration is a new file under
 [store-postgres/migrations](store-postgres/migrations), named `<version>_<description>.sql`. A
-migration that has been merged never changes: sqlx refuses to start on a database where an applied
-migration's checksum differs from the binary's.
+migration that has been merged never changes: `fournil migrate`, and every component, refuse a
+database where an applied migration's checksum differs from the binary's. A development
+`fournil standalone` or `fournil ui` starts once `fournil migrate` has run, which creates the
+components' roles on that server with no password. A table a migration adds reaches no component
+until [store-postgres/src/roles.rs](store-postgres/src/roles.rs) grants it, along with the table
+of grants on the [Components](https://therealm-tech.github.io/fournil/architecture/components/#database-roles)
+page, which a test keeps in step.
 A query is a file under [store-postgres/queries](store-postgres/queries), which the code loads
 with `include_str!` so that sqlfluff lints it too.
 
@@ -286,7 +291,9 @@ generated mocks behind its `mock` feature: a crate testing against a port adds
 `domain = { path = "../domain", features = ["mock"] }` to its `[dev-dependencies]` and uses
 `MockTickets`, `MockRunner` and the like. A test against the database takes a `PgPool` from
 `#[sqlx::test]`, which creates a database for it alone; outside `store-postgres`, it names the
-migrations with `migrator = "store_postgres::MIGRATOR"`.
+migrations with `migrator = "store_postgres::MIGRATOR"`, and reaches the database as the component
+it tests with `store_postgres::testing::as_component`, behind the `testing` feature, so that a query
+outside the component's grants fails there as in production.
 
 `task --list` shows the other tasks, `task build` among them.
 

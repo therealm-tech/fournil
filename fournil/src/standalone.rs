@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
 use broker::MessageBroker;
-use domain::config::{DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
+use domain::config::{Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
 use domain::event::Event;
 use domain::ports::event_log::EventLog;
 use domain::ports::gateway::ModelGateway;
@@ -100,7 +100,8 @@ pub async fn standalone(
 ) -> Result<(), StandaloneError> {
     let engine = Pi::start(&config.runner.local.pi.program)?.with_prices(&pricing_env(&config))?;
     let keyring = keyring(&config)?;
-    let database = Database::connect(&config.database).await?;
+    let database = Database::connect(&config.database, Component::Scheduler).await?;
+    let ui_database = Database::connect(&config.database, Component::Ui).await?;
     let lock = database.lock_instance(Heartbeat::default()).await?;
     let state_dir = &config.state_dir;
     std::fs::create_dir_all(state_dir).map_err(state_dir_error(state_dir))?;
@@ -115,7 +116,7 @@ pub async fn standalone(
         config.clone(),
         forges.clone(),
         artifacts.clone(),
-        database.accounts(),
+        ui_database.accounts(),
         ui,
         &shutdown,
     );
@@ -526,8 +527,8 @@ pub fn stop_on_signal() -> CancellationToken {
 mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    use domain::config::DatabaseConfig;
     use sqlx::PgPool;
+    use store_postgres::SchemaError;
     use tokio::sync::watch;
 
     use super::*;
@@ -544,18 +545,6 @@ mod tests {
             tokio::time::sleep(after).await;
             stop.cancel();
         })
-    }
-
-    /// The URL of `pool`'s database, which the compose database serves without a password.
-    fn url_of(pool: &PgPool) -> String {
-        let options = pool.connect_options();
-        format!(
-            "postgres://{}@{}:{}/{}",
-            options.get_username(),
-            options.get_host(),
-            options.get_port(),
-            options.get_database().unwrap()
-        )
     }
 
     fn ui_args(listen: &str) -> ui::Args {
@@ -627,13 +616,8 @@ mod tests {
     async fn refuses_to_start_while_another_instance_holds_the_database(pool: PgPool) {
         let dir = tempfile::tempdir().unwrap();
         let mut config = testing::parse(&testing::minimal_config(dir.path(), "unused"));
-        config.database = DatabaseConfig {
-            url: url_of(&pool),
-            password_file: None,
-        };
-        let _other = Database::migrate(pool)
-            .await
-            .unwrap()
+        config.database = testing::database_of(&pool);
+        let _other = Database::from_pool(pool)
             .lock_instance(Heartbeat::default())
             .await
             .unwrap();
@@ -642,6 +626,28 @@ mod tests {
 
         assert!(
             matches!(started, Err(StandaloneError::Lock(LockError::Held))),
+            "{started:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn refuses_to_start_on_a_database_fournil_migrate_has_not_brought_up_to_date(
+        pool: PgPool,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = testing::parse(&testing::minimal_config(dir.path(), "unused"));
+        config.database = testing::database_of(&pool);
+
+        let started = standalone(config, ui_args("127.0.0.1:0"), CancellationToken::new()).await;
+
+        assert!(
+            matches!(
+                &started,
+                Err(StandaloneError::Database(DatabaseError::Schema {
+                    source: SchemaError::Behind(_),
+                    ..
+                }))
+            ),
             "{started:?}"
         );
     }
@@ -666,10 +672,7 @@ mod tests {
         let password_file = dir.path().join("admin.password");
         std::fs::write(&password_file, "correct horse battery staple").unwrap();
         let mut config = testing::parse(&testing::minimal_config(dir.path(), "unused"));
-        config.database = DatabaseConfig {
-            url: url_of(&pool),
-            password_file: None,
-        };
+        config.database = testing::database_of(&pool);
         config.auth.super_admin = Some(domain::config::SuperAdmin {
             email: "root@acme.example".into(),
             password_file,
@@ -705,10 +708,7 @@ mod tests {
     async fn stops_when_the_ui_cannot_listen(pool: PgPool) {
         let dir = tempfile::tempdir().unwrap();
         let mut config = testing::parse(&testing::minimal_config(dir.path(), "unused"));
-        config.database = DatabaseConfig {
-            url: url_of(&pool),
-            password_file: None,
-        };
+        config.database = testing::database_of(&pool);
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = taken.local_addr().unwrap().to_string();
 

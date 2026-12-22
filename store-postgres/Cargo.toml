@@ -5,6 +5,10 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+# The helpers other crates' tests reach the database with, as one component's role.
+testing = []
+
 [dependencies]
 aes-gcm = "=0.11.1"
 domain = { path = "../domain" }
@@ -12,6 +16,7 @@ hkdf = "=0.13.0"
 hpke = { version = "=0.15.3", default-features = false, features = ["aes", "alloc", "getrandom", "x25519"] }
 jiff.workspace = true
 pem = "=4.0.1"
+postgres-protocol = "=0.6.13"
 sha2 = "=0.11.3"
 sqlx = { workspace = true, features = ["time", "uuid"] }
 thiserror.workspace = true

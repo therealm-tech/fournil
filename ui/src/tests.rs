@@ -191,7 +191,9 @@ async fn refuses_to_start_without_a_super_admin(pool: PgPool) {
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn writes_the_super_admin_then_stops_once_shutdown_completes(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let accounts = Accounts::new(pool);
+    let accounts = Accounts::new(
+        store_postgres::testing::as_component(&pool, domain::config::Component::Ui).await,
+    );
 
     let served = serve(
         args("127.0.0.1:0", None),

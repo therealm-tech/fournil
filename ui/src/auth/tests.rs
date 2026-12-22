@@ -51,6 +51,10 @@ impl Default for Setup {
     }
 }
 
+async fn as_ui(pool: &PgPool) -> PgPool {
+    store_postgres::testing::as_component(pool, domain::config::Component::Ui).await
+}
+
 /// The one host an OpenAI-compatible provider may point at in an [`Instance`].
 pub(crate) const MODEL_HOST: &str = "llm.internal.example";
 
@@ -71,6 +75,7 @@ impl Instance {
         .await
     }
 
+    /// A UI that reaches `pool`'s database as the UI's role, as in production.
     async fn with(pool: PgPool, setup: Setup) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let password_file = dir.path().join("root.password");
@@ -93,7 +98,13 @@ impl Instance {
             https_only: false,
         };
         let auth = Arc::new(
-            Auth::new(&settings, &config.auth, Accounts::new(pool), setup.hasher).unwrap(),
+            Auth::new(
+                &settings,
+                &config.auth,
+                Accounts::new(as_ui(&pool).await),
+                setup.hasher,
+            )
+            .unwrap(),
         );
         auth.upsert_super_admin().await.unwrap();
         let artifacts =

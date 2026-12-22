@@ -1,7 +1,8 @@
 //! fournil's PostgreSQL database: the connection the operator configures, the migrations
-//! applied when it opens, the lock that keeps a single `fournil standalone` active, the accounts
-//! of the people who sign in to `fournil ui`, their workspaces, each workspace's model
-//! providers, defaults and profiles, and the purges a deleted workspace leaves.
+//! `fournil migrate` applies and the role each component connects as, the lock that keeps a
+//! single `fournil standalone` active, the accounts of the people who sign in to `fournil ui`, their
+//! workspaces, each workspace's model providers, defaults and profiles, and the purges a
+//! deleted workspace leaves.
 
 pub mod accounts;
 pub mod credentials;
@@ -9,17 +10,23 @@ mod lock;
 pub mod profiles;
 pub mod providers;
 pub mod purges;
+pub mod roles;
+pub mod schema;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 pub mod workspaces;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use domain::config::DatabaseConfig;
-use sqlx::PgPool;
+use domain::config::{Component, DatabaseConfig};
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{ConnectOptions, PgPool};
 
 pub use lock::{Heartbeat, InstanceLock, Lease, LockError};
+pub use roles::RoleError;
+pub use schema::SchemaError;
 
 pub static MIGRATOR: Migrator = sqlx::migrate!();
 
@@ -37,50 +44,76 @@ pub enum DatabaseError {
         #[source]
         source: std::io::Error,
     },
-    #[error("cannot connect to the database")]
-    Connect(#[source] sqlx::Error),
+    #[error("the database password file {0} is empty")]
+    EmptyPasswordFile(PathBuf),
+    #[error(
+        "the database server runs PostgreSQL {0}: `fournil migrate` needs 16 or later, whose \
+         CREATEROLE reaches only the roles it created"
+    )]
+    ServerVersion(String),
+    #[error("cannot connect to the database as `{user}`")]
+    Connect {
+        user: String,
+        #[source]
+        source: sqlx::Error,
+    },
+    #[error("the database is not ready for `{user}`")]
+    Schema {
+        user: String,
+        #[source]
+        source: SchemaError,
+    },
     #[error("cannot apply the database migrations")]
     Migrate(#[source] sqlx::migrate::MigrateError),
+    #[error(
+        "`database.roles` gives the {0} the owner's role `{1}`: only `fournil migrate` connects \
+         as the owner"
+    )]
+    OwnerRole(Component, String),
+    #[error(transparent)]
+    Role(#[from] RoleError),
 }
 
-/// The database, migrated to the schema this build expects.
+/// The database, as one component's role reaches it.
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: PgPool,
 }
 
 impl Database {
-    /// Connects to the configured database, then applies the migrations it lacks. Two
-    /// instances starting together migrate one after the other: sqlx holds a lock of its own
-    /// while it migrates.
+    /// Connects as `component`'s role, then checks that the database holds the schema this
+    /// build expects.
     ///
     /// # Errors
     ///
     /// A URL that does not parse or carries a password, a password file that cannot be read,
-    /// a server that cannot be reached or refuses the credentials, a migration that fails.
-    pub async fn connect(config: &DatabaseConfig) -> Result<Self, DatabaseError> {
-        let options = connect_options(config)?;
-        let pool = PgPoolOptions::new()
-            .connect_with(options)
+    /// a server that cannot be reached or refuses the credentials, a schema `fournil migrate`
+    /// did not bring to this build's.
+    pub async fn connect(
+        config: &DatabaseConfig,
+        component: Component,
+    ) -> Result<Self, DatabaseError> {
+        let role = config.role(component);
+        let options = connect_options(&config.url, role.password_file.as_deref())?;
+        if role.user == options.get_username() {
+            return Err(DatabaseError::OwnerRole(component, role.user));
+        }
+        let options = options.username(&role.user);
+        let pool = connect(options).await?;
+        schema::check(&pool, &MIGRATOR)
             .await
-            .map_err(DatabaseError::Connect)?;
-        let database = Self::migrate(pool).await?;
-        tracing::info!(
-            migrations = MIGRATOR.iter().count(),
-            "database connected and migrated"
-        );
-        Ok(database)
+            .map_err(|source| DatabaseError::Schema {
+                user: role.user.clone(),
+                source,
+            })?;
+        tracing::info!(role = role.user, %component, "database connected");
+        Ok(Self { pool })
     }
 
-    /// Applies the migrations `pool`'s database lacks.
-    ///
-    /// # Errors
-    ///
-    /// A migration that fails, or one already applied that this build no longer knows or
-    /// knows changed.
-    pub async fn migrate(pool: PgPool) -> Result<Self, DatabaseError> {
-        MIGRATOR.run(&pool).await.map_err(DatabaseError::Migrate)?;
-        Ok(Self { pool })
+    /// The database `pool` reaches, as whoever it connects as.
+    #[must_use]
+    pub fn from_pool(pool: PgPool) -> Self {
+        Self { pool }
     }
 
     #[must_use]
@@ -129,22 +162,119 @@ impl Database {
     }
 }
 
-fn connect_options(config: &DatabaseConfig) -> Result<PgConnectOptions, DatabaseError> {
-    if has_password(&config.url) {
+/// Connects as the owner of `config.url`, applies the migrations the database lacks, then
+/// gives each component its role: created when missing, its password set from its file, and
+/// granted its tables and nothing else. Two `fournil migrate` started together wait for each
+/// other.
+///
+/// # Errors
+///
+/// What keeps the owner from connecting, a migration that fails or that this build no longer
+/// knows, a component configured with the owner's role, a role file that cannot be read, or a
+/// role the owner cannot create, change or grant.
+pub async fn migrate(config: &DatabaseConfig) -> Result<(), DatabaseError> {
+    // sqlx logs every statement, a slow one even at `info`: the roles' password verifiers stay
+    // out of the logs.
+    let options =
+        connect_options(&config.url, config.password_file.as_deref())?.disable_statement_logging();
+    let pool = connect(options).await?;
+    let migrated = migrate_with(&pool, config).await;
+    pool.close().await;
+    migrated
+}
+
+/// [`migrate`] on a pool that connects as the owner.
+///
+/// # Errors
+///
+/// As [`migrate`]'s, past the connection.
+pub async fn migrate_with(pool: &PgPool, config: &DatabaseConfig) -> Result<(), DatabaseError> {
+    let owner = pool.connect_options().get_username().to_owned();
+    let mut roles = Vec::new();
+    for component in Component::ALL {
+        let role = config.role(component);
+        if role.user == owner {
+            return Err(DatabaseError::OwnerRole(component, role.user));
+        }
+        let password = role
+            .password_file
+            .as_deref()
+            .map(read_password)
+            .transpose()?;
+        roles.push((component, role.user, password));
+    }
+    check_version(pool).await?;
+    roles::refuse_public_create(pool).await?;
+    MIGRATOR.run(pool).await.map_err(DatabaseError::Migrate)?;
+    tracing::info!(migrations = MIGRATOR.iter().count(), "database migrated");
+    let mut tx = roles::begin(pool).await?;
+    for (component, user, password) in &roles {
+        roles::provision(&mut tx, user, password.as_deref()).await?;
+        roles::grant_tables(&mut tx, *component, user).await?;
+    }
+    tx.commit()
+        .await
+        .map_err(|error| DatabaseError::Role(RoleError::Database(error)))?;
+    tracing::info!(roles = roles.len(), "roles granted their tables");
+    Ok(())
+}
+
+async fn check_version(pool: &PgPool) -> Result<(), DatabaseError> {
+    let (number, shown): (String, String) = sqlx::query_as(
+        "SELECT current_setting('server_version_num'), current_setting('server_version')",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(|error| DatabaseError::Role(RoleError::Database(error)))?;
+    if supported(&number) {
+        Ok(())
+    } else {
+        Err(DatabaseError::ServerVersion(shown))
+    }
+}
+
+/// Whether `server_version_num` is PostgreSQL 16 or later.
+fn supported(server_version_num: &str) -> bool {
+    server_version_num
+        .parse::<u32>()
+        .is_ok_and(|number| number >= 160_000)
+}
+
+async fn connect(options: PgConnectOptions) -> Result<PgPool, DatabaseError> {
+    let user = options.get_username().to_owned();
+    PgPoolOptions::new()
+        .connect_with(options)
+        .await
+        .map_err(|source| DatabaseError::Connect { user, source })
+}
+
+fn connect_options(
+    url: &str,
+    password_file: Option<&Path>,
+) -> Result<PgConnectOptions, DatabaseError> {
+    if has_password(url) {
         return Err(DatabaseError::PasswordInUrl);
     }
-    let mut options = PgConnectOptions::from_str(&config.url)
+    let mut options = PgConnectOptions::from_str(url)
         .map_err(DatabaseError::Url)?
         .application_name(APPLICATION_NAME);
-    if let Some(path) = &config.password_file {
-        let password =
-            std::fs::read_to_string(path).map_err(|source| DatabaseError::PasswordFile {
-                path: path.clone(),
-                source,
-            })?;
-        options = options.password(password.trim());
+    if let Some(path) = password_file {
+        options = options.password(&read_password(path)?);
     }
     Ok(options)
+}
+
+fn read_password(path: &Path) -> Result<String, DatabaseError> {
+    let password = std::fs::read_to_string(path)
+        .map(|password| password.trim().to_owned())
+        .map_err(|source| DatabaseError::PasswordFile {
+            path: path.to_owned(),
+            source,
+        })?;
+    if password.is_empty() {
+        return Err(DatabaseError::EmptyPasswordFile(path.to_owned()));
+    }
+    Ok(password)
 }
 
 fn server_address(options: &PgConnectOptions) -> Option<(String, u16)> {
@@ -169,18 +299,11 @@ fn has_password(url: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn config(url: &str) -> DatabaseConfig {
-        DatabaseConfig {
-            url: url.to_owned(),
-            password_file: None,
-        }
-    }
-
     #[test]
     fn reads_the_server_and_the_user_from_the_url() {
-        let config = config("postgres://fournil@db.example:6432/factory?sslmode=require");
+        let url = "postgres://fournil@db.example:6432/factory?sslmode=require";
 
-        let options = connect_options(&config).unwrap();
+        let options = connect_options(url, None).unwrap();
 
         assert_eq!(options.get_host(), "db.example");
         assert_eq!(options.get_port(), 6432);
@@ -191,7 +314,7 @@ mod tests {
 
     #[test]
     fn gives_the_server_s_address() {
-        let options = connect_options(&config("postgres://fournil@db.example:6432/f")).unwrap();
+        let options = connect_options("postgres://fournil@db.example:6432/f", None).unwrap();
 
         let address = server_address(&options);
 
@@ -200,10 +323,8 @@ mod tests {
 
     #[test]
     fn gives_no_address_for_a_unix_socket() {
-        let options = connect_options(&config(
-            "postgres://fournil@localhost/f?host=/run/postgresql",
-        ))
-        .unwrap();
+        let options =
+            connect_options("postgres://fournil@localhost/f?host=/run/postgresql", None).unwrap();
 
         let address = server_address(&options);
 
@@ -216,7 +337,7 @@ mod tests {
             "postgres://fournil:hunter2@db.example/fournil",
             "postgres://fournil@db.example/fournil?sslmode=require&password=hunter2",
         ] {
-            let options = connect_options(&config(url));
+            let options = connect_options(url, None);
 
             assert!(
                 matches!(options, Err(DatabaseError::PasswordInUrl)),
@@ -227,21 +348,18 @@ mod tests {
 
     #[test]
     fn accepts_a_url_whose_query_holds_a_colon_and_an_at_sign() {
-        let config = config("postgres://fournil@db.example/fournil?options=-c%20a:b@c");
+        let url = "postgres://fournil@db.example/fournil?options=-c%20a:b@c";
 
-        let options = connect_options(&config);
+        let options = connect_options(url, None);
 
         assert!(options.is_ok(), "{options:?}");
     }
 
     #[test]
     fn names_the_password_file_it_cannot_read() {
-        let config = DatabaseConfig {
-            password_file: Some(PathBuf::from("/nonexistent/postgres-password")),
-            ..config("postgres://fournil@db.example/fournil")
-        };
+        let file = Path::new("/nonexistent/postgres-password");
 
-        let options = connect_options(&config);
+        let options = connect_options("postgres://fournil@db.example/fournil", Some(file));
 
         assert!(
             matches!(&options, Err(DatabaseError::PasswordFile { path, .. })
@@ -250,22 +368,107 @@ mod tests {
         );
     }
 
-    #[sqlx::test(migrations = false)]
-    async fn applies_every_migration_to_an_empty_database(pool: PgPool) {
-        let database = Database::migrate(pool).await.unwrap();
+    #[test]
+    fn refuses_an_empty_password_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("postgres-password");
+        std::fs::write(&file, "\n").unwrap();
 
-        let applied: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM _sqlx_migrations WHERE success")
-                .fetch_one(database.pool())
-                .await
-                .unwrap();
-        assert_eq!(applied, i64::try_from(MIGRATOR.iter().count()).unwrap());
+        let password = read_password(&file);
+
+        assert!(
+            matches!(&password, Err(DatabaseError::EmptyPasswordFile(path)) if *path == file),
+            "{:?}",
+            password.err()
+        );
     }
 
-    #[sqlx::test]
-    async fn migrates_a_database_already_up_to_date(pool: PgPool) {
-        let migrated = Database::migrate(pool).await;
+    #[test]
+    fn migrates_postgresql_16_and_later_only() {
+        let cases = [
+            ("150013", false),
+            ("160000", true),
+            ("190000", true),
+            ("", false),
+        ];
 
-        assert!(migrated.is_ok(), "{migrated:?}");
+        for (number, expected) in cases {
+            let migrates = supported(number);
+
+            assert_eq!(migrates, expected, "{number}");
+        }
+    }
+
+    #[test]
+    fn reads_a_password_without_its_trailing_newline() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("postgres-password");
+        std::fs::write(&file, "hunter2\n").unwrap();
+
+        let password = read_password(&file);
+
+        assert_eq!(password.unwrap(), "hunter2");
+    }
+
+    fn component_config(pool: &PgPool, component: Component) -> DatabaseConfig {
+        let options = pool.connect_options();
+        DatabaseConfig {
+            url: format!(
+                "postgres://fournil_test_owner@{}:{}/{}",
+                options.get_host(),
+                options.get_port(),
+                options.get_database().unwrap()
+            ),
+            password_file: None,
+            roles: [(
+                component,
+                domain::config::RoleConfig {
+                    user: Some(options.get_username().to_owned()),
+                    password_file: None,
+                },
+            )]
+            .into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_to_connect_a_component_as_the_owner() {
+        let config = DatabaseConfig {
+            url: "postgres://fournil@localhost/fournil".to_owned(),
+            password_file: None,
+            roles: [(
+                Component::Ui,
+                domain::config::RoleConfig {
+                    user: Some("fournil".to_owned()),
+                    password_file: None,
+                },
+            )]
+            .into(),
+        };
+
+        let connected = Database::connect(&config, Component::Ui).await;
+
+        assert!(
+            matches!(&connected, Err(DatabaseError::OwnerRole(Component::Ui, user)) if user == "fournil"),
+            "{connected:?}"
+        );
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn refuses_to_start_on_a_database_migrate_has_not_brought_up_to_date(pool: PgPool) {
+        let config = component_config(&pool, Component::Ui);
+
+        let connected = Database::connect(&config, Component::Ui).await;
+
+        assert!(
+            matches!(
+                &connected,
+                Err(DatabaseError::Schema {
+                    source: SchemaError::Behind(_),
+                    ..
+                })
+            ),
+            "{connected:?}"
+        );
     }
 }

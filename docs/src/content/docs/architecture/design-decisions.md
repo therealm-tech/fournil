@@ -49,6 +49,30 @@ the account, and the epoch it carries makes "log this person out everywhere" one
 than a list of sessions to find. The price is a database read per request, which the API's reads
 already outweigh.
 
+## One command migrates, every component has a role of its own
+
+A process that can alter the schema holds every table, so as long as each command migrated at
+start, none could be given less than the owner's rights. `fournil migrate` is the only command
+that connects as the owner, a job that runs once before the others and exits: the long-running
+processes, which forges, browsers and runs talk to, hold a role granted only the tables their
+component reads or writes, and a component taken over reaches those alone. A command that finds
+the schema behind or ahead of its build refuses to start rather than migrating, since it lacks
+the rights to.
+
+The grants live in the code beside the queries, re-applied in full at every `fournil migrate`, so
+a table a migration adds reaches no component until the change that uses it grants it, and a
+privilege on a table granted by hand does not outlast the next upgrade; a role granted more, such
+as creating objects in the schema, is refused rather than trimmed. The tests of each component reach
+the database as its role, so a missing grant fails a test rather than a deployment.
+
+`fournil migrate` creates the roles and sets their passwords from files, rather than leaving that
+to SQL the operator writes: the three modes then deploy the same way, with a file per password
+mounted where it is used, and changing a password is changing its file and running the command
+again. It sends a verifier it computes itself, so the password never reaches the server's logs.
+Role names span the server while grants are per database, so a role it creates carries its
+database's name, and it refuses one that serves another. A PostgreSQL operator that manages the
+roles itself keeps doing so: `fournil migrate` then only grants them.
+
 ## The forge holds the state, the event log holds the history
 
 Labels are visible to the people

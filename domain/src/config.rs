@@ -39,11 +39,122 @@ pub struct OperatorConfig {
 #[serde(deny_unknown_fields)]
 pub struct DatabaseConfig {
     /// `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as
-    /// `sslmode`, and never a password.
+    /// `sslmode`, and never a password. The user owns the schema: only `fournil migrate`
+    /// connects as it.
     pub url: String,
-    /// The password, when the server asks for one.
+    /// The owner's password, when the server asks for one.
     #[serde(default)]
     pub password_file: Option<PathBuf>,
+    /// The role each component connects as, to the server and database of `url`.
+    #[serde(default)]
+    #[cfg_attr(test, schemars(with = "BTreeMap<String, RoleConfig>"))]
+    pub roles: BTreeMap<Component, RoleConfig>,
+}
+
+impl DatabaseConfig {
+    /// The role `component` connects as: the one `roles` sets, `fournil_<component>` with no
+    /// password otherwise.
+    #[must_use]
+    pub fn role(&self, component: Component) -> Role {
+        let configured = self.roles.get(&component);
+        Role {
+            user: configured
+                .and_then(|role| role.user.clone())
+                .unwrap_or_else(|| format!("fournil_{component}")),
+            password_file: configured.and_then(|role| role.password_file.clone()),
+        }
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        let mut users = BTreeSet::new();
+        for component in Component::ALL {
+            let Role { user, .. } = self.role(component);
+            if !is_role_name(&user) {
+                return Err(ConfigError::RoleName(user));
+            }
+            if !users.insert(user.clone()) {
+                return Err(ConfigError::SharedRole(user));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A component's role, its defaults applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Role {
+    pub user: String,
+    pub password_file: Option<PathBuf>,
+}
+
+/// A unit of fournil that runs as a process of its own, or as a role of a process that
+/// groups several, with a database role of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum Component {
+    Puller,
+    Scheduler,
+    Publisher,
+    Runner,
+    Broker,
+    Gateway,
+    Ui,
+}
+
+impl Component {
+    pub const ALL: [Self; 7] = [
+        Self::Puller,
+        Self::Scheduler,
+        Self::Publisher,
+        Self::Runner,
+        Self::Broker,
+        Self::Gateway,
+        Self::Ui,
+    ];
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Puller => "puller",
+            Self::Scheduler => "scheduler",
+            Self::Publisher => "publisher",
+            Self::Runner => "runner",
+            Self::Broker => "broker",
+            Self::Gateway => "gateway",
+            Self::Ui => "ui",
+        }
+    }
+}
+
+impl std::fmt::Display for Component {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The PostgreSQL role a component connects as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct RoleConfig {
+    /// Lowercase letters, digits and `_`, from a letter or `_`; `fournil_<component>` when
+    /// unset.
+    #[serde(default)]
+    pub user: Option<String>,
+    /// The role's password, which the component connects with and `fournil migrate` sets.
+    #[serde(default)]
+    pub password_file: Option<PathBuf>,
+}
+
+/// A name PostgreSQL takes unquoted, which fournil quotes anyway: at most 63 bytes.
+fn is_role_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c == '_')
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && name.len() <= 63
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +383,13 @@ pub enum ConfigError {
          letter or a digit"
     )]
     InstanceName(String),
+    #[error(
+        "`{0}` in `database.roles` is no role name: lowercase letters, digits and `_`, from a \
+         letter or `_`, 63 at most"
+    )]
+    RoleName(String),
+    #[error("two components of `database.roles` connect as `{0}`: give each a role of its own")]
+    SharedRole(String),
 }
 
 impl OperatorConfig {
@@ -320,6 +438,7 @@ impl OperatorConfig {
         {
             return Err(ConfigError::BrokerOutsideTheCluster);
         }
+        self.database.validate()?;
         self.model_providers.validate()?;
         self.auth.validate()
     }
@@ -1652,6 +1771,80 @@ mod tests {
                 repo: RepoRef::new("corp", "platform/auth"),
                 issue: IssueNumber(3),
             })
+        );
+    }
+
+    fn with_roles(roles: serde_json::Value) -> OperatorConfig {
+        let mut json = minimal();
+        json["database"]["roles"] = roles;
+        serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn names_an_unset_role_after_its_component() {
+        let config = with_roles(serde_json::json!({}));
+
+        let role = config.database.role(Component::Scheduler);
+
+        assert_eq!(
+            role,
+            Role {
+                user: "fournil_scheduler".into(),
+                password_file: None,
+            }
+        );
+    }
+
+    #[test]
+    fn reads_a_role_as_written() {
+        let config = with_roles(serde_json::json!({
+            "ui": {"user": "shop_ui", "password_file": "/run/secrets/postgres-ui"},
+        }));
+
+        let role = config.database.role(Component::Ui);
+
+        assert_eq!(
+            role,
+            Role {
+                user: "shop_ui".into(),
+                password_file: Some("/run/secrets/postgres-ui".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn refuses_a_role_for_no_component() {
+        let mut json = minimal();
+        json["database"]["roles"] = serde_json::json!({"reviewer": {}});
+
+        let result = serde_json::from_value::<OperatorConfig>(json);
+
+        assert!(result.is_err(), "{result:?}");
+    }
+
+    #[test]
+    fn refuses_a_role_name_postgres_would_need_quoted() {
+        for user in ["Fournil", "fournil-ui", "1ui", "", &"u".repeat(64)] {
+            let config = with_roles(serde_json::json!({"ui": {"user": user}}));
+
+            let result = config.validate();
+
+            assert!(
+                matches!(&result, Err(ConfigError::RoleName(name)) if name == user),
+                "{user}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_two_components_on_one_role() {
+        let config = with_roles(serde_json::json!({"ui": {"user": "fournil_scheduler"}}));
+
+        let result = config.validate();
+
+        assert!(
+            matches!(&result, Err(ConfigError::SharedRole(name)) if name == "fournil_scheduler"),
+            "{result:?}"
         );
     }
 }

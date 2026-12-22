@@ -1,5 +1,5 @@
-# Fournil in the Docker Compose mode, on one host: `fournil standalone`, its
-# PostgreSQL, and each run in a container of its own on the runs' network, filtered before
+# Fournil in the Docker Compose mode, on one host: `fournil migrate`, then `fournil standalone`,
+# its PostgreSQL, and each run in a container of its own on the runs' network, filtered before
 # Fournil starts. Fournil shares the host's network, so that the model gateway and the broker
 # listen on the runs' network gateway.
 name: fournil
@@ -22,7 +22,8 @@ services:
     volumes:
       - postgres:/var/lib/postgresql
       - postgres-socket:/var/run/postgresql
-      - ./secrets:/run/secrets:ro
+    secrets:
+      - postgres-password
     healthcheck:
       test:
         - CMD
@@ -83,11 +84,31 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  fournil:
+  # Migrates the database as its owner and gives each component its role, then exits:
+  # `fournil standalone` connects with its roles once it has.
+  migrate:
     image: fournil:local
     build:
       context: ../..
       dockerfile: fournil/Dockerfile
+    command:
+      - migrate
+    network_mode: none
+    volumes:
+      - postgres-socket:/run/postgresql
+      - ./fournil.toml:/etc/fournil/fournil.toml:ro
+    # The owner's password, and the roles' it sets: no other service gets the first.
+    secrets:
+      - postgres-password
+      - postgres-scheduler-password
+      - postgres-ui-password
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  fournil:
+    image: fournil:local
     command:
       - standalone
       - --public-url
@@ -103,10 +124,18 @@ services:
       - state:/var/lib/fournil
       - postgres-socket:/run/postgresql
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
-      - ./secrets:/run/secrets:ro
+    # The two roles it connects as, the scheduler's and the UI's, and never the owner's password.
+    secrets:
+      - postgres-scheduler-password
+      - postgres-ui-password
+      - github-app.pem
+      - model-credentials.pub
+      - model-credentials.pem
+      - ui-session.key
+      - super-admin-password
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       firewall:
         condition: service_healthy
     restart: unless-stopped
@@ -127,3 +156,22 @@ volumes:
   postgres:
   postgres-socket:
   state:
+
+# Each service mounts the files of `secrets/` it reads, at /run/secrets/<name>, and no other.
+secrets:
+  postgres-password:
+    file: secrets/postgres-password
+  postgres-scheduler-password:
+    file: secrets/postgres-scheduler-password
+  postgres-ui-password:
+    file: secrets/postgres-ui-password
+  github-app.pem:
+    file: secrets/github-app.pem
+  model-credentials.pub:
+    file: secrets/model-credentials.pub
+  model-credentials.pem:
+    file: secrets/model-credentials.pem
+  ui-session.key:
+    file: secrets/ui-session.key
+  super-admin-password:
+    file: secrets/super-admin-password

@@ -1,6 +1,7 @@
 //! fournil's configuration for a test, built from the operator configuration's own types: a
 //! field renamed in `domain::config` breaks the build, not a run that costs money.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -82,6 +83,7 @@ pub fn operator(
         database: DatabaseConfig {
             url: std::env::var("DATABASE_URL").expect("DATABASE_URL names the e2e database"),
             password_file: None,
+            roles: BTreeMap::new(),
         },
     }
 }

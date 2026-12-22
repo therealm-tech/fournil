@@ -23,7 +23,14 @@ instance that several teams share, or that works repositories it does not trust,
 2. When `pi` on the `PATH` is a launcher that reads its configuration from `HOME`, such as a
    version manager's shim, give the real binary's path as `runner.local.pi.program`.
 
-3. Start Fournil:
+3. Migrate the database, which also creates the role each component connects as
+   ([Deploy Fournil](/operate/deploy/#migrating-the-database)):
+
+   ```sh
+   fournil migrate
+   ```
+
+4. Start Fournil:
 
    ```sh
    fournil standalone

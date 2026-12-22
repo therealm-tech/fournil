@@ -48,11 +48,14 @@ a container of its own, on a network the host's firewall filters. `fournil stand
 host's network, so that the model gateway and the broker listen on that network's gateway,
 `172.30.0.1`, and the web UI on the host's loopback; PostgreSQL has no network and answers on a
 Unix socket it shares with Fournil.
+`fournil migrate` runs once before it, as the database's owner, and `fournil standalone` connects
+as the scheduler's role and the UI's ([Database roles](/architecture/components/#database-roles)).
 
 ```mermaid
 flowchart TB
   subgraph host["the host"]
     run["fournil standalone<br/>model gateway, broker, web UI"]
+    migrate["fournil migrate<br/>once, then exits"]
     db[("PostgreSQL<br/>no network")]
     engine["Docker Engine"]
     firewall["firewall<br/>iptables rules"]
@@ -64,7 +67,8 @@ flowchart TB
   engine -->|"start, stop"| containers
   containers -->|"model API, broker, 172.30.0.1"| run
   firewall -.->|"filters"| runs
-  run -->|"Unix socket"| db
+  migrate -->|"Unix socket, owner"| db
+  run -->|"Unix socket, scheduler's and UI's roles"| db
   run -->|"model API"| providers["model providers"]
   run -->|"poll, push, merge"| forges["forges"]
 ```

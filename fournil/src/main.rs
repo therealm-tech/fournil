@@ -71,6 +71,9 @@ enum Command {
     Gateway(gateway::Args),
     /// Write a new key pair that seals the model providers' credentials
     KeyPair(key_pair::Args),
+    /// Apply the database migrations as the owner, then give each component its role and
+    /// grant it its tables, and exit
+    Migrate,
 }
 
 fn init_tracing(cli: &Cli) -> Result<(), tracing_subscriber::filter::ParseError> {
@@ -120,6 +123,9 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
             gateway::serve(args, standalone::stop_on_signal().cancelled_owned()).await?;
         }
         Command::KeyPair(args) => key_pair::run(&args)?,
+        Command::Migrate => {
+            store_postgres::migrate(&config::load(&cli.config_file)?.database).await?;
+        }
     }
     Ok(())
 }
@@ -248,5 +254,28 @@ mod tests {
             panic!("not the ui subcommand: {:?}", cli.command);
         };
         assert!(ui.listen.ip().is_loopback());
+    }
+
+    #[test]
+    fn parses_the_migrate_subcommand() {
+        let cli = Cli::try_parse_from(["fournil", "migrate"]).unwrap();
+
+        assert!(matches!(cli.command, Command::Migrate));
+    }
+
+    #[sqlx::test(migrations = false)]
+    async fn migrates_the_database_of_the_configuration(pool: sqlx::PgPool) {
+        let dir = tempfile::tempdir().unwrap();
+        let roles = store_postgres::testing::Roles::new();
+        let file = testing::config_file(dir.path(), &roles.config(&pool));
+        let file = file.to_str().unwrap();
+        let cli = Cli::try_parse_from(["fournil", "migrate", "--config-file", file]).unwrap();
+
+        let migrated = execute(cli).await;
+
+        assert!(migrated.is_ok(), "{migrated:?}");
+        let checked = store_postgres::schema::check(&pool, &store_postgres::MIGRATOR).await;
+        assert!(checked.is_ok(), "{checked:?}");
+        roles.remove(&pool).await;
     }
 }

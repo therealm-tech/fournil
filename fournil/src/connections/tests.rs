@@ -65,9 +65,11 @@ async fn connection(pool: &PgPool, expires_at: Option<&str>) -> (Uuid, Connectio
                 name: "GitLab",
                 kind: ConnectionKind::GitlabToken,
                 url: GITLAB,
+                app: None,
                 credential: &Secret::new(TOKEN),
                 facts: &facts("project_7_bot", expires_at),
                 checked_at: at("2026-12-20T12:00:00Z"),
+                unusable_reason: None,
                 created_by: owner,
             },
         )
@@ -88,10 +90,10 @@ fn answering(answer: Result<CredentialFacts, CheckFailure>) -> MockConnectionChe
     let mut check = MockConnectionCheck::new();
     check
         .expect_check()
-        .withf(|kind, url, token| {
+        .withf(|kind, url, _, token| {
             *kind == ConnectionKind::GitlabToken && url == GITLAB && token.expose() == TOKEN
         })
-        .returning(move |_, _, _| {
+        .returning(move |_, _, _, _| {
             let answer = answer.clone();
             Box::pin(async move { answer })
         });
@@ -328,7 +330,7 @@ async fn moves_on_from_a_forge_that_does_not_answer_in_time(pool: PgPool) {
     let mut check = MockConnectionCheck::new();
     check
         .expect_check()
-        .returning(|_, _, _| Box::pin(std::future::pending()));
+        .returning(|_, _, _, _| Box::pin(std::future::pending()));
     let watch = watch(&pool, Some(keyring()), check, silent_log())
         .await
         .with_timeout(std::time::Duration::from_millis(50));

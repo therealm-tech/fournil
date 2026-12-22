@@ -159,12 +159,14 @@ export const zDefaultBudgetRequest = z.object({
 
 export const zForgeConnectionKindResponse = z.union([
     z.literal('githubToken'),
-    z.literal('gitlabToken')
+    z.literal('gitlabToken'),
+    z.literal('githubApp')
 ]);
 
 export const zCreateForgeConnectionRequest = z.object({
-    credential: z.string().min(1).max(4096),
+    credential: z.string().min(1).max(4096).nullish(),
     kind: zForgeConnectionKindResponse,
+    manifestCode: z.string().min(1).max(100).nullish(),
     name: z.string().max(80),
     url: z.string().max(2000).nullish()
 });
@@ -674,6 +676,7 @@ export const zForgeConnectionResponse = z.object({
     expiresAt: zTime.nullish(),
     expiresWithinDays: z.int().gte(0).lte(255).nullish(),
     id: z.string(),
+    installUrl: z.string().nullish(),
     kind: zForgeConnectionKindResponse,
     name: z.string(),
     scopes: z.array(z.string()),
@@ -1122,7 +1125,7 @@ export const zUpdateDefaultsRequest = z.object({
  * What changes; a field left out keeps its value. Its kind and its forge never change.
  */
 export const zUpdateForgeConnectionRequest = z.object({
-    credential: z.string().min(1).max(4096).nullish(),
+    credential: z.string().min(1).max(8192).nullish(),
     name: z.string().max(80).nullish()
 });
 

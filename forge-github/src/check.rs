@@ -1,6 +1,9 @@
 //! What GitHub says of a fine-grained personal access token: its owner and its expiry. A
 //! classic token reaches everything its owner reaches, so it is refused.
 
+mod app;
+
+pub use app::{APP_PERMISSIONS, check_app, convert_manifest};
 use domain::connection::{CheckFailure, CredentialFacts, MAX_ANSWER_BYTES};
 use domain::secret::Secret;
 use reqwest::StatusCode;
@@ -85,7 +88,9 @@ fn expiration(headers: &HeaderMap) -> Result<Option<jiff::Timestamp>, CheckFailu
 }
 
 /// The JSON of `response`, read no further than [`MAX_ANSWER_BYTES`].
-async fn bounded_json<T: DeserializeOwned>(mut response: reqwest::Response) -> Option<T> {
+pub(crate) async fn bounded_json<T: DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Option<T> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.ok()? {
         if body.len() + chunk.len() > MAX_ANSWER_BYTES {

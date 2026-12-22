@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { renderAt } from "../../test/render";
 import { server } from "../../test/setup";
 import { sampleDataAs } from "../fake/data";
@@ -37,11 +37,55 @@ describe("Connections", () => {
     expect(github.getByText("Unusable: GitHub refused this token")).toBeInTheDocument();
   });
 
+  it("sends a GitHub organization the manifest of an app with the adapter's permissions", async () => {
+    let sent: HTMLFormElement | undefined;
+    vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (
+      this: HTMLFormElement,
+    ) {
+      sent = this;
+    });
+    const user = userEvent.setup();
+    renderAt(CONNECTIONS);
+    await user.click(await screen.findByRole("button", { name: "Add a connection" }));
+    await user.type(screen.getByLabelText("Organization"), "acme-org");
+
+    await user.click(screen.getByRole("button", { name: "Create on GitHub" }));
+
+    expect(sent?.action).toMatch(
+      /^https:\/\/github\.com\/organizations\/acme-org\/settings\/apps\/new\?state=[0-9a-f]{64}$/,
+    );
+    const manifest = JSON.parse(new FormData(sent).get("manifest") as string);
+    expect(manifest).toMatchObject({
+      name: "fournil-acme",
+      redirect_url: `${window.location.origin}/w/acme/connections/github-app`,
+      public: false,
+      default_permissions: { contents: "write", pull_requests: "write", checks: "read" },
+    });
+  });
+
+  it("offers to install a GitHub App", async () => {
+    const data = sampleDataAs("admin");
+    const [first] = Object.values(data.forgeConnections).flat();
+    if (first) {
+      first.kind = "githubApp";
+      first.installUrl = "https://github.com/apps/github/installations/new";
+    }
+    renderAt(CONNECTIONS, data);
+
+    const app = await row("github");
+
+    expect(app.getByRole("link", { name: "Install on GitHub" })).toHaveAttribute(
+      "href",
+      "https://github.com/apps/github/installations/new",
+    );
+  });
+
   it("asks for a token in a password field, never filled in", async () => {
     const user = userEvent.setup();
     renderAt(CONNECTIONS);
-
     await user.click(await screen.findByRole("button", { name: "Add a connection" }));
+
+    await user.click(screen.getByRole("radio", { name: "GitHub fine-grained token" }));
 
     const token = screen.getByLabelText("Token");
     expect(token).toHaveAttribute("type", "password");
@@ -79,8 +123,9 @@ describe("Connections", () => {
   it("asks no URL for a GitHub token", async () => {
     const user = userEvent.setup();
     renderAt(CONNECTIONS);
-
     await user.click(await screen.findByRole("button", { name: "Add a connection" }));
+
+    await user.click(screen.getByRole("radio", { name: "GitHub fine-grained token" }));
 
     expect(screen.queryByLabelText("GitLab URL")).not.toBeInTheDocument();
   });
@@ -89,6 +134,7 @@ describe("Connections", () => {
     const user = userEvent.setup();
     renderAt(CONNECTIONS);
     await user.click(await screen.findByRole("button", { name: "Add a connection" }));
+    await user.click(screen.getByRole("radio", { name: "GitHub fine-grained token" }));
     await user.type(screen.getByLabelText("Name"), "second");
     await user.type(screen.getByLabelText("Token"), "refused");
 
@@ -111,6 +157,7 @@ describe("Connections", () => {
     const user = userEvent.setup();
     renderAt(CONNECTIONS);
     await user.click(await screen.findByRole("button", { name: "Add a connection" }));
+    await user.click(screen.getByRole("radio", { name: "GitHub fine-grained token" }));
     await user.type(screen.getByLabelText("Name"), "second");
     await user.type(screen.getByLabelText("Token"), "github_pat_x");
 

@@ -202,6 +202,7 @@ const FIELDS: Record<string, string> = {
   credential: "Credential",
   baseUrl: "Base URL",
   url: "URL",
+  manifestCode: "GitHub",
   models: "Models",
   budget: "Budget",
   name: "Name",

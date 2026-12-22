@@ -41,8 +41,9 @@ artifacts and transcripts.
 
 ## Forge connections
 
-Owners and admins connect the workspace's forge accounts under *Forge connections*: a GitHub
-fine-grained token, or a GitLab token with the `api` scope and its instance's URL. Fournil asks the
+Owners and admins connect the workspace's forge accounts under *Forge connections*: a GitHub App,
+created on GitHub from Fournil in a few clicks and then installed on the accounts it reaches, a
+GitHub fine-grained token, or a GitLab token with the `api` scope and its instance's URL. Fournil asks the
 forge whose token it is before saving it, shows the account, its scopes and when it expires, and
 says on the board when a token expires within 14 days or no longer serves. *Edit* renames a
 connection or takes a renewed token; the token itself is never shown again. How tokens are checked,

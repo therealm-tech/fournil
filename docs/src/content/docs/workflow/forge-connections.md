@@ -1,12 +1,13 @@
 ---
 title: Forge connections
-description: "The forge accounts a workspace connects, how their tokens are checked, sealed and watched."
+description: "The forge accounts a workspace connects, how their credentials are checked, sealed and watched."
 sidebar:
   order: 3
 ---
 
-A forge connection is a forge account a workspace brings: a GitHub fine-grained personal access
-token, or a GitLab project, group or personal access token on an instance. Owners and admins add,
+A forge connection is a forge account a workspace brings: a GitHub App it creates for itself, a
+GitHub fine-grained personal access token, or a GitLab project, group or personal access token on
+an instance. Owners and admins add,
 rename, renew and delete them under *Forge connections*, through
 `/api/v1/workspaces/{slug}/forge-connections`; members and viewers get 403, and no workspace
 reads another's. Each lives in `forge_connections`, with the account and scopes the forge gave
@@ -25,11 +26,55 @@ flowchart TD
   log --> notifier["notifier: chat webhooks"]
 ```
 
-## Checking a token
+## Creating a GitHub App
+
+A GitHub App acts as itself: its pull requests come from the app, so any person can review them,
+and it reaches only the repositories it is installed on. The workspace creates its own through
+GitHub's [manifest flow](https://docs.github.com/en/apps/sharing-github-apps/registering-a-github-app-from-a-manifest):
+
+```mermaid
+sequenceDiagram
+  participant B as Browser
+  participant G as GitHub
+  participant U as fournil ui
+  B->>G: POST /settings/apps/new or /organizations/{org}/settings/apps/new, the manifest, state
+  G->>B: the person confirms, 302 to /w/{slug}/connections/github-app?code&state
+  B->>B: state matches the one this tab sent
+  B->>U: POST forge-connections, kind githubApp, manifestCode
+  U->>G: POST /app-manifests/{code}/conversions
+  G->>U: the app's id, slug and private key
+  U->>G: GET /app, signed as the app
+  U->>U: seal the private key, keep the id
+```
+
+The manifest names the app `fournil-<slug>` unless the person changes it, makes it private, gives
+it no webhook, and asks the permissions the adapter uses: read and write on contents, issues, pull
+requests, actions and workflows, read on checks, commit statuses and metadata. The browser keeps
+the state, 32 random bytes, in the tab's session storage with the workspace, and sends the code on
+only when GitHub returns the same state to the same workspace, so a link carrying someone else's
+code creates nothing; the page then takes the code out of the address bar. The code works once,
+within the hour. The API refuses a name already taken before it spends the code, then turns it into
+the app's private key and discards the client secret and webhook secret GitHub returns with it.
+GitHub gives the key once, so the connection keeps it whatever GitHub then says of the app: unusable
+with the reason when the app lacks a permission, checked again at the next tick when GitHub does not
+answer. GitHub counts each conversion against the calls it allows the server's address without
+credentials, so the whole instance makes at most 5 in 10 minutes, besides the
+[checks' limits](#checking-a-credential).
+
+Whoever owns the app on GitHub, the organization or the person who created it, manages it there:
+generates keys, changes its permissions, adds a webhook. An app on a person's account stays theirs
+when they leave the workspace; one on an organization stays with its owners. The connection's page then links to the app's installation,
+on the accounts whose repositories it reaches. A new private key, generated in the app's settings
+on GitHub, replaces the stored one through *Edit*.
+
+## Checking a credential
 
 A token is checked before it is saved, and nothing is saved when the forge refuses it:
 
-- **GitHub**: only a fine-grained token, `github_pat_…`, is taken; a classic one is refused
+- **GitHub App**: a JWT signed with the private key, `GET https://api.github.com/app` as the app,
+  gives its slug and its permissions; an app lacking one the adapter uses is refused, naming it.
+  An app's key never expires.
+- **GitHub token**: only a fine-grained token, `github_pat_…`, is taken; a classic one is refused
   before any request. `GET https://api.github.com/user` gives the account, and the
   `github-authentication-token-expiration` header the expiry.
 - **GitLab**: `GET {url}/api/v4/personal_access_tokens/self` gives the scopes and the expiry, at
@@ -46,19 +91,20 @@ a forge that does not answer a 502 `forge-unavailable`. Checks share the UI's li
 workspace in 10 minutes. Renaming a connection checks nothing; a new token is checked as a
 first one is, and replaces the account, scopes and expiry with what the forge says of it.
 
-## Sealing a token
+## Sealing a credential
 
-A token is sealed as a model provider's credential is
+A token, or an app's private key, is sealed as a model provider's credential is
 ([Sealing a credential](/workflow/models-and-budgets/#sealing-a-credential)): with HPKE to the
 public key of `model_providers.public_key_file`, with associated data that starts
-`fournil-forge-connection` and names the workspace, the connection, its kind and its forge URL. `fournil ui`
-holds the public key only: it seals the token it has just checked and cannot open a stored one.
-A token copied to another connection, another workspace or a provider's row does not open there.
+`fournil-forge-connection` and names the workspace, the connection, its kind and its forge URL;
+an app's id sits beside it, in the clear. `fournil ui` holds the public key only: it seals the
+credential it has just checked and cannot open a stored one. A credential copied to another
+connection, another workspace or a provider's row does not open there.
 It enters through the API and never leaves it: no answer, log, error or event carries it. Without
 the public key, every change to a connection answers 409 `no-credentials-key`.
 
 After a [rotation](/operate/deploy/#rotating-the-credentials-key-pair), `fournil standalone` seals
-again to the current public key, before each tick, the tokens a previous private key opens, as it
+again to the current public key, before each tick, the credentials a previous private key opens, as it
 does for model credentials.
 
 ## Watching a token

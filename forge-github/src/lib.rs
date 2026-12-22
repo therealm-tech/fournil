@@ -29,7 +29,7 @@ use domain::ticket::{Access, Account};
 use jiff::{SignedDuration, Timestamp};
 use tracing::debug;
 
-pub use crate::check::check_token;
+pub use crate::check::{APP_PERMISSIONS, check_app, check_token, convert_manifest};
 
 use crate::api::{Api, encode, other};
 use crate::ci::Signal;

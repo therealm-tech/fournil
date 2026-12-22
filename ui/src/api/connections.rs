@@ -1,6 +1,7 @@
 //! The workspace's forge connections. A credential goes in and never comes out: the forge is
 //! asked what it is before anything is saved, and the answers say what it said, never the
-//! credential. A GitLab instance must be one the operator allows.
+//! credential. A GitLab instance must be one the operator allows. A GitHub App comes from the
+//! code GitHub's manifest flow hands back, which fournil turns into the app's private key.
 
 #[cfg(test)]
 mod tests;
@@ -42,6 +43,9 @@ pub enum ForgeConnectionKindResponse {
     /// A GitLab access token with the `api` scope, on the instance at `url`: a project or
     /// group access token preferably, which acts as a bot.
     GitlabToken,
+    /// A GitHub App the workspace created for itself through GitHub's manifest flow, on
+    /// github.com: its pull requests come from the app, which people then review.
+    GithubApp,
 }
 
 impl From<ConnectionKind> for ForgeConnectionKindResponse {
@@ -49,6 +53,7 @@ impl From<ConnectionKind> for ForgeConnectionKindResponse {
         match kind {
             ConnectionKind::GithubToken => Self::GithubToken,
             ConnectionKind::GitlabToken => Self::GitlabToken,
+            ConnectionKind::GithubApp => Self::GithubApp,
         }
     }
 }
@@ -58,6 +63,7 @@ impl From<ForgeConnectionKindResponse> for ConnectionKind {
         match kind {
             ForgeConnectionKindResponse::GithubToken => Self::GithubToken,
             ForgeConnectionKindResponse::GitlabToken => Self::GitlabToken,
+            ForgeConnectionKindResponse::GithubApp => Self::GithubApp,
         }
     }
 }
@@ -71,8 +77,12 @@ pub struct ForgeConnectionResponse {
     pub kind: ForgeConnectionKindResponse,
     /// The forge's web address.
     pub url: String,
-    /// The account the credential acts as, as the forge said when last asked.
+    /// The account the credential acts as, as the forge said when last asked; a GitHub App's
+    /// slug.
     pub account: String,
+    /// Where a GitHub App is installed on the accounts whose repositories it reaches; absent
+    /// for a token.
+    pub install_url: Option<String>,
     /// The scopes GitLab grants the token; GitHub tells none of a fine-grained token.
     pub scopes: Vec<String>,
     /// Absent for a credential that never expires.
@@ -92,11 +102,13 @@ pub struct ForgeConnectionResponse {
 
 impl ForgeConnectionResponse {
     fn new(connection: Connection, now: jiff::Timestamp) -> Self {
+        let install_url = install_url(&connection);
         Self {
             id: connection.id.to_string(),
             name: connection.name,
             kind: connection.kind.into(),
             url: connection.url,
+            install_url,
             account: connection.account,
             scopes: connection.scopes,
             expires_at: connection.expires_at.map(Time),
@@ -112,6 +124,16 @@ impl ForgeConnectionResponse {
     }
 }
 
+/// GitHub's page installing the app, built from its slug only when the slug is one GitHub gives.
+fn install_url(connection: &Connection) -> Option<String> {
+    let slug = &connection.account;
+    let plain = slug
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    (connection.kind == ConnectionKind::GithubApp && plain)
+        .then(|| format!("{GITHUB_URL}/apps/{slug}/installations/new"))
+}
+
 #[derive(Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CreateForgeConnectionRequest {
@@ -123,9 +145,12 @@ pub struct CreateForgeConnectionRequest {
     /// allows. GitHub tokens reach github.com and take none.
     #[validate(length(max = 2000))]
     pub url: Option<String>,
-    /// The token. Never returned.
+    /// A token's: the token. Never returned.
     #[validate(length(min = 1, max = 4096, message = "between 1 and 4096 characters"))]
-    pub credential: String,
+    pub credential: Option<String>,
+    /// A GitHub App's: the `code` GitHub's manifest flow handed back, within the hour, once.
+    #[validate(length(min = 1, max = 100, message = "between 1 and 100 characters"))]
+    pub manifest_code: Option<String>,
 }
 
 impl std::fmt::Debug for CreateForgeConnectionRequest {
@@ -143,9 +168,9 @@ impl std::fmt::Debug for CreateForgeConnectionRequest {
 pub struct UpdateForgeConnectionRequest {
     #[validate(length(max = 80), custom(function = named))]
     pub name: Option<String>,
-    /// Replaces the stored token, such as one renewed before it expires; left out, the stored
-    /// one stays. Never returned.
-    #[validate(length(min = 1, max = 4096, message = "between 1 and 4096 characters"))]
+    /// Replaces the stored token, such as one renewed before it expires, or a GitHub App's
+    /// private key, in PEM; left out, the stored one stays. Never returned.
+    #[validate(length(min = 1, max = 8192, message = "between 1 and 8192 characters"))]
     pub credential: Option<String>,
 }
 
@@ -191,10 +216,12 @@ fn forge_url(
     url: Option<&str>,
 ) -> Result<String, ApiError> {
     match (kind, url) {
-        (ConnectionKind::GithubToken, None) => Ok(GITHUB_URL.to_owned()),
-        (ConnectionKind::GithubToken, Some(_)) => Err(ApiError::field(
+        (ConnectionKind::GithubToken | ConnectionKind::GithubApp, None) => {
+            Ok(GITHUB_URL.to_owned())
+        }
+        (ConnectionKind::GithubToken | ConnectionKind::GithubApp, Some(_)) => Err(ApiError::field(
             "url",
-            "a GitHub token reaches github.com and takes none",
+            "a GitHub connection reaches github.com and takes none",
         )),
         (ConnectionKind::GitlabToken, None) => {
             Err(ApiError::field("url", "a GitLab token needs its instance"))
@@ -207,15 +234,21 @@ fn forge_url(
     }
 }
 
-/// What the forge says of `credential`, or which field to fix, as often as the account and
-/// the workspace may.
-async fn prove(
-    state: &AppState,
-    seat: &Seat,
-    kind: ConnectionKind,
-    url: &str,
-    credential: &Secret,
-) -> Result<CredentialFacts, ApiError> {
+/// Counts a GitHub App manifest's conversion as a check, and against the instance's.
+fn convert(state: &AppState, seat: &Seat) -> Result<(), ApiError> {
+    let (user, workspace) = (seat.caller.user.id, seat.workspace.id);
+    state
+        .models()
+        .checks
+        .convert(user, workspace, jiff::Timestamp::now())
+        .map_err(|wait| {
+            tracing::info!(%user, %workspace, "refused a GitHub App manifest conversion: too many");
+            ApiError::TooManyChecks(wait)
+        })
+}
+
+/// Counts a call to a forge against what the account and the workspace may ask.
+fn count_check(state: &AppState, seat: &Seat) -> Result<(), ApiError> {
     let (user, workspace) = (seat.caller.user.id, seat.workspace.id);
     state
         .models()
@@ -224,15 +257,93 @@ async fn prove(
         .map_err(|wait| {
             tracing::info!(%user, %workspace, "refused a forge credential check: too many");
             ApiError::TooManyChecks(wait)
-        })?;
-    match state.models().forges.check(kind, url, credential).await {
-        Ok(facts) => Ok(facts),
-        Err(CheckFailure::Refused(reason)) => Err(ApiError::field("credential", reason)),
-        Err(CheckFailure::Unreachable(reason)) => {
-            tracing::info!(%workspace, url, reason, "a forge did not answer a credential check");
-            Err(ApiError::Forge)
+        })
+}
+
+/// The problem for `field` a forge's refusal makes, or the forge's being away.
+fn failed(seat: &Seat, field: &'static str, failure: CheckFailure) -> ApiError {
+    match failure {
+        CheckFailure::Refused(reason) => ApiError::field(field, reason),
+        CheckFailure::Unreachable(reason) => {
+            tracing::info!(workspace = %seat.workspace.id, reason, "a forge did not answer");
+            ApiError::Forge
         }
     }
+}
+
+/// What the forge says of `credential`, of the app `app` for a GitHub App's key, or which
+/// field to fix.
+async fn ask(
+    state: &AppState,
+    seat: &Seat,
+    kind: ConnectionKind,
+    url: &str,
+    app: Option<u64>,
+    credential: &Secret,
+) -> Result<CredentialFacts, ApiError> {
+    state
+        .models()
+        .forges
+        .check(kind, url, app, credential)
+        .await
+        .map_err(|failure| failed(seat, "credential", failure))
+}
+
+/// A credential to store and what its forge said of it. A GitHub App's private key, which
+/// GitHub gives once, is kept whatever GitHub then says of the app.
+struct Proven {
+    app: Option<u64>,
+    credential: Secret,
+    facts: CredentialFacts,
+    /// The epoch when GitHub did not answer about the app: the next tick asks it again.
+    checked_at: jiff::Timestamp,
+    unusable_reason: Option<String>,
+}
+
+/// The app the manifest flow's `code` created, its private key, and what GitHub says of it.
+async fn created_app(
+    state: &AppState,
+    seat: &Seat,
+    url: &str,
+    code: &str,
+) -> Result<Proven, ApiError> {
+    let app = state
+        .models()
+        .forges
+        .create_app(code)
+        .await
+        .map_err(|failure| failed(seat, "manifestCode", failure))?;
+    let checked = state
+        .models()
+        .forges
+        .check(
+            ConnectionKind::GithubApp,
+            url,
+            Some(app.id),
+            &app.private_key,
+        )
+        .await;
+    let unchecked = || CredentialFacts {
+        account: app.slug.clone(),
+        scopes: Vec::new(),
+        expires_at: None,
+    };
+    let now = jiff::Timestamp::now();
+    let (facts, checked_at, unusable_reason) = match checked {
+        Ok(facts) => (facts, now, None),
+        Err(CheckFailure::Refused(reason)) => (unchecked(), now, Some(reason)),
+        Err(CheckFailure::Unreachable(reason)) => {
+            tracing::info!(workspace = %seat.workspace.id, reason, "GitHub did not answer about a new app");
+            (unchecked(), jiff::Timestamp::UNIX_EPOCH, None)
+        }
+    };
+    Ok(Proven {
+        app: Some(app.id),
+        credential: app.private_key,
+        facts: facts.bounded().map_err(|_| ApiError::Forge)?,
+        checked_at,
+        unusable_reason,
+    })
 }
 
 async fn list_connections(
@@ -266,8 +377,45 @@ async fn create_connection(
     let request = body(request)?;
     let kind = ConnectionKind::from(request.kind);
     let url = forge_url(&state, kind, request.url.as_deref())?;
-    let credential = Secret::new(request.credential.trim());
-    let facts = prove(&state, &seat, kind, &url, &credential).await?;
+    let name = request.name.trim();
+    let proven = match (kind, request.credential, request.manifest_code) {
+        (ConnectionKind::GithubApp, None, Some(code)) => {
+            if auth
+                .accounts()
+                .connections()
+                .named(seat.workspace.id, name)
+                .await?
+            {
+                return Err(ApiError::NameTaken);
+            }
+            convert(&state, &seat)?;
+            created_app(&state, &seat, &url, &code).await?
+        }
+        (ConnectionKind::GithubApp, _, _) => {
+            return Err(ApiError::field(
+                "manifestCode",
+                "a GitHub App comes from its manifest code alone",
+            ));
+        }
+        (_, Some(credential), None) => {
+            let credential = Secret::new(credential.trim());
+            count_check(&state, &seat)?;
+            let facts = ask(&state, &seat, kind, &url, None, &credential).await?;
+            Proven {
+                app: None,
+                credential,
+                facts,
+                checked_at: jiff::Timestamp::now(),
+                unusable_reason: None,
+            }
+        }
+        (_, _, _) => {
+            return Err(ApiError::field(
+                "credential",
+                "a token connection needs its token, and no manifest code",
+            ));
+        }
+    };
     let connection = auth
         .accounts()
         .connections()
@@ -275,12 +423,14 @@ async fn create_connection(
             key,
             seat.workspace.id,
             NewConnection {
-                name: request.name.trim(),
+                name,
                 kind,
                 url: &url,
-                credential: &credential,
-                facts: &facts,
-                checked_at: jiff::Timestamp::now(),
+                app: proven.app,
+                credential: &proven.credential,
+                facts: &proven.facts,
+                checked_at: proven.checked_at,
+                unusable_reason: proven.unusable_reason.as_deref(),
                 created_by: seat.caller.user.id,
             },
         )
@@ -343,7 +493,18 @@ async fn update_connection(
             if current.kind == ConnectionKind::GitlabToken {
                 forge_url(&state, current.kind, Some(&current.url))?;
             }
-            Some(prove(&state, &seat, current.kind, &current.url, credential).await?)
+            count_check(&state, &seat)?;
+            Some(
+                ask(
+                    &state,
+                    &seat,
+                    current.kind,
+                    &current.url,
+                    current.app,
+                    credential,
+                )
+                .await?,
+            )
         }
         None => None,
     };
@@ -404,10 +565,11 @@ async fn delete_connection(
 const CHANGE: &str = "`forbidden` for a member or a viewer, `session-required` for an API \
                       token, `cross-site` for any page but the UI's own.";
 const SAVE: &str = "`invalid`: a field of the wrong shape, a GitLab `url` that is not \
-                    `https://` to a host and port the operator allows, or a `credential` the \
-                    forge refused or that fournil cannot use: a GitHub token that is not \
-                    fine-grained, a GitLab token without the `api` scope, revoked or no longer \
-                    active. Nothing is saved.";
+                    `https://` to a host and port the operator allows, a `manifestCode` GitHub \
+                    no longer holds, or a `credential` the forge refused or that fournil \
+                    cannot use: a GitHub token that is not fine-grained, a GitLab token \
+                    without the `api` scope, revoked or no longer active, a GitHub App \
+                    lacking a permission Fournil uses. Nothing is saved.";
 
 fn too_many_checks() -> String {
     format!(
@@ -424,7 +586,9 @@ fn create_docs(op: TransformOperation<'_>) -> TransformOperation<'_> {
         .summary("Create a forge connection")
         .description(
             "Owners and admins. The forge is asked first what the token is: the account it \
-             acts as, its scopes and its expiry. The token is encrypted and never returned.",
+             acts as, its scopes and its expiry. A GitHub App's `manifestCode` is turned into \
+             the app's private key, and GitHub asked what the app may do. The token or key is \
+             encrypted and never returned.",
         )
         .security_requirement(SCHEME_SESSION)
         .response::<201, Json<ForgeConnectionResponse>>();

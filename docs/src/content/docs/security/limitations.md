@@ -138,6 +138,9 @@ pages it concerns explain the design it follows from.
 - **`allowed_hosts` matches names, not addresses.** A name an allowed domain resolves to an
   internal address, by a record someone else could create under a `*.` entry, is reached; and a
   host listed for one purpose serves the other, a GitLab instance as a model endpoint included.
+- **A GitHub App is managed on GitHub by whoever owns it.** Removing a person from the
+  workspace leaves them the owner of an app they created on their own account: they can still
+  generate its keys, change its permissions or add a webhook there.
 - **A forge connection is checked once an hour.** A token revoked at the forge serves nothing,
   but the UI shows the connection usable until its next check.
 - **A release run stopped with Fournil has no `run.ended`**: only the release circuit's memory

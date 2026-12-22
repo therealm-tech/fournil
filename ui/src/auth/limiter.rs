@@ -169,11 +169,16 @@ pub const CHECKS_PER_ACCOUNT: usize = 10;
 /// together, before the next one waits.
 pub const CHECKS_PER_WORKSPACE: usize = 20;
 pub const CHECK_WINDOW: SignedDuration = SignedDuration::from_mins(10);
+/// The GitHub App manifests the whole instance turns into apps within [`CHECK_WINDOW`]: GitHub
+/// counts each against the 60 calls an hour it allows the server's address unauthenticated,
+/// which one workspace must not spend for all.
+pub const CONVERSIONS_PER_INSTANCE: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Checker {
     Account(Uuid),
     Workspace(Uuid),
+    Conversions,
 }
 
 /// How often model providers are checked, each check a call from the server's address with a
@@ -204,6 +209,28 @@ impl ProviderChecks {
             &[
                 (Checker::Account(account), CHECKS_PER_ACCOUNT),
                 (Checker::Workspace(workspace), CHECKS_PER_WORKSPACE),
+            ],
+            now,
+        )
+    }
+
+    /// Lets `account` turn a GitHub App manifest into an app for `workspace`, counting it as a
+    /// check and against the instance's conversions, or says how long it must wait.
+    ///
+    /// # Errors
+    ///
+    /// The wait, when the account, the workspace or the instance holds its limit.
+    pub fn convert(
+        &self,
+        account: Uuid,
+        workspace: Uuid,
+        now: Timestamp,
+    ) -> Result<(), SignedDuration> {
+        self.0.count(
+            &[
+                (Checker::Account(account), CHECKS_PER_ACCOUNT),
+                (Checker::Workspace(workspace), CHECKS_PER_WORKSPACE),
+                (Checker::Conversions, CONVERSIONS_PER_INSTANCE),
             ],
             now,
         )
@@ -375,6 +402,20 @@ mod tests {
         for _ in 0..times {
             checks.check(account, workspace, now()).unwrap();
         }
+    }
+
+    #[test]
+    fn makes_every_workspace_wait_after_five_conversions_on_the_instance() {
+        let checks = ProviderChecks::default();
+        for _ in 0..CONVERSIONS_PER_INSTANCE {
+            checks
+                .convert(Uuid::now_v7(), Uuid::now_v7(), now())
+                .unwrap();
+        }
+
+        let waited = checks.convert(Uuid::now_v7(), Uuid::now_v7(), now());
+
+        assert!(waited.is_err());
     }
 
     #[test]

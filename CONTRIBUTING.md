@@ -337,7 +337,8 @@ Merging requires every job of `quality` and `security`. `docs` runs only when th
 or its workflow changes, so it is never required. A red scheduled `security` run means a
 vulnerability was published against a dependency, with no change of anyone's. CodeQL runs from the
 repository's default setup, with no workflow file. The `renovate` workflow needs the `RENOVATE_TOKEN` secret: a pull request opened with
-`GITHUB_TOKEN` triggers no CI.
+`GITHUB_TOKEN` triggers no CI. It mounts the `uv` pinned in `mise.toml` into Renovate's container,
+where `mise lock` needs it to lock `sqlfluff`'s dependencies.
 
 ## Submitting a change
 

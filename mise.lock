@@ -310,7 +310,7 @@ url_api = "https://api.github.com/repos/pre-commit/pre-commit/releases/assets/63
 version = "4.6.1"
 backend = "pypi:sqlfluff"
 specifiers = ["4.6.1"]
-uv = { path = ".mise/locks/pypi-sqlfluff/4.6.1", digest = "sha256:c77e2d663b1caecd23c3762881db97c5ece514f4e0cf4b76124a8185c2a0a996" }
+uv = { path = ".mise/locks/pypi-sqlfluff/4.6.1", digest = "sha256:686b25aed6bea8c559805fddc9da508d1adf664d528518f2f748d18e9240d5e7" }
 
 [[tools.python]]
 version = "3.15.3"

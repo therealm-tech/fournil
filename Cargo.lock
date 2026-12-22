@@ -1142,6 +1142,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "wiremock",
 ]
 
 [[package]]
@@ -1165,6 +1166,7 @@ dependencies = [
  "event-log-jsonl",
  "forge-github",
  "forge-gitlab",
+ "futures-util",
  "gateway",
  "jiff 1.1.1",
  "mcp",
@@ -1191,6 +1193,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ui",
+ "url",
  "uuid",
 ]
 
@@ -2351,6 +2354,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
+ "uuid",
  "wiremock",
 ]
 
@@ -4341,6 +4345,8 @@ dependencies = [
  "clap",
  "domain",
  "event-log-jsonl",
+ "forge-github",
+ "forge-gitlab",
  "hkdf",
  "hmac",
  "jiff 1.1.1",

@@ -241,7 +241,7 @@ fn declared(models: Vec<DeclaredModelRequest>) -> Result<Vec<DeclaredModel>, Api
 }
 
 fn parsed_base_url(state: &AppState, value: &str) -> Result<url::Url, ApiError> {
-    base_url(value, &state.config().model_providers)
+    base_url(value, &state.config().allowed_hosts)
         .map_err(|error| ApiError::field("baseUrl", error.to_string()))
 }
 

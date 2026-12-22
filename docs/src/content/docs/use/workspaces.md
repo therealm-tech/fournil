@@ -35,8 +35,18 @@ A role says what each member does:
 | viewer | the board, tickets, costs and history, without what agents wrote | nothing |
 
 The last owner can neither leave nor be demoted. An instance admin reads no workspace it is not
-a member of. Deleting a workspace removes its members' access and its model credentials at once;
-`fournil standalone` then stops its runs and erases their mirrors, clones, artifacts and transcripts.
+a member of. Deleting a workspace removes its members' access, its model credentials and its forge
+connections at once; `fournil standalone` then stops its runs and erases their mirrors, clones,
+artifacts and transcripts.
+
+## Forge connections
+
+Owners and admins connect the workspace's forge accounts under *Forge connections*: a GitHub
+fine-grained token, or a GitLab token with the `api` scope and its instance's URL. Fournil asks the
+forge whose token it is before saving it, shows the account, its scopes and when it expires, and
+says on the board when a token expires within 14 days or no longer serves. *Edit* renames a
+connection or takes a renewed token; the token itself is never shown again. How tokens are checked,
+sealed and watched is in [Forge connections](/workflow/forge-connections/).
 
 How a workspace bounds what each person and each run reads is in
 [Workspaces](/workflow/workspaces/).

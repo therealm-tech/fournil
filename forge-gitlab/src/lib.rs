@@ -3,6 +3,7 @@
 
 mod api;
 mod change_requests;
+mod check;
 mod ci;
 mod model;
 mod releases;
@@ -21,6 +22,7 @@ use tracing::debug;
 
 pub use crate::api::GitlabError;
 use crate::api::{Api, encode};
+pub use crate::check::check_token;
 use crate::model::{Member, User, access};
 use crate::transport::{HttpTransport, Transport, TransportError};
 

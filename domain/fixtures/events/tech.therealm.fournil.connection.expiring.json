@@ -1,0 +1,12 @@
+{
+  "specversion": "1.0",
+  "id": "0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60",
+  "source": "/fournil/puller",
+  "type": "tech.therealm.fournil.connection.expiring",
+  "subject": "connection/0193c1e0-0a1b-7c2d-8e3f-4a5b6c7d8e9f",
+  "time": "2026-12-18T00:00:00Z",
+  "correlationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "causationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
+  "datacontenttype": "application/json",
+  "data": {"workspaceId": "0193c1d0-1111-7222-8333-444455556666", "workspaceSlug": "acme", "connectionId": "0193c1e0-0a1b-7c2d-8e3f-4a5b6c7d8e9f", "connectionName": "GitLab", "forgeUrl": "https://gitlab.example", "account": "project_7_bot", "expiresAt": "2027-01-01T00:00:00Z", "days": 14}
+}

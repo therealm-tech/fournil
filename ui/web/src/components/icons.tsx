@@ -80,6 +80,12 @@ export const ICONS = {
       <path d="M16 4.5a3.5 3.5 0 0 1 0 7M18 15c2 .6 3.2 2.2 3.5 5" />
     </Icon>
   ),
+  connections: (
+    <Icon>
+      <path d="M9 15l6-6" />
+      <path d="M11 6l1-1a4.2 4.2 0 0 1 6 6l-1 1M13 18l-1 1a4.2 4.2 0 0 1-6-6l1-1" />
+    </Icon>
+  ),
   providers: (
     <Icon>
       <rect x="4" y="4" width="16" height="16" rx="2" />

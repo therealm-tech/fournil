@@ -3,11 +3,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use super::*;
 
-fn hosts(entries: &[&str]) -> ModelProvidersConfig {
-    ModelProvidersConfig {
-        openai_compatible_hosts: entries.iter().map(|&e| e.to_owned()).collect(),
-        ..ModelProvidersConfig::default()
-    }
+fn hosts(entries: &[&str]) -> AllowedHosts {
+    AllowedHosts(entries.iter().map(|&e| e.to_owned()).collect())
 }
 
 async fn anthropic_answering(status: u16) -> (MockServer, HttpCheck) {

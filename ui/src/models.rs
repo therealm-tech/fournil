@@ -7,12 +7,13 @@ mod tests;
 
 use std::time::Duration;
 
-use domain::config::ModelProvidersConfig;
+use domain::config::AllowedHosts;
 use domain::secret::Secret;
 use store_postgres::credentials::SealingKey;
 use url::Url;
 
 use crate::auth::limiter::ProviderChecks;
+use crate::connections::{ForgeChecker, HttpConnectionCheck};
 
 const ANTHROPIC_API: &str = "https://api.anthropic.com";
 const ANTHROPIC_VERSION: &str = "2026-10-21";
@@ -199,6 +200,8 @@ pub struct Models {
     /// changed.
     pub key: Option<SealingKey>,
     pub checker: Checker,
+    /// What a forge says of a connection's credential.
+    pub forges: ForgeChecker,
     pub checks: ProviderChecks,
     pub anthropic: Vec<CatalogueModel>,
 }
@@ -216,6 +219,7 @@ impl Models {
         Ok(Self {
             key,
             checker: Checker::Http(HttpCheck::new(ANTHROPIC_API)?),
+            forges: ForgeChecker::Http(HttpConnectionCheck::new()?),
             checks: ProviderChecks::default(),
             anthropic,
         })
@@ -229,6 +233,12 @@ impl Models {
         Self::mocked(None, MockProviderCheck::new(), Vec::new())
     }
 
+    /// Its forge credential checks answered by `check`.
+    pub fn with_forges(mut self, check: domain::connection::MockConnectionCheck) -> Self {
+        self.forges = ForgeChecker::Mock(check);
+        self
+    }
+
     pub fn mocked(
         key: Option<SealingKey>,
         check: MockProviderCheck,
@@ -237,6 +247,7 @@ impl Models {
         Self {
             key,
             checker: Checker::Mock(check),
+            forges: ForgeChecker::Mock(domain::connection::MockConnectionCheck::new()),
             checks: ProviderChecks::default(),
             anthropic,
         }
@@ -255,13 +266,13 @@ pub enum BaseUrlError {
     HostNotAllowed,
 }
 
-/// `value` as the base URL of an OpenAI-compatible provider, refused unless it is `https://`
-/// to a host and port the operator listed: no request reaches anywhere else.
+/// `value` as the base URL of an OpenAI-compatible provider or a GitLab instance, refused unless
+/// it is `https://` to a host and port the operator allows: no request reaches anywhere else.
 ///
 /// # Errors
 ///
 /// What makes it unsafe to call.
-pub fn base_url(value: &str, config: &ModelProvidersConfig) -> Result<Url, BaseUrlError> {
+pub fn base_url(value: &str, hosts: &AllowedHosts) -> Result<Url, BaseUrlError> {
     let url = Url::parse(value).map_err(|_| BaseUrlError::Malformed)?;
     if url.scheme() != "https" {
         return Err(BaseUrlError::NotHttps);
@@ -275,7 +286,7 @@ pub fn base_url(value: &str, config: &ModelProvidersConfig) -> Result<Url, BaseU
     }
     let host = url.host_str().ok_or(BaseUrlError::Malformed)?;
     let port = url.port_or_known_default().ok_or(BaseUrlError::Malformed)?;
-    if config.allows(host, port) {
+    if hosts.allows(host, port) {
         Ok(url)
     } else {
         Err(BaseUrlError::HostNotAllowed)

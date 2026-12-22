@@ -1,10 +1,11 @@
 //! fournil's PostgreSQL database: the connection the operator configures, the migrations
 //! `fournil migrate` applies and the role each component connects as, the lock that keeps a
 //! single `fournil standalone` active, the accounts of the people who sign in to `fournil ui`, their
-//! workspaces, each workspace's model providers, defaults and profiles, and the purges a
-//! deleted workspace leaves.
+//! workspaces, each workspace's model providers, defaults and profiles, its forge connections,
+//! and the purges a deleted workspace leaves.
 
 pub mod accounts;
+pub mod connections;
 pub mod credentials;
 mod lock;
 pub mod profiles;
@@ -145,6 +146,11 @@ impl Database {
     #[must_use]
     pub fn profiles(&self) -> profiles::Profiles {
         profiles::Profiles::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn connections(&self) -> connections::ForgeConnections {
+        connections::ForgeConnections::new(self.pool.clone())
     }
 
     #[must_use]

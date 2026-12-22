@@ -123,10 +123,11 @@ for role in scheduler ui; do openssl rand -base64 -out "/run/secrets/postgres-$r
    seal a credential again, remove the former key from `previous_private_key_files`, restart
    `fournil standalone`, and destroy the former private key.
 
-A credential no configured key opens stays as it is: `fournil standalone` logs it once, and a run on its
-provider goes to a person. A rotation keeps a leaked private key from opening what is sealed
-afterwards, not what a copy of the database already holds: the remedy for a leak is a rotation
-and a new credential for every provider.
+Forge connection tokens are sealed again the same way. A credential no configured key opens
+stays as it is: `fournil standalone` logs it once, a run on its provider goes to a person, and its
+forge connection is marked unusable at its next check. A rotation keeps a leaked private key from
+opening what is sealed afterwards, not what a copy of the database already holds: the remedy for a
+leak is a rotation and a new credential for every provider and forge connection.
 
 A database whose credentials are sealed with AES-256-GCM under a symmetric key file is sealed
 again the same way: name that file in `model_providers.legacy_key_file` beside the key pair,

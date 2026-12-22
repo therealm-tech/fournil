@@ -81,12 +81,15 @@ whatever the test suite says.
   other.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
   lost, even in the middle of a tick.
-- **Only the loop of `fournil standalone` opens a model credential.** The web UI, served by
-  `fournil ui` or by `fournil standalone`, seals one to the public key and is given no private
-  key; the private key never enters the database.
+- **Only the loop of `fournil standalone` opens a model credential or a forge connection's
+  token.** The web UI, served by `fournil ui` or by `fournil standalone`, seals one to the public
+  key and is given no private key; the private key never enters the database.
 - **Fournil never handles a model provider login.** The credential of a workspace's provider
   lives in the database, sealed, and in the model gateway's memory while a run uses it; Fournil's
   own environment never holds it.
+- **A forge connection's token never leaves the API it entered.** It is sealed in the database;
+  no answer, log, error or event carries it, and `connection.expiring` names the connection and
+  its account, never the token.
 - **What a run is charged rests on nothing the run writes.** The model gateway counts it from
   the provider's answers, and the runner records what the gateway counted; no engine reports a
   usage. This holds under the Kubernetes and Docker runners: under the local runner, the agent

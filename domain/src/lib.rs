@@ -3,6 +3,7 @@
 
 pub mod budget;
 pub mod config;
+pub mod connection;
 pub mod event;
 pub mod lifecycle;
 pub mod observation;

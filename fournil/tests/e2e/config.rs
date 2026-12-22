@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use domain::config::{
-    AuthConfig, AutoRelease, DatabaseConfig, Engines, LocalPi, LocalRunnerSettings,
+    AllowedHosts, AuthConfig, AutoRelease, DatabaseConfig, Engines, LocalPi, LocalRunnerSettings,
     ModelProvidersConfig, OperatorConfig, PiConfig, ProjectConfig, RepositoryConfig, RunnerConfig,
     Timing,
 };
@@ -79,6 +79,7 @@ pub fn operator(
             private_key_file: Some(private_key_file),
             ..ModelProvidersConfig::default()
         },
+        allowed_hosts: AllowedHosts::default(),
         state_dir,
         database: DatabaseConfig {
             url: std::env::var("DATABASE_URL").expect("DATABASE_URL names the e2e database"),

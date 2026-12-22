@@ -3,6 +3,7 @@
 mod api;
 mod auth;
 mod change_requests;
+mod check;
 mod ci;
 mod labels;
 mod model;
@@ -27,6 +28,8 @@ use domain::secret::Secret;
 use domain::ticket::{Access, Account};
 use jiff::{SignedDuration, Timestamp};
 use tracing::debug;
+
+pub use crate::check::check_token;
 
 use crate::api::{Api, encode, other};
 use crate::ci::Signal;

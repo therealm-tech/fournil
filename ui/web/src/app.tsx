@@ -11,6 +11,7 @@ import { Admin } from "./pages/Admin";
 import { Attention } from "./pages/Attention";
 import { Board } from "./pages/Board";
 import { Budget } from "./pages/Budget";
+import { Connections } from "./pages/Connections";
 import { Flow } from "./pages/Flow";
 import { History } from "./pages/History";
 import { Home } from "./pages/Home";
@@ -92,6 +93,7 @@ export function AppRoutes() {
           <Route element={<ManagersOnly />}>
             <Route path="members" element={<Members />} />
             <Route path="repositories" element={<Repositories />} />
+            <Route path="connections" element={<Connections />} />
             <Route path="providers" element={<ModelProviders />} />
             <Route path="profiles" element={<Profiles />} />
             <Route path="settings" element={<Settings />} />

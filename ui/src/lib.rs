@@ -5,6 +5,7 @@ mod access;
 #[allow(dead_code)]
 mod api;
 mod auth;
+mod connections;
 mod docs;
 #[allow(dead_code)]
 mod error;
@@ -36,6 +37,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use crate::access::Gate;
 pub use crate::api::openapi;
 use crate::auth::{Auth, Settings, SiteError, password::Hasher};
+pub use crate::connections::HttpConnectionCheck;
 pub use crate::forge::ForgeReader;
 use crate::index::LogFile;
 pub use crate::models::{CatalogueModel, ModelCatalogue};

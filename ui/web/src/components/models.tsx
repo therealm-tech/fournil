@@ -201,6 +201,7 @@ export function BudgetFields({
 const FIELDS: Record<string, string> = {
   credential: "Credential",
   baseUrl: "Base URL",
+  url: "URL",
   models: "Models",
   budget: "Budget",
   name: "Name",

@@ -98,7 +98,7 @@ the publisher posts it.
 
 Subscribes to the events a person must act on (an agent's questions, a ticket
 handed to a human, a spent budget, a stuck milestone, a release pull request to merge, a
-published release) and posts them to chat webhooks: a text message to Slack and Discord, an
+published release, a forge connection about to expire) and posts them to chat webhooks: a text message to Slack and Discord, an
 Adaptive Card to a Teams Workflows webhook, each with a link to the issue, the release pull
 request or the release. It only sends: answers come back through the issue. A webhook URL is a
 credential, read from a file, `https` only, never logged; the notifier follows no redirect.
@@ -154,10 +154,10 @@ one transaction, it:
   those its component needs, and nothing else.
 
 `fournil standalone` holds a pool for each of the two components it runs that read the database:
-the scheduler's, which its purger shares, and the UI's; `fournil ui` holds the UI's alone. The UI writes the accounts, the workspaces, their providers and
-profiles, and requests the purges of a deleted workspace; the scheduler reads the workspaces,
-their models and budgets, seals a credential again to the current public key, and marks a purge
-done. The other components reach the schema's version
+the scheduler's, which its purger shares, and the UI's; `fournil ui` holds the UI's alone. The UI writes the accounts, the workspaces, their providers,
+forge connections and profiles, and requests the purges of a deleted workspace; the scheduler
+reads the workspaces, their models and budgets, seals a credential again to the current public
+key, records what a forge says of a connection's credential, and marks a purge done. The other components reach the schema's version
 alone:
 
 | Table | `ui` | `scheduler` | `puller`, `publisher`, `runner`, `broker`, `gateway` |
@@ -177,6 +177,7 @@ alone:
 | `provider_models` | SELECT, INSERT, DELETE | SELECT | |
 | `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | |
 | `profile_models` | SELECT, INSERT, DELETE | SELECT | |
+| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | |
 | `repository_purges` | INSERT | SELECT, UPDATE (done_at) | |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)

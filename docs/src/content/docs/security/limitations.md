@@ -135,6 +135,11 @@ pages it concerns explain the design it follows from.
   already stored stay out of its reach.
 - **The symmetric key of `legacy_key_file` still opens the copies of the database** taken before
   its credentials were sealed again: destroying the key, or those copies, ends that.
+- **`allowed_hosts` matches names, not addresses.** A name an allowed domain resolves to an
+  internal address, by a record someone else could create under a `*.` entry, is reached; and a
+  host listed for one purpose serves the other, a GitLab instance as a model endpoint included.
+- **A forge connection is checked once an hour.** A token revoked at the forge serves nothing,
+  but the UI shows the connection usable until its next check.
 - **A release run stopped with Fournil has no `run.ended`**: only the release circuit's memory
   knew of it, and the next Fournil runs the release again.
 - **A run that ends just as its ticket stops being tracked can have no `run.ended`**: the

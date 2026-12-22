@@ -143,22 +143,41 @@ max_diff_lines = 1000
 
 ## `[model_providers]`
 
-What the operator allows of the workspaces' model providers. See
-[Models and budgets](/workflow/models-and-budgets/).
+The key the workspaces' credentials are sealed under. See
+[Models and budgets](/workflow/models-and-budgets/) and [Forge connections](/workflow/forge-connections/).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `model_providers.public_key_file` | path | none | `standalone`, `ui` | The X25519 public key the workspaces' model credentials are sealed to, in PEM, as [`fournil key-pair`](/reference/command-line/#fournil-key-pair) writes it. It seals and cannot open. Without it, no provider with a credential can be added or changed. |
-| `model_providers.private_key_file` | path | none | `standalone` | The private key of `public_key_file`, in PEM (PKCS#8): the only key that opens the stored credentials. Without it, no run on a provider with a credential starts. |
+| `model_providers.public_key_file` | path | none | `standalone`, `ui` | The X25519 public key the workspaces' model credentials and forge connection credentials are sealed to, in PEM, as [`fournil key-pair`](/reference/command-line/#fournil-key-pair) writes it. It seals and cannot open. Without it, no provider with a credential and no forge connection can be added or changed. |
+| `model_providers.private_key_file` | path | none | `standalone` | The private key of `public_key_file`, in PEM (PKCS#8): the only key that opens the stored credentials. Without it, no run on a provider with a credential starts, and no forge connection is checked again. |
 | `model_providers.previous_private_key_files` | list of paths | none | `standalone` | The private keys a [rotation](/operate/deploy/#rotating-the-credentials-key-pair) replaced. Before each tick, `fournil standalone` seals again to the current public key what they open. |
-| `model_providers.legacy_key_file` | path | none | `standalone` | A symmetric key, 32 bytes or more read as they are, that credentials are sealed under with AES-256-GCM. Before each tick, `fournil standalone` seals again to the public key what it opens. |
-| `model_providers.openai_compatible_hosts` | list of strings | none | `standalone`, `ui` | Where an OpenAI-compatible endpoint may be, over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets. Empty, no workspace can add one. |
+| `model_providers.legacy_key_file` | path | none | `standalone` | A symmetric key, 32 bytes or more read as they are, that model credentials are sealed under with AES-256-GCM. Before each tick, `fournil standalone` seals again to the public key what it opens. |
 
 ```toml
 [model_providers]
 public_key_file = "/run/secrets/fournil-model-credentials.pub"
 private_key_file = "/run/secrets/fournil-model-credentials.pem"
-openai_compatible_hosts = ["llm.internal.example", "gpu.internal.example:8443"]
+```
+
+## `allowed_hosts`
+
+Where a URL a workspace gives may point: the base URL of an OpenAI-compatible
+[model provider](/workflow/models-and-budgets/), the instance of a GitLab
+[forge connection](/workflow/forge-connections/). A workspace admin can then never point Fournil at
+an internal service the operator did not list.
+
+:::caution[A host serves both purposes]
+A host listed for a GitLab instance can also be a model provider's base URL, and the reverse. A
+`*.` entry trusts every name under its domain as DNS resolves it, so it belongs on a domain whose
+records only the operator's own people create.
+:::
+
+| Key | Type | Default | Applies to | Description |
+| --- | --- | --- | --- | --- |
+| `allowed_hosts` | list of strings | none | `standalone`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. |
+
+```toml
+allowed_hosts = ["gitlab.com", "*.git.internal.example", "llm.internal.example", "gpu.internal.example:8443"]
 ```
 
 ## `[engines.pi]`

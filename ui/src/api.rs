@@ -1,3 +1,4 @@
+mod connections;
 mod costs;
 pub(crate) mod events;
 mod invitations;
@@ -50,6 +51,7 @@ const TAG_RELEASES: &str = "Releases";
 const TAG_UPDATES: &str = "Updates";
 const TAG_WORKSPACES: &str = "Workspaces";
 const TAG_MEMBERS: &str = "Members";
+const TAG_FORGE_CONNECTIONS: &str = "Forge connections";
 const TAG_MODEL_PROVIDERS: &str = "Model providers";
 const TAG_PROFILES: &str = "Profiles";
 
@@ -123,6 +125,7 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
         .merge(workspaces::routes())
         .merge(members::routes())
         .merge(repositories::instance_routes())
+        .merge(connections::routes())
         .merge(providers::routes())
         .merge(profiles::routes())
         .nest(
@@ -226,6 +229,11 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
         tag(
             TAG_MEMBERS,
             "Who belongs to a workspace, with which role, and their invitations.",
+        ),
+        tag(
+            TAG_FORGE_CONNECTIONS,
+            "The credentials a workspace reaches its forges with, and what each forge says of \
+             them.",
         ),
         tag(
             TAG_MODEL_PROVIDERS,

@@ -1,6 +1,7 @@
 import type {
   DefaultsResponse,
   EventResponse,
+  ForgeConnectionResponse,
   InstanceRepositoryResponse,
   InvitationResponse,
   MemberInvitationResponse,
@@ -53,6 +54,8 @@ export interface FakeData {
   messages: MessageResponse[];
   events: EventResponse[];
   releases: ReleaseResponse[];
+  /** By workspace id. */
+  forgeConnections: Record<string, ForgeConnectionResponse[]>;
   /** By workspace id. */
   modelProviders: Record<string, ModelProviderResponse[]>;
   /** pi's Anthropic models, which every Anthropic provider offers. */
@@ -555,6 +558,40 @@ export function sampleData(): FakeData {
       },
     ],
     renamed: { "acme-old": "acme" },
+    forgeConnections: {
+      [ACME]: [
+        {
+          id: "0193c4e2-0000-7000-8000-0000000000c1",
+          name: "github",
+          kind: "githubToken",
+          url: "https://github.com",
+          account: "acme-bot",
+          scopes: [],
+          expiresAt: minutesAgo(-200 * 24 * 60),
+          expiresWithinDays: null,
+          checkedAt: minutesAgo(20),
+          unusableReason: null,
+          creatorId: MARA.id,
+          createdAt: minutesAgo(30 * 24 * 60),
+          updatedAt: minutesAgo(30 * 24 * 60),
+        },
+        {
+          id: "0193c4e2-0000-7000-8000-0000000000c2",
+          name: "corp-gitlab",
+          kind: "gitlabToken",
+          url: "https://gitlab.acme.example",
+          account: "project_7_bot",
+          scopes: ["api"],
+          expiresAt: minutesAgo(-2 * 24 * 60),
+          expiresWithinDays: 3,
+          checkedAt: minutesAgo(40),
+          unusableReason: null,
+          creatorId: MARA.id,
+          createdAt: minutesAgo(60 * 24 * 60),
+          updatedAt: minutesAgo(60 * 24 * 60),
+        },
+      ],
+    },
     modelProviders: {
       [ACME]: [
         {

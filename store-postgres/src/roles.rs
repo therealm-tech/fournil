@@ -42,10 +42,16 @@ const UI: &[Grant] = &[
     grant("provider_models", "SELECT, INSERT, DELETE"),
     grant("profiles", READ_WRITE),
     grant("profile_models", "SELECT, INSERT, DELETE"),
+    grant(
+        "forge_connections",
+        "SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, \
+         ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days)",
+    ),
     grant("repository_purges", "INSERT"),
 ];
 
-/// The scheduler reads the workspaces before each tick, and its purger marks the purges done.
+/// The scheduler reads the workspaces before each tick, checks their forge connections again,
+/// and its purger marks the purges done.
 const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
@@ -57,6 +63,11 @@ const SCHEDULER: &[Grant] = &[
         "SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce)",
     ),
     grant("provider_models", "SELECT"),
+    grant(
+        "forge_connections",
+        "SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, \
+         expires_at, checked_at, unusable_reason, warned_days)",
+    ),
     grant("repository_purges", "SELECT, UPDATE (done_at)"),
 ];
 

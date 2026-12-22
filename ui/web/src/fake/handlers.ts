@@ -2,11 +2,13 @@ import { HttpResponse, http } from "msw";
 import type {
   CostGroupResponse,
   CreatedTokenResponse,
+  CreateForgeConnectionRequest,
   CreateModelProviderRequest,
   CreateProfileRequest,
   CreateTokenRequest,
   DefaultsResponse,
   EventResponse,
+  ForgeConnectionResponse,
   InstanceRepositoryResponse,
   InvitationResponse,
   LinkResponse,
@@ -34,6 +36,7 @@ import type {
   TokenResponse,
   TranscriptEntryResponse,
   UpdateDefaultsRequest,
+  UpdateForgeConnectionRequest,
   UpdateModelProviderRequest,
   UpdateProfileRequest,
   UpdateUserRequest,
@@ -159,6 +162,7 @@ export function createHandlers(data: FakeData) {
   const membersOf = (id: string) => data.members[id] ?? [];
 
   const providersOf = (id: string) => data.modelProviders[id] ?? [];
+  const connectionsOf = (id: string) => data.forgeConnections[id] ?? [];
   const profilesOf = (id: string) => data.profiles[id] ?? [];
 
   const offered = (provider: ModelProviderResponse): ModelResponse[] =>
@@ -305,6 +309,78 @@ export function createHandlers(data: FakeData) {
       if (found === undefined) return notFound("workspace");
       if (found.role !== "owner") return forbidden();
       data.workspaces = data.workspaces.filter((candidate) => candidate.id !== found.id);
+      return noContent();
+    }),
+
+    http.get(`${W}/forge-connections`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      return HttpResponse.json<Page<ForgeConnectionResponse>>(
+        paginate(connectionsOf(found.id), new URL(request.url)),
+      );
+    }),
+
+    http.post(`${W}/forge-connections`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const body = (await request.json()) as CreateForgeConnectionRequest;
+      if (body.credential === "refused") {
+        return problem(422, "invalid", "credential: GitLab refused this token");
+      }
+      if (connectionsOf(found.id).some((connection) => connection.name === body.name)) {
+        return problem(409, "name-taken");
+      }
+      const now = new Date().toISOString();
+      const created: ForgeConnectionResponse = {
+        id: crypto.randomUUID(),
+        name: body.name,
+        kind: body.kind,
+        url: body.kind === "gitlabToken" ? (body.url ?? "") : "https://github.com",
+        account: "fake-bot",
+        scopes: body.kind === "gitlabToken" ? ["api"] : [],
+        expiresAt: null,
+        expiresWithinDays: null,
+        checkedAt: now,
+        unusableReason: null,
+        creatorId: me(),
+        createdAt: now,
+        updatedAt: now,
+      };
+      data.forgeConnections[found.id] = [...connectionsOf(found.id), created];
+      return HttpResponse.json(created, { status: 201 });
+    }),
+
+    http.patch(`${W}/forge-connections/:connectionId`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const connection = connectionsOf(found.id).find(
+        (candidate) => candidate.id === String(params.connectionId),
+      );
+      if (connection === undefined) return notFound("connection");
+      const body = (await request.json()) as UpdateForgeConnectionRequest;
+      if (body.credential === "refused") {
+        return problem(422, "invalid", "credential: GitLab refused this token");
+      }
+      if (body.name) connection.name = body.name;
+      if (body.credential) {
+        connection.checkedAt = new Date().toISOString();
+        connection.unusableReason = null;
+        connection.expiresAt = null;
+        connection.expiresWithinDays = null;
+      }
+      connection.updatedAt = new Date().toISOString();
+      return HttpResponse.json(connection);
+    }),
+
+    http.delete(`${W}/forge-connections/:connectionId`, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const id = String(params.connectionId);
+      data.forgeConnections[found.id] = connectionsOf(found.id).filter((c) => c.id !== id);
       return noContent();
     }),
 

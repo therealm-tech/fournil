@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
+use crate::connections::ConnectionWatch;
 use crate::events::Events;
 use crate::forges::{Forges, ForgesError};
 use crate::purge::{EventLogReleases, Purger};
@@ -75,6 +76,8 @@ pub enum StandaloneError {
     Binary(#[from] BinaryError),
     #[error("cannot read the models pi reaches")]
     Prices(#[from] CatalogueError),
+    #[error("cannot build the client that checks forge credentials")]
+    ConnectionCheck(#[source] reqwest::Error),
 }
 
 fn state_dir_error(path: &Path) -> impl FnOnce(std::io::Error) -> StandaloneError {
@@ -137,6 +140,8 @@ pub async fn standalone(
         database: &database,
         web,
         keyring,
+        connection_check: ui::HttpConnectionCheck::new()
+            .map_err(StandaloneError::ConnectionCheck)?,
         engine: engine.clone(),
         forges,
         artifacts,
@@ -207,6 +212,7 @@ struct Started<'a> {
     database: &'a Database,
     web: WebTask,
     keyring: Option<Keyring>,
+    connection_check: ui::HttpConnectionCheck,
     /// The engine as fournil's host runs it, which says which models have a price.
     engine: Pi,
     forges: Forges,
@@ -228,12 +234,20 @@ impl Started<'_> {
             database,
             web,
             keyring,
+            connection_check,
             engine,
             forges,
             artifacts,
             events,
         } = self;
         let state_dir = &config.state_dir;
+        let watch = ConnectionWatch::new(
+            database.connections(),
+            keyring.clone(),
+            config.allowed_hosts.clone(),
+            connection_check,
+            events.clone(),
+        );
         let leased = ports::Leased::new(runner.clone(), lock.lease());
         let publisher = Arc::new(publisher::Publisher::new(
             forges.clone(),
@@ -286,6 +300,7 @@ impl Started<'_> {
             &mut lock.lease(),
             async || {
                 purger.purge(jiff::Timestamp::now()).await;
+                watch.watch(jiff::Timestamp::now()).await;
                 let snapshot = puller.pull(jiff::Timestamp::now()).await;
                 scheduler.tick(&snapshot).await;
             },

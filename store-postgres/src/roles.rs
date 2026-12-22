@@ -42,7 +42,11 @@ const UI: &[Grant] = &[
     grant("provider_models", "SELECT, INSERT, DELETE"),
     grant("profiles", READ_WRITE),
     grant("profile_models", "SELECT, INSERT, DELETE"),
-    grant("forge_connections", READ_WRITE),
+    grant(
+        "forge_connections",
+        "SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, \
+         ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days)",
+    ),
     grant("repository_purges", "INSERT"),
 ];
 

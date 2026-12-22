@@ -88,12 +88,14 @@ pub struct Binding<'a> {
     pub base_url: Option<&'a str>,
 }
 
-/// The forge connection a credential belongs to and the forge it goes to, which its associated
-/// data names.
+/// The forge connection a credential belongs to, what kind it is and the forge it goes to,
+/// which its associated data names: the kind decides where a check sends it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ConnectionBinding<'a> {
     pub workspace: Uuid,
     pub connection: Uuid,
+    /// The kind as the database names it.
+    pub kind: &'a str,
     pub url: &'a str,
 }
 
@@ -452,13 +454,18 @@ fn associated_data(binding: Binding<'_>) -> Vec<u8> {
     .concat()
 }
 
-/// The prefixes differ before either ends and the ids have a fixed length, so that no binding
-/// of a connection makes the bytes of another, or of a provider's.
+/// The prefixes differ before either ends, the ids have a fixed length and the kind a length
+/// byte, and the URL comes last, so that no binding of a connection makes the bytes of another,
+/// or of a provider's.
 fn connection_associated_data(binding: ConnectionBinding<'_>) -> Vec<u8> {
+    let kind = binding.kind.as_bytes();
+    let kind_len = u8::try_from(kind.len()).expect("a connection kind is a short name");
     [
         CONNECTION_AAD_PREFIX,
         binding.workspace.as_bytes(),
         binding.connection.as_bytes(),
+        &[kind_len],
+        kind,
         binding.url.as_bytes(),
     ]
     .concat()

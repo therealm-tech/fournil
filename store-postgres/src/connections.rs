@@ -87,14 +87,23 @@ impl Due {
     /// [`CredentialError::NoKey`] for one sealed to a key the keyring lacks,
     /// [`CredentialError::Open`] for one sealed for another row or URL.
     pub fn credential(&self, keyring: &Keyring) -> Result<Secret, CredentialError> {
-        keyring.open_connection(binding(self.workspace_id, self.id, &self.url), &self.sealed)
+        keyring.open_connection(
+            binding(self.workspace_id, self.id, self.kind, &self.url),
+            &self.sealed,
+        )
     }
 }
 
-fn binding(workspace: Uuid, connection: Uuid, url: &str) -> ConnectionBinding<'_> {
+fn binding(
+    workspace: Uuid,
+    connection: Uuid,
+    kind: ConnectionKind,
+    url: &str,
+) -> ConnectionBinding<'_> {
     ConnectionBinding {
         workspace,
         connection,
+        kind: kind_str(kind),
         url,
     }
 }
@@ -250,7 +259,8 @@ impl ForgeConnections {
         new: NewConnection<'_>,
     ) -> Result<Connection, ConnectionError> {
         let id = Uuid::now_v7();
-        let sealed = key.seal_connection(binding(workspace, id, new.url), new.credential)?;
+        let sealed =
+            key.seal_connection(binding(workspace, id, new.kind, new.url), new.credential)?;
         sqlx::query(include_str!("../queries/connections/insert_connection.sql"))
             .bind(id)
             .bind(workspace)
@@ -327,8 +337,8 @@ impl ForgeConnections {
         replacement: Option<Replacement<'_>>,
     ) -> Result<Option<Connection>, ConnectionError> {
         let mut tx = self.pool.begin().await.map_err(StoreError)?;
-        let Some(url): Option<String> =
-            sqlx::query_scalar(include_str!("../queries/connections/lock_connection.sql"))
+        let Some((url, kind)): Option<(String, String)> =
+            sqlx::query_as(include_str!("../queries/connections/lock_connection.sql"))
                 .bind(workspace)
                 .bind(id)
                 .fetch_optional(&mut *tx)
@@ -345,8 +355,10 @@ impl ForgeConnections {
                 .await?;
         }
         if let Some(replacement) = replacement {
-            let sealed =
-                key.seal_connection(binding(workspace, id, &url), replacement.credential)?;
+            let sealed = key.seal_connection(
+                binding(workspace, id, parse_kind(&kind), &url),
+                replacement.credential,
+            )?;
             sqlx::query(include_str!(
                 "../queries/connections/replace_credential.sql"
             ))
@@ -412,9 +424,10 @@ impl ForgeConnections {
         let mut done = Resealed::default();
         for due in rows.into_iter().map(Due::from) {
             let sealed = due.credential(keyring).and_then(|credential| {
-                keyring
-                    .sealing_key()
-                    .seal_connection(binding(due.workspace_id, due.id, &due.url), &credential)
+                keyring.sealing_key().seal_connection(
+                    binding(due.workspace_id, due.id, due.kind, &due.url),
+                    &credential,
+                )
             });
             let sealed = match sealed {
                 Ok(sealed) => sealed,

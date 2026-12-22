@@ -51,7 +51,7 @@ first one is, and replaces the account, scopes and expiry with what the forge sa
 A token is sealed as a model provider's credential is
 ([Sealing a credential](/workflow/models-and-budgets/#sealing-a-credential)): with HPKE to the
 public key of `model_providers.public_key_file`, with associated data that starts
-`fournil-forge-connection` and names the workspace, the connection and its forge URL. `fournil ui`
+`fournil-forge-connection` and names the workspace, the connection, its kind and its forge URL. `fournil ui`
 holds the public key only: it seals the token it has just checked and cannot open a stored one.
 A token copied to another connection, another workspace or a provider's row does not open there.
 It enters through the API and never leaves it: no answer, log, error or event carries it. Without

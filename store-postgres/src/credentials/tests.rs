@@ -355,6 +355,7 @@ fn connection(workspace: Uuid, connection: Uuid, url: &str) -> ConnectionBinding
     ConnectionBinding {
         workspace,
         connection,
+        kind: "gitlab_token",
         url,
     }
 }
@@ -390,6 +391,22 @@ fn does_not_open_a_connection_s_credential_for_another_url() {
         connection(workspace, row, "https://gitlab.evil.example"),
         &sealed,
     );
+
+    assert_eq!(opened.unwrap_err(), CredentialError::Open);
+}
+
+#[test]
+fn does_not_open_a_connection_s_credential_for_another_kind() {
+    let key = OpeningKey::generate();
+    let keyring = Keyring::new(key.clone(), Vec::new(), None);
+    let (workspace, row) = (Uuid::now_v7(), Uuid::now_v7());
+    let sealed = sealed_connection(key.sealing_key(), workspace, row);
+    let as_github = ConnectionBinding {
+        kind: "github_token",
+        ..connection(workspace, row, GITLAB)
+    };
+
+    let opened = keyring.open_connection(as_github, &sealed);
 
     assert_eq!(opened.unwrap_err(), CredentialError::Open);
 }

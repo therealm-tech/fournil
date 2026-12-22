@@ -80,7 +80,7 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | Anthropic keys and Claude tokens | anyone owning a workspace trying keys in bulk from the server's address | 10 checks per account and 20 per workspace in 10 minutes |
 | model credentials | a workspace admin aiming an endpoint at an internal service | https to a host and port the operator lists, no user in the URL, no redirect followed, checked before any request |
 | forge connection tokens | a copy of the database | sealed to the same public key as model credentials |
-| forge connection tokens | a sealed row copied to another connection, workspace or provider | the associated data names the purpose, the workspace, the connection and its forge URL: it does not open there |
+| forge connection tokens | a sealed row copied to another connection, workspace or provider, or its kind or URL changed to send it to another forge | the associated data names the purpose, the workspace, the connection, its kind and its forge URL: it does not open there |
 | forge connection tokens | an admin, or a stolen admin session, reading one back | no answer, log, error or event carries it; a change only replaces it |
 | forge connection tokens | a workspace admin aiming a GitLab connection at an internal service | https to a host and port `allowed_hosts` lists, no user in the URL, no redirect followed, checked before any request and again at each hourly check |
 | forge connection tokens | anyone owning a workspace trying tokens in bulk from the server's address | the model providers' limiter: 10 checks per account and 20 per workspace in 10 minutes |

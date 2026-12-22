@@ -36,9 +36,29 @@ jobs:
       RENOVATE_DRY_RUN: ${{ inputs.dryRun && 'full' || '' }}
       LOG_LEVEL: ${{ inputs.logLevel || 'info' }}
     steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install uv
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          cache: false
+          install_args: uv
+
+      - name: locate uv
+        id: uv
+        run: echo "path=$(mise which uv)" >> "$GITHUB_OUTPUT"
+
       - name: run Renovate
         uses: renovatebot/github-action@cd01a7e29b5091242878d716318b19d554f7ee30 # v48.0.3
         with:
           # renovate: datasource=docker depName=ghcr.io/renovatebot/renovate
           renovate-version: 45.45.3
           token: ${{ secrets.RENOVATE_TOKEN }}
+          # `mise lock` fails on sqlfluff's dependency graph without uv, which
+          # Renovate does not install in its container.
+          docker-volumes: |
+            /tmp:/tmp ;
+            ${{ steps.uv.outputs.path }}:/usr/local/bin/uv:ro

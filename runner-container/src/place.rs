@@ -363,10 +363,10 @@ impl<E: Exec> Process for ContainerProcess<E> {
 
 #[cfg(test)]
 mod tests {
-    use tokio::io::{AsyncWriteExt, simplex};
+    use tokio::io::AsyncWriteExt;
 
     use super::*;
-    use crate::exec::{Attached, BUFFER};
+    use crate::exec::{Attached, pipe};
 
     /// Runs every command at once, printing nothing.
     #[derive(Clone)]
@@ -384,8 +384,8 @@ mod tests {
             _command: Vec<String>,
             _stdin: bool,
         ) -> impl Future<Output = Result<Attached<()>, ExecError>> + Send {
-            let (stdout, mut out) = simplex(BUFFER);
-            let (stderr, mut err) = simplex(BUFFER);
+            let (stdout, mut out) = pipe();
+            let (stderr, mut err) = pipe();
             let exit = tokio::spawn(async move {
                 let _ = out.shutdown().await;
                 let _ = err.shutdown().await;
@@ -403,8 +403,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn ends_when_the_engine_s_stderr_never_does() {
-        let (stdout, _stdout_writer) = simplex(BUFFER);
-        let (mut stderr, _stderr_writer) = simplex(BUFFER);
+        let (stdout, _stdout_writer) = pipe();
+        let (mut stderr, _stderr_writer) = pipe();
         let process = ContainerProcess {
             shell: Shell::new(Silent),
             connection: (),

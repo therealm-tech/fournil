@@ -6,8 +6,8 @@ use bollard::Docker;
 use bollard::container::LogOutput;
 use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
 use futures_util::StreamExt;
-use runner_container::exec::{Attached, BUFFER, Exec, ExecError};
-use tokio::io::{AsyncWrite, AsyncWriteExt, simplex};
+use runner_container::exec::{Attached, Exec, ExecError, pipe};
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::task::AbortHandle;
 use tracing::debug;
 
@@ -109,11 +109,11 @@ impl Exec for DockerExec {
                 "the engine started the command detached",
             )));
         };
-        let (stdout, out) = simplex(BUFFER);
-        let (stderr, err) = simplex(BUFFER);
+        let (stdout, out) = pipe();
+        let (stderr, err) = pipe();
         let mut tasks = Vec::new();
         let stdin = if stdin {
-            let (mut reader, writer) = simplex(BUFFER);
+            let (mut reader, writer) = pipe();
             let mut input = input;
             let feeding = tokio::spawn(async move {
                 let _ = tokio::io::copy(&mut reader, &mut input).await;

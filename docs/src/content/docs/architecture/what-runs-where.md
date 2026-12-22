@@ -10,8 +10,9 @@ process, the web UI included, and is the only command that acts on the work; `fo
 the web UI alone, `fournil gateway` serves the model gateway to the run pods, `fournil mcp` serves
 ticket creation to a person's agent, `fournil messages` prints the broker's messages from the event
 log, and `fournil key-pair` writes the key pair that seals the model credentials, of which
-`fournil ui` reads only the public key and `fournil standalone` both. `fournil ui` reads the state directory `fournil standalone` writes, so they run on the same
-machine, and both use the same database. `fournil mcp` runs where a person's agent does, with
+`fournil ui` reads only the public key and `fournil standalone` both. `fournil ui` reads the state
+directory `fournil standalone` writes, so they run on the same machine, and both use the same
+database. `fournil mcp` runs where a person's agent does, with
 the configuration and the forge credentials.
 
 What differs between the [execution modes](/operate/deploy/#pick-an-execution-mode) is where

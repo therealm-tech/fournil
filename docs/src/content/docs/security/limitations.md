@@ -21,11 +21,13 @@ pages it concerns explain the design it follows from.
   to an earlier version or work on two versions at once. Lifting this takes maintenance branches
   per version.
 - **`fournil standalone` serves the web UI beside the engine's socket.** The UI listens in the
-  process that holds the run tokens and credentials in the gateway's memory and, in the Docker
-  mode, the engine's socket: a flaw in the UI or its API that runs code reaches the engine, which
-  is root on the host with a rootful Docker. `fournil ui` as a process of its own holds the
-  forge credentials, the key file and the configuration, but neither the engine nor the runs'
-  tokens. Everything a person reaches goes through a session or an API token, and the listener
+  process that holds the run tokens and credentials in the gateway's memory, the private key that
+  opens every stored model credential and, in the Docker mode, the engine's socket: a flaw in the
+  UI or its API that runs code reaches all of them, and the engine is root on the host with a
+  rootful Docker. `fournil ui` as a process of its own holds the forge credentials, the public key
+  and the configuration, but neither the engine, the runs' tokens nor the private key; it runs on
+  the machine of `fournil standalone`, whose state directory it reads, so whoever takes that
+  machine reaches the private key as well. Everything a person reaches goes through a session or an API token, and the listener
   is on the loopback unless `--listen` says otherwise.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
   ticket. The instance lock keeps a second `fournil standalone` on the same database off, from any
@@ -118,10 +120,8 @@ pages it concerns explain the design it follows from.
 - **A rotation keeps a leaked private key from nothing already copied.** Every credential a copy
   of the database holds opens with the key it was sealed to: only new credentials at each
   provider undo the leak.
-- **The Docker Compose mode mounts every secret in every service**, the private key in
-  `fournil ui` included, which reads only the public key.
-- **`fournil ui` runs on the machine of `fournil run`**, whose state directory it reads: whoever
-  takes that machine reaches the private key as well.
+- **The Docker Compose mode mounts every secret in PostgreSQL's container too**, the private key
+  included.
 - **A compromised `fournil ui` reads the credentials typed into it**, which it seals: only those
   already stored stay out of its reach.
 - **The symmetric key of `legacy_key_file` still opens the copies of the database** taken before

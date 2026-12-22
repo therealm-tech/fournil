@@ -55,9 +55,9 @@ A credential is sealed by [store-postgres/src/credentials.rs](https://github.com
 with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) in its base mode, with
 DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, to the public key of
 `model_providers.public_key_file`: each seal draws an ephemeral key from the OS, and the info
-`fournil model credentials v2` keeps it apart from any other use of the key pair. `fournil ui`
-holds only the public key, which seals and opens nothing; `fournil standalone` holds the private key,
-which alone opens. A row keeps the public key its credential is sealed to beside the
+`fournil model credentials v2` keeps it apart from any other use of the key pair. The web UI is
+given only the public key, which seals and opens nothing; the loop of `fournil standalone` holds
+the private key, which alone opens. A row keeps the public key its credential is sealed to beside the
 encapsulated key and the ciphertext. The associated data binds the ciphertext to its row and to
 where it goes: `fournil-provider`, the workspace's id, the provider's id, its kind and its base
 URL, so a ciphertext copied to another row or workspace, or left on a row whose kind or base URL

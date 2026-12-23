@@ -62,6 +62,7 @@ catalogue! {
     TicketObserved(TicketObserved) = "tech.therealm.fournil.ticket.observed",
     TicketMoved(TicketMoved) = "tech.therealm.fournil.ticket.moved",
     TicketEscalated(TicketEscalated) = "tech.therealm.fournil.ticket.escalated",
+    TicketStuck(TicketStuck) = "tech.therealm.fournil.ticket.stuck",
     TicketBudgetExceeded(TicketBudgetExceeded) = "tech.therealm.fournil.ticket_budget.exceeded",
     RunStarted(RunStarted) = "tech.therealm.fournil.run.started",
     RunEnded(RunEnded) = "tech.therealm.fournil.run.ended",
@@ -87,6 +88,7 @@ impl EventKind {
             Self::TicketObserved(TicketObserved { ticket, .. })
             | Self::TicketMoved(TicketMoved { ticket, .. })
             | Self::TicketEscalated(TicketEscalated { ticket, .. })
+            | Self::TicketStuck(TicketStuck { ticket, .. })
             | Self::TicketBudgetExceeded(TicketBudgetExceeded { ticket, .. })
             | Self::RunStarted(RunStarted { ticket, .. })
             | Self::RunEnded(RunEnded { ticket, .. })
@@ -115,6 +117,7 @@ impl EventKind {
             self,
             Self::QuestionsPosted(_)
                 | Self::TicketEscalated(_)
+                | Self::TicketStuck(_)
                 | Self::TicketBudgetExceeded(_)
                 | Self::DailyBudgetExceeded(_)
                 | Self::ConnectionExpiring(_)
@@ -275,6 +278,18 @@ pub struct TicketEscalated {
     pub ticket: Ticket,
     pub run_id: Option<String>,
     pub reason: String,
+}
+
+/// The ticket stayed `blocked` longer than `timing.stuck_after`. Sent once per time it is
+/// blocked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TicketStuck {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub blocked_since: jiff::Timestamp,
+    /// The dependencies not merged, which the ticket waits for.
+    pub waits_on: Vec<Ticket>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

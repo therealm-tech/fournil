@@ -98,6 +98,7 @@ mod tests {
                 state: TicketState::Queued,
                 ready_by: None,
                 ready_at: None,
+                state_since: None,
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
                 profile_labels: vec![],

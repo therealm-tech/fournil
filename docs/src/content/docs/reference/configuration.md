@@ -325,6 +325,7 @@ gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
 | `timing.ci_timeout` | duration | `1h` | `standalone` | How long CI may stay pending before the ticket goes to `needs-human`. |
 | `timing.reminder_interval` | duration | `24h` | `standalone`, `ui` | How often an unanswered question is recalled on the issue. |
 | `timing.close_unanswered_after` | duration | never | `standalone` | Closes an issue whose question stays unanswered this long. |
+| `timing.stuck_after` | duration | `7d` | `standalone` | How long a ticket may stay `blocked` before [`ticket.stuck`](/workflow/ticket-lifecycle/#a-ticket-blocked-for-too-long) is sent. |
 
 ```toml
 [timing]
@@ -332,6 +333,7 @@ poll_interval = "1m"
 ci_timeout = "1h"
 reminder_interval = "24h"
 close_unanswered_after = "14d"
+stuck_after = "7d"
 ```
 
 ## `[[webhooks]]`

@@ -65,7 +65,7 @@ rather than taking them for untracked. A forge that rate-limits it is skipped un
 Owns the [ticket lifecycle](/workflow/ticket-lifecycle/). From the observations it computes the next
 transition of each ticket and performs it, within the concurrency limit of each repository. Exactly
 one scheduler is active at a time: the one whose `fournil standalone` holds the [instance
-lock](#the-instance-lock). It keeps no state of its own: each tick, a ticket's state is its label,
+lock](#the-instance-lock). It keeps no ticket's state of its own: each tick, that state is the ticket's label,
 its runs are the manifests in the artifact store since the ticket was last set `ready`, and the runs
 alive are the runner's. It drives the publisher and the reviewer through ports of its own, and
 records what it does in the event log, which the notifier reads from. A run's end and cost go there
@@ -94,7 +94,7 @@ the publisher posts it.
 ## Notifier
 
 Subscribes to the events a person must act on (an agent's questions, a ticket handed to a human, a
-spent budget, a forge connection about to expire) and posts them to chat webhooks: a text message to
+ticket blocked for too long, a spent budget, a forge connection about to expire) and posts them to chat webhooks: a text message to
 Slack and Discord, an Adaptive Card to a Teams Workflows webhook, each with a link to the issue. It
 only sends: answers come back through the issue. A webhook URL is a credential, read from a file,
 `https` only, never logged; the notifier follows no redirect. Questions and reasons come from
@@ -153,7 +153,8 @@ one transaction, it:
 the scheduler's, which its purger shares, and the UI's; `fournil ui` holds the UI's alone. The UI writes the accounts, the workspaces, their providers,
 forge connections and profiles, and requests the purges of a deleted workspace; the scheduler
 reads the workspaces, their models and budgets, seals a credential again to the current public
-key, records what a forge says of a connection's credential, and marks a purge done. The other components reach the schema's version
+key, records what a forge says of a connection's credential and the alerts it sent for stuck
+tickets, and marks a purge done. The other components reach the schema's version
 alone:
 
 | Table | `ui` | `scheduler` | `puller`, `publisher`, `runner`, `broker`, `gateway` |
@@ -175,6 +176,7 @@ alone:
 | `profile_models` | SELECT, INSERT, DELETE | SELECT | |
 | `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | |
 | `repository_purges` | INSERT | SELECT, UPDATE (done_at) | |
+| `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the

@@ -32,6 +32,16 @@ pub(crate) fn last_ready(timeline: &[TimelineEvent]) -> Option<(User, Timestamp)
     })
 }
 
+/// When the label of `state` was applied last.
+pub(crate) fn applied_at(state: TicketState, timeline: &[TimelineEvent]) -> Option<Timestamp> {
+    let name = state.label();
+    timeline
+        .iter()
+        .rev()
+        .find(|e| e.event == "labeled" && e.label.as_ref().is_some_and(|l| l.name == name))
+        .and_then(|e| e.created_at)
+}
+
 /// The `fournil::profile::*` labels the issue carries, each with who applied it last: nobody
 /// for one the timeline does not show applied.
 pub(crate) fn profile_labels(
@@ -128,6 +138,20 @@ mod tests {
         let (user, at) = ready.unwrap();
         assert_eq!(user.login, "alice");
         assert_eq!(at, Timestamp::from_second(1_800_000_002).unwrap());
+    }
+
+    #[test]
+    fn dates_a_state_from_the_last_time_its_label_was_applied() {
+        let timeline = [
+            labeled("fournil::blocked", "fournil[bot]", 1),
+            labeled("fournil::ready", "alice", 2),
+            labeled("fournil::blocked", "fournil[bot]", 3),
+            labeled("bug", "bob", 4),
+        ];
+
+        let since = applied_at(TicketState::Blocked, &timeline);
+
+        assert_eq!(since, Some(Timestamp::from_second(1_800_000_003).unwrap()));
     }
 
     #[test]

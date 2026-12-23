@@ -2,7 +2,7 @@
 //! `fournil migrate` applies and the role each component connects as, the lock that keeps a
 //! single `fournil standalone` active, the accounts of the people who sign in to `fournil ui`, their
 //! workspaces, each workspace's model providers, defaults and profiles, its forge connections,
-//! and the purges a deleted workspace leaves.
+//! the purges a deleted workspace leaves, and the alerts sent for stuck tickets.
 
 pub mod accounts;
 pub mod connections;
@@ -13,6 +13,7 @@ pub mod providers;
 pub mod purges;
 pub mod roles;
 pub mod schema;
+pub mod stuck_alerts;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod workspaces;
@@ -156,6 +157,11 @@ impl Database {
     #[must_use]
     pub fn purges(&self) -> purges::Purges {
         purges::Purges::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn stuck_alerts(&self) -> stuck_alerts::StuckAlerts {
+        stuck_alerts::StuckAlerts::new(self.pool.clone())
     }
 
     /// Takes the instance lock on a connection of its own, kept apart from the pool.

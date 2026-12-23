@@ -38,10 +38,10 @@ use uuid::Uuid;
 
 use crate::history::{History, RunStatus};
 use crate::plan::Plan;
-use crate::ports::{Publisher, Reviewer, Unavailable, Workspaces};
+use crate::ports::{Publisher, Reviewer, StuckAlerts, Unavailable, Workspaces};
 
 /// Everything the scheduler reads and acts through.
-pub struct Ports<F, R, A, L, P, V, W> {
+pub struct Ports<F, R, A, L, P, V, W, S> {
     pub forge: F,
     pub runner: R,
     pub artifacts: A,
@@ -49,6 +49,7 @@ pub struct Ports<F, R, A, L, P, V, W> {
     pub publisher: P,
     pub reviewer: V,
     pub workspaces: W,
+    pub stuck_alerts: S,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +67,8 @@ struct Memory {
     /// When the scheduler last moved each ticket, and to which state.
     entered: BTreeMap<TicketId, (TicketState, jiff::Timestamp)>,
     reported_ineligible: BTreeSet<TicketId>,
+    /// The `blocked_since` each ticket was last reported stuck for, also in the database.
+    reported_stuck: BTreeMap<TicketId, jiff::Timestamp>,
     /// The repositories no workspace can work in, reported once until one can.
     reported_idle: BTreeSet<RepoRef>,
     /// The caps already reported, by the subject of their event, so each is reported once.
@@ -127,13 +130,13 @@ enum NoRun {
 }
 
 /// The scheduler: exactly one is active at a time.
-pub struct Scheduler<F, R, A, L, P, V, W> {
-    ports: Ports<F, R, A, L, P, V, W>,
+pub struct Scheduler<F, R, A, L, P, V, W, S> {
+    ports: Ports<F, R, A, L, P, V, W, S>,
     config: OperatorConfig,
     memory: Memory,
 }
 
-impl<F, R, A, L, P, V, W> Scheduler<F, R, A, L, P, V, W>
+impl<F, R, A, L, P, V, W, S> Scheduler<F, R, A, L, P, V, W, S>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runner,
@@ -142,9 +145,10 @@ where
     P: Publisher,
     V: Reviewer,
     W: Workspaces,
+    S: StuckAlerts,
 {
     #[must_use]
-    pub fn new(ports: Ports<F, R, A, L, P, V, W>, config: OperatorConfig) -> Self {
+    pub fn new(ports: Ports<F, R, A, L, P, V, W, S>, config: OperatorConfig) -> Self {
         Self {
             ports,
             config,
@@ -316,6 +320,7 @@ where
         let gone = |ticket: &TicketId| snapshot.observed(&ticket.repo) && !snapshot.tracks(ticket);
         self.memory.entered.retain(|t, _| !gone(t));
         self.memory.reported_ineligible.retain(|t| !gone(t));
+        self.memory.reported_stuck.retain(|t, _| !gone(t));
         self.memory.reported_ends.retain(|t, _| !gone(t));
     }
 

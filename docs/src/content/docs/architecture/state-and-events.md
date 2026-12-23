@@ -18,6 +18,7 @@ flowchart TB
   log -->|"index"| ui["web UI"]
   log -->|"broker messages, read back at start"| broker["broker"]
   db[("PostgreSQL")] -->|"workspaces, their models and budgets"| scheduler
+  scheduler -->|"stuck tickets reported"| db
 ```
 
 ## Stores
@@ -27,7 +28,7 @@ flowchart TB
 | forges | each forge | issues, labels, dependencies, pull requests, CI | the state of every ticket |
 | event log | Fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
-| database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil standalone`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers and forge connections with their sealed credentials, defaults and profiles, and the purges of deleted workspaces | which instance is active, who signs in to the UI, which workspace holds each repository and what it runs with |
+| database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil standalone`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers and forge connections with their sealed credentials, defaults and profiles, the purges of deleted workspaces, and the last `ticket.stuck` sent for each ticket | which instance is active, who signs in to the UI, which workspace holds each repository and what it runs with, which blocked ticket was reported |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, sensitive paths, engines, the model credentials key pair, the UI's super admin, login providers and email allowlist | what Fournil may do |
 | repository | the project | conventions, test commands, skills, `mise.toml` | how the work is done |
@@ -36,7 +37,8 @@ flowchart TB
 
 The scheduler's memory holds only what it has already done once: a spent cap or an ineligible issue
 reported, a verdict posted, a run's end recorded. After a restart, such a report can go out again,
-and a consumer counts a run's end once per `runId`; a verdict cannot, the forge holding its marker.
+and a consumer counts a run's end once per `runId`; a verdict cannot, the forge holding its marker,
+nor can `ticket.stuck`, which the database records.
 The daily caps add up the cost of the runs in the artifact store since midnight UTC, each manifest
 recording the profile it counted against. They count in their budget's unit; in dollars, a run with
 no price counts nothing.

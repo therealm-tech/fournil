@@ -72,6 +72,7 @@ impl<T: Transport> GitlabForge<T> {
             state,
             ready_by,
             ready_at: ready.map(|e| e.created_at),
+            state_since: last_added(&events, &state.label()).map(|e| e.created_at),
             depends_on,
             unresolved_depends_on,
             profile_labels,
@@ -378,6 +379,7 @@ mod tests {
                     access: Access::Write
                 }),
                 ready_at: Some("2026-12-01T10:00:00Z".parse().unwrap()),
+                state_since: Some("2026-12-01T10:00:00Z".parse().unwrap()),
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
                 profile_labels: vec![],
@@ -415,6 +417,7 @@ mod tests {
             issues[0].ready_at,
             Some("2026-12-02T09:00:00Z".parse().unwrap())
         );
+        assert_eq!(issues[0].state_since, issues[0].ready_at);
     }
 
     #[tokio::test]

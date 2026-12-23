@@ -15,7 +15,7 @@ use serde_json::json;
 use tracing::{debug, info};
 
 use crate::api::{encode, is_unprocessable, other};
-use crate::labels::{color, last_ready, profile_labels, resolve_state};
+use crate::labels::{applied_at, color, last_ready, profile_labels, resolve_state};
 use crate::model::{self, Label, TimelineEvent};
 use crate::{GithubError, GithubForge, Location};
 
@@ -168,6 +168,7 @@ impl GithubForge {
             state,
             ready_by,
             ready_at,
+            state_since: applied_at(state, &timeline),
             depends_on,
             unresolved_depends_on,
             profile_labels: profiles,

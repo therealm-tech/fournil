@@ -260,7 +260,13 @@ written down, not by when someone decided to work on it.
 
 A dependency still open leaves its dependents `blocked`, whether or not anyone started it:
 Fournil does not guess that a dependency nobody labelled will never come, since a person can
-label or merge it at any time.
+label or merge it at any time. It says so instead, once the ticket has been blocked for
+`timing.stuck_after`.
+
+The delay counts from the date the forge gives the `fournil::blocked` label, so a restart does not
+reset it and Fournil keeps no clock of its own. What the forge cannot hold is that the alert went
+out: a comment would notify everyone following the issue, so the database records it. It is written
+after the event, so a crash between the two sends the alert twice rather than never.
 
 ## A budget counts in one unit
 

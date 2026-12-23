@@ -26,6 +26,7 @@ fn issue() -> Issue {
         state: TicketState::Review,
         ready_by: None,
         ready_at: None,
+        state_since: None,
         depends_on: Vec::new(),
         unresolved_depends_on: Vec::new(),
         profile_labels: vec![],

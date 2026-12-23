@@ -282,7 +282,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
     let standing = view.standing(ticket);
     let since = view.since(ticket, standing);
     let runs = view.current_runs_of(ticket);
-    let forge = view.live(&ticket.repo);
+    let forge = view.live(ticket);
     let issue = forge.and_then(|f| f.issue(ticket));
     let budget = view.budget_of(ticket);
     TicketSummaryResponse {
@@ -398,7 +398,7 @@ async fn get_ticket(
             if !view.shows_ticket(&ticket) {
                 return None;
             }
-            let issue = view.live(&ticket.repo).and_then(|f| f.issue(&ticket));
+            let issue = view.live(&ticket).and_then(|f| f.issue(&ticket));
             let blocks = view
                 .tracked()
                 .filter(|(_, issue)| issue.depends_on.contains(&ticket))

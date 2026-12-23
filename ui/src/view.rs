@@ -111,6 +111,12 @@ impl Scope {
             .is_some_and(|stays| stays.iter().any(|s| s.until.is_none()))
     }
 
+    /// Since when the workspace holds `repo`; `None` when it does not hold it now.
+    fn holds_since(&self, repo: &RepoRef) -> Option<jiff::Timestamp> {
+        let stays = self.stays.get(repo)?;
+        stays.iter().find(|s| s.until.is_none()).map(|s| s.from)
+    }
+
     /// Whether the workspace held `repo` at `at`.
     #[must_use]
     pub fn covers(&self, repo: &RepoRef, at: jiff::Timestamp) -> bool {
@@ -310,18 +316,24 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The forges' snapshot, for what they say of `repo` now: only while the workspace holds
-    /// it. Of a repository it no longer holds, it reads the log alone, inside its stays.
+    /// The forges' snapshot, for what they say of `ticket` now: only while the workspace holds
+    /// its repository, and once a pass read it since. Of a repository it no longer holds, it
+    /// reads the log alone, inside its stays.
     #[must_use]
-    pub fn live(&self, repo: &RepoRef) -> Option<&'a ForgeSnapshot> {
-        (self.config.repository(repo).is_some() && self.scope.holds(repo)).then_some(self.forge)
+    pub fn live(&self, ticket: &TicketId) -> Option<&'a ForgeSnapshot> {
+        self.config.repository(&ticket.repo)?;
+        let since = self.scope.holds_since(&ticket.repo)?;
+        self.forge
+            .observed_at(ticket)
+            .is_none_or(|at| at >= since)
+            .then_some(self.forge)
     }
 
     /// The open issues the forges track in the repositories the workspace holds.
     pub fn tracked(&self) -> impl Iterator<Item = (&'a TicketId, &'a Tracked)> {
         self.forge
             .tracked()
-            .filter(|(ticket, _)| self.live(&ticket.repo).is_some())
+            .filter(|(ticket, _)| self.live(ticket).is_some())
     }
 
     /// The projects of the repositories the workspace holds or held.
@@ -373,7 +385,7 @@ impl<'a> View<'a> {
     /// while it is tracked, its latest run's once it is not.
     #[must_use]
     pub fn profile_of(&self, ticket: &TicketId) -> Option<&'a str> {
-        match self.live(&ticket.repo).and_then(|f| f.issue(ticket)) {
+        match self.live(ticket).and_then(|f| f.issue(ticket)) {
             Some(issue) => self.budgets.profile_of(issue),
             None => self.runs_of(ticket).last()?.profile.as_deref(),
         }
@@ -391,11 +403,7 @@ impl<'a> View<'a> {
 
     #[must_use]
     pub fn shows_ticket(&self, ticket: &TicketId) -> bool {
-        self.logged_within(ticket)
-            || self
-                .live(&ticket.repo)
-                .and_then(|f| f.issue(ticket))
-                .is_some()
+        self.logged_within(ticket) || self.live(ticket).and_then(|f| f.issue(ticket)).is_some()
     }
 
     fn logged_within(&self, ticket: &TicketId) -> bool {
@@ -411,7 +419,7 @@ impl<'a> View<'a> {
     /// keeps it.
     #[must_use]
     pub fn title_of(&self, ticket: &TicketId) -> Option<Cow<'a, str>> {
-        if let Some(title) = self.live(&ticket.repo).and_then(|f| f.title(ticket)) {
+        if let Some(title) = self.live(ticket).and_then(|f| f.title(ticket)) {
             return Some(Cow::Borrowed(title));
         }
         match self.history(ticket)? {
@@ -434,7 +442,7 @@ impl<'a> View<'a> {
     /// the next pass over the forges reads back.
     #[must_use]
     pub fn standing(&self, ticket: &TicketId) -> Standing {
-        if let Some(forge) = self.live(&ticket.repo) {
+        if let Some(forge) = self.live(ticket) {
             if let Some(issue) = forge.issue(ticket) {
                 let moved = self.moved_since(ticket, forge.observed_at(ticket));
                 return Standing::Tracked(moved.unwrap_or(issue.state));
@@ -518,7 +526,7 @@ impl<'a> View<'a> {
     #[must_use]
     pub fn current_runs_of(&self, ticket: &TicketId) -> Vec<&'a Run> {
         let ready_at = self
-            .live(&ticket.repo)
+            .live(ticket)
             .and_then(|f| f.issue(ticket))
             .and_then(|i| i.ready_at);
         self.runs_of(ticket)

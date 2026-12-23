@@ -152,6 +152,12 @@ fn number(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
+/// What a forge wrote, without the NUL that PostgreSQL's `text` refuses: one in a single title
+/// would keep the whole pass out.
+fn storable(text: &str) -> String {
+    text.replace('\0', "\u{FFFD}")
+}
+
 /// The observations, on the pool of the database.
 #[derive(Debug, Clone)]
 pub struct Observations {
@@ -184,14 +190,24 @@ impl Observations {
         Ok(readable(rows).map(|observed| observed.record).collect())
     }
 
-    /// Keeps `records` as the pass that started at `at` read them, those of a repository no
-    /// workspace holds left out, and forgets the tickets of the repositories no workspace
-    /// holds or held.
+    /// Forgets the tickets of the repositories no workspace holds, then keeps `records` as the
+    /// pass that started at `at` read them, those of such a repository left out, and removes
+    /// the tickets of `gone`.
     ///
     /// # Errors
     ///
-    /// The database's: nothing is kept then.
-    pub async fn record(&self, at: Timestamp, records: &[TicketRecord]) -> StoreResult<()> {
+    /// The database's: nothing is kept then, but what was to forget may be forgotten.
+    pub async fn record(
+        &self,
+        at: Timestamp,
+        records: &[TicketRecord],
+        gone: &[TicketId],
+    ) -> StoreResult<()> {
+        // On its own, so that no record the database refuses holds an erasure back.
+        let forgotten = sqlx::query(include_str!("../queries/observations/forget.sql"))
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         let mut tx = self.pool.begin().await?;
         for record in records {
             let tracked = record.tracked.as_ref();
@@ -199,38 +215,52 @@ impl Observations {
             let depends_on: Vec<_> = tracked
                 .iter()
                 .flat_map(|t| &t.depends_on)
-                .map(ToString::to_string)
+                .map(|id| storable(&id.to_string()))
+                .collect();
+            let profiles: Vec<_> = tracked
+                .iter()
+                .flat_map(|t| &t.profiles)
+                .map(|name| storable(name))
                 .collect();
             sqlx::query(include_str!("../queries/observations/record.sql"))
                 .bind(&record.ticket.repo.forge.0)
                 .bind(&record.ticket.repo.path)
                 .bind(number(record.ticket.issue.0))
-                .bind(&record.title)
+                .bind(storable(&record.title))
                 .bind(offset(at))
                 .bind(tracked.map(|t| t.state.as_str()))
-                .bind(tracked.and_then(|t| t.ready_by.as_deref()))
+                .bind(tracked.and_then(|t| t.ready_by.as_deref()).map(storable))
                 .bind(tracked.and_then(|t| t.ready_at).map(offset))
                 .bind(depends_on)
-                .bind(tracked.map_or_default(|t| t.profiles.clone()))
+                .bind(profiles)
                 .bind(record.status.map(status_name))
                 .bind(pull_request.map(|pr| number(pr.number)))
-                .bind(pull_request.map(|pr| pr.url.as_str()))
+                .bind(pull_request.map(|pr| storable(&pr.url)))
                 .bind(pull_request.map(|pr| pull_request_state_name(pr.state)))
                 .bind(pull_request.map(|pr| ci_name(pr.ci)))
                 .bind(pull_request.map(|pr| pr.auto_merge))
                 .execute(&mut *tx)
                 .await?;
         }
-        let forgotten = sqlx::query(include_str!("../queries/observations/forget.sql"))
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
+        for ticket in gone {
+            sqlx::query(include_str!("../queries/observations/remove.sql"))
+                .bind(&ticket.repo.forge.0)
+                .bind(&ticket.repo.path)
+                .bind(number(ticket.issue.0))
+                .execute(&mut *tx)
+                .await?;
+        }
         sqlx::query(include_str!("../queries/observations/keep_pass.sql"))
             .bind(offset(at))
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        tracing::debug!(kept = records.len(), forgotten, "observations kept");
+        tracing::debug!(
+            kept = records.len(),
+            gone = gone.len(),
+            forgotten,
+            "observations kept"
+        );
         Ok(())
     }
 

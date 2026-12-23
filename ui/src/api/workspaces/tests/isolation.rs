@@ -225,3 +225,18 @@ async fn keeps_from_a_new_holder_the_questions_posted_before_it_came(pool: PgPoo
     assert_eq!(attention["reason"], "questions", "{page}");
     assert_eq!(attention["questions"], json!([]));
 }
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn shows_a_new_holder_nothing_the_forge_said_before_it_came(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let before = Timestamp::now() - SignedDuration::from_hours(1);
+    let mut owner = two_workspaces(&ui).await;
+    forge(&ui, |forge| {
+        tracked(TicketState::Running)(forge);
+        forge.set_observed_at(before);
+    });
+
+    let (_, page) = get(&ui, &mut owner, "/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(page["total"], 0, "{page}");
+}

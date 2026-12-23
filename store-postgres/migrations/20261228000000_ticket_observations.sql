@@ -1,6 +1,6 @@
 -- What the forges last said of each ticket, which `fournil standalone` reads once for the web UI
--- too: neither the issue's body nor its comments. A row stays while a workspace holds or held
--- the ticket's repository.
+-- too: neither the issue's body nor its comments. A row stays while a workspace holds the
+-- ticket's repository.
 CREATE TABLE ticket_observations (
     forge text NOT NULL,
     repository_path text NOT NULL,

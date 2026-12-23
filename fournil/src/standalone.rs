@@ -293,8 +293,13 @@ impl Started<'_> {
             async || {
                 purger.purge(jiff::Timestamp::now()).await;
                 watch.watch(jiff::Timestamp::now()).await;
-                let snapshot = puller.pull(jiff::Timestamp::now()).await;
-                scheduler.tick(&snapshot).await;
+                let pass = puller.pull(jiff::Timestamp::now()).await;
+                scheduler.tick(&pass.snapshot).await;
+                tokio::select! {
+                    biased;
+                    () = shutdown.cancelled() => {}
+                    () = puller.keep(&pass) => {}
+                }
             },
         )
         .await;

@@ -57,8 +57,13 @@ impl puller::Observations for Observations {
         self.0.known(tracked).await.map_err(unavailable)
     }
 
-    async fn record(&self, at: jiff::Timestamp, records: &[TicketRecord]) -> PortResult<()> {
-        self.0.record(at, records).await.map_err(unavailable)
+    async fn record(
+        &self,
+        at: jiff::Timestamp,
+        records: &[TicketRecord],
+        gone: &[TicketId],
+    ) -> PortResult<()> {
+        self.0.record(at, records, gone).await.map_err(unavailable)
     }
 }
 

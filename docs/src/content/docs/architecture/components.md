@@ -60,13 +60,15 @@ nothing in API quota. It never decides anything. A repository it cannot read is 
 unreachable, and an issue it cannot read unreadable: the scheduler leaves their tickets as they are
 rather than taking them for untracked. A forge that rate-limits it is skipped until the next tick.
 
-After each pass it keeps in the database, for the [web UI](/architecture/web-ui/#what-the-forges-said),
+Once the scheduler has decided, it keeps in the database, for the [web UI](/architecture/web-ui/#what-the-forges-said),
 what the forges said of each ticket of a repository a workspace holds: the title, the state, who
 set it `ready`, its dependencies and its profile, and its pull request's number, state and CI,
 never the issue's body nor its comments. It then asks the forges what the scheduler has no use
 for: where an issue that is no longer tracked stands, and the pull request of a ticket that left
-the states which have one, until both are closed. A database that refuses the records holds
-nothing up: the scheduler gets its observations, and the UI shows the previous pass.
+the states which have one, until both are closed. These questions stop after 30 seconds, and wait
+for the next pass. A ticket its forge no longer has is removed, and so are, at each pass, those of a
+repository no workspace holds. When the database refuses the records, the UI shows the previous
+pass.
 
 ## Scheduler
 

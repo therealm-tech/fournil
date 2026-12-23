@@ -7,7 +7,6 @@ use domain::ports::forge::{
     ChangeRequest, ChangeRequests, CiFailure, PullRequest, PullRequestDraft, PullRequestId,
     PullRequestState,
 };
-use domain::release::Release;
 use domain::repo::RepoRef;
 use domain::run::{CommitId, GitRemote, RunId};
 use domain::ticket::TicketId;
@@ -295,24 +294,6 @@ impl ChangeRequests for GithubForge {
         draft: &PullRequestDraft,
     ) -> PortResult<PullRequest> {
         self.open_on(&ticket.repo, &ticket.branch(), draft).await
-    }
-
-    async fn release_pull_request(&self, release: &Release) -> PortResult<Option<PullRequest>> {
-        self.find_on(&release.repo, &release.branch()).await
-    }
-
-    async fn open_release_pull_request(
-        &self,
-        release: &Release,
-        draft: &PullRequestDraft,
-    ) -> PortResult<PullRequest> {
-        self.open_on(&release.repo, &release.branch(), draft).await
-    }
-
-    async fn pull_request_body(&self, pull_request: &PullRequestId) -> PortResult<String> {
-        let at = self.locate(&pull_request.repo)?;
-        let pull = self.pull(&at, pull_request.number).await?;
-        Ok(pull.body.unwrap_or_default())
     }
 
     async fn ci_failures(&self, pull_request: &PullRequestId) -> PortResult<Vec<CiFailure>> {
@@ -1082,110 +1063,6 @@ mod tests {
 
         forge.enable_auto_merge(&pr()).await.unwrap();
 
-        assert!(received(&server, "POST", "/graphql").await.is_empty());
-    }
-
-    fn release() -> Release {
-        Release {
-            repo: repo(),
-            version: "1.2.0".parse().unwrap(),
-        }
-    }
-
-    #[tokio::test]
-    async fn finds_the_pull_request_of_the_release_branch() {
-        let (server, forge) = forge().await;
-        respond(
-            &server,
-            "GET",
-            &format!("{BASE}/pulls"),
-            200,
-            json!([pull(40, "open", false, false)]),
-        )
-        .await;
-        quiet_ci(&server).await;
-        no_reviews(&server, 40).await;
-
-        let found = forge.release_pull_request(&release()).await.unwrap();
-
-        assert_eq!(found.map(|p| p.id.number), Some(40));
-        let asked = &received(&server, "GET", &format!("{BASE}/pulls")).await[0];
-        assert!(
-            asked
-                .url
-                .query()
-                .unwrap()
-                .contains("head=acme%3Afournil%2Frelease-1.2.0")
-        );
-    }
-
-    #[tokio::test]
-    async fn reads_the_body_of_a_pull_request_as_a_person_left_it() {
-        let (server, forge) = forge().await;
-        let mut edited = pull(40, "closed", true, false);
-        edited["body"] = json!("Releases 1.2.0, edited.");
-        respond(&server, "GET", &format!("{BASE}/pulls/40"), 200, edited).await;
-        respond(
-            &server,
-            "GET",
-            &format!("{BASE}/pulls/41"),
-            200,
-            pull(41, "open", false, false),
-        )
-        .await;
-
-        let bodies = [
-            forge
-                .pull_request_body(&PullRequestId {
-                    repo: repo(),
-                    number: 40,
-                })
-                .await,
-            forge
-                .pull_request_body(&PullRequestId {
-                    repo: repo(),
-                    number: 41,
-                })
-                .await,
-        ];
-
-        assert_eq!(
-            bodies.map(Result::unwrap),
-            ["Releases 1.2.0, edited.".to_owned(), String::new()]
-        );
-    }
-
-    #[tokio::test]
-    async fn opens_the_release_pull_request_without_auto_merge() {
-        let (server, forge) = forge().await;
-        respond(&server, "GET", &format!("{BASE}/pulls"), 200, json!([])).await;
-        respond(
-            &server,
-            "GET",
-            BASE,
-            200,
-            json!({ "full_name": "acme/shop", "default_branch": "main" }),
-        )
-        .await;
-        respond(
-            &server,
-            "POST",
-            &format!("{BASE}/pulls"),
-            201,
-            pull(40, "open", false, false),
-        )
-        .await;
-        quiet_ci(&server).await;
-        no_reviews(&server, 40).await;
-
-        let opened = forge
-            .open_release_pull_request(&release(), &draft())
-            .await
-            .unwrap();
-
-        assert!(!opened.auto_merge);
-        let sent = body(&received(&server, "POST", &format!("{BASE}/pulls")).await[0]);
-        assert_eq!(sent["head"], "fournil/release-1.2.0");
         assert!(received(&server, "POST", "/graphql").await.is_empty());
     }
 

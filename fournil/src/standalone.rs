@@ -31,7 +31,7 @@ use tracing::info;
 use crate::connections::ConnectionWatch;
 use crate::events::Events;
 use crate::forges::{Forges, ForgesError};
-use crate::purge::{EventLogReleases, Purger};
+use crate::purge::Purger;
 use crate::{ports, web, workspaces};
 
 #[derive(Debug, thiserror::Error)]
@@ -264,9 +264,6 @@ impl Started<'_> {
                 runner: runner.clone(),
                 publisher: Arc::clone(&publisher),
             },
-            EventLogReleases {
-                path: state_dir.join(JsonlEventLog::FILE_NAME),
-            },
         );
         let mut scheduler = Scheduler::new(
             Ports {
@@ -275,13 +272,7 @@ impl Started<'_> {
                 artifacts,
                 events: events.clone(),
                 publisher: ports::Publisher(Arc::clone(&publisher)),
-                reviewer: ports::Reviewer(reviewer::Reviewer::new(
-                    Arc::clone(&publisher),
-                    leased.clone(),
-                )),
-                releases: ports::ReleaseCircuit(publisher::release::ReleaseCircuit::new(
-                    publisher, leased,
-                )),
+                reviewer: ports::Reviewer(reviewer::Reviewer::new(publisher, leased)),
                 workspaces: workspaces::Workspaces::new(database.clone(), keyring, engine),
             },
             config.clone(),

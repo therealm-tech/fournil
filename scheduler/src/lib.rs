@@ -18,8 +18,8 @@ use std::time::Duration;
 use domain::budget::{Amount, Unit};
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::event::{
-    DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, NewEvent, RunEnded, Source, Spending,
-    TicketMoved, ticket_version,
+    DailyBudgetExceeded, EventKind, NewEvent, RunEnded, Source, Spending, TicketMoved,
+    ticket_version,
 };
 use domain::lifecycle::{InvalidTransition, Next, Trigger};
 use domain::observation::{Snapshot, TicketObservation};
@@ -30,7 +30,7 @@ use domain::ports::forge::{ChangeRequests, Repositories, Tickets};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Allotment, Charge, Manifest, MirrorSpec, Releaser, RunId, RunModel};
+use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel};
 use domain::ticket::{TicketId, TicketState};
 use domain::workspace::{Directory, Stay, Workspace};
 use tracing::{debug, info, warn};
@@ -38,17 +38,16 @@ use uuid::Uuid;
 
 use crate::history::{History, RunStatus};
 use crate::plan::Plan;
-use crate::ports::{Publisher, ReleaseCircuit, Reviewer, Unavailable, Workspaces};
+use crate::ports::{Publisher, Reviewer, Unavailable, Workspaces};
 
 /// Everything the scheduler reads and acts through.
-pub struct Ports<F, R, A, L, P, V, C, W> {
+pub struct Ports<F, R, A, L, P, V, W> {
     pub forge: F,
     pub runner: R,
     pub artifacts: A,
     pub events: L,
     pub publisher: P,
     pub reviewer: V,
-    pub releases: C,
     pub workspaces: W,
 }
 
@@ -66,13 +65,9 @@ enum Error {
 struct Memory {
     /// When the scheduler last moved each ticket, and to which state.
     entered: BTreeMap<TicketId, (TicketState, jiff::Timestamp)>,
-    blocked_since: BTreeMap<TicketId, jiff::Timestamp>,
-    reported_stuck: BTreeSet<TicketId>,
     reported_ineligible: BTreeSet<TicketId>,
     /// The repositories no workspace can work in, reported once until one can.
     reported_idle: BTreeSet<RepoRef>,
-    /// The workspaces whose releaser cannot run, reported once until it can.
-    reported_releasers: BTreeSet<Uuid>,
     /// The caps already reported, by the subject of their event, so each is reported once.
     reported_caps: BTreeSet<String>,
     /// The reviewer runs whose verdict is on the pull request already.
@@ -96,7 +91,6 @@ struct Tick<'s> {
     /// What each budget with a daily cap spent today, and the runs started in this tick may
     /// spend.
     daily_spent: BTreeMap<Charge, Amount>,
-    milestone_spent: BTreeMap<(Charge, RepoRef, String), Amount>,
     /// The models opened in this tick, by workspace, provider and model.
     models: BTreeMap<(Uuid, Uuid, String), Result<RunModel, Unavailable>>,
     /// The tickets of each repository in `running`, which the concurrency limit counts.
@@ -126,20 +120,20 @@ enum NoRun {
     /// The ticket's own budget is spent, or its unit cannot count what the ticket spent: the
     /// ticket needs a human.
     Ticket,
-    /// A daily or per-milestone cap is reached: the ticket waits.
+    /// The daily cap is reached: the ticket waits.
     Capped,
     /// The workspace cannot give the run its model: the ticket needs a human, told why.
     Model(Trigger, String),
 }
 
 /// The scheduler: exactly one is active at a time.
-pub struct Scheduler<F, R, A, L, P, V, C, W> {
-    ports: Ports<F, R, A, L, P, V, C, W>,
+pub struct Scheduler<F, R, A, L, P, V, W> {
+    ports: Ports<F, R, A, L, P, V, W>,
     config: OperatorConfig,
     memory: Memory,
 }
 
-impl<F, R, A, L, P, V, C, W> Scheduler<F, R, A, L, P, V, C, W>
+impl<F, R, A, L, P, V, W> Scheduler<F, R, A, L, P, V, W>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runner,
@@ -147,11 +141,10 @@ where
     L: EventLog,
     P: Publisher,
     V: Reviewer,
-    C: ReleaseCircuit,
     W: Workspaces,
 {
     #[must_use]
-    pub fn new(ports: Ports<F, R, A, L, P, V, C, W>, config: OperatorConfig) -> Self {
+    pub fn new(ports: Ports<F, R, A, L, P, V, W>, config: OperatorConfig) -> Self {
         Self {
             ports,
             config,
@@ -159,9 +152,9 @@ where
         }
     }
 
-    /// Takes the next step of every ticket the snapshot shows, then of every repository's
-    /// releases. Each step is read again from the forges, the artifact store and the
-    /// workspaces, so a restart resumes where the last instance stopped: a run still alive is
+    /// Takes the next step of every ticket the snapshot shows, the longest ready first, so a
+    /// free slot or what is left of a cap goes to it. Each step is read again from the forges,
+    /// the artifact store and the workspaces, so a restart resumes where the last instance stopped: a run still alive is
     /// waited on, a run that died with it is resumed, and a publication is done again.
     pub async fn tick(&mut self, snapshot: &Snapshot) {
         self.memory.moves.clear();
@@ -187,7 +180,6 @@ where
             plan: None,
             today: None,
             daily_spent: BTreeMap::new(),
-            milestone_spent: BTreeMap::new(),
             models: BTreeMap::new(),
             running: BTreeMap::new(),
             projects: BTreeMap::new(),
@@ -199,7 +191,7 @@ where
             .tickets()
             .filter(|t| workable(&directory, &t.issue.ticket.repo).is_some() && self.eligible(t))
             .collect();
-        tickets.sort_by(|a, b| a.issue.ticket.cmp(&b.issue.ticket));
+        tickets.sort_by_key(|t| (t.issue.ready_at, &t.issue.ticket));
         for ticket in &tickets {
             if ticket.issue.state == TicketState::Running {
                 *tick
@@ -219,7 +211,6 @@ where
             }
         }
 
-        self.advance_releases(&mut tick).await;
         self.forget_untracked(snapshot);
     }
 
@@ -302,65 +293,6 @@ where
         }
     }
 
-    async fn advance_releases(&mut self, tick: &mut Tick<'_>) {
-        let snapshot = tick.snapshot;
-        for observed in &snapshot.repositories {
-            if self.config.repository(&observed.repo).is_none() {
-                continue;
-            }
-            let Some((workspace, defaults)) = workable(tick.directory, &observed.repo) else {
-                continue;
-            };
-            let releaser = self.releaser(tick, workspace, defaults).await;
-            let repository = self.repository(&observed.repo);
-            if let Err(error) = self
-                .ports
-                .releases
-                .advance(
-                    repository,
-                    &observed.milestones,
-                    releaser,
-                    snapshot.taken_at,
-                    &snapshot.cause,
-                )
-                .await
-            {
-                warn!(repo = %observed.repo, %error, "cannot advance the repository's releases");
-            }
-        }
-    }
-
-    /// The defaults' releaser model and per-release budget, for the workspace, or none when
-    /// the model cannot run: reported once per workspace.
-    async fn releaser(
-        &mut self,
-        tick: &mut Tick<'_>,
-        workspace: &Workspace,
-        defaults: &domain::workspace::Defaults,
-    ) -> Option<Releaser> {
-        let choice = defaults.models.get(&Role::Releaser)?;
-        let unit = defaults.budget.unit;
-        let refused = match self.model(tick, workspace.id, choice).await {
-            Ok(Ok(model)) if unit == Unit::Usd && !model.priced() => unpriced(&model),
-            Ok(Ok(model)) => {
-                self.memory.reported_releasers.remove(&workspace.id);
-                return Some(Releaser {
-                    allotment: Allotment {
-                        model,
-                        budget: defaults.per_release,
-                    },
-                    workspace: workspace.id,
-                });
-            }
-            Ok(Err(unavailable)) => unavailable.to_string(),
-            Err(error) => error.to_string(),
-        };
-        if self.memory.reported_releasers.insert(workspace.id) {
-            warn!(workspace = %workspace.id, reason = %refused, "the releaser cannot run, no release run starts");
-        }
-        None
-    }
-
     /// The model `choice` of `workspace`, opened once per tick.
     async fn model(
         &self,
@@ -383,8 +315,6 @@ where
     fn forget_untracked(&mut self, snapshot: &Snapshot) {
         let gone = |ticket: &TicketId| snapshot.observed(&ticket.repo) && !snapshot.tracks(ticket);
         self.memory.entered.retain(|t, _| !gone(t));
-        self.memory.blocked_since.retain(|t, _| !gone(t));
-        self.memory.reported_stuck.retain(|t| !gone(t));
         self.memory.reported_ineligible.retain(|t| !gone(t));
         self.memory.reported_ends.retain(|t, _| !gone(t));
     }
@@ -445,11 +375,10 @@ where
     }
 
     /// The model of the ticket's next run of `role`, and the most it may spend: what is left
-    /// of its own budget, and of its budget's daily and per-milestone caps.
+    /// of its own budget, and of its budget's daily cap.
     async fn allot(
         &mut self,
         tick: &mut Tick<'_>,
-        ticket: &TicketObservation,
         history: &History<'_>,
         role: Role,
     ) -> PortResult<Result<Allotment, NoRun>> {
@@ -466,38 +395,6 @@ where
                 let day = tick.now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
                 let exceeded = DailyBudgetExceeded {
                     day,
-                    profile: charge.profile.clone(),
-                    spending: Spending::new(spent, limit),
-                };
-                self.report_cap(tick, &charge, exceeded.into()).await;
-                return Ok(Err(NoRun::Capped));
-            }
-            budget = budget.min(left);
-        }
-        if let (Some(limit), Some(milestone)) = (plan.budget.per_milestone, &ticket.issue.milestone)
-        {
-            let key = (
-                charge.clone(),
-                ticket.issue.ticket.repo.clone(),
-                milestone.title.clone(),
-            );
-            let spent = if let Some(spent) = tick.milestone_spent.get(&key) {
-                *spent
-            } else {
-                let manifests = self
-                    .ports
-                    .artifacts
-                    .milestone_manifests(&key.1, &key.2)
-                    .await?;
-                let spent = counted(charged(&manifests, &charge), unit);
-                tick.milestone_spent.insert(key.clone(), spent);
-                spent
-            };
-            let left = limit.minus(spent);
-            if left.is_spent() {
-                let exceeded = MilestoneBudgetExceeded {
-                    repository: (&key.1).into(),
-                    milestone: key.2.clone(),
                     profile: charge.profile.clone(),
                     spending: Spending::new(spent, limit),
                 };
@@ -552,25 +449,14 @@ where
         Ok(spent)
     }
 
-    /// Counts a run's budget in what the caps of `charge` see spent for the rest of the tick.
-    fn reserve(tick: &mut Tick<'_>, ticket: &TicketObservation, charge: &Charge, budget: Amount) {
+    /// Counts a run's budget in what the daily cap of `charge` sees spent for the rest of the tick.
+    fn reserve(tick: &mut Tick<'_>, charge: &Charge, budget: Amount) {
         if let Some(spent) = tick.daily_spent.get_mut(charge) {
             *spent = spent.plus(budget);
         }
-        if let Some(milestone) = &ticket.issue.milestone {
-            let key = (
-                charge.clone(),
-                ticket.issue.ticket.repo.clone(),
-                milestone.title.clone(),
-            );
-            if let Some(spent) = tick.milestone_spent.get_mut(&key) {
-                *spent = spent.plus(budget);
-            }
-        }
     }
 
-    /// Reports a spending cap of `charge` once per day or per milestone, which the event's
-    /// subject names.
+    /// Reports a spending cap of `charge` once per day, which the event's subject names.
     async fn report_cap(&mut self, tick: &Tick<'_>, charge: &Charge, exceeded: EventKind) {
         let key = format!(
             "{}/{}/{}",

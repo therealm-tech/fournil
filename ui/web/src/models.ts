@@ -6,20 +6,14 @@ import type {
   ModelResponse,
 } from "./api/types";
 
-export type ModelRole = "specCheck" | "author" | "reviewer" | "releaser";
+export type ModelRole = "specCheck" | "author" | "reviewer";
 
-export const MODEL_ROLES: readonly ModelRole[] = ["specCheck", "author", "reviewer", "releaser"];
-
-export type ProfileRole = Exclude<ModelRole, "releaser">;
-
-/** The roles a profile may change: the releaser always runs with its default model. */
-export const PROFILE_ROLES: readonly ProfileRole[] = ["specCheck", "author", "reviewer"];
+export const MODEL_ROLES: readonly ModelRole[] = ["specCheck", "author", "reviewer"];
 
 export const ROLE_LABELS: Record<ModelRole, string> = {
   specCheck: "Spec check",
   author: "Author",
   reviewer: "Reviewer",
-  releaser: "Releaser",
 };
 
 export const KIND_LABELS: Record<ModelProviderKind, string> = {
@@ -67,7 +61,6 @@ const FAMILIES: Record<ModelRole, string> = {
   specCheck: "haiku",
   author: "opus",
   reviewer: "opus",
-  releaser: "sonnet",
 };
 
 /** The model each role starts on with `provider`, for defaults never set. */
@@ -90,8 +83,6 @@ export interface BudgetDraft {
   perTicket: string;
   attempts: string;
   perDay: string;
-  perMilestone: string;
-  perRelease: string;
 }
 
 export const SUGGESTED_BUDGET: BudgetDraft = {
@@ -99,8 +90,6 @@ export const SUGGESTED_BUDGET: BudgetDraft = {
   perTicket: "10",
   attempts: "4",
   perDay: "80",
-  perMilestone: "",
-  perRelease: "5",
 };
 
 /** An amount as the budget form shows it: a bare number, or nothing. */

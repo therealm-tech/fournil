@@ -2,10 +2,7 @@ use std::future::Future;
 
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
-use domain::ports::forge::{
-    CiFailure, MergedPullRequest, PullRequestDraft, ReleaseDraft, RepositoryInfo,
-};
-use domain::release::Release;
+use domain::ports::forge::{CiFailure, CiStatus, PullRequestDraft, PullRequestId};
 use domain::run::{CommitId, GitRemote, RunId};
 use domain::ticket::{Access, Account, Comment, IssueNumber, TicketDraft, TicketState};
 use serde_json::json;
@@ -24,7 +21,6 @@ mockall::mock! {
         fn comments(&self, ticket: &TicketId, since: Option<jiff::Timestamp>) -> impl Future<Output = PortResult<Vec<Comment>>> + Send;
         fn close(&self, ticket: &TicketId) -> impl Future<Output = PortResult<()>> + Send;
         fn create(&self, draft: &TicketDraft) -> impl Future<Output = PortResult<TicketId>> + Send;
-        fn milestones(&self, repo: &RepoRef) -> impl Future<Output = PortResult<Vec<Milestone>>> + Send;
     }
 
     impl ChangeRequests for Forge {
@@ -33,26 +29,8 @@ mockall::mock! {
         fn open_pull_request(&self, ticket: &TicketId, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
         fn ci_failures(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<Vec<CiFailure>>> + Send;
         fn rerun_ci(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
-        fn release_pull_request(&self, release: &Release) -> impl Future<Output = PortResult<Option<PullRequest>>> + Send;
-        fn open_release_pull_request(&self, release: &Release, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
-        fn pull_request_body(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<String>> + Send;
         fn post_verdict(&self, pull_request: &PullRequestId, run: &RunId, verdict: &Verdict) -> impl Future<Output = PortResult<()>> + Send;
         fn enable_auto_merge(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
-    }
-
-    impl Releases for Forge {
-        fn commit_ci(&self, repo: &RepoRef, commit: &CommitId) -> impl Future<Output = PortResult<CiStatus>> + Send;
-        fn close_milestone(&self, repo: &RepoRef, milestone: u64) -> impl Future<Output = PortResult<()>> + Send;
-        fn tag(&self, repo: &RepoRef, name: &str) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
-        fn merged_pull_requests(&self, repo: &RepoRef, since_tag: Option<String>) -> impl Future<Output = PortResult<Vec<MergedPullRequest>>> + Send;
-        fn merge_commit(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
-        fn published_release(&self, repo: &RepoRef, tag: &str) -> impl Future<Output = PortResult<Option<PublishedRelease>>> + Send;
-        fn publish_release(&self, repo: &RepoRef, draft: &ReleaseDraft) -> impl Future<Output = PortResult<String>> + Send;
-    }
-
-    impl Repositories for Forge {
-        fn repository(&self, repo: &RepoRef) -> impl Future<Output = PortResult<RepositoryInfo>> + Send;
-        fn repositories(&self, forge: &ForgeId, namespace: &str) -> impl Future<Output = PortResult<Vec<RepositoryInfo>>> + Send;
     }
 }
 
@@ -76,13 +54,6 @@ pub fn issue(number: u64, title: &str, state: TicketState) -> Issue {
         state,
         ready_by: Some(author),
         ready_at: None,
-        milestone: Some(Milestone {
-            id: 3,
-            title: "1.2.0".into(),
-            open: true,
-            open_issues: 1,
-            closed_issues: 0,
-        }),
         depends_on: Vec::new(),
         unresolved_depends_on: Vec::new(),
         profile_labels: vec![],
@@ -115,9 +86,6 @@ pub fn forge_tracking(issues: Vec<Issue>) -> MockForge {
         };
         Box::pin(async move { Ok(issues) })
     });
-    forge
-        .expect_milestones()
-        .returning(|_| Box::pin(async { Ok(Vec::new()) }));
     forge
 }
 
@@ -241,127 +209,8 @@ async fn stops_asking_a_forge_that_rate_limits_until_the_next_poll() {
         .expect_tracked_issues()
         .times(1)
         .returning(|_| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
-    forge.expect_milestones().never();
 
     let snapshot = poll_with(&forge, Vec::new(), ForgeSnapshot::default()).await;
 
     assert!(snapshot.tracked().next().is_none());
-}
-
-fn shop() -> RepoRef {
-    RepoRef::new("github", "acme/shop")
-}
-
-fn milestone(id: u64, title: &str, open: bool) -> Milestone {
-    Milestone {
-        id,
-        title: title.into(),
-        open,
-        open_issues: 0,
-        closed_issues: 2,
-    }
-}
-
-/// A forge whose `acme/shop` has `milestones`, and tracks no issue.
-fn forge_with_milestones(milestones: Vec<Milestone>) -> MockForge {
-    let mut forge = MockForge::new();
-    forge
-        .expect_tracked_issues()
-        .returning(|_| Box::pin(async { Ok(Vec::new()) }));
-    forge.expect_milestones().returning(move |repo| {
-        let milestones = if repo.path == "acme/shop" {
-            milestones.clone()
-        } else {
-            Vec::new()
-        };
-        Box::pin(async move { Ok(milestones) })
-    });
-    forge
-}
-
-fn published(version: &str) -> PublishedRelease {
-    PublishedRelease {
-        url: format!("https://github.com/acme/shop/releases/tag/v{version}"),
-        notes: format!("notes of {version}"),
-        published_at: None,
-    }
-}
-
-#[tokio::test]
-async fn reads_the_note_of_a_release_pull_request_waiting_for_a_merge() {
-    let mut forge = forge_tracking(Vec::new());
-    forge
-        .expect_pull_request_body()
-        .withf(|id| id.number == 9)
-        .returning(|_| {
-            Box::pin(async {
-                Ok(format!(
-                    "Releases 1.2.0.\n\n{}\n- Edited\n{}\n",
-                    domain::release::NOTE_START,
-                    domain::release::NOTE_END
-                ))
-            })
-        });
-    forge
-        .expect_published_release()
-        .returning(|_, _| Box::pin(async { Ok(None) }));
-    let opened = crate::testing::release_pull_request_opened(
-        "e1",
-        "1.2.0",
-        9,
-        &json!({"source": "releaser"}),
-        "2026-12-13T10:00:00Z",
-    );
-
-    let snapshot = poll_with(&forge, vec![opened], ForgeSnapshot::default()).await;
-
-    assert_eq!(snapshot.release_note(&shop(), "1.2.0"), Some("- Edited\n"));
-}
-
-#[tokio::test]
-async fn looks_for_the_latest_published_release_from_the_highest_closed_milestone_down() {
-    let mut forge = forge_with_milestones(vec![
-        milestone(1, "1.0.0", false),
-        milestone(2, "1.1.0", false),
-        milestone(3, "1.2.0", false),
-    ]);
-    forge
-        .expect_published_release()
-        .times(2)
-        .returning(|_, tag| {
-            let found = (tag == "v1.1.0").then(|| published("1.1.0"));
-            Box::pin(async move { Ok(found) })
-        });
-
-    let snapshot = poll_with(&forge, Vec::new(), ForgeSnapshot::default()).await;
-
-    assert!(snapshot.releases_read(&shop()));
-    assert_eq!(
-        snapshot.released(&EventIndex::default(), &shop()),
-        Some("1.1.0".parse().unwrap())
-    );
-}
-
-#[tokio::test]
-async fn reads_the_ci_of_the_default_branch_while_a_milestone_is_open() {
-    let mut forge = forge_with_milestones(vec![milestone(3, "1.2.0", true)]);
-    forge.expect_repository().returning(|repo| {
-        let info = RepositoryInfo {
-            repo: repo.clone(),
-            description: None,
-            default_branch: "main".into(),
-            default_head: CommitId("abc".into()),
-            required_check: false,
-        };
-        Box::pin(async move { Ok(info) })
-    });
-    forge
-        .expect_commit_ci()
-        .withf(|_, commit| commit.0 == "abc")
-        .returning(|_, _| Box::pin(async { Ok(CiStatus::Green) }));
-
-    let snapshot = poll_with(&forge, Vec::new(), ForgeSnapshot::default()).await;
-
-    assert_eq!(snapshot.default_ci(&shop()), Some(CiStatus::Green));
-    assert!(snapshot.complete_since(&shop(), 3).is_some());
 }

@@ -22,29 +22,6 @@ pub(crate) struct Label {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Milestone {
-    pub(crate) number: u64,
-    pub(crate) title: String,
-    pub(crate) state: String,
-    #[serde(default)]
-    pub(crate) open_issues: u32,
-    #[serde(default)]
-    pub(crate) closed_issues: u32,
-}
-
-impl From<Milestone> for domain::ticket::Milestone {
-    fn from(m: Milestone) -> Self {
-        Self {
-            id: m.number,
-            title: m.title,
-            open: m.state == "open",
-            open_issues: m.open_issues,
-            closed_issues: m.closed_issues,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct Issue {
     pub(crate) number: u64,
     pub(crate) title: String,
@@ -53,8 +30,6 @@ pub(crate) struct Issue {
     pub(crate) user: User,
     #[serde(default)]
     pub(crate) labels: Vec<Label>,
-    #[serde(default)]
-    pub(crate) milestone: Option<Milestone>,
     /// Set on the pull requests the issues endpoints also return.
     #[serde(default)]
     pub(crate) pull_request: Option<serde_json::Value>,
@@ -104,19 +79,10 @@ pub(crate) struct PullRequest {
     pub(crate) state: String,
     #[serde(default)]
     pub(crate) merged_at: Option<Timestamp>,
-    /// Once merged, the commit the pull request landed as: merge, squash or last rebased.
-    #[serde(default)]
-    pub(crate) merge_commit_sha: Option<String>,
     pub(crate) head: Ref,
     pub(crate) base: Ref,
     #[serde(default)]
     pub(crate) auto_merge: Option<serde_json::Value>,
-    #[serde(default)]
-    pub(crate) title: String,
-    #[serde(default)]
-    pub(crate) body: Option<String>,
-    #[serde(default)]
-    pub(crate) labels: Vec<Label>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -239,25 +205,4 @@ pub(crate) struct BranchRule {
     pub(crate) kind: String,
     #[serde(default)]
     pub(crate) parameters: Option<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct GitObject {
-    #[serde(rename = "type")]
-    pub(crate) kind: String,
-    pub(crate) sha: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct GitRef {
-    pub(crate) object: GitObject,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct Release {
-    pub(crate) html_url: String,
-    #[serde(default)]
-    pub(crate) body: Option<String>,
-    #[serde(default)]
-    pub(crate) published_at: Option<Timestamp>,
 }

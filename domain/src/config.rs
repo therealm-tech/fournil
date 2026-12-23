@@ -246,8 +246,6 @@ pub struct RepositoryConfig {
     pub concurrency: NonZeroU32,
     #[serde(default)]
     pub auto_merge: bool,
-    #[serde(default)]
-    pub auto_release: AutoRelease,
     /// When set, only the issues of these accounts become tickets.
     #[serde(default)]
     pub allowed_authors: Option<Vec<String>>,
@@ -477,22 +475,6 @@ impl OperatorConfig {
                 directory.with(id, forge.kind(), forge.web_url())
             })
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct AutoRelease {
-    #[serde(default)]
-    pub enabled: bool,
-    /// How long a milestone stays complete before fournil closes it.
-    #[serde(default = "release_grace", with = "humantime_serde")]
-    #[cfg_attr(test, schemars(with = "String"))]
-    pub grace: Duration,
-}
-
-fn release_grace() -> Duration {
-    Duration::from_hours(1)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -902,11 +884,6 @@ pub struct Timing {
     #[serde(default, with = "humantime_serde")]
     #[cfg_attr(test, schemars(with = "String"))]
     pub close_unanswered_after: Option<Duration>,
-    /// How long a ticket stays blocked on another repository's milestone that is not active
-    /// yet before `MilestoneStuck` is sent.
-    #[serde(default = "stuck_after", with = "humantime_serde")]
-    #[cfg_attr(test, schemars(with = "String"))]
-    pub stuck_after: Duration,
 }
 
 impl Default for Timing {
@@ -916,7 +893,6 @@ impl Default for Timing {
             ci_timeout: ci_timeout(),
             reminder_interval: reminder_interval(),
             close_unanswered_after: None,
-            stuck_after: stuck_after(),
         }
     }
 }
@@ -931,10 +907,6 @@ fn ci_timeout() -> Duration {
 
 fn reminder_interval() -> Duration {
     Duration::from_hours(24)
-}
-
-fn stuck_after() -> Duration {
-    Duration::from_hours(7 * 24)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1623,7 +1595,6 @@ mod tests {
         let repo = &config.projects[0].repositories[0];
         assert_eq!(repo.concurrency, NonZeroU32::MIN);
         assert!(!repo.auto_merge);
-        assert!(!repo.auto_release.enabled);
         assert_eq!(repo.allowed_authors, None);
         assert_eq!(config.projects[0].context, []);
         assert_eq!(config.timing, Timing::default());

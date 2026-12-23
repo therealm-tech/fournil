@@ -39,7 +39,6 @@ pub struct BudgetsResponse {
     pub per_ticket: AmountResponse,
     pub attempts: u32,
     pub daily: Option<AmountResponse>,
-    pub per_milestone: Option<AmountResponse>,
 }
 
 /// What the budgets count: every run of a ticket counts in it, whichever its role.
@@ -79,7 +78,6 @@ fn project(view: &View<'_>, project: &ProjectConfig) -> ProjectResponse {
                 per_ticket: budget.per_ticket.into(),
                 attempts: budget.attempts.get(),
                 daily: budget.daily.map(Into::into),
-                per_milestone: budget.per_milestone.map(Into::into),
             }),
         default_models: view.budgets.default_models,
     }

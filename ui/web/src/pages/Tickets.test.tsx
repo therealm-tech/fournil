@@ -40,16 +40,6 @@ describe("Tickets", () => {
     );
   });
 
-  it("keeps the tickets of a closed milestone when it is picked", async () => {
-    const user = userEvent.setup();
-    renderAt("/w/acme/tickets?state=all");
-    await screen.findByRole("option", { name: "0.3.1" });
-
-    await user.selectOptions(screen.getByRole("combobox", { name: "Milestone" }), "0.3.1");
-
-    await waitFor(() => expect(listed()).toEqual(["Rate limit headers"]));
-  });
-
   it("keeps the tickets of the profile picked", async () => {
     const user = userEvent.setup();
     renderAt("/w/acme/tickets");

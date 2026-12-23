@@ -55,7 +55,6 @@ fn grant(issue: u64, run: &str) -> Grant {
         ticket: ticket(issue),
         run: RunId(run.into()),
         role: Role::Author,
-        milestone: Some("1.2.0".into()),
     }
 }
 
@@ -84,7 +83,6 @@ async fn records_a_message_under_the_grant_of_the_run_that_posted_it() {
             project: "shop".into(),
             run_id: "r1".into(),
             role: "author".into(),
-            milestone: Some("1.2.0".into()),
             text: "POST /orders requires currency".into(),
         })]
     );

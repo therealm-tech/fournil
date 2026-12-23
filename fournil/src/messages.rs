@@ -39,9 +39,6 @@ pub struct Args {
     /// Only the messages posted by this run
     #[arg(long, env = "FOURNIL_MESSAGES_RUN")]
     run: Option<String>,
-    /// Only the messages posted from tickets of this milestone
-    #[arg(long, env = "FOURNIL_MESSAGES_MILESTONE")]
-    milestone: Option<String>,
     #[arg(long, env = "FOURNIL_MESSAGES_FORMAT", value_enum, default_value_t = Format::Text)]
     format: Format,
 }
@@ -55,7 +52,6 @@ impl Args {
             repository: self.repository.clone(),
             issue: self.issue,
             run: self.run.clone(),
-            milestone: self.milestone.clone(),
         }
     }
 }
@@ -117,16 +113,12 @@ fn render(events: &[Event], filter: &EventFilter, format: Format) -> String {
                 };
                 let _ = writeln!(
                     out,
-                    "{} {} {} from {} run {}{}",
+                    "{} {} {} from {} run {}",
                     message.time,
                     message.id,
                     posted.project,
                     posted.ticket.id(),
                     posted.run_id,
-                    posted
-                        .milestone
-                        .as_ref()
-                        .map_or_else(String::new, |m| format!(" milestone {m}")),
                 );
                 // The text is an agent's: escaped, it cannot drive the terminal.
                 let _ = writeln!(out, "  {:?}", posted.text);
@@ -180,7 +172,6 @@ mod tests {
                 project: "shop".into(),
                 run_id: "r1".into(),
                 role: "author".into(),
-                milestone: Some("1.2.0".into()),
                 text: text.into(),
             },
         )
@@ -220,7 +211,7 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "2026-12-13T10:00:00Z {FIRST} shop from github:acme/shop#1 run r1 milestone 1.2.0\n  \
+                "2026-12-13T10:00:00Z {FIRST} shop from github:acme/shop#1 run r1\n  \
                  \"currency is required\"\n  read 2026-12-13T10:00:00Z by github:acme/billing#7 run r2\n"
             )
         );

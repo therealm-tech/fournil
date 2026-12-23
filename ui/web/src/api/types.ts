@@ -5,7 +5,6 @@ export type SessionResponse = z.infer<typeof schemas.zSessionResponse>;
 export type ForgeResponse = z.infer<typeof schemas.zForgeResponse>;
 export type ProjectResponse = z.infer<typeof schemas.zProjectResponse>;
 export type RepositoryResponse = z.infer<typeof schemas.zRepositoryResponse>;
-export type MilestoneResponse = z.infer<typeof schemas.zMilestoneResponse>;
 export type TicketSummaryResponse = z.infer<typeof schemas.zTicketSummaryResponse>;
 export type TicketResponse = z.infer<typeof schemas.zTicketResponse>;
 export type TicketStateResponse = z.infer<typeof schemas.zTicketStateResponse>;
@@ -22,10 +21,6 @@ export type CostResponse = z.infer<typeof schemas.zCostResponse>;
 export type AmountResponse = z.infer<typeof schemas.zAmountResponse>;
 export type UnitResponse = z.infer<typeof schemas.zUnitResponse>;
 export type CostGroupResponse = z.infer<typeof schemas.zCostGroupResponse>;
-export type ReleaseResponse = z.infer<typeof schemas.zReleaseResponse>;
-export type ReleaseStateResponse = z.infer<typeof schemas.zReleaseStateResponse>;
-export type ReleaseCheckResponse = z.infer<typeof schemas.zReleaseCheckResponse>;
-export type MilestoneRepositoryResponse = z.infer<typeof schemas.zMilestoneRepositoryResponse>;
 export type ProblemResponse = z.infer<typeof schemas.zProblemResponse>;
 export type UpdateResponse = z.infer<typeof schemas.zUpdateResponse>;
 export type TokenResponse = z.infer<typeof schemas.zTokenResponse>;
@@ -56,7 +51,6 @@ export type RunsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlu
 export type MessagesQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugMessagesQuery>;
 export type EventsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugEventsQuery>;
 export type CostsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugCostsQuery>;
-export type ReleasesQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugReleasesQuery>;
 
 /** One page of any collection. */
 export type Page<Item> = Omit<z.infer<typeof schemas.zPage>, "items"> & { items: Item[] };

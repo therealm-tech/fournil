@@ -6,17 +6,14 @@
 
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/therealm-tech/fournil/badge)](https://scorecard.dev/viewer/?uri=github.com/therealm-tech/fournil)
 
-A software factory: coding agents work through your tickets, and a closed milestone ships a
-release.
+A software factory: coding agents work through your tickets, from a labelled issue to a
+merged pull request.
 
 ## Description
 
-You discuss a change with an AI, which turns it into tickets attached to a milestone. Fournil
-watches the tickets and takes them one by one: a coding agent implements each one, the change is
-reviewed, then merged. When a milestone closes, an agent makes the release commit and writes the
-release note, which Fournil checks against the merged pull requests and puts in the release pull
-request; once a person has read it and merged it, Fournil tags it and publishes the release with
-that note.
+You discuss a change with an AI, which turns it into tickets. You label the ones to do, and
+Fournil takes them in that order: a coding agent implements each one, another reviews the change,
+and it is merged once CI is green.
 
 It works on GitHub and GitLab, runs its agents on the host, in containers or in Kubernetes pods,
 and has a web UI where each team, in a workspace of its own, follows its tickets and brings its
@@ -28,9 +25,8 @@ the architecture, and the reference of every configuration key. A model reads it
 
 ## The need
 
-A coding agent handles one task at a time, when someone starts it. Getting a whole milestone done
-means picking each ticket, launching an agent, sending its work to review, merging, and remembering
-to cut the release once the last ticket closes.
+A coding agent handles one task at a time, when someone starts it. Getting a whole batch of
+tickets done means picking each one, launching an agent, sending its work to review and merging.
 
 Fournil runs that loop. The human work is deciding what to build.
 
@@ -110,8 +106,8 @@ fournil migrate
 fournil standalone --listen 0.0.0.0:8080 --public-url https://fournil.example.com
 ```
 
-Sign in as the super admin, create a workspace, attach the repositories, add a model provider,
-then label an issue that has a milestone `fournil::ready`. The
+Sign in as the super admin, create a workspace, attach the repositories, add a model provider, then
+label an issue `fournil::ready`. The
 [guides](https://therealm-tech.github.io/fournil/operate/deploy/) take it from there.
 
 ## Contributing

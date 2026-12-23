@@ -8,9 +8,9 @@ sidebar:
 Your own coding agent, the one you discuss a change with, files it as Fournil tickets through two
 pieces that work together:
 
-- **`fournil mcp`, an MCP server**, gives the agent the tools: `list_projects`,
-  `list_milestones` and `create_ticket`. It opens the issues itself and refuses a ticket it can
-  tell is wrong, such as one with no acceptance criterion or a milestone that is not open.
+- **`fournil mcp`, an MCP server**, gives the agent the tools: `list_projects` and `create_ticket`.
+  It opens the issues itself and refuses a ticket it can tell is wrong, such as one with no
+  acceptance criterion or a dependency outside its project.
 - **The [fournil-tickets](https://github.com/therealm-tech/fournil/blob/main/skills/fournil-tickets/SKILL.md)
   skill** says how to use them: one ticket per repository and per pull request, testable
   acceptance criteria, the order the tickets merge in.

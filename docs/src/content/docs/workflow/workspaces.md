@@ -71,33 +71,31 @@ flowchart TB
   s2 -.->|"B reads the log of this stay,<br/>its own runs and the forge now"| B["workspace B"]
 ```
 
-A workspace holds repositories of the configuration, one workspace at a time. Only an instance
-admin attaches one, at `PUT /api/v1/repositories/{id}/workspace`, and only an instance admin
-lists them all, with the workspace holding each, at `GET /api/v1/repositories`: an account that
-creates a workspace, and owns it, cannot attach to it a repository whose tickets, runs and
-transcripts it should not read. A workspace lists only the repositories it holds, and its owners
-and admins detach them. The attachment lives at the repository's address rather than the
-workspace's because the instance admin who sets it need not be a member, and a `PUT` of the
-holder states the outcome, so that a retry attaches nothing twice. A workspace reads of each
-what the log recorded from the moment it attached it until it detached it: tickets, runs,
-messages and who read them, releases, milestones and events from before, or while another
-workspace held it, stay out. A run and a broker message belong to the workspace they were
-charged to, which their `run.started`, `run.ended` and `message.posted` events name in
-`workspaceId`: that workspace reads them, and no other, whatever stay they fall in, so a run
-started while the repository changed hands shows with the plan and credential it ran under.
-Only an event that names no workspace falls back on the stays. What the forges say now, a ticket's label, title, pull request and
-who set it `ready`, a repository's milestones and published releases, it reads only of the
-repositories it holds: of one it detached, it reads the log alone, inside its stays. A ticket
-shows while the forge tracks it in a repository the workspace holds, or once the log names it
-inside a stay, and its state, questions, escalation reason, branch and milestone come from the
-log inside the stays: a former holder sees it as it stood when it left, a new holder nothing of
-what came before. A project shows with the repositories of it the workspace holds or held, and
-no other; `View` in [ui/src/view.rs](https://github.com/therealm-tech/fournil/blob/main/ui/src/view.rs) is the one place handlers read the index
-and the forges' snapshot through, and it applies these bounds. An event about no repository,
-such as the operator's daily spend, belongs to no workspace. For a viewer, the API itself
-withholds a ticket's questions and escalation reason, a release's note, why its note lists
-titles and why it is stuck, the free-text fields of events, broker messages and transcripts
-(403), and keeps the codes.
+A workspace holds repositories of the configuration, one workspace at a time. Only an instance admin
+attaches one, at `PUT /api/v1/repositories/{id}/workspace`, and only an instance admin lists them
+all, with the workspace holding each, at `GET /api/v1/repositories`: an account that creates a
+workspace, and owns it, cannot attach to it a repository whose tickets, runs and transcripts it
+should not read. A workspace lists only the repositories it holds, and its owners and admins detach
+them. The attachment lives at the repository's address rather than the workspace's because the
+instance admin who sets it need not be a member, and a `PUT` of the holder states the outcome, so
+that a retry attaches nothing twice. A workspace reads of each what the log recorded from the moment
+it attached it until it detached it: tickets, runs, messages and who read them, and events from
+before, or while another workspace held it, stay out. A run and a broker message belong to the
+workspace they were charged to, which their `run.started`, `run.ended` and `message.posted` events
+name in `workspaceId`: that workspace reads them, and no other, whatever stay they fall in, so a run
+started while the repository changed hands shows with the plan and credential it ran under. Only an
+event that names no workspace falls back on the stays. What the forges say now, a ticket's label,
+title, pull request and who set it `ready`, it reads only of the repositories it holds: of one it
+detached, it reads the log alone, inside its stays. A ticket shows while the forge tracks it in a
+repository the workspace holds, or once the log names it inside a stay, and its state, questions,
+escalation reason and branch come from the log inside the stays: a former holder sees it as it stood
+when it left, a new holder nothing of what came before. A project shows with the repositories of it
+the workspace holds or held, and no other; `View` in
+[ui/src/view.rs](https://github.com/therealm-tech/fournil/blob/main/ui/src/view.rs) is the one place
+handlers read the index and the forges' snapshot through, and it applies these bounds. An event
+about no repository, such as the operator's daily spend, belongs to no workspace. For a viewer, the
+API itself withholds a ticket's questions and escalation reason, the free-text fields of events,
+broker messages and transcripts (403), and keeps the codes.
 
 ## The workspace a ticket runs for
 
@@ -120,16 +118,14 @@ resets the count anyway, so moving a repository frees nothing a maintainer could
 
 ## Deleting a workspace
 
-Deleting a workspace records, in the transaction that deletes it, one row of
-`repository_purges` per stay of a repository in it: the repository, and when the stay began and
-ended. `fournil standalone` takes the pending purges before each pass
-([fournil/src/purge.rs](https://github.com/therealm-tech/fournil/blob/main/fournil/src/purge.rs)): it cancels the workspace's runs still going on
-the repository, release runs included, erases the directory of each run the workspace made
-there, bundle, manifests, transcript and engine state, and, unless another workspace holds the
-repository now, the runner's mirror and the publisher's clone of it; then it marks the purge
-done. A ticket run's manifest records the workspace its budget counts against, and a release
-run's manifest the workspace whose releaser it runs, which is how a purge tells the deleted
-workspace's runs from those another workspace made since. A run that recorded no workspace counts
-as the deleted workspace's when it started on the repository during the stay: a ticket run from
-its manifest, a release run from its `run.ended` in the event log. A purge that fails is taken
-again on the next pass, and erasing what is already gone changes nothing.
+Deleting a workspace records, in the transaction that deletes it, one row of `repository_purges` per
+stay of a repository in it: the repository, and when the stay began and ended. `fournil standalone`
+takes the pending purges before each pass
+([fournil/src/purge.rs](https://github.com/therealm-tech/fournil/blob/main/fournil/src/purge.rs)):
+it cancels the workspace's runs still going on the repository, erases the directory of each run the
+workspace made there, bundle, manifests, transcript and engine state, and, unless another workspace
+holds the repository now, the runner's mirror and the publisher's clone of it; then it marks the
+purge done. A run's manifest records the workspace its budget counts against, which is how a purge
+tells the deleted workspace's runs from those another workspace made since. A run that recorded no
+workspace counts as the deleted workspace's when it started on the repository during the stay. A
+purge that fails is taken again on the next pass, and erasing what is already gone changes nothing.

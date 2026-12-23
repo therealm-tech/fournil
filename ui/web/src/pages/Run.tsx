@@ -95,7 +95,7 @@ function Transcript({ run }: { run: RunResponse }) {
 function Aside({ run }: { run: RunResponse }) {
   const now = useNow(30_000);
   const { role } = useWorkspace();
-  const { data: ticket } = useTicket(run.ticketId ?? undefined);
+  const { data: ticket } = useTicket(run.ticketId);
   const messages = readsTranscripts(role);
   const sent = useMessageCount({ runId: run.id, direction: "sent" }, messages);
   const received = useMessageCount({ runId: run.id, direction: "received" }, messages);
@@ -170,9 +170,9 @@ function Aside({ run }: { run: RunResponse }) {
 
 /** "Attempt 2 of 4": the run's place among its ticket's runs of the same role. */
 function Attempt({ run }: { run: RunResponse }) {
-  const { data: ticket } = useTicket(run.ticketId ?? undefined);
+  const { data: ticket } = useTicket(run.ticketId);
   const runs = useRuns(
-    { ticketId: run.ticketId ?? "" },
+    { ticketId: run.ticketId },
     undefined,
     run.ticketId !== null && run.ticketId !== undefined,
   );
@@ -189,16 +189,12 @@ function Attempt({ run }: { run: RunResponse }) {
 }
 
 function Head({ run }: { run: RunResponse }) {
-  const { data: ticket } = useTicket(run.ticketId ?? undefined);
+  const { data: ticket } = useTicket(run.ticketId);
   return (
     <div className="stack">
-      {run.ticketId ? (
-        <WorkspaceLink to={ticketPath(run.ticketId)}>
-          {ticket ? `#${ticket.issue} ${ticket.title ?? ""}` : "Ticket"}
-        </WorkspaceLink>
-      ) : (
-        <span className="meta-l">Release {run.releaseVersion ?? ""}</span>
-      )}
+      <WorkspaceLink to={ticketPath(run.ticketId)}>
+        {ticket ? `#${ticket.issue} ${ticket.title ?? ""}` : "Ticket"}
+      </WorkspaceLink>
       <h1>
         Run{" "}
         <span className="mono" title={run.id}>

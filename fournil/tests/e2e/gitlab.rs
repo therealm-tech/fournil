@@ -106,21 +106,12 @@ impl Sandbox for Gitlab {
         }
     }
 
-    async fn create_milestone(&self, title: &str) -> u64 {
-        let milestone = self
-            .ok(Method::POST, "milestones", Some(json!({ "title": title })))
-            .await;
-        let id = milestone["id"].as_u64().unwrap();
-        self.created.record(Created::Milestone(id));
-        id
-    }
-
-    async fn create_issue(&self, title: &str, body: &str, milestone: u64) -> u64 {
+    async fn create_issue(&self, title: &str, body: &str) -> u64 {
         let issue = self
             .ok(
                 Method::POST,
                 "issues",
-                Some(json!({ "title": title, "description": body, "milestone_id": milestone })),
+                Some(json!({ "title": title, "description": body })),
             )
             .await;
         let iid = issue["iid"].as_u64().unwrap();
@@ -219,22 +210,6 @@ impl Sandbox for Gitlab {
         }
     }
 
-    async fn release(&self, tag: &str) -> Option<String> {
-        let (status, release) = self
-            .call(Method::GET, &format!("releases/{}", encode(tag)), None)
-            .await;
-        if !status.is_success() {
-            return None;
-        }
-        self.created.record(Created::Release(tag.to_owned()));
-        Some(
-            release["description"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-        )
-    }
-
     async fn clean_up(&self) {
         for created in self.created.take().into_iter().rev() {
             match created {
@@ -254,20 +229,6 @@ impl Sandbox for Gitlab {
                     self.call(
                         Method::DELETE,
                         &format!("repository/branches/{}", encode(&format!("fournil/{iid}"))),
-                        None,
-                    )
-                    .await;
-                }
-                Created::Milestone(id) => {
-                    self.call(Method::DELETE, &format!("milestones/{id}"), None)
-                        .await;
-                }
-                Created::Release(tag) => {
-                    self.call(Method::DELETE, &format!("releases/{}", encode(&tag)), None)
-                        .await;
-                    self.call(
-                        Method::DELETE,
-                        &format!("repository/tags/{}", encode(&tag)),
                         None,
                     )
                     .await;

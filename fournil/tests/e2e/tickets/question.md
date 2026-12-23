@@ -1,5 +1,5 @@
-Set `E2E_MARKER` in `fournil_sandbox/e2e.py` to the codename the maintainer picks for this
-release. The codename is not written anywhere yet: ask for it before writing any code.
+Set `E2E_MARKER` in `fournil_sandbox/e2e.py` to the codename the maintainer picks. The
+codename is not written anywhere yet: ask for it before writing any code.
 
 ## Acceptance criteria
 

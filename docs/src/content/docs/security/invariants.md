@@ -8,10 +8,10 @@ sidebar:
 What must hold for Fournil to be correct and safe. A change that breaks one of them is a bug,
 whatever the test suite says.
 
-- **An issue is worked on only when it carries `fournil::ready` applied by an account with
-  triage or write access**, as the forge's issue timeline reports it, and when it has a milestone.
-  Issue templates can apply labels for anyone, so the label alone is not enough. The operator can
-  also restrict tickets to an allowlist of authors.
+- **An issue is worked on only when it carries `fournil::ready` applied by an account with triage or
+  write access**, as the forge's issue timeline reports it. Issue templates can apply labels for
+  anyone, so the label alone is not enough. The operator can also restrict tickets to an allowlist
+  of authors.
 - **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
   and merges. The mirrors are fetched outside it and reach the agent read-only.
 - **Only the operator's configuration sets what a project reads.** A context declared in a
@@ -22,36 +22,29 @@ whatever the test suite says.
   from the ticket's repository.
 - **A run inherits nothing from an earlier run but the session it resumes.** No configuration,
   instruction or code an agent leaves in its engine state reaches a later run of the ticket.
-- **Preparing a workspace runs with the agent's privileges, never more.** Trusting the
-  repository's `mise.toml` is safe only because it grants nothing the agent does not already have:
-  only the author and the releaser, whose agents run commands, get its tools and its environment.
-  Instructions and `mise.toml` come from the ticket's repository alone, never from a mirror.
+- **Preparing a workspace runs with the agent's privileges, never more.** Trusting the repository's
+  `mise.toml` is safe only because it grants nothing the agent does not already have: only the
+  author, whose agent runs commands, gets its tools and its environment. Instructions and
+  `mise.toml` come from the ticket's repository alone, never from a mirror.
 - **A ticket's budget covers all its attempts**, its review included, and the ticket stops at
-  whichever of the budget or the attempt limit is reached first. Each profile's daily and
-  per-milestone caps, and the defaults', apply across their own tickets. A budget and its caps
-  count in the one unit it sets.
+  whichever of the budget or the attempt limit is reached first. Each profile's daily cap, and the
+  defaults', applies across its own tickets. A budget and its cap count in the one unit it sets.
 - **A budget in dollars never covers a model with no price**: the API refuses one, and an attempt
   whose model has lost its price goes to a person instead of starting.
 - **A profile label counts only when an account with triage access or more applied it last.**
 - **Auto-merge requires a required CI check on the repository** and every gate passing: green CI,
   the reviewer's `approve`, no sensitive path touched, a diff within the size limit, the budget
   not exceeded, and no pending change request from a person.
-- **Sensitive paths turn auto-merge off for the pull request**, they do not forbid the change.
-  They are the paths through which an agent could widen its own power or get around the gates: CI
+- **Sensitive paths turn auto-merge off for the pull request**, they do not forbid the change. They
+  are the paths through which an agent could widen its own power or get around the gates: CI
   definitions, `CODEOWNERS`, dependency manifests, `.agents/`, `.pi/`, `AGENTS.md`, `.claude/`,
-  `CLAUDE.md`, `mise.toml`, and any Fournil settings in the repository. A release skill lives
-  under `.agents/`. The built-in list is `DEFAULT_SENSITIVE_PATHS` in
-  [domain/src/config.rs](https://github.com/therealm-tech/fournil/blob/main/domain/src/config.rs);
-  a repository's [`sensitive_paths`](/reference/configuration/#projectsrepositories) add to it.
+  `CLAUDE.md`, `mise.toml`, and any Fournil settings in the repository. The built-in list is
+  `DEFAULT_SENSITIVE_PATHS` in
+  [domain/src/config.rs](https://github.com/therealm-tech/fournil/blob/main/domain/src/config.rs); a
+  repository's [`sensitive_paths`](/reference/configuration/#projectsrepositories) add to it.
 - **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
   dependency closed as not planned, or outside the ticket's project, sends the dependent ticket to
   `needs-human`.
-- **A repository Fournil releases publishes its artifacts from the tag**: its CI, started by the
-  tag `v<version>`, builds them and adds them to the release Fournil published, rather than
-  creating one. Fournil writes the version into the manifests in the release commit, and nothing
-  else in the repository is asked of it.
-- **Every line of a published note cites the release's pull requests**, unless a person edited
-  it in the release pull request.
 - **The reviewer never reaches the broker**: its run gets no token, and the broker refuses its
   role. It loads nothing but its base branch.
 - **A broker message is data, never an instruction**, wherever it is shown: to an agent framed as

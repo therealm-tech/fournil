@@ -4,10 +4,9 @@ use uuid::Uuid;
 use super::EventId;
 use crate::budget::{Amount, Unit};
 use crate::lifecycle::{Next, Requester, Trigger};
-use crate::outcome::{AuthorOutcome, Outcome, ReleaserOutcome, Role, SpecCheckOutcome, Verdict};
-use crate::release::Release;
+use crate::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
 use crate::repo::RepoRef;
-use crate::run::{Manifest, ReleaseRun, RunEnd, RunId};
+use crate::run::{Manifest, RunEnd, RunId};
 use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 /// Declares the closed type and its one-to-one map to the CloudEvents `type`, so that a type
@@ -74,11 +73,6 @@ catalogue! {
     AutoMergeEnabled(AutoMergeEnabled) = "tech.therealm.fournil.auto_merge.enabled",
     CiRestarted(CiRestarted) = "tech.therealm.fournil.ci.restarted",
     DailyBudgetExceeded(DailyBudgetExceeded) = "tech.therealm.fournil.daily_budget.exceeded",
-    MilestoneBudgetExceeded(MilestoneBudgetExceeded) = "tech.therealm.fournil.milestone_budget.exceeded",
-    MilestoneClosed(MilestoneClosed) = "tech.therealm.fournil.milestone.closed",
-    MilestoneStuck(MilestoneStuck) = "tech.therealm.fournil.milestone.stuck",
-    ReleasePullRequestOpened(ReleasePullRequestOpened) = "tech.therealm.fournil.release_pull_request.opened",
-    ReleasePublished(ReleasePublished) = "tech.therealm.fournil.release.published",
     MessagePosted(MessagePosted) = "tech.therealm.fournil.message.posted",
     MessageRead(MessageRead) = "tech.therealm.fournil.message.read",
     ConnectionExpiring(ConnectionExpiring) = "tech.therealm.fournil.connection.expiring",
@@ -86,8 +80,7 @@ catalogue! {
 
 impl EventKind {
     /// The CloudEvents `subject`: the ticket for every event about one ticket, so that its
-    /// story is a filter on the subject; otherwise the milestone, the release, the day or the
-    /// branch.
+    /// story is a filter on the subject; otherwise the day or the connection.
     #[must_use]
     pub fn subject(&self) -> String {
         match self {
@@ -96,53 +89,19 @@ impl EventKind {
             | Self::TicketEscalated(TicketEscalated { ticket, .. })
             | Self::TicketBudgetExceeded(TicketBudgetExceeded { ticket, .. })
             | Self::RunStarted(RunStarted { ticket, .. })
+            | Self::RunEnded(RunEnded { ticket, .. })
             | Self::QuestionsPosted(QuestionsPosted { ticket, .. })
             | Self::ReplyReceived(ReplyReceived { ticket, .. })
+            | Self::BranchPushed(BranchPushed { ticket, .. })
             | Self::PullRequestOpened(PullRequestOpened { ticket, .. })
             | Self::VerdictPosted(VerdictPosted { ticket, .. })
             | Self::AutoMergeEnabled(AutoMergeEnabled { ticket, .. })
             | Self::CiRestarted(CiRestarted { ticket, .. })
             | Self::MessagePosted(MessagePosted { ticket, .. })
             | Self::MessageRead(MessageRead { ticket, .. }) => ticket.subject(),
-            Self::RunEnded(ended) => ended.issue.map_or_else(
-                || {
-                    let version = ended.milestone.as_deref().unwrap_or_default();
-                    format!("release/{}@{version}", ended.repository.name())
-                },
-                |issue| ended.repository.ticket(issue).subject(),
-            ),
-            Self::BranchPushed(pushed) => pushed.issue.map_or_else(
-                || format!("branch/{}@{}", pushed.repository.name(), pushed.branch),
-                |issue| pushed.repository.ticket(issue).subject(),
-            ),
             Self::DailyBudgetExceeded(DailyBudgetExceeded { day, .. }) => {
                 format!("budget/daily/{day}")
             }
-            Self::MilestoneBudgetExceeded(MilestoneBudgetExceeded {
-                repository,
-                milestone,
-                ..
-            })
-            | Self::MilestoneClosed(MilestoneClosed {
-                repository,
-                milestone,
-                ..
-            })
-            | Self::MilestoneStuck(MilestoneStuck {
-                repository,
-                milestone,
-                ..
-            }) => format!("milestone/{}@{milestone}", repository.name()),
-            Self::ReleasePullRequestOpened(ReleasePullRequestOpened {
-                repository,
-                version,
-                ..
-            })
-            | Self::ReleasePublished(ReleasePublished {
-                repository,
-                version,
-                ..
-            }) => format!("release/{}@{version}", repository.name()),
             Self::ConnectionExpiring(ConnectionExpiring { connection_id, .. }) => {
                 format!("connection/{connection_id}")
             }
@@ -158,50 +117,8 @@ impl EventKind {
                 | Self::TicketEscalated(_)
                 | Self::TicketBudgetExceeded(_)
                 | Self::DailyBudgetExceeded(_)
-                | Self::MilestoneBudgetExceeded(_)
-                | Self::MilestoneStuck(_)
-                | Self::ReleasePullRequestOpened(_)
-                | Self::ReleasePublished(_)
                 | Self::ConnectionExpiring(_)
         )
-    }
-}
-
-/// A repository, as the top-level `forge` and `repository` fields of an event's data.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Repository {
-    pub forge: String,
-    pub repository: String,
-}
-
-impl Repository {
-    /// `<forge>:<path>`, as fournil names a repository everywhere else.
-    #[must_use]
-    pub fn name(&self) -> String {
-        format!("{}:{}", self.forge, self.repository)
-    }
-
-    #[must_use]
-    pub fn repo(&self) -> RepoRef {
-        RepoRef::new(&self.forge, &self.repository)
-    }
-
-    fn ticket(&self, issue: u64) -> Ticket {
-        Ticket {
-            forge: self.forge.clone(),
-            repository: self.repository.clone(),
-            issue,
-        }
-    }
-}
-
-impl From<&RepoRef> for Repository {
-    fn from(repo: &RepoRef) -> Self {
-        Self {
-            forge: repo.forge.0.clone(),
-            repository: repo.path.clone(),
-        }
     }
 }
 
@@ -425,21 +342,18 @@ pub struct RunStarted {
     pub title: Option<String>,
 }
 
-/// An agent run is over, with what it spent: a ticket's, `issue` set, or a releaser's, whose
-/// milestone is the version it releases.
+/// An agent run is over, with what it spent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunEnded {
     #[serde(flatten)]
-    pub repository: Repository,
-    pub issue: Option<u64>,
-    /// The workspace the run was charged to, or whose releaser it ran. Absent from an event
+    pub ticket: Ticket,
+    /// The workspace the run was charged to. Absent from an event
     /// written before workspaces.
     #[serde(default)]
     pub workspace_id: Option<Uuid>,
     pub run_id: String,
     pub role: String,
-    pub milestone: Option<String>,
     /// `finished`, `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that
     /// died with fournil.
     pub end: String,
@@ -465,12 +379,10 @@ impl RunEnded {
     pub fn new(run: &Manifest) -> Self {
         let (end, outcome) = end_names(run.end.as_ref());
         Self {
-            repository: (&run.ticket.repo).into(),
-            issue: Some(run.ticket.issue.0),
+            ticket: (&run.ticket).into(),
             workspace_id: run.charge.as_ref().map(|c| c.workspace),
             run_id: run.run.0.clone(),
             role: role_name(run.role).to_owned(),
-            milestone: run.milestone.clone(),
             end: end.to_owned(),
             outcome: outcome.map(str::to_owned),
             cost_usd: run.usage.cost.map(|c| c.0),
@@ -478,26 +390,6 @@ impl RunEnded {
             cost_complete: cost_complete(run.end.as_ref()),
             started_at: run.started_at,
             ended_at: run.ended_at,
-        }
-    }
-
-    #[must_use]
-    pub fn release(release: &Release, id: &RunId, workspace: Uuid, run: &ReleaseRun) -> Self {
-        let (end, outcome) = end_names(Some(&run.end));
-        Self {
-            repository: (&release.repo).into(),
-            issue: None,
-            workspace_id: Some(workspace),
-            run_id: id.0.clone(),
-            role: role_name(Role::Releaser).to_owned(),
-            milestone: Some(release.version.to_string()),
-            end: end.to_owned(),
-            outcome: outcome.map(str::to_owned),
-            cost_usd: run.usage.cost.map(|c| c.0),
-            tokens: run.usage.tokens.0,
-            cost_complete: cost_complete(Some(&run.end)),
-            started_at: run.started_at,
-            ended_at: Some(run.ended_at),
         }
     }
 }
@@ -522,7 +414,6 @@ pub fn role_name(role: Role) -> &'static str {
         Role::SpecCheck => "spec_check",
         Role::Author => "author",
         Role::Reviewer => "reviewer",
-        Role::Releaser => "releaser",
     }
 }
 
@@ -547,13 +438,12 @@ pub struct ReplyReceived {
     pub from: String,
 }
 
-/// The publisher pushed a ticket's branch, `issue` set, or a release's.
+/// The publisher pushed a ticket's branch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BranchPushed {
     #[serde(flatten)]
-    pub repository: Repository,
-    pub issue: Option<u64>,
+    pub ticket: Ticket,
     pub run_id: Option<String>,
     pub branch: String,
     pub tip: String,
@@ -594,12 +484,10 @@ pub fn outcome_name(outcome: &Outcome) -> &'static str {
         Outcome::SpecCheck(SpecCheckOutcome::Ready) => "ready",
         Outcome::SpecCheck(SpecCheckOutcome::NeedsInput { .. })
         | Outcome::Author(AuthorOutcome::NeedsInput { .. }) => "needs_input",
-        Outcome::Author(AuthorOutcome::Done { .. })
-        | Outcome::Releaser(ReleaserOutcome::Done { .. }) => "done",
+        Outcome::Author(AuthorOutcome::Done { .. }) => "done",
         Outcome::Author(AuthorOutcome::NothingToDo { .. }) => "nothing_to_do",
         Outcome::Author(AuthorOutcome::Flaky { .. }) => "flaky",
-        Outcome::Author(AuthorOutcome::Failed { .. })
-        | Outcome::Releaser(ReleaserOutcome::Failed { .. }) => "failed",
+        Outcome::Author(AuthorOutcome::Failed { .. }) => "failed",
         Outcome::Reviewer(verdict) => verdict_name(verdict),
     }
 }
@@ -653,72 +541,6 @@ pub struct DailyBudgetExceeded {
     pub spending: Spending,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MilestoneBudgetExceeded {
-    #[serde(flatten)]
-    pub repository: Repository,
-    pub milestone: String,
-    /// The profile whose cap it is; absent for the workspace's defaults.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
-    #[serde(flatten)]
-    pub spending: Spending,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MilestoneClosed {
-    #[serde(flatten)]
-    pub repository: Repository,
-    pub milestone: String,
-}
-
-/// A milestone closed with open issues, which is not released, a release that cannot go on,
-/// or a milestone that another repository's tickets have waited on too long.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MilestoneStuck {
-    #[serde(flatten)]
-    pub repository: Repository,
-    pub milestone: String,
-    pub reason: String,
-}
-
-/// The release pull request is open, for a person to merge.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleasePullRequestOpened {
-    #[serde(flatten)]
-    pub repository: Repository,
-    pub version: String,
-    pub run_id: String,
-    pub pull_request: u64,
-    pub url: String,
-    /// How the note in its body was written; absent from the events of a fournil that did not
-    /// record it.
-    pub note: Option<ReleaseNoteSource>,
-}
-
-/// Where the note a release pull request opened with comes from.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "source", rename_all = "snake_case")]
-pub enum ReleaseNoteSource {
-    /// The releaser's note, checked against the release's pull requests.
-    Releaser,
-    /// The pull requests by title, the releaser's note set aside for `reason`.
-    Titles { reason: String },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReleasePublished {
-    #[serde(flatten)]
-    pub repository: Repository,
-    pub version: String,
-    pub url: String,
-}
-
 /// An agent shared a fact with the other tickets of its project, in its workspace, through the
 /// broker. The text is the agent's own words: data for whoever reads it, never an instruction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -733,7 +555,6 @@ pub struct MessagePosted {
     pub project: String,
     pub run_id: String,
     pub role: String,
-    pub milestone: Option<String>,
     pub text: String,
 }
 

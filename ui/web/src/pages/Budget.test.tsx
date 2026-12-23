@@ -23,8 +23,6 @@ describe("Budget", () => {
       "$10",
       "4",
       "$80",
-      "—",
-      "$5",
     ]);
     expect((await row("local")).getAllByRole("cell")[1]).toHaveTextContent("2M tokens");
     expect(screen.queryByRole("link", { name: "Edit on Profiles" })).not.toBeInTheDocument();

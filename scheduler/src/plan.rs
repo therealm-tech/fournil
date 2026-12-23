@@ -23,14 +23,10 @@ pub struct Plan<'w> {
 }
 
 impl<'w> Plan<'w> {
-    /// The model of `role`: the profile's when it sets one, the defaults' otherwise. The
-    /// releaser always takes the defaults'.
+    /// The model of `role`: the profile's when it sets one, the defaults' otherwise.
     #[must_use]
     pub fn model(&self, role: Role) -> Option<&'w ModelChoice> {
-        let own = self
-            .profile_models
-            .filter(|_| role != Role::Releaser)
-            .and_then(|models| models.get(&role));
+        let own = self.profile_models.and_then(|models| models.get(&role));
         own.or_else(|| self.defaults.models.get(&role))
     }
 

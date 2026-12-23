@@ -1,6 +1,6 @@
 [package]
 name = "fournil"
-description = "A headless software factory: coding agents work through your tickets, and a closed milestone ships a release"
+description = "A headless software factory: coding agents work through your tickets"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true

@@ -39,7 +39,6 @@ export const zBudgetUnitResponse = z.enum(['usd', 'tokens']);
 export const zBudgetRequest = z.object({
     attempts: z.int().gte(1).lte(100),
     perDay: z.number().nullish(),
-    perMilestone: z.number().nullish(),
     perTicket: z.number(),
     unit: zBudgetUnitResponse
 });
@@ -47,8 +46,6 @@ export const zBudgetRequest = z.object({
 export const zBudgetResponse = z.object({
     attempts: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perDay: z.number().nullish(),
-    perMilestone: z.number().nullish(),
-    perRelease: z.number().nullish(),
     perTicket: z.number(),
     unit: zBudgetUnitResponse
 });
@@ -63,7 +60,6 @@ export const zCiResponse = z.union([
 export const zCostGrouping = z.enum([
     'day',
     'ticket',
-    'milestone',
     'repository',
     'project'
 ]);
@@ -143,18 +139,6 @@ export const zDeclaredModelRequest = z.object({
     id: z.string().min(1).max(200),
     inputUsdPerMtok: z.number().gte(0).nullish(),
     outputUsdPerMtok: z.number().gte(0).nullish()
-});
-
-/**
- * The defaults' budget: a profile's, and the release budget.
- */
-export const zDefaultBudgetRequest = z.object({
-    attempts: z.int().gte(1).lte(100),
-    perDay: z.number().nullish(),
-    perMilestone: z.number().nullish(),
-    perRelease: z.number(),
-    perTicket: z.number(),
-    unit: zBudgetUnitResponse
 });
 
 export const zForgeConnectionKindResponse = z.union([
@@ -247,32 +231,11 @@ export const zMessageDirection = z.union([
 
 export const zMessagesQuery = z.object({
     direction: zMessageDirection.nullish(),
-    milestoneTitle: z.string().nullish(),
     projectName: z.string().nullish(),
     q: z.string().nullish(),
     repositoryId: z.string().nullish(),
     runId: z.string().nullish(),
     ticketId: z.string().nullish()
-});
-
-export const zMilestonePath = z.object({
-    milestoneTitle: z.string(),
-    projectName: z.string()
-});
-
-export const zMilestoneStateResponse = z.union([
-    z.literal('open'),
-    z.literal('closed')
-]);
-
-export const zMilestoneTicketsResponse = z.object({
-    merged: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    open: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
-});
-
-export const zMilestonesQuery = z.object({
-    state: z.string().nullish()
 });
 
 /**
@@ -288,7 +251,6 @@ export const zModelChoiceRequest = z.object({
  */
 export const zDefaultModelsRequest = z.object({
     author: zModelChoiceRequest,
-    releaser: zModelChoiceRequest,
     reviewer: zModelChoiceRequest,
     specCheck: zModelChoiceRequest
 });
@@ -301,7 +263,6 @@ export const zModelChoiceResponse = z.object({
 
 export const zDefaultModelsResponse = z.object({
     author: zModelChoiceResponse.nullish(),
-    releaser: zModelChoiceResponse.nullish(),
     reviewer: zModelChoiceResponse.nullish(),
     specCheck: zModelChoiceResponse.nullish()
 });
@@ -337,7 +298,7 @@ export const zModelResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage20 = z.object({
+export const zPage19 = z.object({
     items: z.array(zCostGroupResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -384,8 +345,7 @@ export const zProblemResponse = z.object({
 });
 
 /**
- * The models a profile sets: a role left out follows the defaults. The releaser always
- * takes its default model.
+ * The models a profile sets: a role left out follows the defaults.
  */
 export const zProfileModelsRequest = z.object({
     author: zModelChoiceRequest.nullish(),
@@ -410,10 +370,6 @@ export const zProfileModelsResponse = z.object({
 
 export const zProfilePath = z.object({
     profileName: z.string()
-});
-
-export const zProjectMilestonesPath = z.object({
-    projectName: z.string()
 });
 
 export const zProjectPath = z.object({
@@ -450,55 +406,6 @@ export const zPullRequestResponse = z.object({
     url: z.string()
 });
 
-export const zReleaseCheck = z.enum([
-    'closed_ticket',
-    'no_open_ticket',
-    'default_branch_green',
-    'grace_elapsed'
-]);
-
-export const zReleaseCheckResponse = z.object({
-    check: zReleaseCheck,
-    detail: z.string().nullish(),
-    passed: z.boolean()
-});
-
-export const zReleaseNoteSourceResponse = z.union([
-    z.literal('releaser'),
-    z.literal('titles')
-]);
-
-export const zReleaseReadinessResponse = z.object({
-    autoRelease: z.boolean(),
-    checks: z.array(zReleaseCheckResponse)
-});
-
-/**
- * The milestone in one repository.
- */
-export const zMilestoneRepositoryResponse = z.object({
-    closedTickets: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    nextRelease: zReleaseReadinessResponse.nullish(),
-    open: z.boolean(),
-    openTickets: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    repositoryId: z.string(),
-    url: z.string()
-});
-
-export const zReleaseStateResponse = z.union([
-    z.enum(['published']),
-    z.literal('preparing'),
-    z.literal('awaiting_merge'),
-    z.literal('stuck')
-]);
-
-export const zReleasesQuery = z.object({
-    projectName: z.string().nullish(),
-    repositoryId: z.string().nullish(),
-    state: z.string().nullish(),
-    version: z.string().nullish()
-});
-
 export const zRepositoriesQuery = z.object({
     projectName: z.string().nullish(),
     q: z.string().nullish()
@@ -514,7 +421,6 @@ export const zRepositoryPath = z.object({
 export const zRepositoryResponse = z.object({
     activeRuns: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     autoMerge: z.boolean(),
-    autoRelease: z.boolean(),
     concurrency: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     forgeId: z.string(),
     id: z.string(),
@@ -536,8 +442,7 @@ export const zPage13 = z.object({
 export const zRoleResponse = z.enum([
     'spec_check',
     'author',
-    'reviewer',
-    'releaser'
+    'reviewer'
 ]);
 
 export const zRunEndResponse = z.union([
@@ -586,7 +491,6 @@ export const zTicketStateResponse = z.union([
 
 export const zTicketsQuery = z.object({
     attention: z.boolean().nullish(),
-    milestoneTitle: z.string().nullish(),
     profileName: z.string().nullish(),
     projectName: z.string().nullish(),
     q: z.string().nullish(),
@@ -609,7 +513,6 @@ export const zAttentionResponse = z.object({
 
 export const zCostsQuery = z.object({
     groupBy: zCostGrouping,
-    milestoneTitle: z.string().nullish(),
     projectName: z.string().nullish(),
     repositoryId: z.string().nullish(),
     since: zTime.nullish(),
@@ -654,7 +557,6 @@ export const zEventResponse = z.object({
 });
 
 export const zEventsQuery = z.object({
-    milestoneTitle: z.string().nullish(),
     needsAttention: z.boolean().nullish(),
     projectName: z.string().nullish(),
     repositoryId: z.string().nullish(),
@@ -719,7 +621,6 @@ export const zMessageReadResponse = z.object({
  */
 export const zMessageResponse = z.object({
     id: z.string(),
-    milestoneTitle: z.string().nullish(),
     postedAt: zTime,
     projectName: z.string(),
     reads: z.array(zMessageReadResponse),
@@ -728,22 +629,6 @@ export const zMessageResponse = z.object({
     runId: z.string(),
     text: z.string(),
     ticketId: z.string()
-});
-
-/**
- * The milestones of one title across the repositories of a project.
- */
-export const zMilestoneResponse = z.object({
-    closedAt: zTime.nullish(),
-    cost: zCostResponse,
-    projectName: z.string(),
-    repositories: z.array(zMilestoneRepositoryResponse),
-    runs: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    startedAt: zTime.nullish(),
-    state: zMilestoneStateResponse,
-    tickets: zMilestoneTicketsResponse,
-    ticketsNeedingAPerson: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    title: z.string()
 });
 
 /**
@@ -764,17 +649,7 @@ export const zModelProviderResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage14 = z.object({
-    items: z.array(zMilestoneResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
-});
-
-/**
- * One page of a collection.
- */
-export const zPage18 = z.object({
+export const zPage17 = z.object({
     items: z.array(zMessageResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -784,7 +659,7 @@ export const zPage18 = z.object({
 /**
  * One page of a collection.
  */
-export const zPage19 = z.object({
+export const zPage18 = z.object({
     items: z.array(zEventResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -840,42 +715,6 @@ export const zPage11 = z.object({
     total: z.int().gte(0)
 });
 
-export const zReleasePullRequestResponse = z.object({
-    number: z.int().gte(0),
-    openedAt: zTime,
-    url: z.string()
-});
-
-/**
- * The release of one repository's closed milestone: a release pull request a person merges,
- * then a tag on its merge commit and the forge's release.
- */
-export const zReleaseResponse = z.object({
-    cost: zCostResponse,
-    noteReason: z.string().nullish(),
-    noteSource: zReleaseNoteSourceResponse.nullish(),
-    notes: z.string().nullish(),
-    publishedAt: zTime.nullish(),
-    pullRequest: zReleasePullRequestResponse.nullish(),
-    reason: z.string().nullish(),
-    releaserCost: zCostResponse,
-    releaserRunIds: z.array(z.string()),
-    repositoryId: z.string(),
-    state: zReleaseStateResponse,
-    url: z.string().nullish(),
-    version: z.string()
-});
-
-/**
- * One page of a collection.
- */
-export const zPage21 = z.object({
-    items: z.array(zReleaseResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
-});
-
 /**
  * A run, with what only its own page shows.
  */
@@ -887,17 +726,16 @@ export const zRunResponse = z.object({
     id: z.string(),
     model: z.string(),
     outcome: z.string().nullish(),
-    releaseVersion: z.string().nullish(),
     repositoryId: z.string(),
     resumed: z.boolean(),
     role: zRoleResponse,
     session: z.string().nullish(),
     startedAt: zTime,
-    ticketId: z.string().nullish()
+    ticketId: z.string()
 });
 
 /**
- * One run of an agent: on a ticket, or making a release commit.
+ * One run of an agent on a ticket.
  */
 export const zRunSummaryResponse = z.object({
     cost: zCostResponse,
@@ -906,18 +744,17 @@ export const zRunSummaryResponse = z.object({
     id: z.string(),
     model: z.string(),
     outcome: z.string().nullish(),
-    releaseVersion: z.string().nullish(),
     repositoryId: z.string(),
     resumed: z.boolean(),
     role: zRoleResponse,
     startedAt: zTime,
-    ticketId: z.string().nullish()
+    ticketId: z.string()
 });
 
 /**
  * One page of a collection.
  */
-export const zPage16 = z.object({
+export const zPage15 = z.object({
     items: z.array(zRunSummaryResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -926,7 +763,6 @@ export const zPage16 = z.object({
 
 export const zRunsQuery = z.object({
     active: z.boolean().nullish(),
-    milestoneTitle: z.string().nullish(),
     projectName: z.string().nullish(),
     repositoryId: z.string().nullish(),
     since: zTime.nullish(),
@@ -948,7 +784,6 @@ export const zTicketResponse = z.object({
     dependsOn: z.array(z.string()),
     id: z.string(),
     issue: z.int().gte(0),
-    milestoneTitle: z.string().nullish(),
     profileName: z.string().nullish(),
     pullRequest: zPullRequestResponse.nullish(),
     readyBy: z.string().nullish(),
@@ -974,7 +809,6 @@ export const zTicketSummaryResponse = z.object({
     dependsOn: z.array(z.string()),
     id: z.string(),
     issue: z.int().gte(0),
-    milestoneTitle: z.string().nullish(),
     profileName: z.string().nullish(),
     pullRequest: zPullRequestResponse.nullish(),
     repositoryId: z.string(),
@@ -987,7 +821,7 @@ export const zTicketSummaryResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage15 = z.object({
+export const zPage14 = z.object({
     items: z.array(zTicketSummaryResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -1043,7 +877,7 @@ export const zTranscriptEntryResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage17 = z.object({
+export const zPage16 = z.object({
     items: z.array(zTranscriptEntryResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -1061,7 +895,6 @@ export const zUnitResponse = z.enum(['usd', 'tokens']);
 export const zBudgetsResponse = z.object({
     attempts: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     daily: zAmountResponse.nullish(),
-    perMilestone: zAmountResponse.nullish(),
     perTicket: zAmountResponse,
     unit: zUnitResponse
 });
@@ -1117,7 +950,7 @@ export const zPage10 = z.object({
  * The default models and budget of the workspace, both replaced.
  */
 export const zUpdateDefaultsRequest = z.object({
-    budget: zDefaultBudgetRequest,
+    budget: zBudgetRequest,
     models: zDefaultModelsRequest
 });
 
@@ -1869,40 +1702,12 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdPath = 
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdResponse = zRepositoryResponse;
 
-export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesPath = z.object({
-    workspaceSlug: z.string(),
-    projectName: z.string()
-});
-
-export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesQuery = z.object({
-    state: z.string().optional(),
-    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
-    perPage: z.int().gte(1).lte(100).optional()
-});
-
-/**
- * One page of a collection.
- */
-export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesResponse = zPage14;
-
-export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesByMilestoneTitlePath = z.object({
-    workspaceSlug: z.string(),
-    milestoneTitle: z.string(),
-    projectName: z.string()
-});
-
-/**
- * The milestones of one title across the repositories of a project.
- */
-export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesByMilestoneTitleResponse = zMilestoneResponse;
-
 export const zGetApiV1WorkspacesByWorkspaceSlugTicketsPath = z.object({
     workspaceSlug: z.string()
 });
 
 export const zGetApiV1WorkspacesByWorkspaceSlugTicketsQuery = z.object({
     attention: z.boolean().optional(),
-    milestoneTitle: z.string().optional(),
     profileName: z.string().optional(),
     projectName: z.string().optional(),
     q: z.string().optional(),
@@ -1915,7 +1720,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugTicketsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugTicketsResponse = zPage15;
+export const zGetApiV1WorkspacesByWorkspaceSlugTicketsResponse = zPage14;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugTicketsByTicketIdPath = z.object({
     workspaceSlug: z.string(),
@@ -1933,7 +1738,6 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRunsPath = z.object({
 
 export const zGetApiV1WorkspacesByWorkspaceSlugRunsQuery = z.object({
     active: z.boolean().optional(),
-    milestoneTitle: z.string().optional(),
     projectName: z.string().optional(),
     repositoryId: z.string().optional(),
     since: zTime.optional(),
@@ -1945,7 +1749,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRunsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugRunsResponse = zPage16;
+export const zGetApiV1WorkspacesByWorkspaceSlugRunsResponse = zPage15;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugRunsByRunIdPath = z.object({
     workspaceSlug: z.string(),
@@ -1970,7 +1774,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRunsByRunIdTranscriptQuery = z.ob
 /**
  * One page of a collection.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugRunsByRunIdTranscriptResponse = zPage17;
+export const zGetApiV1WorkspacesByWorkspaceSlugRunsByRunIdTranscriptResponse = zPage16;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugMessagesPath = z.object({
     workspaceSlug: z.string()
@@ -1978,7 +1782,6 @@ export const zGetApiV1WorkspacesByWorkspaceSlugMessagesPath = z.object({
 
 export const zGetApiV1WorkspacesByWorkspaceSlugMessagesQuery = z.object({
     direction: zMessageDirection.optional(),
-    milestoneTitle: z.string().optional(),
     projectName: z.string().optional(),
     q: z.string().optional(),
     repositoryId: z.string().optional(),
@@ -1991,14 +1794,13 @@ export const zGetApiV1WorkspacesByWorkspaceSlugMessagesQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugMessagesResponse = zPage18;
+export const zGetApiV1WorkspacesByWorkspaceSlugMessagesResponse = zPage17;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugEventsPath = z.object({
     workspaceSlug: z.string()
 });
 
 export const zGetApiV1WorkspacesByWorkspaceSlugEventsQuery = z.object({
-    milestoneTitle: z.string().optional(),
     needsAttention: z.boolean().optional(),
     projectName: z.string().optional(),
     repositoryId: z.string().optional(),
@@ -2014,7 +1816,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugEventsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugEventsResponse = zPage19;
+export const zGetApiV1WorkspacesByWorkspaceSlugEventsResponse = zPage18;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugCostsPath = z.object({
     workspaceSlug: z.string()
@@ -2022,7 +1824,6 @@ export const zGetApiV1WorkspacesByWorkspaceSlugCostsPath = z.object({
 
 export const zGetApiV1WorkspacesByWorkspaceSlugCostsQuery = z.object({
     groupBy: zCostGrouping,
-    milestoneTitle: z.string().optional(),
     projectName: z.string().optional(),
     repositoryId: z.string().optional(),
     since: zTime.optional(),
@@ -2035,25 +1836,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugCostsQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugCostsResponse = zPage20;
-
-export const zGetApiV1WorkspacesByWorkspaceSlugReleasesPath = z.object({
-    workspaceSlug: z.string()
-});
-
-export const zGetApiV1WorkspacesByWorkspaceSlugReleasesQuery = z.object({
-    projectName: z.string().optional(),
-    repositoryId: z.string().optional(),
-    state: z.string().optional(),
-    version: z.string().optional(),
-    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
-    perPage: z.int().gte(1).lte(100).optional()
-});
-
-/**
- * One page of a collection.
- */
-export const zGetApiV1WorkspacesByWorkspaceSlugReleasesResponse = zPage21;
+export const zGetApiV1WorkspacesByWorkspaceSlugCostsResponse = zPage19;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugUpdatesPath = z.object({
     workspaceSlug: z.string()

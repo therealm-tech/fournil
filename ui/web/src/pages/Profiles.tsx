@@ -26,14 +26,14 @@ import { Empty, Loaded, Loading } from "../components/states";
 import {
   amount,
   type BudgetDraft,
-  PROFILE_ROLES,
-  type ProfileRole,
+  MODEL_ROLES,
+  type ModelRole,
   ROLE_LABELS,
   showAmount,
 } from "../models";
 import { WorkspaceLink } from "../workspace";
 
-type ProfileModels = Partial<Record<ProfileRole, ModelChoiceRequest>>;
+type ProfileModels = Partial<Record<ModelRole, ModelChoiceRequest>>;
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
@@ -43,13 +43,12 @@ function budgetRequest(draft: BudgetDraft): BudgetRequest {
     perTicket: Number(draft.perTicket),
     attempts: Number(draft.attempts),
     perDay: amount(draft.perDay),
-    perMilestone: amount(draft.perMilestone),
   };
 }
 
 function modelsOf(profile: ProfileResponse | undefined): ProfileModels {
   const models: ProfileModels = {};
-  for (const role of PROFILE_ROLES) {
+  for (const role of MODEL_ROLES) {
     const choice = profile?.models[role];
     if (choice) models[role] = { providerId: choice.providerId, model: choice.model };
   }
@@ -115,7 +114,7 @@ function ProfileForm({ defaults, choices, profile, onDone }: ProfileFormProps) {
       <fieldset className="stack-l">
         <legend>Models</legend>
         <div className="filters">
-          {PROFILE_ROLES.map((role) => {
+          {MODEL_ROLES.map((role) => {
             const fallback = defaults.models[role];
             return (
               <ModelSelect
@@ -163,7 +162,7 @@ function ProfileRow({
         </span>
         {remove.error ? <ModelFailure error={remove.error} /> : null}
       </th>
-      {PROFILE_ROLES.map((role) => {
+      {MODEL_ROLES.map((role) => {
         const choice = profile.models[role];
         const fallback = defaults.models[role];
         return (
@@ -215,7 +214,7 @@ function ProfileList({
           <thead>
             <tr>
               <th scope="col">Profile</th>
-              {PROFILE_ROLES.map((role) => (
+              {MODEL_ROLES.map((role) => (
                 <th key={role} scope="col">
                   {ROLE_LABELS[role]}
                 </th>

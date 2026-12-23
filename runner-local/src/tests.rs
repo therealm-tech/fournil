@@ -4,15 +4,14 @@ use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
 use domain::budget::{Amount, Tokens, Usage};
-use domain::outcome::{AuthorOutcome, Outcome, ReleaserOutcome};
+use domain::outcome::{AuthorOutcome, Outcome};
 use domain::ports::broker::{BrokerAccess, MockBroker};
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader, StopReason};
 use domain::ports::gateway::{GatewayAccess, MockModelGateway};
-use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
 use domain::repo::RepoRef;
 use domain::run::{
-    Charge, CommitId, GitRemote, MirrorSpec, Model, ModelAccess, ReleaseManifest, RunInput,
-    RunModel, TargetSpec, TicketText, Usd, WorkspaceSpec,
+    Charge, CommitId, GitRemote, MirrorSpec, Model, ModelAccess, RunInput, RunModel, TargetSpec,
+    TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
 use domain::ticket::IssueNumber;
@@ -94,32 +93,9 @@ fn read_fake_line(line: &str) -> PortResult<Option<EngineEvent>> {
             reason: StopReason::BudgetSpent,
             session: Some(session()),
         }),
-        "release_done" => Some(EngineEvent::Finished {
-            outcome: Outcome::Releaser(ReleaserOutcome::Done { note: note() }),
-            session: session(),
-        }),
-        "release_failed" => Some(EngineEvent::Finished {
-            outcome: Outcome::Releaser(ReleaserOutcome::Failed {
-                reason: "no lockfile tool".into(),
-            }),
-            session: session(),
-        }),
         "garbage" => return Err(PortError::Other("unreadable outcome".into())),
         _ => None,
     })
-}
-
-/// The note the fake releaser writes.
-fn note() -> ReleaseNote {
-    ReleaseNote {
-        sections: vec![NoteSection {
-            section: SectionKind::Features,
-            lines: vec![NoteLine {
-                text: "Carts".into(),
-                pull_requests: vec![8],
-            }],
-        }],
-    }
 }
 
 /// The workspace's model credential, which only the gateway holds.
@@ -163,25 +139,14 @@ fn gateway(counted: &watch::Sender<Usage>) -> MockModelGateway {
     gateway
 }
 
-/// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories; as
-/// the releaser, `$STATE` only. A session's files are under `sessions/<session>/`.
+/// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories. A
+/// session's files are under `sessions/<session>/`.
 fn engine(script: &str) -> MockEngine {
     let script = script.to_owned();
     let mut engine = MockEngine::new();
     engine
         .expect_holds_session()
         .returning(|path, session| path.starts_with(Path::new("sessions").join(&session.0)));
-    let release_script = script.clone();
-    engine
-        .expect_release_invocation()
-        .returning(move |_, engine_state, gateway| Invocation {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), release_script.clone()],
-            env: vec![("STATE".into(), engine_state.display().to_string())],
-            secret_env: vec![("MODEL_API_KEY".into(), gateway.token.clone())],
-            stdin: Some("the release".into()),
-            files: Vec::new(),
-        });
     engine
         .expect_invocation()
         .returning(move |_, dirs, gateway, broker| Invocation {
@@ -298,7 +263,6 @@ impl Fixture {
                 issue: IssueNumber(7),
             },
             role: Role::Author,
-            milestone: Some("1.2.0".into()),
             model: model("claude-opus-5-5"),
             budget: Amount::Usd(Usd(5.0)),
             charge: Charge {
@@ -399,7 +363,7 @@ async fn bundles_the_commits_of_an_author_who_is_done() {
 }
 
 #[tokio::test]
-async fn records_the_session_cost_and_milestone_of_a_run() {
+async fn records_the_session_and_cost_of_a_run() {
     let fx = Fixture::new();
     fx.counting(usage(0.5));
     let runner = fx.runner(COMMIT);
@@ -408,7 +372,6 @@ async fn records_the_session_cost_and_milestone_of_a_run() {
 
     assert_eq!(manifest.session, Some(SessionId("s1".into())));
     assert_eq!(manifest.usage, usage(0.5));
-    assert_eq!(manifest.milestone, Some("1.2.0".into()));
     assert_eq!(manifest.base, fx.base);
     assert!(manifest.ended_at.is_some());
 }
@@ -1317,21 +1280,6 @@ async fn runs_no_mise_and_gives_none_of_its_variables_to_a_spec_check_or_a_revie
 }
 
 #[tokio::test]
-async fn installs_the_tools_of_the_released_repository_for_the_releaser() {
-    let fx = Fixture::with_files(&[MISE_ENV]);
-    let mut config = fx.config();
-    config.mise = fake_mise(fx.dir.path());
-    let runner = fx.runner_with(
-        config,
-        "echo \"$FROM_MISE\" > \"$STATE/mise\"; echo release_failed",
-    );
-
-    runner.release(release_spec(&fx)).await.unwrap();
-
-    assert_eq!(fx.read_state("rel1", "mise").await, "yes");
-}
-
-#[tokio::test]
 async fn skips_mise_for_a_repository_without_its_configuration() {
     let fx = Fixture::new();
     let mut config = fx.config();
@@ -1341,292 +1289,6 @@ async fn skips_mise_for_a_repository_without_its_configuration() {
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
     assert!(!fx.dir.path().join("mise.log").exists());
-}
-
-/// A releaser that bumps `VERSION` on the default branch it finds checked out, with the
-/// forge's tags at hand, and commits.
-const RELEASER: &str = r#"set -eu
-[ "$(git symbolic-ref --short HEAD)" = main ]
-[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]
-git rev-parse --quiet --verify refs/tags/v1.1.0 >/dev/null
-echo 1.2.0 > VERSION
-git add VERSION
-git commit --quiet --message "release 1.2.0"
-echo release_done
-"#;
-
-/// A repository released as 1.1.0, whose default branch moved on after the commit to release.
-fn release_fixture() -> (Fixture, CommitId) {
-    let fx = Fixture::with_files(&[("VERSION", "1.1.0\n")]);
-    git(&fx.target, &["tag", "v1.1.0"]);
-    let base = fx.base.clone();
-    std::fs::write(fx.target.join("later.txt"), "after the milestone").unwrap();
-    git(&fx.target, &["add", "later.txt"]);
-    git(&fx.target, &["commit", "--quiet", "--message", "later"]);
-    (fx, base)
-}
-
-fn release_spec(fx: &Fixture) -> ReleaseSpec {
-    ReleaseSpec {
-        run: RunId("rel1".into()),
-        target: TargetSpec {
-            checkout: "main".into(),
-            ..fx.target()
-        },
-        version: "1.2.0".parse().unwrap(),
-        model: model("claude-sonnet-5-5"),
-        budget: Amount::Usd(Usd(2.0)),
-        workspace: uuid::Uuid::nil(),
-        pull_requests: Vec::new(),
-    }
-}
-
-/// Why a release run crashed.
-async fn crash_reason(runner: &TestRunner, fx: &Fixture) -> String {
-    let released = runner.release(release_spec(fx)).await.unwrap();
-    let RunEnd::Crashed { reason } = released.end else {
-        panic!("the release run did not crash: {released:?}");
-    };
-    reason
-}
-
-#[tokio::test]
-async fn bundles_the_releasers_commit_on_the_base_commit_with_its_note() {
-    let (fx, base) = release_fixture();
-    fx.counting(usage(0.75));
-    let runner = fx.runner(RELEASER);
-
-    let released = runner.release(release_spec(&fx)).await.unwrap();
-
-    let (bundle, released_note) = released.released().unwrap();
-    assert_eq!(bundle.base, base);
-    assert_eq!(*released_note, note());
-    assert_eq!(released.usage, usage(0.75));
-    let fetched = fx.dir.path().join("fetched.bundle");
-    fx.artifacts
-        .fetch_bundle(&RunId("rel1".into()), &fetched)
-        .await
-        .unwrap();
-    let bundle_path = fetched.display().to_string();
-    let heads = git(fx.dir.path(), &["bundle", "list-heads", &bundle_path]);
-    assert_eq!(
-        heads,
-        format!("{} refs/heads/fournil/release-1.2.0", bundle.tip)
-    );
-    let clone = fx.dir.path().join("check");
-    git(
-        fx.dir.path(),
-        &[
-            "clone",
-            "--quiet",
-            &fx.target.display().to_string(),
-            "check",
-        ],
-    );
-    git(
-        &clone,
-        &[
-            "fetch",
-            "--quiet",
-            &bundle_path,
-            "refs/heads/fournil/release-1.2.0",
-        ],
-    );
-    assert_eq!(git(&clone, &["show", "FETCH_HEAD:VERSION"]), "1.2.0");
-    assert_eq!(git(&clone, &["rev-parse", "FETCH_HEAD^"]), base.0);
-}
-
-#[tokio::test]
-async fn keeps_an_empty_release_commit() {
-    let fx = Fixture::new();
-    let runner =
-        fx.runner("git commit --quiet --allow-empty --message 'release 1.2.0'; echo release_done");
-
-    let released = runner.release(release_spec(&fx)).await.unwrap();
-
-    assert_ne!(released.bundle.unwrap().tip, fx.base);
-}
-
-/// A release run of `fx` whose tools take 30 seconds to install, started in the background
-/// once its preparation is under way.
-async fn release_being_prepared(
-    fx: &Fixture,
-) -> (TestRunner, tokio::task::JoinHandle<PortResult<ReleaseRun>>) {
-    let mise = fx.dir.path().join("slow-mise");
-    let installing = fx.dir.path().join("installing");
-    std::fs::write(
-        &mise,
-        format!(
-            "#!/bin/sh\n[ \"$1\" = install ] && touch '{}' && sleep 30\nexit 0\n",
-            installing.display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&mise, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let mut config = fx.config();
-    config.mise = mise;
-    let runner = fx.runner_with(config, "echo release_done");
-    let released = tokio::spawn({
-        let runner = runner.clone();
-        let spec = release_spec(fx);
-        async move { runner.release(spec).await }
-    });
-    wait_for_file(&installing).await;
-    (runner, released)
-}
-
-#[tokio::test]
-async fn records_the_workspace_of_a_release_run_before_preparing_it() {
-    let fx = Fixture::with_files(&[("mise.toml", "[tools]\n")]);
-    let (runner, _released) = release_being_prepared(&fx).await;
-
-    let recorded = fx
-        .artifacts
-        .release_manifests_since(jiff::Timestamp::MIN)
-        .await
-        .unwrap();
-
-    runner.shutdown().await;
-    let workspaces: Vec<_> = recorded.iter().map(|r| (&r.run.0, r.workspace)).collect();
-    assert_eq!(workspaces, [(&"rel1".to_owned(), uuid::Uuid::nil())]);
-}
-
-#[tokio::test]
-async fn stops_a_release_run_cancelled_while_it_is_prepared_and_erases_its_directory() {
-    let fx = Fixture::with_files(&[("mise.toml", "[tools]\n")]);
-    let (runner, released) = release_being_prepared(&fx).await;
-
-    runner.cancel(&RunId("rel1".into())).await.unwrap();
-
-    assert!(matches!(
-        released.await.unwrap(),
-        Err(PortError::Transient(_))
-    ));
-    assert!(!fx.dir.path().join("runner/runs/rel1").exists());
-}
-
-#[tokio::test]
-async fn records_the_workspace_a_release_run_belongs_to() {
-    let fx = Fixture::new();
-    let runner = fx.runner("echo release_failed");
-    let spec = release_spec(&fx);
-
-    let released = runner.release(spec.clone()).await.unwrap();
-
-    let recorded = fx
-        .artifacts
-        .release_manifests_since(jiff::Timestamp::MIN)
-        .await
-        .unwrap();
-    assert_eq!(
-        recorded,
-        [ReleaseManifest {
-            run: spec.run,
-            repo: spec.target.repo,
-            version: spec.version,
-            workspace: spec.workspace,
-            started_at: released.started_at,
-        }]
-    );
-}
-
-#[tokio::test]
-async fn reports_a_releaser_that_failed_with_its_outcome_and_cost() {
-    let fx = Fixture::new();
-    fx.counting(usage(0.25));
-    let runner = fx.runner("echo release_failed");
-
-    let released = runner.release(release_spec(&fx)).await.unwrap();
-
-    assert_eq!(
-        released.end,
-        RunEnd::Finished {
-            outcome: Outcome::Releaser(ReleaserOutcome::Failed {
-                reason: "no lockfile tool".into()
-            })
-        }
-    );
-    assert_eq!(released.usage, usage(0.25));
-    assert_eq!(released.bundle, None);
-}
-
-#[tokio::test]
-async fn ends_a_release_that_commits_nothing_as_a_crash_keeping_its_cost() {
-    let fx = Fixture::new();
-    fx.counting(usage(0.75));
-    let runner = fx.runner("echo release_done");
-
-    let released = runner.release(release_spec(&fx)).await.unwrap();
-
-    assert!(
-        matches!(&released.end, RunEnd::Crashed { reason } if reason.contains("committed nothing")),
-        "{released:?}"
-    );
-    assert_eq!(released.usage, usage(0.75));
-}
-
-#[tokio::test]
-async fn reports_a_releaser_that_ran_out_of_budget_with_its_cost() {
-    let fx = Fixture::new();
-    fx.counting(usage(1.0));
-    let runner = fx.runner("echo budget");
-
-    let released = runner.release(release_spec(&fx)).await.unwrap();
-
-    assert_eq!(
-        (released.end, released.usage),
-        (RunEnd::BudgetSpent, usage(1.0))
-    );
-}
-
-#[tokio::test]
-async fn stops_a_releaser_once_the_usage_the_gateway_counts_spends_its_budget() {
-    let fx = Fixture::new();
-    fx.counting(tokens(1200));
-    let runner = fx.runner("sleep 30 & wait");
-    let mut spec = release_spec(&fx);
-    spec.budget = Amount::Tokens(Tokens(1000));
-
-    let released = runner.release(spec).await.unwrap();
-
-    assert_eq!(
-        (released.end, released.usage.tokens),
-        (RunEnd::BudgetSpent, Tokens(1200))
-    );
-}
-
-#[tokio::test]
-async fn stops_a_releaser_past_its_timeout() {
-    let fx = Fixture::new();
-    let mut config = fx.config();
-    config.release_timeout = Duration::from_millis(300);
-    let runner = fx.runner_with(config, "sleep 30 & wait");
-
-    let reason = crash_reason(&runner, &fx).await;
-
-    assert!(reason.contains("timeout"), "{reason}");
-}
-
-#[tokio::test]
-async fn keeps_the_releasers_transcript_and_removes_its_workspace() {
-    let (fx, _) = release_fixture();
-    let runner = fx.runner(&format!("echo kept > \"$STATE/transcript\"; {RELEASER}"));
-
-    runner.release(release_spec(&fx)).await.unwrap();
-
-    assert_eq!(fx.read_state("rel1", "transcript").await, "kept");
-    assert!(!fx.dir.path().join("runner/runs/rel1").exists());
-}
-
-#[tokio::test]
-async fn gives_the_releaser_a_home_of_its_own_too() {
-    let (fx, _) = release_fixture();
-    let runner = fx.runner(&format!("echo \"$HOME\" > \"$STATE/home\"; {RELEASER}"));
-
-    runner.release(release_spec(&fx)).await.unwrap();
-
-    let home = fx.read_state("rel1", "home").await;
-    assert!(home.ends_with("/rel1/home"), "{home}");
 }
 
 /// A broker admitting the run `r1` of ticket 7 in the project `shop`, once.

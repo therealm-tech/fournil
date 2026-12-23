@@ -26,15 +26,13 @@ const TICKET_DEADLINE: Duration = Duration::from_mins(45);
 /// An agent run or a CI run.
 const STEP_DEADLINE: Duration = Duration::from_mins(20);
 
-/// What every scenario starts from: a milestone, an issue in it, and fournil running.
+/// What every scenario starts from: an issue, and fournil running.
 struct Ticket<S> {
     sandbox: Arc<S>,
     fournil: Arc<Fournil>,
     issue: u64,
     /// The issue as the events name it.
     id: domain::event::Ticket,
-    /// The title of the issue's milestone.
-    version: String,
 }
 
 impl<S: Sandbox> Ticket<S> {
@@ -49,13 +47,6 @@ impl<S: Sandbox> Ticket<S> {
             self.fournil.log().questions(&self.id)
         );
         issue
-    }
-
-    /// Fails the scenario when the release is stuck, its runs keep crashing, or fournil died.
-    async fn release_going(&self) {
-        let log = self.alive().await;
-        let stuck = log.stuck();
-        assert!(stuck.is_empty(), "the release is stuck: {stuck:?}");
     }
 
     /// Fails the scenario when the ticket was handed to a human, or fournil died.
@@ -89,11 +80,9 @@ impl<S: Sandbox> Ticket<S> {
     }
 }
 
-/// A suffix no earlier run used, and a milestone version above any earlier one.
-fn unique() -> (String, String) {
-    let now = jiff::Timestamp::now();
-    let minutes = now.as_second() / 60;
-    (now.as_millisecond().to_string(), format!("0.{minutes}.0"))
+/// A suffix no earlier run used.
+fn unique() -> String {
+    jiff::Timestamp::now().as_millisecond().to_string()
 }
 
 /// Sets up the ticket, runs `scenario` on it, then stops fournil and cleans the sandbox up,
@@ -112,13 +101,11 @@ async fn scenario<S, Fut>(
     let secrets = tempfile::tempdir().unwrap();
     let sandbox = Arc::new(sandbox);
     let forge = sandbox.forge(secrets.path());
-    let (suffix, version) = unique();
-    let milestone = sandbox.create_milestone(&version).await;
+    let suffix = unique();
     let issue = sandbox
         .create_issue(
             &format!("{title} ({suffix})"),
             &body.replace("{suffix}", &suffix),
-            milestone,
         )
         .await;
     let config = config::operator(
@@ -134,7 +121,6 @@ async fn scenario<S, Fut>(
         fournil: Arc::clone(&fournil),
         issue,
         id: forge.ticket(issue),
-        version,
     };
     sandbox.add_label(issue, "fournil::ready").await;
 
@@ -158,8 +144,8 @@ async fn scenario<S, Fut>(
 const MARKER_TICKET: &str = include_str!("tickets/marker.md");
 
 /// The ticket goes through the spec check, the author, CI and the reviewer, then merges and
-/// closes its issue; its milestone, complete, is then released.
-async fn merges_and_releases_a_ticket<S: Sandbox>(ticket: Ticket<S>) {
+/// closes its issue.
+async fn merges_a_ticket<S: Sandbox>(ticket: Ticket<S>) {
     let ticket = &ticket;
     let branch = &format!("fournil/{}", ticket.issue);
     let pull = wait_until("the pull request", TICKET_DEADLINE, || async move {
@@ -197,45 +183,6 @@ async fn merges_and_releases_a_ticket<S: Sandbox>(ticket: Ticket<S>) {
         (!ticket.watch().await.open).then_some(())
     })
     .await;
-
-    releases_the_milestone(ticket, pull.number).await;
-}
-
-/// fournil closes the complete milestone and opens the releaser's pull request; once a person
-/// merges it, fournil tags the version and publishes the release with a note citing `merged`.
-async fn releases_the_milestone<S: Sandbox>(ticket: &Ticket<S>, merged: u64) {
-    let branch = &format!("fournil/release-{}", ticket.version);
-    let release = wait_until("the release pull request", TICKET_DEADLINE, || async move {
-        ticket.release_going().await;
-        ticket.sandbox.pull_request(branch).await
-    })
-    .await;
-
-    wait_until(
-        "the release pull request to merge",
-        TICKET_DEADLINE,
-        || async move {
-            let state = ticket.sandbox.pull_request(branch).await.map(|p| p.state);
-            if state == Some(PullState::Merged) {
-                return Some(());
-            }
-            ticket.release_going().await;
-            ticket.sandbox.try_merge(release.number).await;
-            None
-        },
-    )
-    .await;
-
-    let tag = &format!("v{}", ticket.version);
-    let note = wait_until("the release", STEP_DEADLINE, || async move {
-        ticket.release_going().await;
-        ticket.sandbox.release(tag).await
-    })
-    .await;
-    assert!(
-        note.contains(&merged.to_string()),
-        "the note does not cite #{merged}: {note}"
-    );
 }
 
 const RED_CI_TICKET: &str = include_str!("tickets/red-ci.md");
@@ -289,27 +236,21 @@ async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
     ticket.sandbox.remove_labels(ticket.issue).await;
 }
 
-/// Merges the ticket's pull request once every gate passes, and releases its milestone.
-const RELEASED: Repository = Repository {
-    auto_merge: true,
-    auto_release: true,
-};
+/// Merges the ticket's pull request once every gate passes.
+const AUTO_MERGED: Repository = Repository { auto_merge: true };
 
-/// Leaves the pull request to a person and the milestone open.
-const MANUAL: Repository = Repository {
-    auto_merge: false,
-    auto_release: false,
-};
+/// Leaves the pull request to a person.
+const MANUAL: Repository = Repository { auto_merge: false };
 
 #[tokio::test]
 #[ignore = "drives a real pi on a real forge: `task test:e2e`"]
-async fn e2e_github_merges_and_releases_a_ticket() {
+async fn e2e_github_merges_a_ticket() {
     scenario(
         Github::from_env(),
-        RELEASED,
+        AUTO_MERGED,
         "Set the e2e marker",
         MARKER_TICKET,
-        merges_and_releases_a_ticket,
+        merges_a_ticket,
     )
     .await;
 }
@@ -333,7 +274,7 @@ async fn e2e_github_resumes_a_question_with_the_reply() {
     scenario(
         Github::from_env(),
         MANUAL,
-        "Set the release codename",
+        "Set the codename",
         QUESTION_TICKET,
         resumes_a_question_with_the_reply,
     )
@@ -342,13 +283,13 @@ async fn e2e_github_resumes_a_question_with_the_reply() {
 
 #[tokio::test]
 #[ignore = "drives a real pi on a real forge: `task test:e2e`"]
-async fn e2e_gitlab_merges_and_releases_a_ticket() {
+async fn e2e_gitlab_merges_a_ticket() {
     scenario(
         Gitlab::from_env(),
-        RELEASED,
+        AUTO_MERGED,
         "Set the e2e marker",
         MARKER_TICKET,
-        merges_and_releases_a_ticket,
+        merges_a_ticket,
     )
     .await;
 }
@@ -372,7 +313,7 @@ async fn e2e_gitlab_resumes_a_question_with_the_reply() {
     scenario(
         Gitlab::from_env(),
         MANUAL,
-        "Set the release codename",
+        "Set the codename",
         QUESTION_TICKET,
         resumes_a_question_with_the_reply,
     )

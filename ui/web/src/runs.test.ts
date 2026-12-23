@@ -4,34 +4,34 @@ import { roleSummary, runMatches, runOutcome } from "./runs";
 
 describe("runOutcome", () => {
   it("names a reviewer's request for changes", () => {
-    expect(runOutcome(makeRun("a1", null, { outcome: "request_changes" }))).toEqual({
+    expect(runOutcome(makeRun("a1", "api#147", { outcome: "request_changes" }))).toEqual({
       label: "Changes requested",
       tone: "ember",
     });
   });
 
   it("falls back on how the run ended when its agent gave no outcome", () => {
-    expect(runOutcome(makeRun("a1", null, { outcome: null, end: "budget_spent" }))).toEqual({
+    expect(runOutcome(makeRun("a1", "api#147", { outcome: null, end: "budget_spent" }))).toEqual({
       label: "Budget spent",
       tone: "alert",
     });
   });
 
   it("spells out an outcome it does not know", () => {
-    expect(runOutcome(makeRun("a1", null, { outcome: "gave_up" }))?.label).toBe("gave up");
+    expect(runOutcome(makeRun("a1", "api#147", { outcome: "gave_up" }))?.label).toBe("gave up");
   });
 
   it("has nothing to say of a run still going", () => {
-    expect(runOutcome(makeRun("a1", null, { outcome: null, end: null }))).toBeUndefined();
+    expect(runOutcome(makeRun("a1", "api#147", { outcome: null, end: null }))).toBeUndefined();
   });
 });
 
 describe("roleSummary", () => {
   it("counts the runs of each role, the busiest first", () => {
     const runs = [
-      makeRun("a1", null, { role: "reviewer" }),
-      makeRun("a2", null),
-      makeRun("a3", null),
+      makeRun("a1", "api#147", { role: "reviewer" }),
+      makeRun("a2", "api#147"),
+      makeRun("a3", "api#147"),
     ];
 
     expect(roleSummary(runs)).toBe("2 author · 1 reviewer");
@@ -43,7 +43,7 @@ describe("roleSummary", () => {
 });
 
 describe("runMatches", () => {
-  const run = makeRun("7f3a2c", "api#147", { releaseVersion: null });
+  const run = makeRun("7f3a2c", "api#147");
   const ticket = { issue: 147, title: "Webhook delivery table" };
 
   it.each([
@@ -57,11 +57,5 @@ describe("runMatches", () => {
 
   it("leaves out a run that matches nothing typed", () => {
     expect(runMatches(run, ticket, "refund")).toBe(false);
-  });
-
-  it("finds a release run by its version", () => {
-    expect(runMatches(makeRun("b1", null, { releaseVersion: "0.3.2" }), undefined, "0.3")).toBe(
-      true,
-    );
   });
 });

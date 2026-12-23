@@ -152,30 +152,29 @@ describe("First sign-in guide", () => {
     expect(await screen.findByRole("heading", { name: "Board" })).toBeInTheDocument();
   });
 
-  it("proposes haiku, opus, opus and sonnet for an Anthropic provider", async () => {
+  it("proposes haiku, opus and opus for an Anthropic provider", async () => {
     renderAt("/w/mara/setup?step=models", withProvider("anthropicApiKey"));
 
-    await screen.findByRole("combobox", { name: "Releaser" });
+    await screen.findByRole("combobox", { name: "Reviewer" });
 
-    expect(["Spec check", "Author", "Reviewer", "Releaser"].map((role) => selected(role))).toEqual([
+    expect(["Spec check", "Author", "Reviewer"].map((role) => selected(role))).toEqual([
       "anthropic · claude-haiku-5-5",
       "anthropic · claude-opus-5-5",
       "anthropic · claude-opus-5-5",
-      "anthropic · claude-sonnet-5-5",
     ]);
   });
 
   it("proposes an OpenAI-compatible endpoint's model for every role", async () => {
     renderAt("/w/mara/setup?step=models", withProvider("openaiCompatible"));
 
-    await screen.findByRole("combobox", { name: "Releaser" });
+    await screen.findByRole("combobox", { name: "Reviewer" });
 
-    expect(["Spec check", "Author", "Reviewer", "Releaser"].map((role) => selected(role))).toEqual(
-      Array(4).fill("acme-llm · qwen3-coder-30b (no price)"),
+    expect(["Spec check", "Author", "Reviewer"].map((role) => selected(role))).toEqual(
+      Array(3).fill("acme-llm · qwen3-coder-30b (no price)"),
     );
   });
 
-  it("proposes $10 per ticket, 4 attempts, $80 a day and $5 per release", async () => {
+  it("proposes $10 per ticket, 4 attempts and $80 a day", async () => {
     const user = userEvent.setup();
     renderAt("/w/mara/setup?step=models", withProvider("anthropicApiKey"));
 
@@ -183,10 +182,10 @@ describe("First sign-in guide", () => {
 
     await screen.findByRole("heading", { name: "Default budget" });
     expect(
-      ["Per ticket", "Attempts", "Per day", "Per release"].map(
+      ["Per ticket", "Attempts", "Per day"].map(
         (label) => (screen.getByLabelText(label) as HTMLInputElement).value,
       ),
-    ).toEqual(["10", "4", "80", "5"]);
+    ).toEqual(["10", "4", "80"]);
   });
 
   it("sets the defaults and creates no profile", async () => {

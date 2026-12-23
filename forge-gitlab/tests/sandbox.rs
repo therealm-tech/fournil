@@ -8,11 +8,11 @@ use std::time::Duration;
 
 use domain::outcome::Verdict;
 use domain::ports::forge::{
-    ChangeRequests, CiStatus, PullRequestDraft, PullRequestId, PullRequestState, ReleaseDraft,
-    Releases, Repositories, Tickets,
+    ChangeRequests, CiStatus, PullRequestDraft, PullRequestId, PullRequestState, Repositories,
+    Tickets,
 };
 use domain::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoRef};
-use domain::run::{CommitId, RunId};
+use domain::run::RunId;
 use domain::secret::Secret;
 use domain::ticket::{Access, DependencyStatus, IssueNumber, TicketDraft, TicketId, TicketState};
 use forge_gitlab::GitlabForge;
@@ -155,18 +155,11 @@ where
     }
 }
 
-fn unique() -> String {
-    jiff::Timestamp::now().as_millisecond().to_string()
-}
-
 #[tokio::test]
 #[ignore = "calls a real GitLab: task test:sandbox:gitlab"]
-async fn walks_an_issue_through_its_labels_comments_and_milestone() {
+async fn walks_an_issue_through_its_labels_and_comments() {
     let sandbox = Sandbox::from_env();
     let labels_before = sandbox.label_names().await;
-    let title = format!("0.0.0-fournil-test.{}", unique());
-    let milestone = sandbox.post("milestones", json!({"title": title})).await;
-    let milestone_id = milestone["id"].as_u64().unwrap();
     let issue = std::sync::Arc::new(std::sync::Mutex::new(None::<u64>));
 
     let created = issue.clone();
@@ -179,7 +172,6 @@ async fn walks_an_issue_through_its_labels_comments_and_milestone() {
             title: "fournil live test".into(),
             description: "Opened by forge-gitlab's live tests.".into(),
             acceptance_criteria: vec!["the test removes it".into()],
-            milestone: title.clone(),
             depends_on: vec![],
         };
 
@@ -194,12 +186,6 @@ async fn walks_an_issue_through_its_labels_comments_and_milestone() {
             Some(Access::Admin)
         );
         assert!(mine.ready_at.is_some());
-        let milestone = mine.milestone.as_ref().unwrap();
-        assert_eq!(
-            (milestone.title.as_str(), milestone.open_issues),
-            (title.as_str(), 1)
-        );
-
         forge.set_state(&ticket, TicketState::Queued).await.unwrap();
         let labels = sandbox.get(&format!("issues/{}", ticket.issue)).await["labels"].clone();
         assert_eq!(labels, json!(["fournil::queued"]));
@@ -222,11 +208,6 @@ async fn walks_an_issue_through_its_labels_comments_and_milestone() {
             forge.dependency(&ticket).await.unwrap(),
             DependencyStatus::Closed
         );
-
-        forge.close_milestone(&repo, milestone.id).await.unwrap();
-        let milestones = forge.milestones(&repo).await.unwrap();
-        let closed = milestones.iter().find(|m| m.title == title).unwrap();
-        assert_eq!((closed.open, closed.closed_issues), (false, 1));
     };
 
     let cleanup = async {
@@ -234,7 +215,6 @@ async fn walks_an_issue_through_its_labels_comments_and_milestone() {
         if let Some(iid) = created {
             sandbox.delete(&format!("issues/{iid}")).await;
         }
-        sandbox.delete(&format!("milestones/{milestone_id}")).await;
         for label in sandbox.label_names().await {
             if label.starts_with("fournil::") && !labels_before.contains(&label) {
                 sandbox
@@ -332,8 +312,6 @@ async fn follows_a_merge_request_to_its_red_ci_and_its_failing_logs() {
         );
         let again = forge.open_pull_request(&ticket, &draft).await.unwrap();
         assert_eq!(again.id, pull_request.id);
-        let described = forge.pull_request_body(&pull_request.id).await.unwrap();
-        assert_eq!(described, draft.body);
 
         assert_posts_each_verdict_once(&sandbox, &pull_request.id).await;
 
@@ -381,53 +359,7 @@ async fn follows_a_merge_request_to_its_red_ci_and_its_failing_logs() {
 
 #[tokio::test]
 #[ignore = "calls a real GitLab: task test:sandbox:gitlab"]
-async fn tags_and_publishes_a_release_once() {
-    let sandbox = Sandbox::from_env();
-    let tag = format!("v0.0.0-fournil-test.{}", unique());
-
-    let release_tag = tag.clone();
-    let body = async move {
-        let sandbox = Sandbox::from_env();
-        let forge = sandbox.forge();
-        let repo = sandbox.repo();
-        let info = forge.repository(&repo).await.unwrap();
-        let draft = ReleaseDraft {
-            tag: release_tag.clone(),
-            target: info.default_head.clone(),
-            notes: "Published by forge-gitlab's live tests.".into(),
-        };
-
-        assert_eq!(forge.tag(&repo, &release_tag).await.unwrap(), None);
-        let url = forge.publish_release(&repo, &draft).await.unwrap();
-        assert_eq!(forge.publish_release(&repo, &draft).await.unwrap(), url);
-        assert_eq!(
-            forge.tag(&repo, &release_tag).await.unwrap(),
-            Some(info.default_head.clone())
-        );
-        let since = forge
-            .merged_pull_requests(&repo, Some(release_tag.clone()))
-            .await
-            .unwrap();
-        assert!(since.is_empty(), "{since:?}");
-    };
-
-    let cleanup = async {
-        let encoded = tag.replace('/', "%2F");
-        let pipelines = sandbox.get(&format!("pipelines?ref={encoded}")).await;
-        for pipeline in pipelines.as_array().into_iter().flatten() {
-            sandbox
-                .delete(&format!("pipelines/{}", pipeline["id"]))
-                .await;
-        }
-        sandbox.delete(&format!("releases/{encoded}")).await;
-        sandbox.delete(&format!("repository/tags/{encoded}")).await;
-    };
-    with_cleanup(body, cleanup).await;
-}
-
-#[tokio::test]
-#[ignore = "calls a real GitLab: task test:sandbox:gitlab"]
-async fn reads_the_project_its_history_and_its_ci() {
+async fn reads_the_project_and_the_remote_git_reaches_it_by() {
     let sandbox = Sandbox::from_env();
     let forge = sandbox.forge();
     let repo = sandbox.repo();
@@ -438,20 +370,11 @@ async fn reads_the_project_its_history_and_its_ci() {
         .repositories(&ForgeId(FORGE.into()), namespace)
         .await
         .unwrap();
-    let merged = forge.merged_pull_requests(&repo, None).await.unwrap();
-    let first = PullRequestId {
-        repo: repo.clone(),
-        number: merged[0].number,
-    };
-    let landed = forge.merge_commit(&first).await.unwrap();
-    let ci = forge.commit_ci(&repo, &info.default_head).await.unwrap();
     let remote = forge.remote(&repo).await.unwrap();
 
     assert_eq!(info.default_branch, "main");
     assert!(info.required_check);
     assert!(listed.iter().any(|r| r.repo == repo));
-    assert!(landed.is_some_and(|CommitId(sha)| sha.len() == 40));
-    assert_eq!(ci, CiStatus::Green);
     let pushes = std::process::Command::new("git")
         .args(["ls-remote", "--heads"])
         .arg(remote.url.replacen(

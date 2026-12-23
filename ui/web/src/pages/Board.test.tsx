@@ -20,20 +20,12 @@ function tile(label: string) {
 }
 
 describe("Board", () => {
-  it("lists each ticket of the open milestone with its state", async () => {
+  it("lists each open ticket of the project with its state", async () => {
     renderAt("/w/acme");
 
     const row = await rowOf("Webhook delivery table");
 
     expect(within(row).getByText("Running")).toBeInTheDocument();
-  });
-
-  it("marks a milestone cost as partial while a run it counts goes on", async () => {
-    renderAt("/w/acme");
-
-    await screen.findByText("Milestone spend");
-
-    expect(tile("Milestone spend")).toHaveTextContent("$64.10 · 11.5M tokenspartial");
   });
 
   it("names the ticket a blocked one waits on by its issue number", async () => {
@@ -50,7 +42,7 @@ describe("Board", () => {
     const person = await screen.findByRole("button", { name: "Needs a person 3" });
 
     expect(person).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByRole("button", { name: "All 11" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "All 10" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("keeps only the tickets of the state picked", async () => {
@@ -84,19 +76,9 @@ describe("Board", () => {
   it("compares today's cost with no daily cap", async () => {
     renderAt("/w/acme");
 
-    await screen.findByText("Milestone spend");
+    await screen.findByText("Cost today");
 
     expect(tile("Cost today")).not.toHaveTextContent(/daily/);
-  });
-
-  it("shows the milestone's spend with no cap", async () => {
-    renderAt("/w/acme");
-
-    await screen.findByText("Milestone spend");
-
-    expect(tile("Milestone spend").textContent).toBe(
-      "Milestone spend$64.10 · 11.5M\u00a0tokenspartial",
-    );
   });
 
   it("counts today's runs and the live ones", async () => {
@@ -110,7 +92,7 @@ describe("Board", () => {
   it("says how long the oldest ticket has waited on a person", async () => {
     renderAt("/w/acme");
 
-    await screen.findByText("Milestone spend");
+    await screen.findByText("Cost today");
 
     await waitFor(() => expect(tile("Needs a person")).toHaveTextContent("3oldest 17"));
   });
@@ -180,27 +162,20 @@ describe("Board", () => {
     expect(screen.queryByText(/starts no work/)).not.toBeInTheDocument();
   });
 
-  it("says so when the project has no open milestone and no release on its way", async () => {
-    const data = sampleData();
-    data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");
-    data.releases = data.releases.filter((release) => release.state === "published");
+  it("leaves out the merged tickets", async () => {
+    renderAt("/w/acme");
 
-    renderAt("/w/acme", data);
+    await screen.findByText("Webhook delivery table");
 
-    expect(await screen.findByText("No open milestone in shop.")).toBeInTheDocument();
+    expect(screen.queryByText("Idempotency keys on payouts")).not.toBeInTheDocument();
   });
 
-  it("shows the release waiting for its merge when no milestone is open", async () => {
+  it("says so when the project has no open ticket", async () => {
     const data = sampleData();
-    data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");
+    data.tickets = data.tickets.filter((ticket) => ticket.state === "merged");
 
     renderAt("/w/acme", data);
 
-    const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
-    expect(within(release).getByText("to merge")).toBeInTheDocument();
-    expect(within(release).getByRole("link", { name: /pull request #214/ })).toHaveAttribute(
-      "href",
-      "https://github.com/acme/api/pull/214",
-    );
+    expect(await screen.findByText("No open ticket.")).toBeInTheDocument();
   });
 });

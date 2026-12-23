@@ -5,11 +5,11 @@ sidebar:
   order: 4
 ---
 
-A run is one agent working on one ticket, or on a release, in one role. Three choices make it,
-each separate from the others: the **runner** decides where the agent runs, a process of
-Fournil's host, a container of its own on a Docker host, or a Kubernetes pod; the **engine** decides which agent runs, pi; the **model**,
-from the ticket's [plan](/workflow/models-and-budgets/#the-models-and-budget-of-a-run), which
-model it calls. What the agent can reach from there is the [run sandbox](/security/sandbox/).
+A run is one agent working on one ticket, in one role. Three choices make it, each separate from the
+others: the **runner** decides where the agent runs, a process of Fournil's host, a container of its
+own on a Docker host, or a Kubernetes pod; the **engine** decides which agent runs, pi; the
+**model**, from the ticket's [plan](/workflow/models-and-budgets/#the-models-and-budget-of-a-run),
+which model it calls. What the agent can reach from there is the [run sandbox](/security/sandbox/).
 
 ```mermaid
 flowchart TB
@@ -70,36 +70,23 @@ description, default branch and head, `catalogue.json`. Each mirror is a bare re
 default branch sits at the head the scheduler gave. The agent clones from there what it needs;
 only the ticket's repository goes into the bundle.
 
-## Release runs
-
-A release run is the engine as the releaser, run to its end within a timeout, in a workspace
-prepared like an author's but on the default branch at the release's base commit, whose `origin`
-is a local copy holding that branch at the same commit and the forge's tags. It gets no mirror
-and no broker. The runner saves the bundle of the commit the releaser makes, under the branch
-`fournil/release-<version>`, any tag left out, keeps its transcript in the artifact store, and
-returns how the releaser ended and what it spent, with the bundle once it is done; a releaser
-that runs out of time, or whose commit cannot be bundled, ends as crashed.
-
 ## Engine
 
-Which agent runs: it receives a role (spec check, author, reviewer, releaser), the
-ticket or the release, the model, a budget in dollars or in tokens and, to continue a
-conversation, a session to resume. It returns a stream of events and one structured outcome, and
-says which models have a price:
+Which agent runs: it receives a role (spec check, author, reviewer), the ticket, the model, a budget
+in dollars or in tokens and, to continue a conversation, a session to resume. It returns a stream of
+events and one structured outcome, and says which models have a price:
 
 | Role | Outcomes |
 | --- | --- |
 | spec check | `ready`, `needs_input{questions}` |
 | author | `done{summary}`, `needs_input{questions}`, `nothing_to_do{reason}`, `flaky{reason}`, `failed{reason}` |
 | reviewer | `approve`, `request_changes{comments}`, `needs_human{reason}` |
-| releaser | `done{note}`, `failed{reason}` |
 
 An engine builds the command the runner starts and reads the lines it prints; it runs nothing
-itself. It reads a run's lines with a reader of that run's own, which keeps what earlier lines
-said: the agent's last message. It reports no usage: the agent's commands run as the engine's
-user and can write to its output, and the author's and releaser's extensions run inside the
-engine, so nothing a run prints says what it used. The
-[model gateway](/architecture/model-gateway/) counts that instead.
+itself. It reads a run's lines with a reader of that run's own, which keeps what earlier lines said:
+the agent's last message. It reports no usage: the agent's commands run as the engine's user and can
+write to its output, and the author's extensions run inside the engine, so nothing a run prints says
+what it used. The [model gateway](/architecture/model-gateway/) counts that instead.
 
 ## pi
 
@@ -141,13 +128,12 @@ finished, hit the model's output limit or failed on an error.
 | spec check | `read`, `grep`, `find`, `ls` | nothing | none |
 | author | read-only tools, `bash`, `edit`, `write` | `AGENTS.md`, `.agents/skills`, `.pi/`, from its working branch | install and environment |
 | reviewer | `read`, `grep`, `find`, `ls` | nothing | none |
-| releaser | read-only tools, `bash`, `edit`, `write` | `AGENTS.md`, `.agents/skills`, `.pi/`, from the default branch | install and environment |
 
 The spec check and the reviewer get the read-only tools, `read`, `grep`, `find` and `ls`, and run
 with `--no-context-files --no-skills --no-extensions --no-mcp --no-approve`: nothing the branch
 they read declares reaches them. The runner runs no mise for them either, so their pi gets no
-variable of the branch's `mise.toml`. The author and the releaser get `bash`, `edit` and `write` on
-top, and run with `--approve`: they follow the repository's `AGENTS.md`, its `.agents/skills`
+variable of the branch's `mise.toml`. The author gets `bash`, `edit` and `write` on
+top, and runs with `--approve`: it follows the repository's `AGENTS.md`, its `.agents/skills`
 and what it declares under `.pi/`. pi asks no one before a tool call. With an agent directory of
 its own, pi reads no login of the operator's account: its key is the run's gateway token. The
 model is set per role, by the ticket's plan.
@@ -196,18 +182,17 @@ sequenceDiagram
 
 ## Preparing the workspace
 
-The workspace is prepared before the engine starts: the ticket's repository at the base commit,
-the mirrors updated, then, for the author and the releaser, `mise install` from the ticket
-repository's own `mise.toml`, with the same privileges as the agent: the runner trusts that file
-for the install alone, through `MISE_TRUSTED_CONFIG_PATHS`, and `mise` gets none of the variables
-passed through to the engine. `mise env` gives the engine the tools' environment, the `[env]` of
-that file included. The spec check and the reviewer get neither: they run no command, so they need
-no tool, and the branch they read is an agent's. An environment its `mise.toml` sets would reach
-their pi, a `NODE_OPTIONS` that loads a file of the branch, or a proxy with
-`NODE_TLS_REJECT_UNAUTHORIZED=0`, and code running in the reviewer's pi could write its verdict.
-The skills and the `AGENTS.md` the author and the releaser load are the
-ones committed in the ticket's repository: the author reads them from its working branch, the
-releaser from the default branch. Nothing in a mirror is loaded or installed.
+The workspace is prepared before the engine starts: the ticket's repository at the base commit, the
+mirrors updated, then, for the author, `mise install` from the ticket repository's own `mise.toml`,
+with the same privileges as the agent: the runner trusts that file for the install alone, through
+`MISE_TRUSTED_CONFIG_PATHS`, and `mise` gets none of the variables passed through to the engine.
+`mise env` gives the engine the tools' environment, the `[env]` of that file included. The spec
+check and the reviewer get neither: they run no command, so they need no tool, and the branch they
+read is an agent's. An environment its `mise.toml` sets would reach their pi, a `NODE_OPTIONS` that
+loads a file of the branch, or a proxy with `NODE_TLS_REJECT_UNAUTHORIZED=0`, and code running in
+the reviewer's pi could write its verdict. The skills and the `AGENTS.md` the author loads are the
+ones committed in the ticket's repository, read from its working branch. Nothing in a mirror is
+loaded or installed.
 
 ## Every loop resumes the author
 

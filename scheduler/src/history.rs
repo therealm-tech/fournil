@@ -214,7 +214,6 @@ mod tests {
                 issue: IssueNumber(1),
             },
             role,
-            milestone: Some("1.2.0".into()),
             charge: None,
             model: Model("m".into()),
             base: CommitId("base".into()),
@@ -277,7 +276,6 @@ mod tests {
             per_ticket: Amount::Usd(Usd(per_ticket)),
             attempts: NonZeroU32::new(attempts).unwrap(),
             daily: None,
-            per_milestone: None,
         }
     }
 

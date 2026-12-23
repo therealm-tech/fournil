@@ -4,11 +4,9 @@ pub(crate) mod events;
 mod invitations;
 mod members;
 mod messages;
-mod milestones;
 mod profiles;
 mod projects;
 mod providers;
-mod releases;
 mod repositories;
 pub(crate) mod runs;
 mod session;
@@ -41,13 +39,11 @@ const TAG_USERS: &str = "Accounts";
 const TAG_TOKENS: &str = "Tokens";
 const TAG_PROJECTS: &str = "Projects";
 const TAG_REPOSITORIES: &str = "Repositories";
-const TAG_MILESTONES: &str = "Milestones";
 const TAG_TICKETS: &str = "Tickets";
 const TAG_RUNS: &str = "Runs";
 const TAG_MESSAGES: &str = "Messages";
 const TAG_EVENTS: &str = "Events";
 const TAG_COSTS: &str = "Costs";
-const TAG_RELEASES: &str = "Releases";
 const TAG_UPDATES: &str = "Updates";
 const TAG_WORKSPACES: &str = "Workspaces";
 const TAG_MEMBERS: &str = "Members";
@@ -133,13 +129,11 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
             ApiRouter::new()
                 .merge(projects::routes())
                 .merge(repositories::routes())
-                .merge(milestones::routes())
                 .merge(tickets::routes())
                 .merge(runs::routes())
                 .merge(messages::routes())
                 .merge(events::routes())
                 .merge(costs::routes())
-                .merge(releases::routes())
                 .merge(updates::routes()),
         );
     let _documented = ApiRouter::<AppState>::new()
@@ -249,7 +243,6 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
             TAG_REPOSITORIES,
             "The repositories of the instance, and those a workspace holds.",
         ),
-        tag(TAG_MILESTONES, "Milestones, each releasing a version."),
         tag(
             TAG_TICKETS,
             "Issues fournil works on, and their pull requests.",
@@ -261,10 +254,6 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
         ),
         tag(TAG_EVENTS, "fournil's event log: the history."),
         tag(TAG_COSTS, "What runs spent, summed."),
-        tag(
-            TAG_RELEASES,
-            "Closed milestones on their way to a release, and published ones.",
-        ),
         tag(TAG_UPDATES, "What changes, as it changes."),
     ]
     .into_iter()

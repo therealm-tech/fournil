@@ -6,8 +6,7 @@ INSERT INTO
         budget_unit,
         per_ticket,
         attempts,
-        daily,
-        per_milestone
+        daily
     )
-VALUES ($1, $2, $3, $4, $5::numeric, $6, $7::numeric, $8::numeric)
+VALUES ($1, $2, $3, $4, $5::numeric, $6, $7::numeric)
 RETURNING id

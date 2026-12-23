@@ -3,7 +3,7 @@
 
 use axum::http::{Method, StatusCode};
 use domain::repo::RepoRef;
-use domain::ticket::{Milestone, TicketState};
+use domain::ticket::TicketState;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -12,7 +12,7 @@ use super::{SHOP, attach, detach, workspace};
 use crate::auth::tests::{Browser, Instance};
 use crate::forge::ForgeSnapshot;
 use crate::index::{Gained, LoggedEvent};
-use crate::testing::{about, event, milestone_stuck, release_pull_request_opened};
+use crate::testing::{about, event};
 
 const BLOG: &str = "github%3Aacme%2Fblog";
 
@@ -93,76 +93,6 @@ fn tracked(state: TicketState) -> impl FnOnce(&mut ForgeSnapshot) {
 async fn get(ui: &Instance, browser: &mut Browser, uri: &str) -> (StatusCode, Value) {
     let answer = browser.send(ui, Method::GET, uri, None).await;
     (answer.status, answer.body)
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn reads_no_release_of_a_repository_it_never_held(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let mut owner = two_workspaces(&ui).await;
-    let now = Timestamp::now().to_string();
-    ingest(
-        &ui,
-        vec![
-            release_pull_request_opened("e1", "1.2.0", 7, &json!({"source": "releaser"}), &now),
-            milestone_stuck("e2", "1.2.0", "closed unmerged", &now),
-        ],
-    );
-    forge(&ui, |forge| {
-        forge.set_milestones(shop(), vec![closed("1.3.0")]);
-        forge.set_releases_read(shop());
-    });
-
-    let (_, page) = get(&ui, &mut owner, "/api/v1/workspaces/empty/releases").await;
-
-    assert_eq!(page["total"], 0, "{page}");
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn reads_no_release_step_from_before_it_attached(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let mut owner = two_workspaces(&ui).await;
-    ingest(
-        &ui,
-        vec![release_pull_request_opened(
-            "e1",
-            "1.2.0",
-            7,
-            &json!({"source": "releaser"}),
-            "2026-12-13T10:00:00Z",
-        )],
-    );
-
-    let (_, page) = get(&ui, &mut owner, "/api/v1/workspaces/acme/releases").await;
-
-    assert_eq!(page["total"], 0, "{page}");
-}
-
-fn closed(title: &str) -> Milestone {
-    Milestone {
-        id: 3,
-        title: title.into(),
-        open: false,
-        open_issues: 0,
-        closed_issues: 2,
-    }
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn reads_no_milestone_of_a_repository_it_never_held(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let mut owner = two_workspaces(&ui).await;
-    forge(&ui, |forge| {
-        forge.set_milestones(shop(), vec![closed("1.2.0")]);
-    });
-
-    let (status, _) = get(
-        &ui,
-        &mut owner,
-        "/api/v1/workspaces/empty/projects/shop/milestones",
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

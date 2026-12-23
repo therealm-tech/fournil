@@ -181,16 +181,6 @@ impl ProfileLabel {
     }
 }
 
-/// A milestone of a repository. Its title is the version it releases.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Milestone {
-    pub id: u64,
-    pub title: String,
-    pub open: bool,
-    pub open_issues: u32,
-    pub closed_issues: u32,
-}
-
 /// An open issue carrying a `fournil::*` label, as the forge reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
@@ -204,7 +194,6 @@ pub struct Issue {
     pub ready_by: Option<Account>,
     /// When `fournil::ready` was last applied: runs before it belong to an earlier start.
     pub ready_at: Option<jiff::Timestamp>,
-    pub milestone: Option<Milestone>,
     /// The `Depends-on:` entries of the body, merged with the forge's own dependency links.
     pub depends_on: Vec<TicketId>,
     /// The `Depends-on:` entries that name no issue of a configured forge, as written.
@@ -241,8 +230,6 @@ pub struct TicketDraft {
     pub title: String,
     pub description: String,
     pub acceptance_criteria: Vec<String>,
-    /// The milestone's title, its version.
-    pub milestone: String,
     pub depends_on: Vec<TicketId>,
 }
 
@@ -252,8 +239,6 @@ pub enum DraftError {
     NoTitle,
     #[error("the ticket has no acceptance criteria")]
     NoAcceptanceCriteria,
-    #[error("the ticket has no milestone")]
-    NoMilestone,
     #[error("the dependency {0} is on no configured forge")]
     UnknownForge(TicketId),
 }
@@ -263,16 +248,13 @@ impl TicketDraft {
     ///
     /// # Errors
     ///
-    /// An empty title, no non-blank acceptance criterion, or an empty milestone.
+    /// An empty title or no non-blank acceptance criterion.
     pub fn validate(&self) -> Result<(), DraftError> {
         if self.title.trim().is_empty() {
             return Err(DraftError::NoTitle);
         }
         if self.acceptance_criteria.iter().all(|c| c.trim().is_empty()) {
             return Err(DraftError::NoAcceptanceCriteria);
-        }
-        if self.milestone.trim().is_empty() {
-            return Err(DraftError::NoMilestone);
         }
         Ok(())
     }
@@ -324,7 +306,6 @@ mod tests {
             title: "Add a cart".into(),
             description: "Users keep items for later.".into(),
             acceptance_criteria: vec!["an item added stays in the cart".into()],
-            milestone: "1.2.0".into(),
             depends_on: vec![
                 ticket("github", "acme/shop", 12),
                 ticket("corp", "platform/auth", 3),
@@ -457,23 +438,14 @@ mod tests {
             acceptance_criteria: vec![String::new()],
             ..draft()
         };
-        let unplanned = TicketDraft {
-            milestone: String::new(),
-            ..draft()
-        };
 
-        let results = [
-            untitled.validate(),
-            uncriteried.validate(),
-            unplanned.validate(),
-        ];
+        let results = [untitled.validate(), uncriteried.validate()];
 
         assert_eq!(
             results,
             [
                 Err(DraftError::NoTitle),
                 Err(DraftError::NoAcceptanceCriteria),
-                Err(DraftError::NoMilestone),
             ]
         );
     }

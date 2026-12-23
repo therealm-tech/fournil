@@ -7,7 +7,7 @@ use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::PortResult;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
-use domain::ports::forge::{ChangeRequests, PullRequest, Releases, Repositories};
+use domain::ports::forge::{ChangeRequests, PullRequest, Repositories};
 use domain::ports::runner::Runner;
 use domain::run::{
     Allotment, Charge, GitRemote, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec,
@@ -35,7 +35,7 @@ pub struct Reviewer<F, A, E, R> {
 
 impl<F, A, E, R> Reviewer<F, A, E, R>
 where
-    F: ChangeRequests + Repositories + Releases,
+    F: ChangeRequests + Repositories,
     A: ArtifactStore,
     E: EventLog,
     R: Runner,
@@ -84,7 +84,6 @@ pub fn spec(
         run,
         ticket: issue.ticket.clone(),
         role: Role::Reviewer,
-        milestone: issue.milestone.as_ref().map(|m| m.title.clone()),
         model: allotment.model,
         budget: allotment.budget,
         charge,

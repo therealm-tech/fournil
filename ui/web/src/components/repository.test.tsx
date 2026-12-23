@@ -16,7 +16,6 @@ function withTwinOnGitLab(): FakeData {
     concurrency: 1,
     activeRuns: 0,
     autoMerge: true,
-    autoRelease: false,
   });
   data.holders["gitlab:acme/web"] = ACME;
   return data;

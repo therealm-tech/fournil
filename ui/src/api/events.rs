@@ -46,7 +46,6 @@ pub struct EventsQuery {
     pub project_name: Option<String>,
     /// Comma-separated repository ids.
     pub repository_id: Option<String>,
-    pub milestone_title: Option<String>,
     pub ticket_id: Option<String>,
     pub run_id: Option<String>,
     /// Comma-separated event types.
@@ -141,10 +140,6 @@ async fn list_events(
                             .as_ref()
                             .is_some_and(|repo| r.contains(repository_id(repo).as_str()))
                     })
-                    && query
-                        .milestone_title
-                        .as_ref()
-                        .is_none_or(|m| event.text("milestone") == Some(m.as_str()))
                     && query
                         .ticket_id
                         .as_ref()

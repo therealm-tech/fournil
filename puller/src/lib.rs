@@ -9,7 +9,7 @@ use domain::ports::PortError;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, Tickets};
 use domain::repo::{ForgeId, RepoRef};
-use domain::ticket::{DependencyStatus, Issue, Milestone, TicketId, TicketState};
+use domain::ticket::{DependencyStatus, Issue, TicketId, TicketState};
 use tracing::{debug, warn};
 
 /// Reads every managed repository of every project, and never decides anything.
@@ -23,7 +23,6 @@ pub struct Puller<F, L> {
 struct RepositoryRead {
     repo: RepoRef,
     issues: Vec<Issue>,
-    milestones: Vec<Milestone>,
 }
 
 impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
@@ -47,19 +46,14 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
     /// such, never as gone.
     pub async fn pull(&mut self, now: jiff::Timestamp) -> Snapshot {
         let (read, unreachable) = self.read_repositories().await;
-        let tracked: BTreeMap<_, _> = read
+        let tracked: BTreeSet<_> = read
             .iter()
             .flat_map(|r| &r.issues)
-            .map(|i| (i.ticket.clone(), i.milestone.clone()))
+            .map(|i| i.ticket.clone())
             .collect();
 
         let mut repositories = Vec::with_capacity(read.len());
-        for RepositoryRead {
-            repo,
-            issues,
-            milestones,
-        } in read
-        {
+        for RepositoryRead { repo, issues } in read {
             let mut tickets = Vec::with_capacity(issues.len());
             let mut unreadable = Vec::new();
             for issue in issues {
@@ -74,7 +68,6 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
             }
             repositories.push(RepositoryObservation {
                 repo,
-                milestones,
                 tickets,
                 unreadable,
             });
@@ -100,15 +93,12 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
                 unreachable.push(repo.clone());
                 continue;
             }
-            let (issues, milestones) =
-                tokio::join!(self.forge.tracked_issues(repo), self.forge.milestones(repo));
-            match issues.and_then(|issues| Ok((issues, milestones?))) {
-                Ok((issues, milestones)) => {
-                    debug!(%repo, issues = issues.len(), milestones = milestones.len(), "read");
+            match self.forge.tracked_issues(repo).await {
+                Ok(issues) => {
+                    debug!(%repo, issues = issues.len(), "read");
                     read.push(RepositoryRead {
                         repo: repo.clone(),
                         issues,
-                        milestones,
                     });
                 }
                 Err(error) => {
@@ -126,7 +116,7 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
     async fn observe(
         &self,
         issue: Issue,
-        tracked: &BTreeMap<TicketId, Option<Milestone>>,
+        tracked: &BTreeSet<TicketId>,
     ) -> Result<TicketObservation, PortError> {
         let mut dependencies = Vec::with_capacity(issue.depends_on.len());
         for target in &issue.depends_on {
@@ -158,17 +148,16 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
         })
     }
 
-    /// A tracked dependency is open by definition, and its milestone is already known.
+    /// A tracked dependency is open by definition.
     async fn dependency(
         &self,
         target: &TicketId,
-        tracked: &BTreeMap<TicketId, Option<Milestone>>,
+        tracked: &BTreeSet<TicketId>,
     ) -> Result<Dependency, PortError> {
-        if let Some(milestone) = tracked.get(target) {
+        if tracked.contains(target) {
             return Ok(Dependency {
                 ticket: target.clone(),
                 status: DependencyStatus::Open,
-                milestone: milestone.clone(),
             });
         }
         let status = self.forge.dependency(target).await?;
@@ -176,7 +165,6 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
         Ok(Dependency {
             ticket: target.clone(),
             status,
-            milestone: None,
         })
     }
 
@@ -227,7 +215,6 @@ mod tests {
     use domain::ports::forge::{
         CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId, PullRequestState,
     };
-    use domain::release::Release;
     use domain::run::{CommitId, GitRemote, RunId};
     use domain::ticket::{Access, Account, Comment, IssueNumber, TicketDraft};
     use mockall::predicate::eq;
@@ -245,7 +232,6 @@ mod tests {
             fn comments(&self, ticket: &TicketId, since: Option<jiff::Timestamp>) -> impl Future<Output = PortResult<Vec<Comment>>> + Send;
             fn close(&self, ticket: &TicketId) -> impl Future<Output = PortResult<()>> + Send;
             fn create(&self, draft: &TicketDraft) -> impl Future<Output = PortResult<TicketId>> + Send;
-            fn milestones(&self, repo: &RepoRef) -> impl Future<Output = PortResult<Vec<Milestone>>> + Send;
         }
 
         impl ChangeRequests for Forge {
@@ -254,9 +240,6 @@ mod tests {
             fn open_pull_request(&self, ticket: &TicketId, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
             fn ci_failures(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<Vec<CiFailure>>> + Send;
             fn rerun_ci(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
-            fn release_pull_request(&self, release: &Release) -> impl Future<Output = PortResult<Option<PullRequest>>> + Send;
-            fn open_release_pull_request(&self, release: &Release, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
-            fn pull_request_body(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<String>> + Send;
             fn post_verdict(&self, pull_request: &PullRequestId, run: &RunId, verdict: &Verdict) -> impl Future<Output = PortResult<()>> + Send;
             fn enable_auto_merge(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
         }
@@ -302,16 +285,6 @@ mod tests {
         "2026-12-12T10:00:00Z".parse().unwrap()
     }
 
-    fn milestone() -> Milestone {
-        Milestone {
-            id: 7,
-            title: "1.2.0".into(),
-            open: true,
-            open_issues: 2,
-            closed_issues: 0,
-        }
-    }
-
     fn ticket(repo: RepoRef, issue: u64) -> TicketId {
         TicketId {
             repo,
@@ -331,7 +304,6 @@ mod tests {
             state,
             ready_by: None,
             ready_at: Some(ready_at()),
-            milestone: Some(milestone()),
             depends_on: vec![],
             unresolved_depends_on: vec![],
             profile_labels: vec![],
@@ -353,7 +325,7 @@ mod tests {
         }
     }
 
-    /// Every repository holds `issues` for its own repository, and no milestone but one.
+    /// Every repository holds `issues` for its own repository.
     fn forge_with(issues: Vec<Issue>) -> MockForge {
         let mut forge = MockForge::new();
         forge.expect_tracked_issues().returning(move |repo| {
@@ -364,9 +336,6 @@ mod tests {
                 .collect();
             Box::pin(async move { Ok(issues) })
         });
-        forge
-            .expect_milestones()
-            .returning(|_| Box::pin(async { Ok(vec![milestone()]) }));
         forge
     }
 
@@ -383,7 +352,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reads_the_issues_and_milestones_of_every_managed_repository() {
+    async fn reads_the_issues_of_every_managed_repository() {
         let forge = forge_with(vec![
             issue(shop(), 1, TicketState::Ready),
             issue(auth(), 3, TicketState::Queued),
@@ -395,9 +364,9 @@ mod tests {
         let repos: Vec<_> = snapshot
             .repositories
             .iter()
-            .map(|r| (r.repo.clone(), r.tickets.len(), r.milestones.len()))
+            .map(|r| (r.repo.clone(), r.tickets.len()))
             .collect();
-        assert_eq!(repos, [(shop(), 1, 1), (billing(), 0, 1), (auth(), 1, 1)]);
+        assert_eq!(repos, [(shop(), 1), (billing(), 0), (auth(), 1)]);
         assert_eq!(snapshot.taken_at, now());
         assert_eq!(snapshot.unreachable, []);
     }
@@ -415,9 +384,6 @@ mod tests {
                 }
             })
         });
-        forge
-            .expect_milestones()
-            .returning(|_| Box::pin(async { Ok(vec![]) }));
         let mut puller = Puller::new(forge, quiet_log(), &config());
 
         let snapshot = puller.pull(now()).await;
@@ -440,9 +406,6 @@ mod tests {
             .expect_tracked_issues()
             .with(eq(auth()))
             .returning(|_| Box::pin(async { Ok(vec![]) }));
-        forge
-            .expect_milestones()
-            .returning(|_| Box::pin(async { Ok(vec![]) }));
         let mut puller = Puller::new(forge, quiet_log(), &config());
 
         let snapshot = puller.pull(now()).await;
@@ -452,7 +415,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn takes_a_tracked_dependency_as_open_with_its_milestone_without_asking_the_forge() {
+    async fn takes_a_tracked_dependency_as_open_without_asking_the_forge() {
         let mut dependent = issue(shop(), 1, TicketState::Blocked);
         dependent.depends_on = vec![ticket(auth(), 3)];
         let mut forge = forge_with(vec![dependent, issue(auth(), 3, TicketState::Queued)]);
@@ -467,7 +430,6 @@ mod tests {
             [Dependency {
                 ticket: ticket(auth(), 3),
                 status: DependencyStatus::Open,
-                milestone: Some(milestone()),
             }]
         );
     }
@@ -491,7 +453,6 @@ mod tests {
             [Dependency {
                 ticket: ticket(billing(), 9),
                 status: DependencyStatus::Merged,
-                milestone: None,
             }]
         );
     }

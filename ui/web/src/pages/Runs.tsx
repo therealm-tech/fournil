@@ -34,14 +34,13 @@ const FINISHED_PAGE = 10;
 const ROLE_NAMES: Record<RoleResponse, string> = {
   author: "Author",
   reviewer: "Reviewer",
-  releaser: "Releaser",
   spec_check: "Spec check",
 };
 
 type RepositoryIndex = ReturnType<typeof useRepositoryIndex>;
 type TicketIndex = (id: string | null | undefined) => TicketResponse | undefined;
 
-/** The ticket a run worked on, or the release it made, over where it ran and what else. */
+/** The ticket a run worked on, over where it ran and what else. */
 function RunSubject({
   run,
   ticket,
@@ -56,13 +55,9 @@ function RunSubject({
   const where = repositoryName(repository(run.repositoryId), run.repositoryId);
   return (
     <div className="stack">
-      {run.ticketId ? (
-        <WorkspaceLink className="row-title" to={ticketPath(run.ticketId)}>
-          {ticket?.title ?? run.ticketId}
-        </WorkspaceLink>
-      ) : (
-        <span className="row-title">Release {run.releaseVersion ?? ""}</span>
-      )}
+      <WorkspaceLink className="row-title" to={ticketPath(run.ticketId)}>
+        {ticket?.title ?? run.ticketId}
+      </WorkspaceLink>
       <span className="mono meta">
         {[ticket ? `${where} #${ticket.issue}` : where, ...more].join(" · ")}
       </span>

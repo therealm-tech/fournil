@@ -1,25 +1,23 @@
 import type { ReactNode } from "react";
 import {
+  MAX_PAGE,
   useAllTickets,
   useEventPages,
-  useMilestone,
-  useMilestones,
   useRepositories,
   useRepositoryIndex,
+  useTicketPages,
 } from "../api/queries";
-import type { MilestoneResponse, ProjectResponse, TicketSummaryResponse } from "../api/types";
+import type { ProjectResponse, TicketSummaryResponse } from "../api/types";
 import { useUpdates } from "../api/updates";
-import { attentionLabel, countByGroup } from "../board";
+import { attentionLabel, countByGroup, OPEN_STATES } from "../board";
 import { useNow } from "../clock";
 import { Cost } from "../components/cost";
 import { LOGO_VIEW_BOX, LogoArt } from "../components/logo";
-import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
-import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, runPath, ticketPath } from "../components/refs";
 import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
-import { Meter, Tile } from "../components/tile";
+import { Tile } from "../components/tile";
 import { summarize } from "../events";
 import { href, joinList, splitList, useFilters } from "../filters";
 import { type Flow as FlowModel, type Lane, liveFlow } from "../flow";
@@ -30,7 +28,6 @@ import { WorkspaceLink } from "../workspace";
 const QUEUE_SHOWN = 8;
 const LIST_SHOWN = 4;
 const LATEST = 6;
-const DAY_MS = 86_400_000;
 
 const CI_LABELS = { none: "", pending: "CI running", green: "CI green", red: "CI red" } as const;
 
@@ -292,11 +289,7 @@ function ciState(ticket: TicketSummaryResponse): ShownState | undefined {
 function MergedPerDay({ counts }: { counts: number[] }) {
   const highest = Math.max(1, ...counts);
   return (
-    <span
-      className="per-day"
-      role="img"
-      aria-label={`Merged per day this milestone: ${counts.join(", ")}`}
-    >
+    <span className="per-day" role="img" aria-label={`Merged per day: ${counts.join(", ")}`}>
       {counts.map((count, index) => (
         <span
           // biome-ignore lint/suspicious/noArrayIndexKey: a bar is the day at its position
@@ -309,23 +302,15 @@ function MergedPerDay({ counts }: { counts: number[] }) {
   );
 }
 
-function MergedStage({
-  flow,
-  milestone,
-  board,
-}: {
-  flow: FlowModel;
-  milestone: MilestoneResponse;
-  board: string;
-}) {
+function MergedStage({ flow, merged }: { flow: FlowModel; merged: string }) {
   const latest = [...flow.merging, ...flow.recentlyMerged];
   const shown = latest.slice(0, LIST_SHOWN - 1);
+  const left = flow.merging.length + flow.merged - shown.length;
   return (
     <Stage area="merged" number={5} title="Merged">
       <p className="merged-count">
-        <span className="num">{flow.merged}</span> <span className="meta-l">of {flow.total}</span>
+        <span className="num">{flow.merged}</span>
       </p>
-      <Meter ratio={flow.total ? flow.merged / flow.total : 0} tone="ok" />
       <div className="stack">
         <span className="meta">Per day</span>
         <MergedPerDay counts={flow.mergedPerDay} />
@@ -339,10 +324,11 @@ function MergedStage({
           ))}
         </ul>
       )}
-      <Rest left={latest.length - shown.length} board={board} empty={false} />
-      <span className="meta merged-goal">
-        {milestone.title} ships at {flow.total}
-      </span>
+      {left > 0 && (
+        <WorkspaceLink className="meta" to={merged}>
+          {left} more
+        </WorkspaceLink>
+      )}
     </Stage>
   );
 }
@@ -411,15 +397,15 @@ function Loop({
 
 function FlowChart({
   flow,
-  milestone,
   issueOf,
   board,
+  merged,
   attention,
 }: {
   flow: FlowModel;
-  milestone: MilestoneResponse;
   issueOf: IssueOf;
   board: string;
+  merged: string;
   attention: string;
 }) {
   return (
@@ -468,7 +454,7 @@ function FlowChart({
       <Arrow area="a5" label="From Auto-merge to Merged, if every gate passes">
         yes
       </Arrow>
-      <MergedStage flow={flow} milestone={milestone} board={board} />
+      <MergedStage flow={flow} merged={merged} />
     </div>
   );
 }
@@ -486,22 +472,16 @@ function NowTiles({ flow, tickets }: { flow: FlowModel; tickets: TicketSummaryRe
         of={`/ ${capacity}`}
       />
       <Tile label="Needs a person" value={<span className="alert-text">{counts.person}</span>} />
-      <Tile
-        label="Merged"
-        value={<span className="ok-text">{flow.merged}</span>}
-        of={`/ ${flow.total}`}
-      />
+      <Tile label="Merged" value={<span className="ok-text">{flow.merged}</span>} />
     </dl>
   );
 }
 
 function Latest({
   project,
-  milestone,
   repositoryId,
 }: {
   project: ProjectResponse;
-  milestone: MilestoneResponse;
   repositoryId: string | undefined;
 }) {
   const now = useNow(30_000);
@@ -509,7 +489,6 @@ function Latest({
   const pages = useEventPages(
     {
       projectName: project.name,
-      milestoneTitle: milestone.title,
       ...(repositoryId ? { repositoryId } : {}),
     },
     LATEST,
@@ -519,10 +498,7 @@ function Latest({
     <section className="panel" aria-labelledby="flow-latest">
       <h2 id="flow-latest">
         Latest
-        <WorkspaceLink
-          className="meta"
-          to={href("/history", { project: project.name, milestone: milestone.title })}
-        >
+        <WorkspaceLink className="meta" to={href("/history", { project: project.name })}>
           History
         </WorkspaceLink>
       </h2>
@@ -563,22 +539,21 @@ function Latest({
 
 function LiveFlow({
   project,
-  milestone,
   repositoryId,
 }: {
   project: ProjectResponse;
-  milestone: MilestoneResponse;
   repositoryId: string | undefined;
 }) {
   const now = useNow(60_000);
   const scope = { projectName: project.name, ...(repositoryId ? { repositoryId } : {}) };
-  const tickets = useAllTickets({ ...scope, milestoneTitle: milestone.title });
-  const running = useAllTickets({ ...scope, state: "running" });
+  const tickets = useAllTickets({ ...scope, state: OPEN_STATES });
+  const latest = useTicketPages({ ...scope, state: "merged" }, MAX_PAGE);
   const repositories = useRepositories(project.name);
-  const queries = [tickets, running, repositories];
+  const merged = latest.data?.pages[0];
+  const queries = [tickets, latest, repositories];
   const failed = queries.find((query) => query.error)?.error;
   if (failed) return <Failure error={failed} />;
-  if (tickets.data === undefined || running.data === undefined || repositories.data === undefined) {
+  if (tickets.data === undefined || merged === undefined || repositories.data === undefined) {
     return <Loading />;
   }
 
@@ -587,28 +562,26 @@ function LiveFlow({
     (repository) => picked.length === 0 || picked.includes(repository.id),
   );
   const flow = liveFlow({
-    milestone,
     tickets: tickets.data,
-    running: running.data,
+    recentlyMerged: merged.items,
+    merged: merged.total,
     repositories: shown,
     now,
   });
-  const byId = new Map(
-    [...tickets.data, ...running.data].map((ticket) => [ticket.id, ticket.issue]),
-  );
-  const board = href("/", { project: project.name, milestone: milestone.title, repositoryId });
+  const byId = new Map(tickets.data.map((ticket) => [ticket.id, ticket.issue]));
+  const board = href("/", { project: project.name, repositoryId });
   const attention = href("/attention", { project: project.name, repositoryId });
   return (
     <>
       <NowTiles flow={flow} tickets={tickets.data} />
       <FlowChart
         flow={flow}
-        milestone={milestone}
         issueOf={(id) => byId.get(id)}
         board={board}
+        merged={href("/tickets", { project: project.name, repositoryId, state: "merged" })}
         attention={attention}
       />
-      <Latest project={project} milestone={milestone} repositoryId={repositoryId} />
+      <Latest project={project} repositoryId={repositoryId} />
     </>
   );
 }
@@ -623,45 +596,23 @@ function LiveMark() {
   );
 }
 
-/** The milestone the URL names, or the project's first open one, as a production line. */
+/** The project's tickets, from the queue to their merge, as a production line. */
 export function Flow() {
   const { get, set } = useFilters();
   const { project, error } = useProject();
-  const now = useNow(60_000);
-  const open = useMilestones(project?.name, "open");
-  const title = get("milestone") ?? open.data?.items[0]?.title;
-  const milestone = useMilestone(project?.name, title);
   const repositoryId = get("repositoryId");
 
   if (error) return <Failure error={error} />;
   if (project === undefined) return <Loading />;
-  if (open.data && title === undefined) {
-    return (
-      <main className="page">
-        <h1>Live flow</h1>
-        <NoOpenMilestone project={project} />
-      </main>
-    );
-  }
-
-  const current = milestone.data;
-  const days = current?.startedAt
-    ? `day ${Math.floor(between(current.startedAt, now) / DAY_MS) + 1}`
-    : undefined;
   return (
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          <span className="meta">
-            {project.name}
-            {title && ` / milestone ${title}`}
-            {days && ` · ${days}`}
-          </span>
+          <span className="meta">{project.name}</span>
           <h1>Live flow</h1>
         </div>
         <div className="page-actions">
           <LiveMark />
-          {current && <MilestoneSwitcher projectName={project.name} milestone={current} compact />}
           <div className="picker-slot">
             <RepoPicker
               projectName={project.name}
@@ -671,13 +622,7 @@ export function Flow() {
           </div>
         </div>
       </div>
-      {milestone.error ? (
-        <Failure error={milestone.error} />
-      ) : current === undefined ? (
-        <Loading />
-      ) : (
-        <LiveFlow project={project} milestone={current} repositoryId={repositoryId} />
-      )}
+      <LiveFlow project={project} repositoryId={repositoryId} />
     </main>
   );
 }

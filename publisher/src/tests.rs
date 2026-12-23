@@ -35,7 +35,6 @@ fn issue() -> Issue {
         state: TicketState::Publishing,
         ready_by: None,
         ready_at: None,
-        milestone: None,
         depends_on: Vec::new(),
         unresolved_depends_on: Vec::new(),
         profile_labels: vec![],
@@ -51,7 +50,6 @@ fn manifest(bundle: Bundle) -> Manifest {
         run: run(),
         ticket: ticket(),
         role: Role::Author,
-        milestone: None,
         charge: None,
         model: Model("claude-opus-5-5".into()),
         base: bundle.base.clone(),
@@ -130,8 +128,7 @@ async fn publishes_a_run_on_the_tickets_branch_and_opens_its_pull_request() {
         *events.lock().unwrap(),
         [
             EventKind::from(BranchPushed {
-                repository: (&shop()).into(),
-                issue: Some(42),
+                ticket: (&ticket()).into(),
                 run_id: Some(run().0),
                 branch: "fournil/42".into(),
                 tip: bundle.tip.0,
@@ -293,8 +290,8 @@ async fn rebases_and_pushes_a_branch_behind_the_default_branch() {
     assert_eq!(origin.parent("fournil/42", 1), head);
     assert!(matches!(
         events.lock().unwrap().as_slice(),
-        [EventKind::BranchPushed(BranchPushed { branch, issue: Some(42), run_id: None, .. })]
-            if branch == "fournil/42"
+        [EventKind::BranchPushed(BranchPushed { ticket: pushed, branch, run_id: None, .. })]
+            if branch == "fournil/42" && *pushed == (&ticket()).into()
     ));
 }
 

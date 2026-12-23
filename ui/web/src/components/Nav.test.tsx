@@ -5,10 +5,10 @@ import { renderAt } from "../../test/render";
 import { sampleData, sampleDataAs } from "../fake/data";
 
 describe("Nav", () => {
-  it("counts the tickets and the releases that need a person", async () => {
+  it("counts the tickets that need a person", async () => {
     renderAt("/w/acme/runs");
 
-    expect(await screen.findByRole("link", { name: "Needs a person 4" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Needs a person 3" })).toBeInTheDocument();
   });
 
   it("counts the live runs", async () => {
@@ -20,7 +20,6 @@ describe("Nav", () => {
   it("shows no counter when nothing needs a person", async () => {
     const data = sampleData();
     data.tickets = data.tickets.map((ticket) => ({ ...ticket, attention: null }));
-    data.releases = data.releases.filter((release) => release.state !== "awaiting_merge");
     renderAt("/w/acme/history", data);
 
     await screen.findByRole("link", { name: /^Runs 2\slive$/ });
@@ -33,7 +32,7 @@ describe("Nav", () => {
     data.runs = data.runs.map((run) => ({ ...run, end: run.end ?? "finished" }));
     renderAt("/w/acme/history", data);
 
-    await screen.findByRole("link", { name: "Needs a person 4" });
+    await screen.findByRole("link", { name: "Needs a person 3" });
 
     expect(screen.getByRole("link", { name: "Runs" })).toBeInTheDocument();
   });

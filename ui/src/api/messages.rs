@@ -31,7 +31,6 @@ pub struct MessageResponse {
     pub repository_id: String,
     pub run_id: String,
     pub role: RoleResponse,
-    pub milestone_title: Option<String>,
     pub text: String,
     pub posted_at: Time,
     /// The runs the broker handed it to, oldest first, among those of the repositories the
@@ -68,7 +67,6 @@ pub struct MessagesQuery {
     pub repository_id: Option<String>,
     pub ticket_id: Option<String>,
     pub run_id: Option<String>,
-    pub milestone_title: Option<String>,
     pub direction: Option<MessageDirection>,
     /// Matches part of the text, case ignored.
     pub q: Option<String>,
@@ -125,7 +123,6 @@ fn message(view: &View<'_>, posted: &LoggedEvent, ticket: &TicketId) -> Option<M
         repository_id: repository_id(&ticket.repo),
         run_id: posted.run_id.clone()?,
         role: RoleResponse::parse(posted.text("role")?)?,
-        milestone_title: posted.text("milestone").map(str::to_owned),
         text: posted.text("text")?.to_owned(),
         posted_at: Time(posted.time),
         reads,
@@ -155,10 +152,6 @@ async fn list_messages(
                         .project_name
                         .as_ref()
                         .is_some_and(|p| posted.text("project") != Some(p.as_str()))
-                    || query
-                        .milestone_title
-                        .as_ref()
-                        .is_some_and(|m| posted.text("milestone") != Some(m.as_str()))
                     || needle.as_ref().is_some_and(|n| {
                         !posted
                             .text("text")

@@ -51,20 +51,14 @@ describe("BackLink", () => {
 
     const up = await (await page()).findByRole("link", { name: "Board" });
 
-    await waitFor(() => expect(up).toHaveAttribute("href", "/w/acme?project=shop&milestone=0.4.0"));
+    await waitFor(() => expect(up).toHaveAttribute("href", "/w/acme?project=shop"));
   });
 
-  it("goes up rather than back after a filter change on a page opened by its address", async () => {
-    const user = userEvent.setup();
-    renderInBrowserAt("/w/acme/projects/shop/milestones/0.3.1");
-    await screen.findByRole("link", { name: "#132 Rate limit headers" });
+  it("goes up rather than back from a page opened by an earlier slug", async () => {
+    renderInBrowserAt(`/w/acme-old/runs/${RUNNING}`);
 
-    await user.click(screen.getByRole("combobox", { name: "Repositories" }));
-    await user.click(screen.getByRole("checkbox", { name: "acme/api github" }));
+    await waitFor(() => expect(window.location.pathname).toBe(`/w/acme/runs/${RUNNING}`));
 
-    expect(main().getByRole("link", { name: "Board" })).toHaveAttribute(
-      "href",
-      "/w/acme?project=shop",
-    );
+    expect(await main().findByRole("link", { name: "Runs" })).toBeInTheDocument();
   });
 });

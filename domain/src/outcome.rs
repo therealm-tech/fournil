@@ -1,7 +1,5 @@
 use serde::{Deserialize, Serialize};
 
-use crate::release::ReleaseNote;
-
 /// What the agent of a run is asked to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -9,17 +7,10 @@ pub enum Role {
     SpecCheck,
     Author,
     Reviewer,
-    /// Makes the release commit of a closed milestone and writes its note.
-    Releaser,
 }
 
 impl Role {
-    pub const ALL: [Self; 4] = [
-        Self::SpecCheck,
-        Self::Author,
-        Self::Reviewer,
-        Self::Releaser,
-    ];
+    pub const ALL: [Self; 3] = [Self::SpecCheck, Self::Author, Self::Reviewer];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,20 +61,6 @@ pub enum Verdict {
     NeedsHuman { reason: String },
 }
 
-/// The releaser's account of its run. Its commit is the run's bundle, which goes to the
-/// release pull request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum ReleaserOutcome {
-    /// The release commit is made; the note goes into the release pull request.
-    Done {
-        note: ReleaseNote,
-    },
-    Failed {
-        reason: String,
-    },
-}
-
 /// The structured outcome an engine returns, by role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "role", content = "result", rename_all = "snake_case")]
@@ -91,7 +68,6 @@ pub enum Outcome {
     SpecCheck(SpecCheckOutcome),
     Author(AuthorOutcome),
     Reviewer(Verdict),
-    Releaser(ReleaserOutcome),
 }
 
 impl Outcome {
@@ -101,7 +77,6 @@ impl Outcome {
             Self::SpecCheck(_) => Role::SpecCheck,
             Self::Author(_) => Role::Author,
             Self::Reviewer(_) => Role::Reviewer,
-            Self::Releaser(_) => Role::Releaser,
         }
     }
 }
@@ -152,21 +127,10 @@ mod tests {
                 reason: "no network".into(),
             }),
             Outcome::Reviewer(Verdict::Approve),
-            Outcome::Releaser(ReleaserOutcome::Failed {
-                reason: "no lockfile tool".into(),
-            }),
         ];
 
         let roles = outcomes.map(|o| o.role());
 
-        assert_eq!(
-            roles,
-            [
-                Role::SpecCheck,
-                Role::Author,
-                Role::Reviewer,
-                Role::Releaser
-            ]
-        );
+        assert_eq!(roles, [Role::SpecCheck, Role::Author, Role::Reviewer]);
     }
 }

@@ -81,7 +81,6 @@ It takes no option of its own.
 | `FOURNIL_MESSAGES_REPOSITORY` | `--repository` | all | Only the messages posted from this repository, its path on its forge. |
 | `FOURNIL_MESSAGES_ISSUE` | `--issue` | all | Only the messages posted from this issue. |
 | `FOURNIL_MESSAGES_RUN` | `--run` | all | Only the messages posted by this run. |
-| `FOURNIL_MESSAGES_MILESTONE` | `--milestone` | all | Only the messages posted from tickets of this milestone. |
 | `FOURNIL_MESSAGES_FORMAT` | `--format` | `text` | `text`: one block per message, its text escaped, then who read it. `json`: the matching `message.posted` events and the `message.read` events that delivered them, as CloudEvents, one per line. |
 
 ## `fournil key-pair`

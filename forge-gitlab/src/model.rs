@@ -53,32 +53,6 @@ pub struct Branch {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Commit {
     pub id: String,
-    pub committed_date: Option<jiff::Timestamp>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct MilestoneRef {
-    pub id: u64,
-    pub title: String,
-    pub state: String,
-    /// Set on a project milestone, absent on a group milestone.
-    pub project_id: Option<u64>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct IssueStatistics {
-    pub statistics: StatisticsBody,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct StatisticsBody {
-    pub counts: Counts,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Counts {
-    pub opened: u32,
-    pub closed: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -89,7 +63,6 @@ pub struct Issue {
     pub state: String,
     pub labels: Vec<String>,
     pub author: User,
-    pub milestone: Option<MilestoneRef>,
     pub moved_to_id: Option<u64>,
     pub duplicated_to_id: Option<u64>,
 }
@@ -152,18 +125,10 @@ pub struct Discussion {
 pub struct MergeRequest {
     pub iid: u64,
     pub source_project_id: Option<u64>,
-    pub title: String,
-    #[serde(default)]
-    pub description: Option<String>,
     pub state: String,
     pub web_url: String,
     pub sha: Option<String>,
-    #[serde(default)]
-    pub labels: Vec<String>,
     pub updated_at: jiff::Timestamp,
-    pub merged_at: Option<jiff::Timestamp>,
-    pub merge_commit_sha: Option<String>,
-    pub squash_commit_sha: Option<String>,
     #[serde(default)]
     pub merge_when_pipeline_succeeds: bool,
     /// Only in the answer for one merge request, not in lists.
@@ -182,11 +147,7 @@ pub struct Pipeline {
     pub id: u64,
     pub project_id: Option<u64>,
     pub sha: String,
-    #[serde(default, rename = "ref")]
-    pub git_ref: Option<String>,
     pub status: String,
-    #[serde(default)]
-    pub source: Option<String>,
     pub created_at: jiff::Timestamp,
 }
 
@@ -206,32 +167,6 @@ pub struct Bridge {
     #[serde(default)]
     pub allow_failure: bool,
     pub downstream_pipeline: Option<Pipeline>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Tag {
-    pub commit: Commit,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Compare {
-    pub commits: Vec<Commit>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Release {
-    #[serde(rename = "_links")]
-    pub links: ReleaseLinks,
-    #[serde(default)]
-    pub description: Option<String>,
-    #[serde(default)]
-    pub released_at: Option<jiff::Timestamp>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct ReleaseLinks {
-    #[serde(rename = "self")]
-    pub web: String,
 }
 
 #[cfg(test)]

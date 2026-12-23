@@ -5,8 +5,8 @@ use domain::ports::forge::Tickets;
 use domain::ports::{PortError, PortResult};
 use domain::repo::{DependencyRef, RepoRef, parse_depends_on};
 use domain::ticket::{
-    Access, Comment, DependencyStatus, Issue, IssueNumber, Milestone, ProfileLabel, TicketDraft,
-    TicketId, TicketState,
+    Access, Comment, DependencyStatus, Issue, IssueNumber, ProfileLabel, TicketDraft, TicketId,
+    TicketState,
 };
 use jiff::Timestamp;
 use reqwest::Method;
@@ -168,7 +168,6 @@ impl GithubForge {
             state,
             ready_by,
             ready_at,
-            milestone: issue.milestone.map(Into::into),
             depends_on,
             unresolved_depends_on,
             profile_labels: profiles,
@@ -423,26 +422,13 @@ impl Tickets for GithubForge {
         let at = self.locate(&draft.repo)?;
         draft.validate().map_err(other)?;
         let body = draft.body(&self.forges).map_err(other)?;
-        let milestones: Vec<model::Milestone> = self
-            .api
-            .list(&at.owner, &format!("{}/milestones?state=open", at.base))
-            .await?;
-        let milestone = milestones
-            .iter()
-            .find(|m| m.title == draft.milestone)
-            .ok_or_else(|| {
-                PortError::NotFound(format!(
-                    "the open milestone `{}` of {}",
-                    draft.milestone, draft.repo
-                ))
-            })?;
         let created: Created = self
             .api
             .send(
                 &at.owner,
                 Method::POST,
                 &format!("{}/issues", at.base),
-                &json!({ "title": draft.title, "body": body, "milestone": milestone.number }),
+                &json!({ "title": draft.title, "body": body }),
             )
             .await?;
         let ticket = TicketId {
@@ -451,15 +437,6 @@ impl Tickets for GithubForge {
         };
         info!(%ticket, "created an issue");
         Ok(ticket)
-    }
-
-    async fn milestones(&self, repo: &RepoRef) -> PortResult<Vec<Milestone>> {
-        let at = self.locate(repo)?;
-        let milestones: Vec<model::Milestone> = self
-            .api
-            .list(&at.owner, &format!("{}/milestones?state=all", at.base))
-            .await?;
-        Ok(milestones.into_iter().map(Into::into).collect())
     }
 }
 
@@ -480,10 +457,6 @@ mod tests {
             "body": body,
             "user": user("alice"),
             "labels": labels,
-            "milestone": {
-                "number": 3, "title": "1.2.0", "state": "open",
-                "open_issues": 2, "closed_issues": 1,
-            },
         })
     }
 
@@ -558,7 +531,6 @@ mod tests {
                 access: Access::Write
             }
         );
-        assert_eq!(tracked.milestone.as_ref().map(|m| m.id), Some(3));
     }
 
     #[tokio::test]
@@ -888,32 +860,19 @@ mod tests {
         );
     }
 
-    fn draft(milestone: &str) -> TicketDraft {
+    fn draft() -> TicketDraft {
         TicketDraft {
             repo: repo(),
             title: "Add a cart".into(),
             description: "Users keep items.".into(),
             acceptance_criteria: vec!["an item stays in the cart".into()],
-            milestone: milestone.into(),
             depends_on: vec![ticket(4)],
         }
     }
 
-    async fn open_milestone(server: &MockServer) {
-        respond(
-            server,
-            "GET",
-            &format!("{BASE}/milestones"),
-            200,
-            json!([{ "number": 3, "title": "1.2.0", "state": "open" }]),
-        )
-        .await;
-    }
-
     #[tokio::test]
-    async fn creates_an_issue_in_its_milestone_without_a_fournil_label() {
+    async fn creates_an_issue_without_a_fournil_label() {
         let (server, forge) = forge().await;
-        open_milestone(&server).await;
         respond(
             &server,
             "POST",
@@ -923,23 +882,12 @@ mod tests {
         )
         .await;
 
-        let created = forge.create(&draft("1.2.0")).await.unwrap();
+        let created = forge.create(&draft()).await.unwrap();
 
         assert_eq!(created, ticket(12));
         let sent = body(&received(&server, "POST", &format!("{BASE}/issues")).await[0]);
-        assert_eq!(sent["milestone"], 3);
         assert!(sent["body"].as_str().unwrap().contains("Depends-on: #4"));
         assert!(sent.get("labels").is_none());
-    }
-
-    #[tokio::test]
-    async fn refuses_to_create_an_issue_in_a_milestone_that_does_not_exist() {
-        let (server, forge) = forge().await;
-        open_milestone(&server).await;
-
-        let result = forge.create(&draft("9.9.9")).await;
-
-        assert!(matches!(result, Err(PortError::NotFound(m)) if m.contains("9.9.9")));
     }
 
     async fn closed(server: &MockServer, state: &str, reason: Option<&str>, closer: Value) {

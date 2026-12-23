@@ -40,7 +40,6 @@ pub struct EventFilter {
     pub repository: Option<String>,
     pub issue: Option<u64>,
     pub run: Option<String>,
-    pub milestone: Option<String>,
 }
 
 impl EventFilter {
@@ -59,7 +58,6 @@ impl EventFilter {
             && text("forge", self.forge.as_ref())
             && text("repository", self.repository.as_ref())
             && text("runId", self.run.as_ref())
-            && text("milestone", self.milestone.as_ref())
             && self
                 .issue
                 .is_none_or(|issue| data.get("issue").and_then(Value::as_u64) == Some(issue))
@@ -99,7 +97,6 @@ mod tests {
             project: "shop".into(),
             run_id: run.into(),
             role: "author".into(),
-            milestone: Some("1.2.0".into()),
             text: "currency becomes required".into(),
         })
     }
@@ -200,11 +197,10 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_events_of_one_project_run_and_milestone() {
+    fn keeps_the_events_of_one_project_and_run() {
         let filter = EventFilter {
             project: Some("shop".into()),
             run: Some("r1".into()),
-            milestone: Some("1.2.0".into()),
             ..EventFilter::default()
         };
         let events = [posted("acme/shop", 1, "r1"), posted("acme/shop", 1, "r2")];

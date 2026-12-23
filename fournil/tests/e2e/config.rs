@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use domain::config::{
-    AllowedHosts, AuthConfig, AutoRelease, DatabaseConfig, Engines, LocalPi, LocalRunnerSettings,
+    AllowedHosts, AuthConfig, DatabaseConfig, Engines, LocalPi, LocalRunnerSettings,
     ModelProvidersConfig, OperatorConfig, PiConfig, ProjectConfig, RepositoryConfig, RunnerConfig,
     Timing,
 };
@@ -17,7 +17,6 @@ use crate::sandbox::ForgeSection;
 #[derive(Debug, Clone, Copy)]
 pub struct Repository {
     pub auto_merge: bool,
-    pub auto_release: bool,
 }
 
 impl Repository {
@@ -27,10 +26,6 @@ impl Repository {
             serde_json::from_value(serde_json::json!({ "forge": forge.id, "path": forge.path }))
                 .unwrap();
         repository.auto_merge = self.auto_merge;
-        repository.auto_release = AutoRelease {
-            enabled: self.auto_release,
-            grace: Duration::from_secs(1),
-        };
         repository
     }
 }
@@ -116,10 +111,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fournil.toml");
         let forge = gitlab();
-        let repository = Repository {
-            auto_merge: true,
-            auto_release: true,
-        };
+        let repository = Repository { auto_merge: true };
         let config = operator(
             dir.path().join("state"),
             dir.path().join("credentials.pem"),

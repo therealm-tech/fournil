@@ -1,9 +1,4 @@
-import type {
-  MilestoneResponse,
-  RepositoryResponse,
-  TicketStateResponse,
-  TicketSummaryResponse,
-} from "./api/types";
+import type { RepositoryResponse, TicketStateResponse, TicketSummaryResponse } from "./api/types";
 
 /** The tickets of one repository in `running`, which its concurrency limit counts. */
 export interface Lane {
@@ -20,20 +15,21 @@ export interface Flow {
   review: TicketSummaryResponse[];
   merging: TicketSummaryResponse[];
   person: TicketSummaryResponse[];
-  /** The milestone's merged tickets, the latest first. */
+  /** The latest merged tickets, the last to merge first. */
   recentlyMerged: TicketSummaryResponse[];
+  /** Every merged ticket of the project. */
   merged: number;
-  total: number;
-  /** Tickets merged each day of the milestone, oldest first, its last `HISTORY_DAYS` at most. */
+  /** Tickets merged each day since the oldest of `recentlyMerged`, over `HISTORY_DAYS` at most. */
   mergedPerDay: number[];
 }
 
 export interface FlowInput {
-  milestone: MilestoneResponse;
-  /** The tickets of the milestone. */
+  /** The open tickets of the project. */
   tickets: TicketSummaryResponse[];
-  /** The tickets in `running` of the project, whichever their milestone, as slots count them. */
-  running: TicketSummaryResponse[];
+  /** The latest merged tickets, the last to merge first. */
+  recentlyMerged: TicketSummaryResponse[];
+  /** Every merged ticket of the project. */
+  merged: number;
   repositories: RepositoryResponse[];
   now: Date;
 }
@@ -53,14 +49,15 @@ function startOfDay(time: Date): Date {
   return day;
 }
 
-function perDay(merged: TicketSummaryResponse[], startedAt: string | undefined, now: Date) {
+function perDay(merged: TicketSummaryResponse[], now: Date) {
   const today = startOfDay(now);
   const oldest = new Date(today);
   oldest.setDate(today.getDate() - (HISTORY_DAYS - 1));
   const since = new Date(
     Math.min(
       today.getTime(),
-      ...[startedAt, ...merged.map((ticket) => ticket.since ?? undefined)]
+      ...merged
+        .map((ticket) => ticket.since ?? undefined)
         .filter((time): time is string => time !== undefined)
         .map((time) => startOfDay(new Date(time)).getTime()),
     ),
@@ -78,7 +75,8 @@ function perDay(merged: TicketSummaryResponse[], startedAt: string | undefined, 
 }
 
 /** Where each ticket stands on the way from the queue to a merge. */
-export function liveFlow({ milestone, tickets, running, repositories, now }: FlowInput): Flow {
+export function liveFlow({ tickets, recentlyMerged, merged, repositories, now }: FlowInput): Flow {
+  const running = inStates(tickets, ["running"]);
   const lanes = [...repositories]
     .sort((a, b) => a.path.localeCompare(b.path))
     .map((repository) => {
@@ -92,11 +90,8 @@ export function liveFlow({ milestone, tickets, running, repositories, now }: Flo
     review: inStates(tickets, ["review"]),
     merging: inStates(tickets, ["merging"]),
     person: inStates(tickets, PERSON_STATES),
-    recentlyMerged: inStates(tickets, ["merged"]).sort((a, b) =>
-      (b.since ?? "").localeCompare(a.since ?? ""),
-    ),
-    merged: milestone.tickets.merged,
-    total: milestone.tickets.total,
-    mergedPerDay: perDay(inStates(tickets, ["merged"]), milestone.startedAt ?? undefined, now),
+    recentlyMerged,
+    merged,
+    mergedPerDay: perDay(recentlyMerged, now),
   };
 }

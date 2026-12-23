@@ -61,12 +61,6 @@ export const ICONS = {
       <path d="M12 7v5l3 2" />
     </Icon>
   ),
-  releases: (
-    <Icon>
-      <path d="M3 12V4h8l10 10-8 8z" />
-      <circle cx="7.5" cy="7.5" r="1.2" />
-    </Icon>
-  ),
   repositories: (
     <Icon>
       <path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3z" />

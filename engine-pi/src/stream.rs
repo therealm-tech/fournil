@@ -3,7 +3,7 @@
 //! and the final `agent_settled`. It reads no usage there: the agent's commands can write to
 //! that output, and the model gateway counts the usage.
 
-use domain::outcome::{AuthorOutcome, Outcome, ReleaserOutcome, Role, SpecCheckOutcome, Verdict};
+use domain::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
 use domain::ports::engine::{EngineEvent, StopReason, StreamReader};
 use domain::ports::{PortError, PortResult};
 use domain::run::SessionId;
@@ -252,7 +252,6 @@ fn outcome(role: Role, output: Value) -> Result<Outcome, StreamError> {
         }
         Role::Author => serde_json::from_value::<AuthorOutcome>(output).map(Outcome::Author),
         Role::Reviewer => serde_json::from_value::<Verdict>(output).map(Outcome::Reviewer),
-        Role::Releaser => serde_json::from_value::<ReleaserOutcome>(output).map(Outcome::Releaser),
     };
     parsed.map_err(|source| StreamError::Outcome { role, source })
 }

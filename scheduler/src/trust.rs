@@ -11,7 +11,6 @@ use crate::comments;
 pub enum Ineligible {
     /// Issue templates apply labels for anyone: only a maintainer's `ready` counts.
     NotReadiedByMaintainer,
-    NoMilestone,
     AuthorNotAllowed,
 }
 
@@ -19,7 +18,6 @@ impl fmt::Display for Ineligible {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotReadiedByMaintainer => "fournil::ready was not set by a maintainer",
-            Self::NoMilestone => "the issue has no milestone",
             Self::AuthorNotAllowed => "the issue's author is not an allowed author",
         })
     }
@@ -37,9 +35,6 @@ pub fn eligibility(issue: &Issue, repository: &RepositoryConfig) -> Result<(), I
         .is_some_and(|account| account.access.is_maintainer());
     if !readied || issue.ready_at.is_none() {
         return Err(Ineligible::NotReadiedByMaintainer);
-    }
-    if issue.milestone.is_none() {
-        return Err(Ineligible::NoMilestone);
     }
     if let Some(allowed) = &repository.allowed_authors
         && !allowed.contains(&issue.author.login)
@@ -69,7 +64,7 @@ pub fn trusted_replies(
 #[cfg(test)]
 mod tests {
     use domain::repo::RepoRef;
-    use domain::ticket::{Access, Account, IssueNumber, Milestone, TicketId, TicketState};
+    use domain::ticket::{Access, Account, IssueNumber, TicketId, TicketState};
 
     use super::*;
 
@@ -100,13 +95,6 @@ mod tests {
             state: TicketState::Ready,
             ready_by: Some(account("maintainer", Access::Triage)),
             ready_at: Some(at(8)),
-            milestone: Some(Milestone {
-                id: 1,
-                title: "1.2.0".into(),
-                open: true,
-                open_issues: 1,
-                closed_issues: 0,
-            }),
             depends_on: vec![],
             unresolved_depends_on: vec![],
             profile_labels: vec![],
@@ -131,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn accepts_an_issue_readied_by_a_maintainer_with_a_milestone() {
+    fn accepts_an_issue_readied_by_a_maintainer() {
         let issue = issue();
 
         let result = eligibility(&issue, &repository(None));
@@ -161,18 +149,6 @@ mod tests {
         let result = eligibility(&issue, &repository(None));
 
         assert_eq!(result, Err(Ineligible::NotReadiedByMaintainer));
-    }
-
-    #[test]
-    fn refuses_an_issue_without_a_milestone() {
-        let issue = Issue {
-            milestone: None,
-            ..issue()
-        };
-
-        let result = eligibility(&issue, &repository(None));
-
-        assert_eq!(result, Err(Ineligible::NoMilestone));
     }
 
     #[test]

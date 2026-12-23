@@ -1,7 +1,7 @@
 import { useBudgets } from "../api/models";
-import { useMilestones, useRepositoryIndex, useTicketPages } from "../api/queries";
+import { useRepositoryIndex, useTicketPages } from "../api/queries";
 import type { TicketsQuery } from "../api/types";
-import { GROUPS } from "../board";
+import { OPEN_STATES } from "../board";
 import { RepoPicker } from "../components/RepoPicker";
 import { Failure, Loading } from "../components/states";
 import { TicketTable } from "../components/TicketTable";
@@ -9,10 +9,6 @@ import { joinList, splitList, useFilters } from "../filters";
 import { useProject } from "../project";
 
 const PAGE = 50;
-
-const OPEN_STATES = GROUPS.filter((group) => group.id !== "merged")
-  .flatMap((group) => group.states)
-  .join(",");
 
 type StateChoice = "open" | "attention" | "merged" | "closed" | "untracked" | "all";
 
@@ -62,35 +58,6 @@ function StateFilter({
   );
 }
 
-function MilestoneFilter({
-  projectName,
-  value,
-  onChange,
-}: {
-  projectName: string | undefined;
-  value: string | undefined;
-  onChange: (title: string) => void;
-}) {
-  const milestones = useMilestones(projectName);
-  return (
-    <div className="field">
-      <label htmlFor="tickets-milestone">Milestone</label>
-      <select
-        id="tickets-milestone"
-        value={value ?? ""}
-        onChange={(event) => onChange(event.target.value)}
-      >
-        <option value="">All</option>
-        {milestones.data?.items.map((milestone) => (
-          <option key={milestone.title} value={milestone.title}>
-            {milestone.title}
-          </option>
-        ))}
-      </select>
-    </div>
-  );
-}
-
 function ProfileFilter({
   value,
   onChange,
@@ -118,19 +85,17 @@ function ProfileFilter({
   );
 }
 
-/** Every ticket Fournil worked on in the project, any milestone or state, the open ones first. */
+/** Every ticket Fournil worked on in the project, in any state, the open ones first. */
 export function Tickets() {
   const { get, set } = useFilters();
   const { project, error } = useProject();
   const state = stateChoice(get("state"));
-  const milestoneTitle = get("milestone");
   const profileName = get("profile");
   const repositoryId = get("repositoryId");
   const q = get("q");
   const query: TicketsQuery = {
     ...state.query,
     ...(project ? { projectName: project.name } : {}),
-    ...(milestoneTitle ? { milestoneTitle } : {}),
     ...(profileName ? { profileName } : {}),
     ...(repositoryId ? { repositoryId } : {}),
     ...(q ? { q } : {}),
@@ -170,11 +135,6 @@ export function Tickets() {
           onSelect={(choice) => set({ state: choice === "open" ? undefined : choice })}
         />
         <div className="filters">
-          <MilestoneFilter
-            projectName={project?.name}
-            value={milestoneTitle}
-            onChange={(title) => set({ milestone: title })}
-          />
           <ProfileFilter value={profileName} onChange={(profile) => set({ profile })} />
           <div className="picker-slot">
             <RepoPicker

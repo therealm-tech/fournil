@@ -14,11 +14,11 @@ admins add the providers and set the defaults and profiles in the UI
 ```mermaid
 flowchart TD
   provider["model provider<br/>Anthropic API key, Claude subscription token<br/>or OpenAI-compatible endpoint"]
-  defaults["defaults<br/>a model for each of the four roles,<br/>a budget, per_release"]
+  defaults["defaults<br/>a model for each of the three roles,<br/>a budget"]
   profile["profile<br/>models for some of spec check, author, reviewer;<br/>a budget of its own"]
   provider -->|"offers its models"| defaults
   provider -->|"offers its models"| profile
-  profile -->|"follows for the other roles and the releaser"| defaults
+  profile -->|"follows for the other roles"| defaults
   label["fournil::profile::name<br/>applied by triage or more"] -->|"picks"| profile
   none["no counted label"] -->|"picks"| defaults
 ```
@@ -84,32 +84,33 @@ the prices given, if any.
 
 ## Defaults and profiles
 
-`profiles` holds a workspace's defaults, the one row with no name, and its named profiles, each
-with a budget; no profile takes the name `defaults`, which the API's filters give the defaults; `profile_models` holds the model of each role a row sets. The defaults set all four
-roles and the release budget; a profile sets some of the spec check, the author and the
-reviewer, follows the defaults for the others and the releaser, and copies the defaults' budget
-when created without one. A partial unique index keeps one defaults row per workspace. A
-profile's model references its provider through `(workspace_id, provider_id)`, so it can name
-none of another workspace's, and the reference is checked at commit: deleting a workspace
-cascades to both tables in no set order, while deleting a provider still in use is refused, the
-API answering 409 `provider-in-use` with what uses it. The API refuses a model its provider does
-not offer, and a dollar budget on a model with no price, its own or one it follows: a change to
-the defaults that would leave a dollar profile on such a model answers 409 `unpriced-profiles`,
-naming the profiles. The defaults and profiles, with their models, are for owners and admins;
-every member and viewer reads `/budgets`, the caps of the defaults and of each profile and the
-models without a price each runs with, by provider name, since they say what a ticket may spend.
+`profiles` holds a workspace's defaults, the one row with no name, and its named profiles, each with
+a budget; no profile takes the name `defaults`, which the API's filters give the defaults;
+`profile_models` holds the model of each role a row sets. The defaults set all three roles, the spec
+check, the author and the reviewer; a profile sets some of them, follows the defaults for the
+others, and copies the defaults' budget when created without one. A partial unique index keeps one
+defaults row per workspace. A profile's model references its provider through `(workspace_id,
+provider_id)`, so it can name none of another workspace's, and the reference is checked at commit:
+deleting a workspace cascades to both tables in no set order, while deleting a provider still in use
+is refused, the API answering 409 `provider-in-use` with what uses it. The API refuses a model its
+provider does not offer, and a dollar budget on a model with no price, its own or one it follows: a
+change to the defaults that would leave a dollar profile on such a model answers 409
+`unpriced-profiles`, naming the profiles. The defaults and profiles, with their models, are for
+owners and admins; every member and viewer reads `/budgets`, the caps of the defaults and of each
+profile and the models without a price each runs with, by provider name, since they say what a
+ticket may spend.
 
 ## The models and budget of a run
 
-A ticket runs under a plan ([scheduler/src/plan.rs](https://github.com/therealm-tech/fournil/blob/main/scheduler/src/plan.rs)) the scheduler
-resolves before each attempt, from its issue's `fournil::profile::<name>` labels. A label counts
-only when the account that applied it last, as the forge's timeline or label events report it,
-has triage access or more: issue templates apply labels for anyone. No counted label runs the
-ticket on the defaults; one naming a profile of the workspace runs it on that profile's models for
-the roles it sets and the defaults' for the others, under the profile's whole budget. Two counted
-labels, or one naming no profile, send the ticket to `needs-human` with
-`profile_labels_conflict` or `unknown_profile`, and cancel its run still going. A release run
-belongs to no ticket: it always takes the defaults' releaser and `per_release`.
+A ticket runs under a plan
+([scheduler/src/plan.rs](https://github.com/therealm-tech/fournil/blob/main/scheduler/src/plan.rs))
+the scheduler resolves before each attempt, from its issue's `fournil::profile::<name>` labels. A
+label counts only when the account that applied it last, as the forge's timeline or label events
+report it, has triage access or more: issue templates apply labels for anyone. No counted label runs
+the ticket on the defaults; one naming a profile of the workspace runs it on that profile's models
+for the roles it sets and the defaults' for the others, under the profile's whole budget. Two
+counted labels, or one naming no profile, send the ticket to `needs-human` with
+`profile_labels_conflict` or `unknown_profile`, and cancel its run still going.
 
 ```mermaid
 flowchart TD
@@ -125,12 +126,11 @@ flowchart TD
 ```
 
 Every run of a ticket, the reviewer's included, records in its manifest the workspace and the
-profile it counts against. The ticket's budget counts all its runs, whatever plan each ran
-under, so a label changed between two attempts applies from the next one and the spend so far
-still counts: a budget below it stops the ticket, and a change of unit counts that spend in the
-new unit, or sends the ticket to a person when a run of it has no price. Each profile's daily and
-per-milestone caps count the runs that recorded that profile, and the defaults' those that
-recorded none; no cap spans the whole workspace.
+profile it counts against. The ticket's budget counts all its runs, whatever plan each ran under, so
+a label changed between two attempts applies from the next one and the spend so far still counts: a
+budget below it stops the ticket, and a change of unit counts that spend in the new unit, or sends
+the ticket to a person when a run of it has no price. Each profile's daily cap counts the runs that
+recorded that profile, and the defaults' those that recorded none; no cap spans the whole workspace.
 
 The model of each attempt is opened at its start. A provider with a credential needs
 `[model_providers] private_key_file`: without it, or when no configured key opens the

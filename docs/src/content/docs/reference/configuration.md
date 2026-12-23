@@ -123,8 +123,6 @@ The repositories of a project, each in one project only.
 | `projects[].repositories[].path` | string | required | `standalone`, `ui`, `mcp` | Its path there, `owner/name` or `group/subgroup/name`. |
 | `projects[].repositories[].concurrency` | integer ≥ 1 | `1` | `standalone` | How many of its tickets run at once. |
 | `projects[].repositories[].auto_merge` | boolean | `false` | `standalone` | Enables the forge's native auto-merge once every gate passes. Needs a required CI check on the repository. |
-| `projects[].repositories[].auto_release.enabled` | boolean | `false` | `standalone` | Closes the active milestone once it is complete, which starts its release. |
-| `projects[].repositories[].auto_release.grace` | duration | `1h` | `standalone` | How long the milestone stays complete before Fournil closes it. |
 | `projects[].repositories[].allowed_authors` | list of strings | anyone | `standalone` | When set, only the issues of these accounts become tickets. |
 | `projects[].repositories[].sensitive_paths` | list of globs | none | `standalone` | Paths that turn auto-merge off for a pull request touching them, on top of the [built-in ones](/security/invariants/). `**` stands for any number of directories, `*` for any part of a name. |
 | `projects[].repositories[].max_diff_lines` | integer | `1000` | `standalone` | Above this many changed lines, auto-merge is off for the pull request. |
@@ -135,7 +133,6 @@ forge = "github"
 path = "acme/shop"
 concurrency = 2
 auto_merge = true
-auto_release = { enabled = true, grace = "1h" }
 allowed_authors = ["ada"]
 sensitive_paths = ["infra/**"]
 max_diff_lines = 1000
@@ -222,7 +219,7 @@ with the same git and home.
 | --- | --- | --- | --- | --- |
 | `runner.local.home` | path | an empty home | `standalone`, every runner | The directory each run's home starts as a copy of, the agents' own dotfiles. The home of the account Fournil runs as is never the agent's. |
 | `runner.local.git` | path | `git` | `standalone`, every runner | The git Fournil prepares workspaces and bundles with. |
-| `runner.local.mise` | path | `mise` | `standalone`, local runner | The mise that installs each repository's tools for the author and the releaser. |
+| `runner.local.mise` | path | `mise` | `standalone`, local runner | The mise that installs each repository's tools for the author. |
 | `runner.local.pi.program` | path | `pi` | `standalone`, every runner; `ui` | pi's binary. A bare name is looked up on the `PATH` when Fournil starts, and every run launches the absolute path found. `fournil standalone` refuses to start when it is not found or does not start with an empty home: name the binary a launcher such as a version manager's shim runs (`mise which pi`). Under the Kubernetes and Docker runners, and in `fournil ui`, it only lists the models and their prices. |
 
 ```toml
@@ -328,7 +325,6 @@ gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
 | `timing.ci_timeout` | duration | `1h` | `standalone` | How long CI may stay pending before the ticket goes to `needs-human`. |
 | `timing.reminder_interval` | duration | `24h` | `standalone`, `ui` | How often an unanswered question is recalled on the issue. |
 | `timing.close_unanswered_after` | duration | never | `standalone` | Closes an issue whose question stays unanswered this long. |
-| `timing.stuck_after` | duration | `7d` | `standalone` | How long a ticket stays blocked on a milestone that is not active yet before `MilestoneStuck` is sent. |
 
 ```toml
 [timing]
@@ -336,7 +332,6 @@ poll_interval = "1m"
 ci_timeout = "1h"
 reminder_interval = "24h"
 close_unanswered_after = "14d"
-stuck_after = "7d"
 ```
 
 ## `[[webhooks]]`

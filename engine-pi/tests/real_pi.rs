@@ -123,7 +123,6 @@ fn spec(role: Role, model: RunModel, input: RunInput) -> RunSpec {
             issue: IssueNumber(1),
         },
         role,
-        milestone: None,
         budget: budget(&model),
         model,
         charge: Charge {

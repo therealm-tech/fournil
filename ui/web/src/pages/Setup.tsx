@@ -206,7 +206,7 @@ function BudgetForm({ current, onFinish }: StepProps & { current: DefaultsRespon
 
   return (
     <form className="stack-l" onSubmit={submit}>
-      <BudgetFields draft={budget} release onChange={setBudget} />
+      <BudgetFields draft={budget} onChange={setBudget} />
       <div className="row">
         <button type="submit" className="button primary" disabled={save.isPending}>
           Save and finish

@@ -60,7 +60,7 @@ pub fn run_ended(id: &str, run: &str, issue: u64, end: &str, cost: f64, time: &s
             "acme/shop",
             issue,
             &json!({
-                "runId": run, "role": "author", "milestone": "1.2.0", "end": end,
+                "runId": run, "role": "author", "end": end,
                 "outcome": (end == "finished").then_some("done"), "costUsd": cost,
                 "costComplete": end == "finished", "startedAt": "2026-12-13T10:00:00Z",
                 "endedAt": time,
@@ -79,87 +79,11 @@ pub fn unpriced_run_ended(id: &str, run: &str, issue: u64, tokens: u64, time: &s
             "acme/shop",
             issue,
             &json!({
-                "runId": run, "role": "author", "milestone": "1.2.0", "end": "finished",
+                "runId": run, "role": "author", "end": "finished",
                 "outcome": "done", "costUsd": null, "tokens": tokens, "costComplete": true,
                 "startedAt": "2026-12-13T10:00:00Z", "endedAt": time,
             }),
         ),
-    )
-}
-
-/// The end of a `releaser` run of `acme/shop`, making the release commit of `version`.
-pub fn releaser_ended(id: &str, run: &str, version: &str, cost: f64) -> LoggedEvent {
-    let data = json!({
-        "forge": "github", "repository": "acme/shop", "issue": null, "runId": run,
-        "role": "releaser", "milestone": version, "end": "finished", "outcome": "done",
-        "costUsd": cost, "costComplete": true, "startedAt": "2026-12-13T11:00:00Z",
-        "endedAt": "2026-12-13T11:05:00Z",
-    });
-    let line = json!({
-        "specversion": "1.0",
-        "id": id,
-        "source": "/fournil/publisher",
-        "type": "tech.therealm.fournil.run.ended",
-        "subject": format!("release/github:acme/shop@{version}"),
-        "time": "2026-12-13T11:05:00Z",
-        "correlationid": "c",
-        "causationid": "c",
-        "data": data,
-    });
-    LoggedEvent::parse(line.to_string().as_bytes()).unwrap()
-}
-
-/// The `data` of an event about the release `version` of `repository`, with `fields` added.
-pub fn release(repository: &str, version: &str, fields: &Value) -> Value {
-    let mut data = json!({"forge": "github", "repository": repository, "version": version});
-    if let (Some(data), Some(fields)) = (data.as_object_mut(), fields.as_object()) {
-        data.extend(fields.clone());
-    }
-    data
-}
-
-/// The release pull request #`number` of `acme/shop`'s `version`, whose note came from `note`.
-pub fn release_pull_request_opened(
-    id: &str,
-    version: &str,
-    number: u64,
-    note: &Value,
-    time: &str,
-) -> LoggedEvent {
-    event(
-        id,
-        "release_pull_request.opened",
-        time,
-        &release(
-            "acme/shop",
-            version,
-            &json!({
-                "runId": "rr", "pullRequest": number,
-                "url": format!("https://github.com/acme/shop/pull/{number}"), "note": note,
-            }),
-        ),
-    )
-}
-
-pub fn release_published(id: &str, version: &str, time: &str) -> LoggedEvent {
-    event(
-        id,
-        "release.published",
-        time,
-        &release(
-            "acme/shop",
-            version,
-            &json!({"url": format!("https://github.com/acme/shop/releases/tag/v{version}")}),
-        ),
-    )
-}
-
-pub fn milestone_stuck(id: &str, milestone: &str, reason: &str, time: &str) -> LoggedEvent {
-    event(
-        id,
-        "milestone.stuck",
-        time,
-        &json!({"forge": "github", "repository": "acme/shop", "milestone": milestone, "reason": reason}),
     )
 }
 
@@ -175,7 +99,7 @@ pub fn config(state_dir: &std::path::Path) -> domain::config::OperatorConfig {
                 "name": "shop",
                 "repositories": [
                     {"forge": "github", "path": "acme/shop", "concurrency": 2, "auto_merge": true},
-                    {"forge": "github", "path": "acme/billing", "auto_release": {"enabled": true, "grace": "1h"}},
+                    {"forge": "github", "path": "acme/billing"},
                 ],
             },
             {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},

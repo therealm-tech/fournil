@@ -7,12 +7,10 @@ import type {
   MemberInvitationResponse,
   MemberResponse,
   MessageResponse,
-  MilestoneResponse,
   ModelProviderResponse,
   ModelResponse,
   ProfileResponse,
   ProjectResponse,
-  ReleaseResponse,
   RepositoryResponse,
   RunResponse,
   SessionResponse,
@@ -47,13 +45,11 @@ export interface FakeData {
   invitations: InvitationResponse[];
   projects: ProjectResponse[];
   repositories: RepositoryResponse[];
-  milestones: MilestoneResponse[];
   tickets: TicketResponse[];
   runs: RunResponse[];
   transcripts: Record<string, TranscriptEntryResponse[]>;
   messages: MessageResponse[];
   events: EventResponse[];
-  releases: ReleaseResponse[];
   /** By workspace id. */
   forgeConnections: Record<string, ForgeConnectionResponse[]>;
   /** By workspace id. */
@@ -133,7 +129,6 @@ function repository(name: string, concurrency: number, activeRuns: number): Repo
     concurrency,
     activeRuns,
     autoMerge: true,
-    autoRelease: false,
   };
 }
 
@@ -151,7 +146,6 @@ export function makeTicket(
     url: `https://github.com/acme/${repo}/issues/${issue}`,
     state: "queued",
     since: minutesAgo(30),
-    milestoneTitle: "0.4.0",
     pullRequest: null,
     attempts: { used: 0, limit: 4 },
     cost: { usd: 0, tokens: 0, unpricedRuns: 0, complete: true },
@@ -164,29 +158,6 @@ export function makeTicket(
     branch: null,
     baseCommit: null,
     readyBy: "mara",
-    ...fields,
-  };
-}
-
-export function makeRelease(
-  repo: string,
-  version: string,
-  fields: Partial<ReleaseResponse> = {},
-): ReleaseResponse {
-  return {
-    repositoryId: repositoryId(repo),
-    version,
-    state: "published",
-    pullRequest: null,
-    notes: null,
-    noteSource: "releaser",
-    noteReason: null,
-    url: `https://github.com/acme/${repo}/releases/tag/v${version}`,
-    publishedAt: minutesAgo(4 * 24 * 60),
-    reason: null,
-    cost: { usd: 0, tokens: 0, unpricedRuns: 0, complete: true },
-    releaserCost: { usd: 0, tokens: 0, unpricedRuns: 0, complete: true },
-    releaserRunIds: [],
     ...fields,
   };
 }
@@ -207,13 +178,12 @@ function pullRequest(
 
 export function makeRun(
   id: string,
-  ticket: string | null,
+  ticket: string,
   fields: Partial<RunResponse> = {},
 ): RunResponse {
   return {
     id: runId(id),
     ticketId: ticket,
-    releaseVersion: null,
     repositoryId: repositoryId("api"),
     role: "author",
     model: "claude-sonnet",
@@ -343,7 +313,6 @@ export function sampleData(): FakeData {
     }),
     makeTicket("api", 132, "Rate limit headers", {
       state: "merged",
-      milestoneTitle: "0.3.1",
       since: minutesAgo(4 * 24 * 60),
       attempts: { used: 2, limit: 4 },
       cost: { usd: 14.75, tokens: 2655000, unpricedRuns: 0, complete: true },
@@ -420,7 +389,6 @@ export function sampleData(): FakeData {
       repositoryId: repositoryId("api"),
       runId: runId("2c9e41"),
       role: "author",
-      milestoneTitle: "0.4.0",
       text: "GET /orders: page size defaults to 20, capped at 100.",
       postedAt: minutesAgo(10),
       reads: [
@@ -440,7 +408,6 @@ export function sampleData(): FakeData {
       repositoryId: repositoryId("worker"),
       runId: runId("7f3a2c"),
       role: "author",
-      milestoneTitle: "0.4.0",
       text: "deliveries.attempts now counts the first failure.",
       postedAt: minutesAgo(3),
       reads: [],
@@ -477,65 +444,6 @@ export function sampleData(): FakeData {
       { ticketId: ticketId("api", 139), repositoryId: repositoryId("api"), needsAttention: true },
     ),
   ];
-
-  const releases: ReleaseResponse[] = [
-    makeRelease("api", "0.3.2", {
-      state: "awaiting_merge",
-      pullRequest: {
-        number: 214,
-        url: "https://github.com/acme/api/pull/214",
-        openedAt: minutesAgo(25),
-      },
-      notes: "## Fixes\n\n- Refunds keep their currency (https://github.com/acme/api/pull/209)\n",
-      url: null,
-      publishedAt: null,
-      releaserCost: { usd: 0.42, tokens: 75600, unpricedRuns: 0, complete: true },
-      releaserRunIds: [runId("5e1a77")],
-    }),
-    makeRelease("api", "0.3.1", {
-      notes:
-        "## Features\n\n- Order search by customer email (https://github.com/acme/api/pull/188)\n\n## Fixes\n\n- Cart total ignores removed items (https://github.com/acme/api/pull/185)\n",
-      cost: { usd: 14.75, tokens: 2655000, unpricedRuns: 0, complete: true },
-      releaserCost: { usd: 0.38, tokens: 68400, unpricedRuns: 0, complete: true },
-    }),
-    makeRelease("web", "0.3.1", {
-      notes: "## Fixes\n\n- Cart badge count (https://github.com/acme/web/pull/194)\n",
-      publishedAt: minutesAgo(4 * 24 * 60 - 5),
-      cost: { usd: 3.35, tokens: 603000, unpricedRuns: 0, complete: true },
-      releaserCost: { usd: 0.31, tokens: 55800, unpricedRuns: 0, complete: true },
-    }),
-  ];
-
-  const milestone = (title: string, fields: Partial<MilestoneResponse>): MilestoneResponse => ({
-    title,
-    projectName: PROJECT,
-    state: "open",
-    repositories: ["api", "web", "worker"].map((name) => ({
-      repositoryId: repositoryId(name),
-      url: `https://github.com/acme/${name}`,
-      open: fields.state !== "closed",
-      openTickets: fields.state === "closed" ? 0 : 4,
-      closedTickets: 3,
-      nextRelease:
-        fields.state === "closed"
-          ? null
-          : {
-              autoRelease: false,
-              checks: [
-                { check: "closed_ticket", passed: true, detail: "3 closed" },
-                { check: "no_open_ticket", passed: false, detail: "4 open" },
-                { check: "default_branch_green", passed: true, detail: null },
-              ],
-            },
-    })),
-    tickets: { open: 0, merged: 0, total: 0 },
-    cost: { usd: 0, tokens: 0, unpricedRuns: 0, complete: true },
-    runs: 0,
-    ticketsNeedingAPerson: 0,
-    startedAt: minutesAgo(3 * 24 * 60),
-    closedAt: null,
-    ...fields,
-  });
 
   return {
     workspaces: [
@@ -629,9 +537,8 @@ export function sampleData(): FakeData {
           specCheck: anthropic("claude-haiku-5-5"),
           author: anthropic("claude-opus-5-5"),
           reviewer: anthropic("claude-opus-5-5"),
-          releaser: anthropic("claude-sonnet-5-5"),
         },
-        budget: { unit: "usd", perTicket: 10, attempts: 4, perDay: 80, perRelease: 5 },
+        budget: { unit: "usd", perTicket: 10, attempts: 4, perDay: 80 },
         updatedAt: minutesAgo(5 * 24 * 60),
       },
     },
@@ -770,33 +677,15 @@ export function sampleData(): FakeData {
           perTicket: { usd: 10 },
           attempts: 4,
           daily: { usd: 50 },
-          perMilestone: { usd: 200 },
         },
       },
     ],
     repositories: [repository("api", 3, 1), repository("web", 2, 0), repository("worker", 2, 1)],
-    milestones: [
-      milestone("0.4.0", {
-        tickets: { open: 10, merged: 1, total: 11 },
-        cost: { usd: 64.1, tokens: 11538000, unpricedRuns: 0, complete: false },
-        runs: 9,
-      }),
-      milestone("0.3.1", {
-        state: "closed",
-        tickets: { open: 0, merged: 1, total: 1 },
-        cost: { usd: 14.75, tokens: 2655000, unpricedRuns: 0, complete: true },
-        runs: 2,
-        ticketsNeedingAPerson: 1,
-        startedAt: minutesAgo(10 * 24 * 60),
-        closedAt: minutesAgo(4 * 24 * 60),
-      }),
-    ],
     tickets,
     runs,
     transcripts,
     messages,
     events,
-    releases,
   };
 }
 

@@ -39,16 +39,11 @@ const EVERYTHING: Window = Window {
     offset: 0,
 };
 
-/// The roles a profile may set: every one but the releaser.
-const PROFILE_ROLES: [ModelRole; 3] =
-    [ModelRole::SpecCheck, ModelRole::Author, ModelRole::Reviewer];
-
 fn role_name(role: ModelRole) -> &'static str {
     match role {
         ModelRole::SpecCheck => "spec check",
         ModelRole::Author => "author",
         ModelRole::Reviewer => "reviewer",
-        ModelRole::Releaser => "releaser",
     }
 }
 
@@ -136,12 +131,7 @@ impl Offer {
         if settings.budget.unit != Unit::Usd {
             return Ok(());
         }
-        let roles: &[ModelRole] = if defaults.is_some() {
-            &PROFILE_ROLES
-        } else {
-            &ModelRole::ALL
-        };
-        for role in roles {
+        for role in &ModelRole::ALL {
             let choice = settings
                 .models
                 .get(role)
@@ -169,13 +159,8 @@ impl Offer {
         settings: &ProfileSettings,
         defaults: Option<&ProfileSettings>,
     ) -> Vec<UnpricedModelResponse> {
-        let roles: &[ModelRole] = if defaults.is_some() {
-            &PROFILE_ROLES
-        } else {
-            &ModelRole::ALL
-        };
         let mut unpriced: Vec<UnpricedModelResponse> = Vec::new();
-        for role in roles {
+        for role in &ModelRole::ALL {
             let choice = settings
                 .models
                 .get(role)
@@ -298,12 +283,9 @@ pub struct DefaultModelsRequest {
     pub author: ModelChoiceRequest,
     #[validate(nested)]
     pub reviewer: ModelChoiceRequest,
-    #[validate(nested)]
-    pub releaser: ModelChoiceRequest,
 }
 
-/// The models a profile sets: a role left out follows the defaults. The releaser always
-/// takes its default model.
+/// The models a profile sets: a role left out follows the defaults.
 #[derive(Debug, Default, Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProfileModelsRequest {
@@ -321,7 +303,6 @@ pub struct DefaultModelsResponse {
     pub spec_check: Option<ModelChoiceResponse>,
     pub author: Option<ModelChoiceResponse>,
     pub reviewer: Option<ModelChoiceResponse>,
-    pub releaser: Option<ModelChoiceResponse>,
 }
 
 /// A role absent follows the default model.
@@ -344,22 +325,6 @@ pub struct BudgetRequest {
     pub attempts: u32,
     /// Across every ticket, per day.
     pub per_day: Option<Number>,
-    /// Across the tickets of a milestone.
-    pub per_milestone: Option<Number>,
-}
-
-/// The defaults' budget: a profile's, and the release budget.
-#[derive(Debug, Deserialize, JsonSchema, Validate)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DefaultBudgetRequest {
-    pub unit: BudgetUnitResponse,
-    pub per_ticket: Number,
-    #[validate(range(min = 1, max = 100))]
-    pub attempts: u32,
-    pub per_day: Option<Number>,
-    pub per_milestone: Option<Number>,
-    /// The most one release run may spend.
-    pub per_release: Number,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -369,22 +334,15 @@ pub struct BudgetResponse {
     pub per_ticket: Number,
     pub attempts: u32,
     pub per_day: Option<Number>,
-    pub per_milestone: Option<Number>,
-    /// The defaults' only.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub per_release: Option<Number>,
 }
 
-impl From<&ProfileSettings> for BudgetResponse {
-    fn from(settings: &ProfileSettings) -> Self {
-        let budget = &settings.budget;
+impl From<&Budget> for BudgetResponse {
+    fn from(budget: &Budget) -> Self {
         Self {
             unit: budget.unit.into(),
             per_ticket: budget.per_ticket.number(),
             attempts: budget.attempts.get(),
             per_day: budget.daily.map(Amount::number),
-            per_milestone: budget.per_milestone.map(Amount::number),
-            per_release: settings.per_release.map(Amount::number),
         }
     }
 }
@@ -406,33 +364,17 @@ fn amount(unit: Unit, number: &Number) -> Result<Amount, ApiError> {
     }
 }
 
-fn budget(
-    unit: BudgetUnitResponse,
-    per_ticket: &Number,
-    attempts: u32,
-    per_day: Option<&Number>,
-    per_milestone: Option<&Number>,
-) -> Result<Budget, ApiError> {
-    let unit = Unit::from(unit);
-    Ok(Budget {
-        unit,
-        per_ticket: amount(unit, per_ticket)?,
-        attempts: NonZeroU32::new(attempts)
-            .ok_or_else(|| ApiError::field("budget", "one attempt at least"))?,
-        daily: per_day.map(|n| amount(unit, n)).transpose()?,
-        per_milestone: per_milestone.map(|n| amount(unit, n)).transpose()?,
-    })
-}
-
 impl BudgetRequest {
     fn budget(&self) -> Result<Budget, ApiError> {
-        budget(
-            self.unit,
-            &self.per_ticket,
-            self.attempts,
-            self.per_day.as_ref(),
-            self.per_milestone.as_ref(),
-        )
+        let unit = Unit::from(self.unit);
+        let daily = self.per_day.as_ref();
+        Ok(Budget {
+            unit,
+            per_ticket: amount(unit, &self.per_ticket)?,
+            attempts: NonZeroU32::new(self.attempts)
+                .ok_or_else(|| ApiError::field("budget", "one attempt at least"))?,
+            daily: daily.map(|n| amount(unit, n)).transpose()?,
+        })
     }
 }
 
@@ -443,29 +385,18 @@ pub struct UpdateDefaultsRequest {
     #[validate(nested)]
     pub models: DefaultModelsRequest,
     #[validate(nested)]
-    pub budget: DefaultBudgetRequest,
+    pub budget: BudgetRequest,
 }
 
 impl UpdateDefaultsRequest {
     fn settings(self) -> Result<ProfileSettings, ApiError> {
-        let b = &self.budget;
-        let budget = budget(
-            b.unit,
-            &b.per_ticket,
-            b.attempts,
-            b.per_day.as_ref(),
-            b.per_milestone.as_ref(),
-        )?;
-        let per_release = amount(budget.unit, &b.per_release)?;
         let m = self.models;
         Ok(ProfileSettings {
-            budget,
-            per_release: Some(per_release),
+            budget: self.budget.budget()?,
             models: BTreeMap::from([
                 (ModelRole::SpecCheck, m.spec_check.into()),
                 (ModelRole::Author, m.author.into()),
                 (ModelRole::Reviewer, m.reviewer.into()),
-                (ModelRole::Releaser, m.releaser.into()),
             ]),
         })
     }
@@ -549,7 +480,7 @@ pub struct UnpricedModelResponse {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileBudgetResponse {
-    /// `null` for the defaults, which tickets without a profile label and releases use.
+    /// `null` for the defaults, which tickets without a profile label use.
     pub profile_name: Option<String>,
     pub budget: BudgetResponse,
     /// The models without a price it runs with, its own or those it follows: it cannot count
@@ -589,9 +520,8 @@ fn defaults_response(offer: &Offer, defaults: Option<&Profile>) -> DefaultsRespo
             spec_check: model(ModelRole::SpecCheck),
             author: model(ModelRole::Author),
             reviewer: model(ModelRole::Reviewer),
-            releaser: model(ModelRole::Releaser),
         },
-        budget: settings.map(BudgetResponse::from),
+        budget: settings.map(|s| BudgetResponse::from(&s.budget)),
         updated_at: defaults.map(|d| Time(d.updated_at)),
     }
 }
@@ -607,7 +537,7 @@ fn profile_response(offer: &Offer, profile: Profile) -> ProfileResponse {
             author: choice(offer, settings, ModelRole::Author),
             reviewer: choice(offer, settings, ModelRole::Reviewer),
         },
-        budget: settings.into(),
+        budget: (&settings.budget).into(),
         created_at: Time(profile.created_at),
         updated_at: Time(profile.updated_at),
     }
@@ -654,7 +584,7 @@ async fn list_budgets(
         .iter()
         .map(|d| ProfileBudgetResponse {
             profile_name: None,
-            budget: (&d.settings).into(),
+            budget: (&d.settings.budget).into(),
             unpriced: offer.unpriced(&d.settings, None),
         })
         .collect();
@@ -665,7 +595,7 @@ async fn list_budgets(
         };
         ProfileBudgetResponse {
             unpriced: offer.unpriced(&p.settings, followed.or(Some(&empty))),
-            budget: (&p.settings).into(),
+            budget: (&p.settings.budget).into(),
             profile_name: p.name,
         }
     }));
@@ -790,7 +720,6 @@ async fn create_profile(
     };
     let settings = ProfileSettings {
         budget,
-        per_release: None,
         models: profile_models(request.models),
     };
     let offer = checked(&state, &seat, &settings).await?;
@@ -820,7 +749,6 @@ async fn update_profile(
     let request = body(request)?;
     let settings = ProfileSettings {
         budget: request.budget.budget()?,
-        per_release: None,
         models: profile_models(request.models),
     };
     let offer = checked(&state, &seat, &settings).await?;
@@ -885,7 +813,7 @@ pub fn routes() -> ApiRouter<AppState> {
             get_with(get_defaults, |op| {
                 read(op.tag(TAG_PROFILES).summary("Read the defaults").description(
                     "Owners and admins. The model of each role, and the budget of tickets with no \
-                     profile and of releases.",
+                     profile.",
                 ))
             })
             .put_with(update_defaults, |op| {

@@ -1,6 +1,6 @@
 ---
 name: fournil-tickets
-description: Turn a change discussed with the user into fournil tickets, through the fournil MCP server's tools. Use when the user asks to plan, split or file work for fournil, or to create tickets, issues or a milestone's backlog in a repository fournil manages.
+description: Turn a change discussed with the user into fournil tickets, through the fournil MCP server's tools. Use when the user asks to plan, split or file work for fournil, or to create tickets or issues in a repository fournil manages.
 ---
 
 # Writing fournil tickets
@@ -13,11 +13,8 @@ nothing about this conversation.
 
 1. Call `list_projects` to see which repositories fournil manages, grouped by project. A ticket
    goes to a managed repository, and may only depend on tickets of its own project.
-2. Call `list_milestones` on each repository you will file in. A milestone's title is the
-   version it releases, and fournil works on a repository's lowest open milestone first. If none
-   fits, ask the user which one to use: you cannot create a milestone.
-3. Show the user the tickets you plan, with their repository, milestone and dependencies, and
-   create them once the user agrees.
+2. Show the user the tickets you plan, with their repository and dependencies, and create them
+   once the user agrees.
 
 ## One ticket, one repository, one pull request
 
@@ -39,10 +36,11 @@ nothing about this conversation.
   - good: `GET /prices returns each price with an ISO 4217 currency code`
   - good: `task test passes, with a test for a price without a currency`
   - bad: `prices handle currencies well`, `the code is clean`, `it is fast`
+
   Cover the edge cases the user mentioned, and what must not change.
-- **Milestone**: an open milestone of the ticket's repository, by its exact title.
 
 ## After creating
 
 Give the user the link of each ticket. fournil does not start a ticket on its own: a maintainer
-starts it by setting the `fournil::ready` label on the issue.
+starts it by setting the `fournil::ready` label on the issue, and fournil takes a repository's
+tickets in the order they were labelled.

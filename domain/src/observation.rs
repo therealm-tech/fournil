@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::event::Cause;
 use crate::ports::forge::PullRequest;
 use crate::repo::RepoRef;
-use crate::ticket::{Comment, DependencyStatus, Issue, Milestone, TicketId};
+use crate::ticket::{Comment, DependencyStatus, Issue, TicketId};
 
 /// What the puller read from the forges in one pass: the input of one scheduler tick.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,7 +49,6 @@ impl Snapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepositoryObservation {
     pub repo: RepoRef,
-    pub milestones: Vec<Milestone>,
     pub tickets: Vec<TicketObservation>,
     /// Tracked issues whose dependencies, comments or pull request could not be read: they
     /// wait for the next pass.
@@ -72,9 +71,6 @@ pub struct TicketObservation {
 pub struct Dependency {
     pub ticket: TicketId,
     pub status: DependencyStatus,
-    /// The dependency's milestone when it is a tracked issue, which tells whether it waits on a
-    /// milestone that is not active yet.
-    pub milestone: Option<Milestone>,
 }
 
 #[cfg(test)]
@@ -102,7 +98,6 @@ mod tests {
                 state: TicketState::Queued,
                 ready_by: None,
                 ready_at: None,
-                milestone: None,
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
                 profile_labels: vec![],
@@ -119,7 +114,6 @@ mod tests {
             cause: Cause::start(),
             repositories: vec![RepositoryObservation {
                 repo: RepoRef::new("github", "acme/shop"),
-                milestones: vec![],
                 tickets: vec![observed(1)],
                 unreadable: vec![ticket(2)],
             }],

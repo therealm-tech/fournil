@@ -18,9 +18,7 @@ fn author_only(provider: Uuid) -> ProfileSettings {
             per_ticket: Amount::Tokens(Tokens(2_000_000)),
             attempts: NonZeroU32::new(2).unwrap(),
             daily: None,
-            per_milestone: Some(Amount::Tokens(Tokens(20_000_000))),
         },
-        per_release: None,
         models: BTreeMap::from([(
             ModelRole::Author,
             ModelChoice {
@@ -143,9 +141,7 @@ async fn replaces_the_models_a_profile_had(pool: PgPool) {
     let (acme, owner) = workspace(&pool, "acme").await;
     let provider = anthropic(&ModelProviders::new(pool.clone()), acme, owner).await;
     let profiles = Profiles::new(pool);
-    let mut all = settings(provider.id);
-    all.per_release = None;
-    all.models.remove(&ModelRole::Releaser);
+    let all = settings(provider.id);
     profiles.create(acme, "careful", &all).await.unwrap();
 
     let replaced = profiles

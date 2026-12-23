@@ -58,15 +58,7 @@ pub trait Sandbox: Send + Sync + 'static {
     /// The forge fournil reaches the sandbox through, its credential written under `secrets`.
     fn forge(&self, secrets: &std::path::Path) -> ForgeSection;
 
-    /// Opens a milestone and returns what [`Self::create_issue`] takes to file an issue in it.
-    fn create_milestone(&self, title: &str) -> impl Future<Output = u64> + Send;
-
-    fn create_issue(
-        &self,
-        title: &str,
-        body: &str,
-        milestone: u64,
-    ) -> impl Future<Output = u64> + Send;
+    fn create_issue(&self, title: &str, body: &str) -> impl Future<Output = u64> + Send;
 
     fn add_label(&self, issue: u64, label: &str) -> impl Future<Output = ()> + Send;
 
@@ -85,9 +77,6 @@ pub trait Sandbox: Send + Sync + 'static {
     /// Merges the pull request when the forge lets it: `false` while a check or a rule holds
     /// it back.
     fn try_merge(&self, number: u64) -> impl Future<Output = bool> + Send;
-
-    /// The description of the release of `tag`, once there is one.
-    fn release(&self, tag: &str) -> impl Future<Output = Option<String>> + Send;
 
     /// Removes or closes everything the scenario created, ignoring what is already gone. The
     /// commits merged on the default branch stay: it takes a pull request to change it.
@@ -132,14 +121,8 @@ pub fn setting_or(name: &str, default: &str) -> String {
 /// What a scenario created on the forge, for the cleanup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Created {
-    Milestone(u64),
     Issue(u64),
-    Pull {
-        number: u64,
-        branch: String,
-    },
-    /// A release and its tag.
-    Release(String),
+    Pull { number: u64, branch: String },
 }
 
 #[derive(Default)]

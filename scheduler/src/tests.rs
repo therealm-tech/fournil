@@ -6,9 +6,8 @@ use std::collections::BTreeMap;
 use domain::budget::{Amount, Budget, Tokens, Unit, Usage};
 use domain::config::OperatorConfig;
 use domain::event::{
-    Cause, DailyBudgetExceeded, EventId, EventKind, MilestoneBudgetExceeded, MilestoneStuck,
-    QuestionsPosted, ReplyReceived, RunEnded, RunStarted, Source, TicketBudgetExceeded,
-    TicketEscalated, TicketMoved, ticket_version,
+    Cause, DailyBudgetExceeded, EventId, EventKind, QuestionsPosted, ReplyReceived, RunEnded,
+    RunStarted, Source, TicketBudgetExceeded, TicketEscalated, TicketMoved, ticket_version,
 };
 use domain::lifecycle::{Next, Trigger};
 use domain::observation::{Dependency, RepositoryObservation, Snapshot, TicketObservation};
@@ -21,7 +20,6 @@ use domain::ports::forge::{
     PullRequestId, PullRequestState, Repositories, RepositoryInfo, Tickets,
 };
 use domain::ports::runner::MockRunner;
-use domain::release::Release;
 use domain::repo::{ForgeId, RepoRef};
 use domain::run::{
     Bundle, Charge, CommitId, Feedback, GitRemote, Manifest, Model, ModelAccess, RunEnd, RunId,
@@ -29,15 +27,14 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::{
-    Access, Account, Comment, DependencyStatus, Issue, IssueNumber, Milestone, ProfileLabel,
-    TicketDraft, TicketId, TicketState,
+    Access, Account, Comment, DependencyStatus, Issue, IssueNumber, ProfileLabel, TicketDraft,
+    TicketId, TicketState,
 };
 use domain::workspace::{Defaults, Directory, ModelChoice, Profile, Stay, Workspace};
 use uuid::Uuid;
 
 use crate::ports::{
-    Changes, MockPublisher, MockReleaseCircuit, MockReviewer, MockWorkspaces, Publication,
-    Unavailable, Update,
+    Changes, MockPublisher, MockReviewer, MockWorkspaces, Publication, Unavailable, Update,
 };
 use crate::{Ports, Scheduler, comments};
 
@@ -52,7 +49,6 @@ mockall::mock! {
         fn comments(&self, ticket: &TicketId, since: Option<jiff::Timestamp>) -> impl Future<Output = PortResult<Vec<Comment>>> + Send;
         fn close(&self, ticket: &TicketId) -> impl Future<Output = PortResult<()>> + Send;
         fn create(&self, draft: &TicketDraft) -> impl Future<Output = PortResult<TicketId>> + Send;
-        fn milestones(&self, repo: &RepoRef) -> impl Future<Output = PortResult<Vec<Milestone>>> + Send;
     }
 
     impl ChangeRequests for Forge {
@@ -61,9 +57,6 @@ mockall::mock! {
         fn open_pull_request(&self, ticket: &TicketId, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
         fn ci_failures(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<Vec<CiFailure>>> + Send;
         fn rerun_ci(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
-        fn release_pull_request(&self, release: &Release) -> impl Future<Output = PortResult<Option<PullRequest>>> + Send;
-        fn open_release_pull_request(&self, release: &Release, draft: &PullRequestDraft) -> impl Future<Output = PortResult<PullRequest>> + Send;
-        fn pull_request_body(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<String>> + Send;
         fn post_verdict(&self, pull_request: &PullRequestId, run: &RunId, verdict: &Verdict) -> impl Future<Output = PortResult<()>> + Send;
         fn enable_auto_merge(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
     }
@@ -81,7 +74,6 @@ type TestScheduler = Scheduler<
     MockEventLog,
     MockPublisher,
     MockReviewer,
-    MockReleaseCircuit,
     MockWorkspaces,
 >;
 
@@ -97,15 +89,12 @@ struct Calls {
     reviewed_with: Vec<(Model, Charge)>,
     cancelled: Vec<RunId>,
     events: Vec<EventKind>,
-    /// The chain of every event and of every call to the publisher or the release circuit.
+    /// The chain of every event and of every call to the publisher.
     chains: Vec<Cause>,
     published: Vec<RunId>,
     verdicts: Vec<(RunId, Verdict)>,
     auto_merged: Vec<PullRequestId>,
     reruns: Vec<PullRequestId>,
-    releases: Vec<RepoRef>,
-    /// What each release step may start a release run with.
-    releasers: Vec<Option<(Model, Amount, Uuid)>>,
 }
 
 impl Calls {
@@ -176,7 +165,6 @@ fn dollars(per_ticket: f64) -> Budget {
         per_ticket: Amount::Usd(Usd(per_ticket)),
         attempts: 3.try_into().unwrap(),
         daily: None,
-        per_milestone: None,
     }
 }
 
@@ -202,11 +190,9 @@ fn directory() -> Directory {
             (Role::SpecCheck, choice("haiku")),
             (Role::Author, choice("opus")),
             (Role::Reviewer, choice("sonnet")),
-            (Role::Releaser, choice("opus")),
         ]
         .into(),
         budget: dollars(10.0),
-        per_release: Amount::Usd(Usd(5.0)),
     };
     let workspace = Workspace {
         id: workspace_id(),
@@ -239,16 +225,6 @@ fn now() -> jiff::Timestamp {
     at(120)
 }
 
-fn milestone(id: u64, title: &str) -> Milestone {
-    Milestone {
-        id,
-        title: title.into(),
-        open: true,
-        open_issues: 1,
-        closed_issues: 0,
-    }
-}
-
 fn account(login: &str, access: Access) -> Account {
     Account {
         login: login.into(),
@@ -273,7 +249,6 @@ fn observed(issue: u64, state: TicketState) -> TicketObservation {
             state,
             ready_by: Some(account("grace", Access::Write)),
             ready_at: Some(ready_at()),
-            milestone: Some(milestone(1, "1.2.0")),
             depends_on: vec![],
             unresolved_depends_on: vec![],
             profile_labels: vec![],
@@ -318,7 +293,6 @@ fn run(id: &str, role: Role, minute: i64, end: impl Into<Option<RunEnd>>) -> Man
         run: RunId(id.into()),
         ticket: ticket(1),
         role,
-        milestone: Some("1.2.0".into()),
         charge: Some(charge(None)),
         model: Model("m".into()),
         base: CommitId(format!("{id}-base")),
@@ -404,7 +378,7 @@ fn config() -> OperatorConfig {
             },
             {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},
         ],
-        "timing": {"reminder_interval": "1h", "ci_timeout": "30m", "stuck_after": "1h"},
+        "timing": {"reminder_interval": "1h", "ci_timeout": "30m"},
         "state_dir": "/var/lib/fournil",
         "database": {"url": "postgres://fournil@localhost/fournil"},
     }))
@@ -453,17 +427,6 @@ fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRunner, MockArtifactSt
             .collect();
         Box::pin(async move { Ok(found) })
     });
-    let manifests = world.manifests.clone();
-    artifacts
-        .expect_milestone_manifests()
-        .returning(move |repo, title| {
-            let found: Vec<_> = manifests
-                .iter()
-                .filter(|m| m.ticket.repo == *repo && m.milestone.as_deref() == Some(title))
-                .cloned()
-                .collect();
-            Box::pin(async move { Ok(found) })
-        });
     (runner, artifacts)
 }
 
@@ -529,13 +492,7 @@ fn ports(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockForge, MockRunner, Mo
 fn components(
     world: &World,
     calls: &Arc<Mutex<Calls>>,
-) -> (
-    MockEventLog,
-    MockPublisher,
-    MockReviewer,
-    MockReleaseCircuit,
-    MockWorkspaces,
-) {
+) -> (MockEventLog, MockPublisher, MockReviewer, MockWorkspaces) {
     let mut events = MockEventLog::new();
     let c = calls.clone();
     events
@@ -601,20 +558,6 @@ fn components(
             Box::pin(async { Ok(()) })
         });
 
-    let mut releases = MockReleaseCircuit::new();
-    let c = calls.clone();
-    releases
-        .expect_advance()
-        .returning(move |repository, _, releaser, _, cause| {
-            let mut calls = c.lock().unwrap();
-            calls.releases.push(repository.repo());
-            calls
-                .releasers
-                .push(releaser.map(|r| (r.allotment.model.id, r.allotment.budget, r.workspace)));
-            calls.chains.push(cause.clone());
-            Box::pin(async { Ok(()) })
-        });
-
     let mut workspaces = MockWorkspaces::new();
     let directory = world.directory.clone();
     workspaces.expect_directory().returning(move || {
@@ -635,14 +578,13 @@ fn components(
         };
         Box::pin(async move { Ok(model) })
     });
-    (events, publisher, reviewer, releases, workspaces)
+    (events, publisher, reviewer, workspaces)
 }
 
 impl World {
     fn new() -> Self {
         let repository = |repo| RepositoryObservation {
             repo,
-            milestones: vec![milestone(1, "1.2.0"), milestone(2, "1.3.0")],
             tickets: vec![],
             unreadable: vec![],
         };
@@ -696,7 +638,7 @@ impl World {
     fn scheduler(self) -> (TestScheduler, Arc<Mutex<Calls>>) {
         let calls = Arc::new(Mutex::new(Calls::default()));
         let (forge, runner, artifacts) = ports(&self, &calls);
-        let (events, publisher, reviewer, releases, workspaces) = components(&self, &calls);
+        let (events, publisher, reviewer, workspaces) = components(&self, &calls);
         let ports = Ports {
             forge,
             runner,
@@ -704,7 +646,6 @@ impl World {
             events,
             publisher,
             reviewer,
-            releases,
             workspaces,
         };
         (Scheduler::new(ports, self.config), calls)
@@ -764,7 +705,6 @@ fn tokens(per_ticket: u64) -> Budget {
         per_ticket: Amount::Tokens(Tokens(per_ticket)),
         attempts: 3.try_into().unwrap(),
         daily: None,
-        per_milestone: None,
     }
 }
 
@@ -799,17 +739,6 @@ mod trust {
         assert_eq!(calls.labels, []);
         assert_eq!(calls.started.len(), 0);
     }
-
-    #[tokio::test]
-    async fn leaves_alone_an_issue_without_a_milestone_whatever_its_label() {
-        let mut issue = observed(1, TicketState::Queued);
-        issue.issue.milestone = None;
-
-        let calls = World::new().with(issue).tick().await;
-
-        assert_eq!(calls.labels, []);
-        assert_eq!(calls.started.len(), 0);
-    }
 }
 
 mod ready {
@@ -836,7 +765,6 @@ mod ready {
         assert_eq!(spec.role, Role::SpecCheck);
         assert_eq!(spec.model.id, Model("haiku".into()));
         assert_eq!(spec.resume, None);
-        assert_eq!(spec.milestone.as_deref(), Some("1.2.0"));
         assert_eq!(spec.workspace.target.base, CommitId("main-head".into()));
         assert_eq!(spec.workspace.target.checkout, "main-head");
         assert!(matches!(spec.input, RunInput::Ticket(_)));
@@ -1009,19 +937,6 @@ mod spec_check {
     }
 
     #[tokio::test]
-    async fn blocks_a_ready_spec_of_a_milestone_that_is_not_active() {
-        let mut issue = observed(1, TicketState::SpecCheck);
-        issue.issue.milestone = Some(milestone(2, "1.3.0"));
-        let world = World::new()
-            .with(issue)
-            .runs([spec_run(SpecCheckOutcome::Ready)]);
-
-        let calls = world.tick().await;
-
-        assert_eq!(calls.label(), Some(TicketState::Blocked));
-    }
-
-    #[tokio::test]
     async fn sends_a_dependency_outside_the_project_to_a_human() {
         let mut issue = observed(1, TicketState::SpecCheck);
         issue.dependencies = vec![Dependency {
@@ -1030,7 +945,6 @@ mod spec_check {
                 issue: IssueNumber(4),
             },
             status: DependencyStatus::Open,
-            milestone: None,
         }];
         let world = World::new()
             .with(issue)
@@ -1206,7 +1120,7 @@ mod waiting_user {
 mod blocked {
     use super::*;
 
-    fn blocked_on(status: DependencyStatus, dependency_milestone: Option<Milestone>) -> World {
+    fn blocked_on(status: DependencyStatus) -> World {
         let mut issue = observed(1, TicketState::Blocked);
         issue.dependencies = vec![Dependency {
             ticket: TicketId {
@@ -1214,14 +1128,13 @@ mod blocked {
                 issue: IssueNumber(3),
             },
             status,
-            milestone: dependency_milestone,
         }];
         World::new().with(issue)
     }
 
     #[tokio::test]
     async fn queues_a_ticket_once_its_dependency_in_another_repository_is_merged() {
-        let world = blocked_on(DependencyStatus::Merged, None);
+        let world = blocked_on(DependencyStatus::Merged);
 
         let calls = world.tick().await;
 
@@ -1230,7 +1143,7 @@ mod blocked {
 
     #[tokio::test]
     async fn keeps_a_ticket_blocked_on_a_dependency_closed_without_a_merge() {
-        let world = blocked_on(DependencyStatus::Closed, None);
+        let world = blocked_on(DependencyStatus::Closed);
 
         let calls = world.tick().await;
 
@@ -1239,40 +1152,11 @@ mod blocked {
 
     #[tokio::test]
     async fn sends_a_ticket_whose_dependency_was_not_planned_to_a_human() {
-        let world = blocked_on(DependencyStatus::NotPlanned, None);
+        let world = blocked_on(DependencyStatus::NotPlanned);
 
         let calls = world.tick().await;
 
         assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
-    }
-
-    #[tokio::test]
-    async fn reports_a_milestone_that_keeps_a_ticket_blocked_past_the_delay() {
-        let mut world = blocked_on(DependencyStatus::Open, Some(milestone(2, "1.3.0")));
-        world.config.timing.stuck_after = std::time::Duration::ZERO;
-
-        let calls = world.tick().await;
-
-        assert!(calls.events.iter().any(|e| matches!(
-            e,
-            EventKind::MilestoneStuck(MilestoneStuck { repository, milestone, .. })
-                if repository.repo() == auth() && milestone == "1.3.0"
-        )));
-    }
-
-    #[tokio::test]
-    async fn does_not_report_a_dependency_waiting_in_its_active_milestone() {
-        let mut world = blocked_on(DependencyStatus::Open, Some(milestone(1, "1.2.0")));
-        world.config.timing.stuck_after = std::time::Duration::ZERO;
-
-        let calls = world.tick().await;
-
-        assert!(
-            !calls
-                .events
-                .iter()
-                .any(|e| matches!(e, EventKind::MilestoneStuck(_)))
-        );
     }
 }
 
@@ -1338,6 +1222,19 @@ mod queued {
     }
 
     #[tokio::test]
+    async fn gives_the_free_slot_to_the_ticket_labelled_ready_first() {
+        let mut labelled_later = observed(2, TicketState::Queued);
+        labelled_later.issue.ready_at = Some(at(1));
+        let world = World::new()
+            .with(labelled_later)
+            .with(observed(3, TicketState::Queued));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, [(ticket(3), TicketState::Running)]);
+    }
+
+    #[tokio::test]
     async fn starts_nothing_once_the_daily_cap_is_spent_and_says_so_once() {
         let mut world = World::new()
             .with(observed(2, TicketState::Queued))
@@ -1357,23 +1254,6 @@ mod queued {
             })
             .count();
         assert_eq!(reports, 1);
-    }
-
-    #[tokio::test]
-    async fn starts_nothing_once_the_milestone_cap_is_spent() {
-        let mut world = World::new()
-            .with(observed(2, TicketState::Queued))
-            .runs([run("earlier", Role::Author, -600, None)]);
-        world.budget().per_milestone = Some(Amount::Usd(Usd(1.0)));
-
-        let calls = world.tick().await;
-
-        assert_eq!(calls.started.len(), 0);
-        assert!(calls.events.iter().any(|e| matches!(
-            e,
-            EventKind::MilestoneBudgetExceeded(MilestoneBudgetExceeded { repository, milestone, .. })
-                if repository.repo() == shop() && milestone == "1.2.0"
-        )));
     }
 
     #[tokio::test]
@@ -1707,8 +1587,8 @@ mod publishing {
 
         let calls = world.tick().await;
 
-        let ended_published_moved_and_two_releases = vec![started; 5];
-        assert_eq!(calls.chains, ended_published_moved_and_two_releases);
+        let ended_published_and_moved = vec![started; 3];
+        assert_eq!(calls.chains, ended_published_and_moved);
     }
 
     #[tokio::test]
@@ -2021,6 +1901,80 @@ mod merging {
     }
 }
 
+mod journey {
+    use super::*;
+
+    /// What the runs and the forge hold when a tick finds ticket 1.
+    type Evidence = (Vec<Manifest>, Option<PullRequest>);
+
+    /// Runs every step of a ticket labelled `ready` whose agents and CI all succeed, until a
+    /// person or the forge merges its pull request.
+    fn everything_succeeds() -> Vec<Evidence> {
+        let spec = run(
+            "spec",
+            Role::SpecCheck,
+            1,
+            finished(Outcome::SpecCheck(SpecCheckOutcome::Ready)),
+        );
+        let checked = vec![spec];
+        let written = [checked.clone(), vec![done_run("a1", 10)]].concat();
+        let approval = reviewed("r1", 20, Verdict::Approve);
+        let approved = [written.clone(), vec![approval]].concat();
+        let green = Some(pull_request(CiStatus::Green));
+        let merged = green.clone().map(|pr| PullRequest {
+            state: PullRequestState::Merged,
+            ..pr
+        });
+        vec![
+            (vec![], None),
+            (checked.clone(), None),
+            (checked, None),
+            (written.clone(), None),
+            (written.clone(), None),
+            (written, green.clone()),
+            (approved.clone(), green),
+            (approved, merged),
+        ]
+    }
+
+    /// The labels the ticket went through from `ready`, one tick per evidence, each on the
+    /// label the tick before left, and the issues closed on the way.
+    async fn follow(steps: Vec<Evidence>) -> (Vec<TicketState>, Vec<TicketId>) {
+        let mut labels = vec![TicketState::Ready];
+        let mut closed = vec![];
+        for (manifests, pull_request) in steps {
+            let mut ticket = observed(1, labels[labels.len() - 1]);
+            ticket.pull_request = pull_request;
+            let calls = World::new().with(ticket).runs(manifests).tick().await;
+            labels.extend(calls.labels.iter().map(|(_, state)| *state));
+            closed.extend(calls.closed);
+        }
+        (labels, closed)
+    }
+
+    #[tokio::test]
+    async fn takes_a_ticket_from_its_ready_label_to_its_merge() {
+        let steps = everything_succeeds();
+
+        let (labels, closed) = follow(steps).await;
+
+        assert_eq!(
+            labels,
+            [
+                TicketState::Ready,
+                TicketState::SpecCheck,
+                TicketState::Queued,
+                TicketState::Running,
+                TicketState::Publishing,
+                TicketState::Ci,
+                TicketState::Review,
+                TicketState::Merging,
+            ]
+        );
+        assert_eq!(closed, [ticket(1)]);
+    }
+}
+
 mod awaiting_merge {
     use super::*;
 
@@ -2074,12 +2028,10 @@ mod run_ended {
         assert_eq!(
             calls.ended(),
             [&RunEnded {
-                repository: (&shop()).into(),
-                issue: Some(1),
+                ticket: (&ticket(1)).into(),
                 workspace_id: Some(workspace_id()),
                 run_id: "a1".into(),
                 role: "author".into(),
-                milestone: Some("1.2.0".into()),
                 end: "finished".into(),
                 outcome: Some("failed".into()),
                 cost_usd: Some(1.0),
@@ -2229,19 +2181,6 @@ mod cancellation {
         let calls = world.tick().await;
 
         assert_eq!(calls.cancelled, []);
-    }
-}
-
-mod releases {
-    use super::*;
-
-    #[tokio::test]
-    async fn advances_the_releases_of_every_repository_read() {
-        let world = World::new();
-
-        let calls = world.tick().await;
-
-        assert_eq!(calls.releases, [shop(), auth()]);
     }
 }
 
@@ -2411,7 +2350,6 @@ mod workspaces {
 
         assert_eq!(calls.started.len(), 0);
         assert_eq!(calls.labels, []);
-        assert_eq!(calls.releases, []);
     }
 
     #[tokio::test]
@@ -2423,17 +2361,6 @@ mod workspaces {
 
         assert_eq!(calls.started.len(), 0);
         assert_eq!(calls.labels, []);
-        assert_eq!(calls.releases, [auth()]);
-    }
-
-    #[tokio::test]
-    async fn releases_with_the_defaults_releaser_and_per_release_budget_for_the_workspace() {
-        let world = with_fast_profile();
-
-        let calls = world.tick().await;
-
-        let releaser = Some((Model("opus".into()), Amount::Usd(Usd(5.0)), workspace_id()));
-        assert_eq!(calls.releasers, [releaser.clone(), releaser]);
     }
 
     #[tokio::test]

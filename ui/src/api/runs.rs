@@ -17,15 +17,12 @@ use crate::transcript::{self, TranscriptFile};
 use crate::view::{Spent, list, repository_id, ticket_id};
 use store_postgres::workspaces::WorkspaceRole;
 
-/// One run of an agent: on a ticket, or making a release commit.
+/// One run of an agent on a ticket.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSummaryResponse {
     pub id: String,
-    /// Absent for a `releaser` run.
-    pub ticket_id: Option<String>,
-    /// The version a `releaser` run makes the release commit of.
-    pub release_version: Option<String>,
+    pub ticket_id: String,
     pub repository_id: String,
     pub role: RoleResponse,
     pub model: String,
@@ -47,7 +44,6 @@ pub enum RoleResponse {
     SpecCheck,
     Author,
     Reviewer,
-    Releaser,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -109,7 +105,6 @@ pub struct RunsQuery {
     /// Comma-separated repository ids.
     pub repository_id: Option<String>,
     pub ticket_id: Option<String>,
-    pub milestone_title: Option<String>,
     /// `true` for the runs still going, `false` for those that ended.
     pub active: Option<bool>,
     /// The runs started at or after it.
@@ -128,7 +123,6 @@ impl RoleResponse {
             "spec_check" => Some(Self::SpecCheck),
             "author" => Some(Self::Author),
             "reviewer" => Some(Self::Reviewer),
-            "releaser" => Some(Self::Releaser),
             _ => None,
         }
     }
@@ -145,12 +139,11 @@ fn end(end: &str) -> Option<RunEndResponse> {
     }
 }
 
-/// The run as the API shows it, `None` for a role this version does not know.
+/// The run as the API shows it, `None` for a role this version does not know, or on no ticket.
 fn summary(run: &Run) -> Option<RunSummaryResponse> {
     Some(RunSummaryResponse {
         id: run.id.clone(),
-        ticket_id: run.ticket.as_ref().map(ticket_id),
-        release_version: run.release_version.clone(),
+        ticket_id: ticket_id(run.ticket.as_ref()?),
         repository_id: repository_id(run.repository.as_ref()?),
         role: RoleResponse::parse(&run.role)?,
         model: run.model.clone().unwrap_or_default(),
@@ -195,16 +188,16 @@ async fn list_runs(
                         && query.ticket_id.as_ref().is_none_or(|t| {
                             run.ticket.as_ref().is_some_and(|rt| ticket_id(rt) == *t)
                         })
-                        && query.milestone_title.as_ref().is_none_or(|m| {
-                            view.milestone_of_run(run).as_deref() == Some(m.as_str())
-                        })
                         && query.active.is_none_or(|a| a == run.is_active())
                         && query.since.is_none_or(|since| run.started_at >= since.0)
+                        && run.ticket.is_some()
                         && RoleResponse::parse(&run.role).is_some()
                 })
                 .collect();
         runs.sort_by(|a, b| (b.started_at, &b.id).cmp(&(a.started_at, &a.id)));
-        page.page(runs, |run| summary(run).expect("filtered on a known role"))
+        page.page(runs, |run| {
+            summary(run).expect("filtered on a ticket and a known role")
+        })
     });
     Ok(Json(answer))
 }

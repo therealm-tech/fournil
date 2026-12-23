@@ -7,16 +7,13 @@ use std::sync::Arc;
 use domain::config::{ForgeConfig, OperatorConfig};
 use domain::outcome::Verdict;
 use domain::ports::forge::{
-    ChangeRequests, CiFailure, CiStatus, MergedPullRequest, PublishedRelease, PullRequest,
-    PullRequestDraft, PullRequestId, ReleaseDraft, Releases, Repositories, RepositoryInfo, Tickets,
+    ChangeRequests, CiFailure, PullRequest, PullRequestDraft, PullRequestId, Repositories,
+    RepositoryInfo, Tickets,
 };
 use domain::ports::{PortError, PortResult};
-use domain::release::Release;
 use domain::repo::{ForgeId, RepoRef};
-use domain::run::{CommitId, GitRemote, RunId};
-use domain::ticket::{
-    Comment, DependencyStatus, Issue, Milestone, TicketDraft, TicketId, TicketState,
-};
+use domain::run::{GitRemote, RunId};
+use domain::ticket::{Comment, DependencyStatus, Issue, TicketDraft, TicketId, TicketState};
 use forge_github::{GithubError, GithubForge};
 use forge_gitlab::GitlabForge;
 use forge_gitlab::transport::TransportError;
@@ -138,10 +135,6 @@ impl Tickets for Forges {
     async fn create(&self, draft: &TicketDraft) -> PortResult<TicketId> {
         route!(self, &draft.repo.forge, |f| f.create(draft))
     }
-
-    async fn milestones(&self, repo: &RepoRef) -> PortResult<Vec<Milestone>> {
-        route!(self, &repo.forge, |f| f.milestones(repo))
-    }
 }
 
 impl ChangeRequests for Forges {
@@ -171,20 +164,6 @@ impl ChangeRequests for Forges {
         route!(self, &pull_request.repo.forge, |f| f.rerun_ci(pull_request))
     }
 
-    async fn release_pull_request(&self, release: &Release) -> PortResult<Option<PullRequest>> {
-        route!(self, &release.repo.forge, |f| f
-            .release_pull_request(release))
-    }
-
-    async fn open_release_pull_request(
-        &self,
-        release: &Release,
-        draft: &PullRequestDraft,
-    ) -> PortResult<PullRequest> {
-        route!(self, &release.repo.forge, |f| f
-            .open_release_pull_request(release, draft))
-    }
-
     async fn post_verdict(
         &self,
         pull_request: &PullRequestId,
@@ -196,11 +175,6 @@ impl ChangeRequests for Forges {
             review,
             verdict
         ))
-    }
-
-    async fn pull_request_body(&self, pull_request: &PullRequestId) -> PortResult<String> {
-        route!(self, &pull_request.repo.forge, |f| f
-            .pull_request_body(pull_request))
     }
 
     async fn enable_auto_merge(&self, pull_request: &PullRequestId) -> PortResult<()> {
@@ -220,45 +194,5 @@ impl Repositories for Forges {
         namespace: &str,
     ) -> PortResult<Vec<RepositoryInfo>> {
         route!(self, forge, |f| f.repositories(forge, namespace))
-    }
-}
-
-impl Releases for Forges {
-    async fn commit_ci(&self, repo: &RepoRef, commit: &CommitId) -> PortResult<CiStatus> {
-        route!(self, &repo.forge, |f| f.commit_ci(repo, commit))
-    }
-
-    async fn close_milestone(&self, repo: &RepoRef, milestone: u64) -> PortResult<()> {
-        route!(self, &repo.forge, |f| f.close_milestone(repo, milestone))
-    }
-
-    async fn tag(&self, repo: &RepoRef, name: &str) -> PortResult<Option<CommitId>> {
-        route!(self, &repo.forge, |f| f.tag(repo, name))
-    }
-
-    async fn merged_pull_requests(
-        &self,
-        repo: &RepoRef,
-        since_tag: Option<String>,
-    ) -> PortResult<Vec<MergedPullRequest>> {
-        route!(self, &repo.forge, |f| f
-            .merged_pull_requests(repo, since_tag))
-    }
-
-    async fn merge_commit(&self, pull_request: &PullRequestId) -> PortResult<Option<CommitId>> {
-        route!(self, &pull_request.repo.forge, |f| f
-            .merge_commit(pull_request))
-    }
-
-    async fn published_release(
-        &self,
-        repo: &RepoRef,
-        tag: &str,
-    ) -> PortResult<Option<PublishedRelease>> {
-        route!(self, &repo.forge, |f| f.published_release(repo, tag))
-    }
-
-    async fn publish_release(&self, repo: &RepoRef, draft: &ReleaseDraft) -> PortResult<String> {
-        route!(self, &repo.forge, |f| f.publish_release(repo, draft))
     }
 }

@@ -64,8 +64,8 @@ envelope, in structured JSON mode:
 - `source` is the component that emitted it: `/fournil/puller`, `/fournil/scheduler`,
   `/fournil/publisher` or `/fournil/broker`.
 - `subject` is `ticket/<forge>:<path>#<issue>` for every event about one ticket, so the story of a
-  ticket is a filter on `subject`; otherwise it names the day of a daily budget, the branch or the
-  forge connection. The story of a run is a filter on `data.runId`.
+  ticket is a filter on `subject`; otherwise it names the day of a daily budget or the forge
+  connection. The story of a run is a filter on `data.runId`.
 - `correlationid` and `causationid` name the puller's pass that started the tick, from the
   [correlation
   extension](https://github.com/cloudevents/spec/blob/main/cloudevents/extensions/correlation.md):

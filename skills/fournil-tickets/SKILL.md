@@ -35,8 +35,9 @@ nothing about this conversation.
   behaviour:
   - good: `GET /prices returns each price with an ISO 4217 currency code`
   - good: `task test passes, with a test for a price without a currency`
-  - bad: `prices handle currencies well`, `the code is clean`, `it is fast` Cover the edge cases the
-    user mentioned, and what must not change.
+  - bad: `prices handle currencies well`, `the code is clean`, `it is fast`
+
+  Cover the edge cases the user mentioned, and what must not change.
 
 ## After creating
 

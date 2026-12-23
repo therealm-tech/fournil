@@ -33,9 +33,11 @@ pages it concerns explain the design it follows from.
   the lock over from another machine does not see the runs the other left going, and resumes
   their sessions beside them.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
-  workspace, the titles of their tickets included, and the scheduler's reads every workspace's sealed
-  model credentials: what keeps one
-  workspace from another's rows is the code of the component, not the database.
+  workspace, and reads the titles of all their tickets; the scheduler's reads every workspace's
+  sealed model credentials: what keeps one workspace from another's rows is the code of the
+  component, not the database.
+- **A closed ticket's title stays in the database** while a workspace holds its repository, with
+  the rest of what the forge last said of it, unless the forge no longer has the issue.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
   newer `fournil migrate` comes goes on with the schema it started on until it stops.
 - **`fournil standalone` holds two roles.** It runs the web UI and the scheduler in one process,

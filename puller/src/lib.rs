@@ -186,7 +186,7 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
                     Some(seen) if has_pull_request(tracked.state) => {
                         seen.pull_request.as_ref().map(Into::into)
                     }
-                    Some(_) if earlier.is_some() => {
+                    Some(_) if earlier.is_some() && !asking.leaves(&ticket) => {
                         asking.pull_request(&ticket).await.unwrap_or(earlier)
                     }
                     _ => earlier,
@@ -339,15 +339,19 @@ struct Asking<'a, F> {
 impl<F: Tickets + ChangeRequests> Asking<'_, F> {
     /// The record of a ticket no longer tracked, brought up to date; `None` once its forge no
     /// longer has it. A status is kept only with the pull request the ticket may have had: a
-    /// later pass asks for both again.
+    /// later pass asks for both again. The time is checked before the first question alone, so
+    /// that a ticket slow enough to spend it all is not the one the next pass starts with.
     async fn follow(&mut self, mut record: TicketRecord) -> Option<TicketRecord> {
         record.tracked = None;
+        if self.leaves(&record.ticket) {
+            return Some(record);
+        }
         let unsettled = match &record.pull_request {
             Some(pull_request) => pull_request.state == PullRequestState::Open,
             None => record.status.is_none(),
         };
         let mut status = record.status;
-        if !status.is_some_and(is_closed) && !self.leaves(&record.ticket) {
+        if !status.is_some_and(is_closed) {
             match self.forge.dependency(&record.ticket).await {
                 Ok(now) => status = Some(now),
                 Err(PortError::NotFound(_)) => return None,
@@ -367,7 +371,7 @@ impl<F: Tickets + ChangeRequests> Asking<'_, F> {
 
     /// The ticket's pull request, if it has one; `None` for no answer.
     async fn pull_request(&mut self, ticket: &TicketId) -> Option<Option<PullRequestRecord>> {
-        if self.leaves(ticket) {
+        if self.limited.contains(&ticket.repo.forge) {
             return None;
         }
         match self.forge.pull_request(ticket).await {
@@ -1038,5 +1042,26 @@ mod tests {
         puller.keep(&pass).await;
 
         assert_eq!(puller.left, Some(ticket(shop(), 1)));
+    }
+
+    #[tokio::test]
+    async fn moves_past_a_ticket_that_spends_all_the_time() {
+        let mut forge = forge_with(vec![]);
+        forge.expect_dependency().times(1).returning(|_| {
+            std::thread::sleep(Duration::from_millis(600));
+            Box::pin(async { Ok(DependencyStatus::Open) })
+        });
+        forge
+            .expect_pull_request()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(None) }));
+        let (observations, _) = knowing(vec![record(1, None), record(2, None)]);
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        puller.follow_up = Duration::from_millis(500);
+
+        let pass = puller.pull(now()).await;
+        puller.keep(&pass).await;
+
+        assert_eq!(puller.left, Some(ticket(shop(), 2)));
     }
 }

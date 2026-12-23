@@ -2600,3 +2600,59 @@ mod workspaces {
         assert_eq!(moved_on(&calls), ["model_unpriced"]);
     }
 }
+
+mod runs_with_no_outcome {
+    use super::*;
+
+    /// `count` runs of `role` in a row that `end` ended, on a ticket in `state`.
+    fn ended(state: TicketState, role: Role, count: i64, end: &RunEnd) -> World {
+        let runs = (0..count).map(|n| run(&format!("r{n}"), role, 10 + n, end.clone()));
+        World::new()
+            .with(with_pull_request(
+                observed(1, state),
+                pull_request(CiStatus::Green),
+            ))
+            .runs([done_run("a1", 1)])
+            .runs(runs)
+    }
+
+    fn crashed() -> RunEnd {
+        RunEnd::Crashed {
+            reason: "no valid outcome".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn hands_over_a_review_that_crashed_as_often_as_attempts_allow_without_a_budget() {
+        let world = ended(TicketState::Review, Role::Reviewer, 3, &crashed());
+
+        let calls = world.tick_under(None).await;
+
+        assert_eq!(calls.reviews.len(), 0);
+        assert_eq!(calls.labels, [(ticket(1), TicketState::NeedsHuman)]);
+    }
+
+    #[tokio::test]
+    async fn starts_again_a_review_that_crashed_less_often_than_attempts_allow() {
+        let world = ended(TicketState::Review, Role::Reviewer, 2, &crashed());
+
+        let calls = world.tick_under(None).await;
+
+        assert_eq!(calls.reviews.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn hands_over_a_spec_check_the_day_stopped_as_often_as_attempts_allow() {
+        let world = ended(
+            TicketState::SpecCheck,
+            Role::SpecCheck,
+            3,
+            &RunEnd::Cancelled,
+        );
+
+        let calls = world.tick_under(a_day_of(50.0)).await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.labels, [(ticket(1), TicketState::NeedsHuman)]);
+    }
+}

@@ -89,18 +89,23 @@ impl<'a> History<'a> {
             .copied()
     }
 
-    /// How many runs of `role` in a row, the latest included, the engine ended with no
-    /// outcome.
+    /// How many runs of `role` in a row, the latest included, ended with no outcome: crashed, or
+    /// stopped by their budget.
     #[must_use]
-    pub fn crashes_in_a_row(&self, role: Role) -> u32 {
-        let crashes = self
+    pub fn failures_in_a_row(&self, role: Role) -> u32 {
+        let failures = self
             .own
             .iter()
             .rev()
             .filter(|m| m.role == role)
-            .take_while(|m| matches!(m.end, Some(RunEnd::Crashed { .. })))
+            .take_while(|m| {
+                matches!(
+                    m.end,
+                    Some(RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent)
+                )
+            })
             .count();
-        u32::try_from(crashes).unwrap_or(u32::MAX)
+        u32::try_from(failures).unwrap_or(u32::MAX)
     }
 
     /// What every run of the ticket in its workspace used, whichever role.
@@ -355,21 +360,22 @@ mod tests {
     }
 
     #[test]
-    fn counts_the_crashes_of_a_role_since_its_last_outcome() {
+    fn counts_the_runs_of_a_role_with_no_outcome_in_a_row() {
         let engine_died = || Some(RunEnd::Crashed { reason: "x".into() });
         let manifests = [
             run("s1", Role::SpecCheck, 8, engine_died(), 0.0),
             run("s2", Role::SpecCheck, 9, None, 0.0),
             run("s3", Role::SpecCheck, 10, engine_died(), 0.0),
             run("a1", Role::Author, 11, Some(failed()), 0.0),
-            run("s4", Role::SpecCheck, 12, engine_died(), 0.0),
+            run("s4", Role::SpecCheck, 12, Some(RunEnd::Cancelled), 0.0),
+            run("s5", Role::SpecCheck, 13, Some(RunEnd::BudgetSpent), 0.0),
         ];
         let active = BTreeSet::new();
         let history = History::new(&manifests, None, ever(), &active);
 
-        let crashes = history.crashes_in_a_row(Role::SpecCheck);
+        let failures = history.failures_in_a_row(Role::SpecCheck);
 
-        assert_eq!(crashes, 2);
+        assert_eq!(failures, 3);
     }
 
     #[test]

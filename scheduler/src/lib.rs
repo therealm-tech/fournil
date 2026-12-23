@@ -33,6 +33,7 @@ use domain::repo::RepoRef;
 use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel, Usd};
 use domain::ticket::{TicketId, TicketState};
 use domain::workspace::{Directory, Stay, Workspace};
+use futures_util::future::join_all;
 use tracing::{info, warn};
 use uuid::Uuid;
 
@@ -476,6 +477,7 @@ where
     /// Stops every run counted in a budget whose day is spent: its ticket waits, and goes on
     /// the next day where it stopped.
     async fn cancel_capped(&mut self, tick: &mut Tick<'_>) {
+        let mut capped = Vec::new();
         for run in tick.active.clone() {
             let charge = match self.ports.artifacts.manifest(&run).await {
                 Ok(manifest) => manifest.filter(|m| m.end.is_none()).and_then(|m| m.charge),
@@ -497,10 +499,16 @@ where
                 }
             }
             info!(%run, budget = %budget.id, "the budget's day is spent, stopping the run");
-            if let Err(error) = self.ports.runner.cancel(&run).await {
+            capped.push(run);
+        }
+        // All at once: a cancel waits for its run to end, while the others go on spending.
+        let runner = &self.ports.runner;
+        join_all(capped.iter().map(|run| async move {
+            if let Err(error) = runner.cancel(run).await {
                 warn!(%run, %error, "cannot cancel the run");
             }
-        }
+        }))
+        .await;
     }
 
     /// The ticket's version once it moves again in this tick.

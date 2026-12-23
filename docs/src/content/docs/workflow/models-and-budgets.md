@@ -103,7 +103,7 @@ owners and admins.
 `budgets` holds a workspace's budgets, each a name and one amount in dollars at least: per ticket,
 per day, or both. The defaults and any number of profiles pick one, through `(workspace_id,
 budget_id)`, so none picks another workspace's; with none, their tickets spend without a limit in
-dollars, and their attempts alone bound them. The per-ticket amount bounds each ticket apart. The
+dollars, and their attempts alone stop them. The per-ticket amount bounds each ticket apart. The
 day is one amount for everything that picks the budget: what it caps is the sum of their runs, so
 two profiles on one budget share it. Deleting a budget still picked is refused, the API answering
 409 `budget-in-use` with what picks it.
@@ -149,7 +149,9 @@ ticket's amount or of the day, whichever is less. Once the day is spent, the sch
 that counts in it and, at its next pass, stops those going, the ones started the day before
 included: runs that share a day can spend past it what they use between two passes. A ticket the day
 stops stays where it is, keeps its slot, and goes on in the same attempt the next day, or once the
-budget is raised.
+budget is raised. A spec check or a review the day stops starts over instead, and goes to a person
+once as many in a row as the ticket has attempts were stopped; a review that keeps crashing does
+too.
 
 The model of each attempt is opened at its start. A provider with a credential needs
 `[model_providers] private_key_file`: without it, or when no configured key opens the

@@ -223,12 +223,26 @@ where
                 self.budget_spent(tick, ticket, history, TicketState::SpecCheck)
                     .await
             }
+            RunStatus::Ended(RunEnd::Cancelled | RunEnd::BudgetSpent)
+                if history.failures_in_a_row(Role::SpecCheck) >= tick.plan().attempts.get() =>
+            {
+                let reason = "the day's budget keeps running out before the spec check ends";
+                self.needs_human(
+                    tick,
+                    ticket,
+                    TicketState::SpecCheck,
+                    Trigger::BudgetSpent,
+                    reason,
+                    Some(&run.run),
+                )
+                .await
+            }
             RunStatus::Interrupted | RunStatus::Ended(RunEnd::Cancelled | RunEnd::BudgetSpent) => {
                 let request = Request::fresh(Role::SpecCheck, ticket);
                 self.start_spec_check(tick, ticket, history, request).await
             }
             RunStatus::Ended(RunEnd::Crashed { reason }) => {
-                if history.crashes_in_a_row(Role::SpecCheck) >= tick.plan().attempts.get() {
+                if history.failures_in_a_row(Role::SpecCheck) >= tick.plan().attempts.get() {
                     warn!(ticket = %ticket.issue.ticket, %reason, "the spec check keeps crashing, set ready again to retry");
                     return Ok(());
                 }
@@ -781,6 +795,20 @@ where
                     TicketState::Review,
                     Trigger::ReviewerNeedsHuman,
                     reason,
+                    Some(&run.run),
+                )
+                .await
+            }
+            RunStatus::Ended(
+                end @ (RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent),
+            ) if history.failures_in_a_row(Role::Reviewer) >= tick.plan().attempts.get() => {
+                warn!(ticket = %ticket.issue.ticket, run = %run.run, ?end, "the review keeps ending without a verdict");
+                self.needs_human(
+                    tick,
+                    ticket,
+                    TicketState::Review,
+                    Trigger::ReviewerNeedsHuman,
+                    "the review keeps ending without a verdict",
                     Some(&run.run),
                 )
                 .await

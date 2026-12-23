@@ -65,8 +65,8 @@ what the forges said of each ticket of a repository a workspace holds: the title
 set it `ready`, its dependencies and its profile, and its pull request's number, state and CI,
 never the issue's body nor its comments. It then asks the forges what the scheduler has no use
 for: where an issue that is no longer tracked stands, and the pull request of a ticket that left
-the states which have one, until both are closed. These questions stop after 30 seconds, and wait
-for the next pass. A ticket its forge no longer has is removed, and so are, at each pass, those of a
+the states which have one, until both are closed. These questions stop after 10 seconds, and the
+next pass starts with those left. A ticket its forge no longer has is removed, and so are, at each pass, those of a
 repository no workspace holds. When the database refuses the records, the UI shows the previous
 pass.
 

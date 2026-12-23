@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::{debug, info};
 
-use crate::api::{encode, is_unprocessable, other};
+use crate::api::{GraphQlError, encode, is_unprocessable, other};
 use crate::labels::{applied_at, color, last_ready, profile_labels, resolve_state};
 use crate::model::{self, Label, TimelineEvent};
 use crate::{GithubError, GithubForge, Location};
@@ -282,6 +282,15 @@ impl Tickets for GithubForge {
                 json!({ "owner": owner, "name": name, "number": target.issue.0 }),
             )
             .await?;
+        let missing = |e: &GraphQlError| {
+            e.kind.as_deref() == Some("NOT_FOUND")
+                && e.path
+                    .as_ref()
+                    .is_some_and(|p| *p == ["repository", "issue"])
+        };
+        if response.errors.iter().any(missing) {
+            return Err(PortError::NotFound(target.to_string()));
+        }
         if !response.errors.is_empty() {
             let messages: Vec<_> = response.errors.into_iter().map(|e| e.message).collect();
             return Err(other(GithubError::GraphQl(messages.join("; "))));
@@ -889,6 +898,30 @@ mod tests {
         let sent = body(&received(&server, "POST", &format!("{BASE}/issues")).await[0]);
         assert!(sent["body"].as_str().unwrap().contains("Depends-on: #4"));
         assert!(sent.get("labels").is_none());
+    }
+
+    #[tokio::test]
+    async fn reports_a_dependency_whose_issue_was_deleted_as_not_found() {
+        let (server, forge) = forge().await;
+        respond(
+            &server,
+            "POST",
+            "/graphql",
+            200,
+            json!({
+                "data": { "repository": { "issue": null } },
+                "errors": [{
+                    "type": "NOT_FOUND",
+                    "path": ["repository", "issue"],
+                    "message": "Could not resolve to an Issue with the number of 4.",
+                }],
+            }),
+        )
+        .await;
+
+        let result = forge.dependency(&ticket(4)).await;
+
+        assert!(matches!(result, Err(PortError::NotFound(_))), "{result:?}");
     }
 
     async fn closed(server: &MockServer, state: &str, reason: Option<&str>, closer: Value) {

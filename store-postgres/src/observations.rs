@@ -170,8 +170,8 @@ impl Observations {
         Self { pool }
     }
 
-    /// In the repositories a workspace holds, the tickets of `tracked` kept already, and every
-    /// other whose issue or pull request is not known to be closed.
+    /// Among the tickets read since a workspace holds their repository, those of `tracked`, and
+    /// every other whose issue or pull request is not known to be closed.
     ///
     /// # Errors
     ///

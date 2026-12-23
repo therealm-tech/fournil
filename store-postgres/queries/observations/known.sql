@@ -17,7 +17,11 @@ SELECT
     o.pull_request_auto_merge
 FROM ticket_observations AS o
 INNER JOIN workspace_repositories AS r
-    ON o.forge = r.forge AND o.repository_path = r.repository_path AND r.detached_at IS NULL
+    ON
+        o.forge = r.forge
+        AND o.repository_path = r.repository_path
+        AND r.detached_at IS NULL
+        AND o.observed_at >= r.attached_at
 WHERE
     o.ticket_state IS NOT NULL
     OR o.issue_status IS NULL

@@ -216,3 +216,25 @@ async fn keeps_a_ticket_whose_texts_hold_a_nul(pool: PgPool) {
     let kept = observations.all().await.unwrap();
     assert_eq!(kept[0].record.title, "Add\u{FFFD}a cart");
 }
+
+#[sqlx::test]
+async fn hands_nothing_a_former_holder_left_over_to_the_next_pass(pool: PgPool) {
+    let (workspaces, acme) = acme(&pool).await;
+    let observations = observations(&pool).await;
+    observations
+        .record(at(5), &[running("acme/shop", 1)], &[])
+        .await
+        .unwrap();
+    workspaces
+        .detach(acme, "github", "acme/shop", at(6))
+        .await
+        .unwrap();
+    workspaces
+        .attach(acme, "github", "acme/shop", at(7))
+        .await
+        .unwrap();
+
+    let known = observations.known(&[ticket("acme/shop", 1)]).await.unwrap();
+
+    assert_eq!(known, []);
+}

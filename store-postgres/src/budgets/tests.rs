@@ -147,7 +147,7 @@ async fn migrate(pool: &PgPool, apply: impl Fn(i64) -> bool) {
 
 #[sqlx::test(migrations = false)]
 async fn keeps_the_dollars_each_profile_had_when_it_migrates_and_none_of_the_tokens(pool: PgPool) {
-    const NAMED_BUDGETS: i64 = 20_261_228_000_000;
+    const NAMED_BUDGETS: i64 = 20_261_229_000_000;
     migrate(&pool, |version| version < NAMED_BUDGETS).await;
     sqlx::raw_sql(
         "INSERT INTO workspaces (id, slug, display_name) \

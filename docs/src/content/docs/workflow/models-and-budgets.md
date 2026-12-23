@@ -85,28 +85,28 @@ the prices given, if any.
 ## Defaults and profiles
 
 `profiles` holds a workspace's defaults, the one row with no name, and its named profiles, each with
-its attempts, 4 unless set, and the [budget](#budgets) it picks, if any; no profile takes the name `defaults`, which the API's filters give the defaults;
-`profile_models` holds the model of each role a row sets. The defaults set all three roles, the spec
-check, the author and the reviewer; a profile sets some of them, follows the defaults for the
-others, and never their attempts or their budget. A partial unique index keeps one
-defaults row per workspace. A profile's model references its provider through `(workspace_id,
-provider_id)`, so it can name none of another workspace's, and the reference is checked at commit:
-deleting a workspace cascades to both tables in no set order, while deleting a provider still in use
-is refused, the API answering 409 `provider-in-use` with what uses it. The API refuses a model its
-provider does not offer, and a budget on a model with no price, its own or one it follows: a
-change to the defaults that would leave a profile with a budget on such a model answers 409
-`unpriced-profiles`, naming the profiles. The defaults and profiles, with their models, are for
-owners and admins.
+its attempts, 4 unless set, and the [budget](#budgets) it picks, if any; no profile takes the name
+`defaults`, which the API's filters give the defaults; `profile_models` holds the model of each role
+a row sets. The defaults set all three roles, the spec check, the author and the reviewer; a profile
+sets some of them, follows the defaults for the others, and never their attempts or their budget. A
+partial unique index keeps one defaults row per workspace. A profile's model references its provider
+through `(workspace_id, provider_id)`, so it can name none of another workspace's, and the reference
+is checked at commit: deleting a workspace cascades to both tables in no set order, while deleting a
+provider still in use is refused, the API answering 409 `provider-in-use` with what uses it. The API
+refuses a model its provider does not offer, and a budget on a model with no price, its own or one
+it follows: a change to the defaults that would leave a profile with a budget on such a model
+answers 409 `unpriced-profiles`, naming the profiles. The defaults and profiles, with their models,
+are for owners and admins.
 
 ## Budgets
 
 `budgets` holds a workspace's budgets, each a name and one amount in dollars at least: per ticket,
 per day, or both. The defaults and any number of profiles pick one, through `(workspace_id,
 budget_id)`, so none picks another workspace's; with none, their tickets spend without a limit in
-dollars, and their attempts alone stop them. The per-ticket amount bounds each ticket apart. The
-day is one amount for everything that picks the budget: what it caps is the sum of their runs, so
-two profiles on one budget share it. Deleting a budget still picked is refused, the API answering
-409 `budget-in-use` with what picks it.
+dollars, and their attempts stop them. The per-ticket amount bounds each ticket apart. The day is
+one amount for everything that picks the budget: what it caps is the sum of their runs, so two
+profiles on one budget share it. Deleting a budget still picked is refused, the API answering 409
+`budget-in-use` with what picks it.
 
 Owners and admins change the budgets; every member and viewer reads `/budgets`, with what picks each
 and what it spent today, and `/costs?groupBy=profile`, what each profile spent, since they say what
@@ -120,9 +120,10 @@ the scheduler resolves before each attempt, from its issue's `fournil::profile::
 label counts only when the account that applied it last, as the forge's timeline or label events
 report it, has triage access or more: issue templates apply labels for anyone. No counted label runs
 the ticket on the defaults; one naming a profile of the workspace runs it on that profile's models
-for the roles it sets and the defaults' for the others, under the profile's attempts and budget, or without a budget when it picks none. Two
-counted labels, or one naming no profile, send the ticket to `needs-human` with
-`profile_labels_conflict` or `unknown_profile`, and cancel its run still going.
+for the roles it sets and the defaults' for the others, under the profile's attempts and budget, or
+without a budget when it picks none. Two counted labels, or one naming no profile, send the ticket
+to `needs-human` with `profile_labels_conflict` or `unknown_profile`, and cancel its run still
+going.
 
 ```mermaid
 flowchart TD
@@ -138,10 +139,10 @@ flowchart TD
 ```
 
 Every run of a ticket, the reviewer's included, records in its manifest the workspace, the profile
-and the budget it counts against. The amount per ticket counts all its runs, whatever plan each ran under, so
-a label changed between two attempts applies from the next one and the spend so far still counts: an
-amount below it stops the ticket, and a ticket one of whose runs has no price goes to a person once
-it runs under a budget, since its spend has no dollar value.
+and the budget it counts against. The amount per ticket counts all its runs, whatever plan each ran
+under, so a label changed between two attempts applies from the next one and the spend so far still
+counts: an amount below it stops the ticket, and a ticket one of whose runs has no price goes to a
+person once it runs under a budget, since its spend has no dollar value.
 
 A budget's day adds up the runs that recorded that budget and started since midnight UTC, whatever
 profile each ran under; no day spans the whole workspace. A run starts with what is left of its
@@ -150,8 +151,7 @@ that counts in it and, at its next pass, stops those going, the ones started the
 included: runs that share a day can spend past it what they use between two passes. A ticket the day
 stops stays where it is, keeps its slot, and goes on in the same attempt the next day, or once the
 budget is raised. A spec check or a review the day stops starts over instead, and goes to a person
-once as many in a row as the ticket has attempts were stopped; a review that keeps crashing does
-too.
+once as many in a row as the ticket has attempts were stopped or crashed.
 
 The model of each attempt is opened at its start. A provider with a credential needs
 `[model_providers] private_key_file`: without it, or when no configured key opens the

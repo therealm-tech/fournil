@@ -258,6 +258,7 @@ fn trigger_name(trigger: Trigger) -> &'static str {
             ..
         } => "changes_requested_by_person",
         Trigger::Approved { .. } => "approved",
+        Trigger::SpecCheckFailed => "spec_check_failed",
         Trigger::ReviewerNeedsHuman => "reviewer_needs_human",
         Trigger::RebasedCleanly => "rebased_cleanly",
         Trigger::MergeConflict { .. } => "merge_conflict",

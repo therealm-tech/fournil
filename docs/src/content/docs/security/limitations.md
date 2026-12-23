@@ -99,10 +99,11 @@ pages it concerns explain the design it follows from.
   earlier messages cost more tokens than that, so concurrent calls can take a run that much
   further past its budget before the provider's counts arrive.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a
-  repository of the workspace starts tickets that only their attempts stop, and each clean rebase of
-  an approved ticket pays for one more review, which is no attempt. The gateway token of a run
-  without a budget, once leaked, spends until the run is closed, and until the gateway restarts when
-  that close keeps failing.
+  repository of the workspace starts tickets that only their attempts stop, and some runs are no
+  attempt: the review each clean rebase of an approved ticket asks for, and the run each trusted
+  reply to an agent's questions starts, the issue's author being trusted whatever their access. The
+  gateway token of a run without a budget, once leaked, spends until the run is closed, and until
+  the gateway restarts when that close keeps failing.
 - **Runs that share a day can go past it together**: each starts with all that was left of the
   day, and the scheduler stops them at its first pass after the day is spent, not in the middle of
   a call. Between two passes, each of them can spend that whole remainder.

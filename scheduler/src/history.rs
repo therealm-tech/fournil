@@ -89,19 +89,20 @@ impl<'a> History<'a> {
             .copied()
     }
 
-    /// How many runs of `role` in a row, the latest included, ended with no outcome: crashed, or
-    /// stopped by their budget.
+    /// How many of the latest runs, all of `role`, ended with no outcome: crashed, or stopped by
+    /// their budget. A run that died with an earlier fournil neither counts nor ends the row.
     #[must_use]
     pub fn failures_in_a_row(&self, role: Role) -> u32 {
         let failures = self
             .own
             .iter()
             .rev()
-            .filter(|m| m.role == role)
-            .take_while(|m| {
+            .take_while(|m| m.role == role)
+            .filter_map(|m| m.end.as_ref())
+            .take_while(|end| {
                 matches!(
-                    m.end,
-                    Some(RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent)
+                    end,
+                    RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent
                 )
             })
             .count();
@@ -360,20 +361,20 @@ mod tests {
     }
 
     #[test]
-    fn counts_the_runs_of_a_role_with_no_outcome_in_a_row() {
+    fn counts_the_latest_runs_with_no_outcome_past_those_that_died_with_fournil() {
         let engine_died = || Some(RunEnd::Crashed { reason: "x".into() });
         let manifests = [
-            run("s1", Role::SpecCheck, 8, engine_died(), 0.0),
-            run("s2", Role::SpecCheck, 9, None, 0.0),
-            run("s3", Role::SpecCheck, 10, engine_died(), 0.0),
-            run("a1", Role::Author, 11, Some(failed()), 0.0),
-            run("s4", Role::SpecCheck, 12, Some(RunEnd::Cancelled), 0.0),
-            run("s5", Role::SpecCheck, 13, Some(RunEnd::BudgetSpent), 0.0),
+            run("r1", Role::Reviewer, 8, engine_died(), 0.0),
+            run("a1", Role::Author, 9, Some(done()), 0.0),
+            run("r2", Role::Reviewer, 10, engine_died(), 0.0),
+            run("r3", Role::Reviewer, 11, None, 0.0),
+            run("r4", Role::Reviewer, 12, Some(RunEnd::Cancelled), 0.0),
+            run("r5", Role::Reviewer, 13, Some(RunEnd::BudgetSpent), 0.0),
         ];
         let active = BTreeSet::new();
         let history = History::new(&manifests, None, ever(), &active);
 
-        let failures = history.failures_in_a_row(Role::SpecCheck);
+        let failures = history.failures_in_a_row(Role::Reviewer);
 
         assert_eq!(failures, 3);
     }

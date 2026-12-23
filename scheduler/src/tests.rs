@@ -2642,6 +2642,16 @@ mod runs_with_no_outcome {
     }
 
     #[tokio::test]
+    async fn hands_over_a_spec_check_that_keeps_crashing() {
+        let world = ended(TicketState::SpecCheck, Role::SpecCheck, 3, &crashed());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.labels, [(ticket(1), TicketState::NeedsHuman)]);
+    }
+
+    #[tokio::test]
     async fn hands_over_a_spec_check_the_day_stopped_as_often_as_attempts_allow() {
         let world = ended(
             TicketState::SpecCheck,

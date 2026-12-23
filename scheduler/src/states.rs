@@ -223,29 +223,22 @@ where
                 self.budget_spent(tick, ticket, history, TicketState::SpecCheck)
                     .await
             }
-            RunStatus::Ended(RunEnd::Cancelled | RunEnd::BudgetSpent)
-                if history.failures_in_a_row(Role::SpecCheck) >= tick.plan().attempts.get() =>
-            {
-                let reason = "the day's budget keeps running out before the spec check ends";
+            RunStatus::Ended(
+                end @ (RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent),
+            ) if history.failures_in_a_row(Role::SpecCheck) >= tick.plan().attempts.get() => {
+                warn!(ticket = %ticket.issue.ticket, run = %run.run, ?end, "the spec check keeps ending without an outcome");
                 self.needs_human(
                     tick,
                     ticket,
                     TicketState::SpecCheck,
-                    Trigger::BudgetSpent,
-                    reason,
+                    Trigger::SpecCheckFailed,
+                    "the spec check keeps ending without an outcome",
                     Some(&run.run),
                 )
                 .await
             }
-            RunStatus::Interrupted | RunStatus::Ended(RunEnd::Cancelled | RunEnd::BudgetSpent) => {
-                let request = Request::fresh(Role::SpecCheck, ticket);
-                self.start_spec_check(tick, ticket, history, request).await
-            }
-            RunStatus::Ended(RunEnd::Crashed { reason }) => {
-                if history.failures_in_a_row(Role::SpecCheck) >= tick.plan().attempts.get() {
-                    warn!(ticket = %ticket.issue.ticket, %reason, "the spec check keeps crashing, set ready again to retry");
-                    return Ok(());
-                }
+            RunStatus::Interrupted
+            | RunStatus::Ended(RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent) => {
                 let request = Request::fresh(Role::SpecCheck, ticket);
                 self.start_spec_check(tick, ticket, history, request).await
             }

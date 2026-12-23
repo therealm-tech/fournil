@@ -38,7 +38,7 @@ stateDiagram-v2
   waitingUser --> specCheck : trusted reply to a spec question
   waitingUser --> running : trusted reply to an author question
   blocked --> queued : re-evaluated every tick
-  specCheck --> needsHuman : dependency outside the project or the ticket's budget spent
+  specCheck --> needsHuman : dependency outside the project, the ticket's budget spent or no outcome
   blocked --> needsHuman : dependency not planned or outside the project
   queued --> needsHuman : dependency not planned or outside the project
   queued --> running : slot free
@@ -55,7 +55,7 @@ stateDiagram-v2
   review --> running : request_changes
   review --> merging : approve, auto-merge on
   review --> awaitingMerge : approve, auto-merge off
-  review --> needsHuman : needs_human
+  review --> needsHuman : needs_human or no verdict
   merging --> ci : clean rebase
   merging --> running : conflict
   merging --> needsHuman : sensitive path touched

@@ -96,7 +96,7 @@ pub enum Trigger {
     UnknownProfile,
     /// The credential of the run's provider cannot be opened, or the provider is gone.
     ModelUnavailable,
-    /// The run's model has no price, and its budget counts dollars.
+    /// The run's model has no price, and it runs under a budget.
     ModelUnpriced,
 }
 

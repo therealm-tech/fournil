@@ -38,13 +38,13 @@ stateDiagram-v2
   waitingUser --> specCheck : trusted reply to a spec question
   waitingUser --> running : trusted reply to an author question
   blocked --> queued : re-evaluated every tick
-  specCheck --> needsHuman : dependency outside the project or budget spent
+  specCheck --> needsHuman : dependency outside the project or the ticket's budget spent
   blocked --> needsHuman : dependency not planned or outside the project
   queued --> needsHuman : dependency not planned or outside the project
   queued --> running : slot free
   running --> waitingUser : needs_input
   running --> publishing : done
-  running --> needsHuman : nothing_to_do, attempts or budget spent
+  running --> needsHuman : nothing_to_do, attempts or the ticket's budget spent
   running --> running : failed
   running --> ci : flaky, CI rerun
   publishing --> ci : pull request opened
@@ -65,7 +65,7 @@ stateDiagram-v2
   needsHuman --> ready : a maintainer labels it ready again
   note left of needsHuman
     from any other state: conflicting or unknown profile labels,
-    a model that cannot be opened, or a dollar budget on a model with no price
+    a model that cannot be opened, or a budget on a model with no price
   end note
 ```
 
@@ -78,7 +78,7 @@ The person stays in control through the labels:
   ticket out of it.
 - **What the workspace cannot run sends the ticket to `needs-human` from any other state**: two
   profile labels a maintainer applied, one naming no profile, a model whose credential cannot be
-  opened, or a dollar budget on a model that has no price.
+  opened, or a budget on a model that has no price.
 
 A person's change request on the pull request sends the ticket back to `running` from `ci`,
 `review`, `merging` or `awaiting-merge`, like the reviewer's. Every return to `running` after a

@@ -3,8 +3,9 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 
-use domain::budget::{Budget, Unit};
+use domain::budget::Budget;
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::observation::Tracked;
 use domain::ports::forge::PullRequestState;
@@ -29,17 +30,33 @@ pub struct View<'a> {
     pub now: jiff::Timestamp,
 }
 
-/// The workspace's budgets: its defaults', and each profile's.
+/// What bounds a ticket: its attempts, and the budget it counts in, if any.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Terms {
+    pub attempts: NonZeroU32,
+    /// `None` for no limit.
+    pub budget: Option<Budget>,
+}
+
+impl Terms {
+    /// The dollars a ticket may spend, `None` for no limit.
+    #[must_use]
+    pub fn per_ticket_usd(&self) -> Option<f64> {
+        Some(self.budget.as_ref()?.per_ticket?.0)
+    }
+}
+
+/// What bounds the workspace's tickets: its defaults' terms, and each profile's.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Budgets {
-    pub defaults: Option<Budget>,
+    pub defaults: Option<Terms>,
     /// Whether the defaults set a model for every role: without, no work starts.
     pub default_models: bool,
-    pub profiles: BTreeMap<String, Budget>,
+    pub profiles: BTreeMap<String, Terms>,
 }
 
 impl Budgets {
-    /// The profile whose budget `issue`'s runs count against: the one profile a maintainer's
+    /// The profile `issue`'s runs count against: the one profile a maintainer's
     /// label names. `None` for the defaults, which labels the scheduler refuses fall back to too.
     #[must_use]
     pub fn profile_of(&self, issue: &Tracked) -> Option<&str> {
@@ -193,17 +210,6 @@ impl Spent {
         self.tokens = self.tokens.saturating_add(cost.tokens);
         self.complete &= cost.complete;
         self.runs += 1;
-    }
-
-    /// How much it spent in `unit`, for sorting: the dollars leave out the runs with no price.
-    #[must_use]
-    pub fn in_unit(&self, unit: Unit) -> f64 {
-        match unit {
-            Unit::Usd => self.usd,
-            // Sorting only: a total past 2^53 tokens loses its last digits.
-            #[allow(clippy::cast_precision_loss)]
-            Unit::Tokens => self.tokens as f64,
-        }
     }
 
     pub fn of<'r>(runs: impl IntoIterator<Item = &'r Run>) -> Self {
@@ -381,7 +387,7 @@ impl<'a> View<'a> {
         logged.chain(tracked).collect()
     }
 
-    /// The profile whose budget the ticket counts against, `None` for the defaults: its label's
+    /// The profile the ticket counts against, `None` for the defaults: its label's
     /// while it is tracked, its latest run's once it is not.
     #[must_use]
     pub fn profile_of(&self, ticket: &TicketId) -> Option<&'a str> {
@@ -391,10 +397,10 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The budget of the ticket's profile; `None` when the workspace has no defaults, or no
+    /// The terms of the ticket's profile; `None` when the workspace has no defaults, or no
     /// longer has the profile a closed ticket ran under.
     #[must_use]
-    pub fn budget_of(&self, ticket: &TicketId) -> Option<&'a Budget> {
+    pub fn terms_of(&self, ticket: &TicketId) -> Option<&'a Terms> {
         match self.profile_of(ticket) {
             Some(profile) => self.budgets.profiles.get(profile),
             None => self.budgets.defaults.as_ref(),

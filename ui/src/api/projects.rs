@@ -3,13 +3,12 @@ use aide::axum::routing::get_with;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use domain::budget::Unit;
 use domain::config::ProjectConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
-use super::shared::{AmountResponse, Page, PageQuery};
+use super::shared::{Page, PageQuery};
 use super::{TAG_PROJECTS, read};
 use crate::access::Seat;
 use crate::error::ApiError;
@@ -31,31 +30,15 @@ pub struct ProjectResponse {
     pub default_models: bool,
 }
 
-/// Spending caps, all in one unit.
+/// The attempts and the spending caps of the workspace's defaults.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct BudgetsResponse {
-    pub unit: UnitResponse,
-    pub per_ticket: AmountResponse,
     pub attempts: u32,
-    pub daily: Option<AmountResponse>,
-}
-
-/// What the budgets count: every run of a ticket counts in it, whichever its role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum UnitResponse {
-    Usd,
-    Tokens,
-}
-
-impl From<Unit> for UnitResponse {
-    fn from(unit: Unit) -> Self {
-        match unit {
-            Unit::Usd => Self::Usd,
-            Unit::Tokens => Self::Tokens,
-        }
-    }
+    /// `null` for no limit.
+    pub per_ticket_usd: Option<f64>,
+    /// Shared with every profile that picks the same budget; `null` for no limit.
+    pub per_day_usd: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -69,16 +52,11 @@ fn project(view: &View<'_>, project: &ProjectConfig) -> ProjectResponse {
     ProjectResponse {
         name: project.name.clone(),
         repositories: u32::try_from(readable).unwrap_or(u32::MAX),
-        budgets: view
-            .budgets
-            .defaults
-            .as_ref()
-            .map(|budget| BudgetsResponse {
-                unit: budget.unit.into(),
-                per_ticket: budget.per_ticket.into(),
-                attempts: budget.attempts.get(),
-                daily: budget.daily.map(Into::into),
-            }),
+        budgets: view.budgets.defaults.as_ref().map(|terms| BudgetsResponse {
+            attempts: terms.attempts.get(),
+            per_ticket_usd: terms.per_ticket_usd(),
+            per_day_usd: terms.budget.as_ref().and_then(|b| b.daily).map(|usd| usd.0),
+        }),
         default_models: view.budgets.default_models,
     }
 }

@@ -181,7 +181,7 @@ lifecycle](/workflow/ticket-lifecycle/)). Removing the `fournil::*` label cancel
 
 The maintainer picks a profile of the workspace for a ticket with its label
 `fournil::profile::<name>`: the ticket's runs then take the profile's models for the roles it
-sets, the defaults' for the others, and count against the profile's budget. A profile label
+sets, the defaults' for the others, and count against the profile's budget, if it has one. A profile label
 someone below triage applied last counts for nothing. Two such labels, or one naming no profile,
 hand the ticket to a person. Fournil reads the labels again before each attempt, so a change
 applies from the next one, and what the ticket spent so far still counts.

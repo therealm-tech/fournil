@@ -65,8 +65,11 @@ pub enum ApiError {
     /// What uses it, by name: `defaults`, or a profile's name.
     #[error("the defaults or a profile use this provider")]
     ProviderInUse(Vec<String>),
-    /// The dollar profiles a change would leave on a model with no price, by name.
-    #[error("dollar profiles would follow a model with no price")]
+    /// What picks it, by name: `defaults`, or a profile's name.
+    #[error("the defaults or a profile use this budget")]
+    BudgetInUse(Vec<String>),
+    /// The profiles with a budget a change would leave on a model with no price, by name.
+    #[error("profiles with a budget would follow a model with no price")]
     UnpricedProfiles(Vec<String>),
     /// A stored credential that no configured key opens.
     #[error("the stored credential does not open with the current key: enter it again")]
@@ -107,6 +110,7 @@ impl ApiError {
             | Self::NoCredentialsKey
             | Self::NameTaken
             | Self::ProviderInUse(_)
+            | Self::BudgetInUse(_)
             | Self::UnpricedProfiles(_)
             | Self::CredentialUnreadable => StatusCode::CONFLICT,
             Self::Moved(_) => StatusCode::PERMANENT_REDIRECT,
@@ -141,6 +145,7 @@ impl ApiError {
             Self::NoCredentialsKey => "no-credentials-key",
             Self::NameTaken => "name-taken",
             Self::ProviderInUse(_) => "provider-in-use",
+            Self::BudgetInUse(_) => "budget-in-use",
             Self::UnpricedProfiles(_) => "unpriced-profiles",
             Self::CredentialUnreadable => "credential-unreadable",
             Self::ProviderUnavailable => "provider-unavailable",
@@ -167,7 +172,11 @@ impl ApiError {
                 Some(errors.to_string())
             }
             Self::InvalidBody(detail) => Some(detail.clone()),
-            Self::ProviderInUse(names) | Self::UnpricedProfiles(names) if !names.is_empty() => {
+            Self::ProviderInUse(names)
+            | Self::BudgetInUse(names)
+            | Self::UnpricedProfiles(names)
+                if !names.is_empty() =>
+            {
                 Some(names.join(", "))
             }
             _ => None,

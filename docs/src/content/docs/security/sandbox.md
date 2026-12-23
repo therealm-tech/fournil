@@ -22,7 +22,7 @@ runner, the operator's choice in the [configuration](/reference/configuration/#r
 | A boundary between runs and workspaces | no | yes | yes |
 
 No run gets the workspace's model credential: it gets a token of its own, which reaches its own
-model through the [model gateway](/architecture/model-gateway/), within its budget. Under the
+model through the [model gateway](/architecture/model-gateway/), within its budget if it has one. Under the
 local runner, though, the agent reads what Fournil's account reads, the model providers' private
 key and the database included: the [threat model](/security/threat-model/) and the
 [limitations](/security/limitations/) say what follows.

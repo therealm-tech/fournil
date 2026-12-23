@@ -226,7 +226,6 @@ impl scheduler::ports::StuckAlerts for StuckAlerts {
 mod tests {
     use std::time::Duration;
 
-    use domain::budget::Amount;
     use domain::outcome::Role;
     use domain::ports::runner::MockRunner;
     use domain::run::{
@@ -265,10 +264,11 @@ mod tests {
             },
             role: Role::Author,
             model: model(),
-            budget: Amount::Usd(Usd(5.0)),
+            budget: Some(Usd(5.0)),
             charge: Charge {
                 workspace: uuid::Uuid::nil(),
                 profile: None,
+                budget: None,
             },
             resume: None,
             workspace: WorkspaceSpec {

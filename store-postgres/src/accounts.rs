@@ -373,6 +373,12 @@ impl Accounts {
         crate::profiles::Profiles::new(self.pool.clone())
     }
 
+    /// The workspaces' budgets, on the same database.
+    #[must_use]
+    pub fn budgets(&self) -> crate::budgets::Budgets {
+        crate::budgets::Budgets::new(self.pool.clone())
+    }
+
     /// # Errors
     ///
     /// The database's.

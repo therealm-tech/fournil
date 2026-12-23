@@ -62,7 +62,7 @@ describe("Board", () => {
     const row = await rowOf("Paginate /orders");
 
     expect(row).toHaveTextContent("local");
-    expect(row).toHaveTextContent("410K tokens / 2M tokens");
+    expect(row).toHaveTextContent("n/a · 410K tokens");
   });
 
   it("links to every ticket of the project", async () => {

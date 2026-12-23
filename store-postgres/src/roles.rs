@@ -40,6 +40,7 @@ const UI: &[Grant] = &[
     grant("workspace_repositories", "SELECT, INSERT, UPDATE"),
     grant("model_providers", READ_WRITE),
     grant("provider_models", "SELECT, INSERT, DELETE"),
+    grant("budgets", READ_WRITE),
     grant("profiles", READ_WRITE),
     grant("profile_models", "SELECT, INSERT, DELETE"),
     grant(
@@ -59,6 +60,7 @@ const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
     grant("workspace_repositories", "SELECT"),
+    grant("budgets", "SELECT"),
     grant("profiles", "SELECT"),
     grant("profile_models", "SELECT"),
     grant(

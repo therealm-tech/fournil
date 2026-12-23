@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use domain::budget::{Amount, Tokens, Usage};
+use domain::budget::{Tokens, Usage};
 use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::engine::{Engine, EngineEvent, Invocation, StreamReader};
 use domain::ports::gateway::{GatewayAccess, ModelGateway};
@@ -105,13 +105,9 @@ impl Served {
     }
 }
 
-/// A budget in dollars for a model with a price, in tokens for one without.
-fn budget(model: &RunModel) -> Amount {
-    if model.priced() {
-        Amount::Usd(Usd(0.05))
-    } else {
-        Amount::Tokens(Tokens(100_000))
-    }
+/// None for a model with no price, which no budget can bound.
+fn budget(model: &RunModel) -> Option<Usd> {
+    model.priced().then_some(Usd(0.05))
 }
 
 fn spec(role: Role, model: RunModel, input: RunInput) -> RunSpec {
@@ -128,6 +124,7 @@ fn spec(role: Role, model: RunModel, input: RunInput) -> RunSpec {
         charge: Charge {
             workspace: uuid::Uuid::nil(),
             profile: None,
+            budget: None,
         },
         resume: None,
         workspace: WorkspaceSpec {

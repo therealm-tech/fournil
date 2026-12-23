@@ -9,8 +9,8 @@ sidebar:
 
 *Tickets* lists every issue of the workspace's repositories that received `fournil::ready`, in any
 state, the open ones unless asked otherwise, filtered by state, profile and repository: each with
-its profile, what it spent against its budget in the profile's unit, and its attempts. Runs with no
-price never count as nothing against a budget in dollars: they show apart. A closed ticket keeps the
+its profile, what it spent, against its budget when it has one, and its attempts. Runs with no
+price never count as nothing against a budget: they show apart. A closed ticket keeps the
 profile its latest run counted against.
 
 ## Board

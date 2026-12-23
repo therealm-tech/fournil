@@ -11,7 +11,6 @@ use artifact_store_local::LocalArtifactStore;
 use bollard::Docker;
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{CreateContainerOptionsBuilder, ListContainersOptionsBuilder};
-use domain::budget::Amount;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::MockBroker;
@@ -198,10 +197,11 @@ impl Fixture {
                 access: ModelAccess::AnthropicApiKey(Secret::new("a-model-key")),
                 prices: Some(domain::run::Prices::flat(5.0, 25.0)),
             },
-            budget: Amount::Usd(Usd(5.0)),
+            budget: Some(Usd(5.0)),
             charge: Charge {
                 workspace: uuid::Uuid::nil(),
                 profile: None,
+                budget: None,
             },
             resume: None,
             workspace: WorkspaceSpec {

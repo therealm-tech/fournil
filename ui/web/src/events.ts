@@ -1,5 +1,5 @@
 import type { EventResponse } from "./api/types";
-import { inUnit, plural, tokens, usd } from "./format";
+import { plural, tokens, usd } from "./format";
 
 const PREFIX = "tech.therealm.fournil.";
 
@@ -41,12 +41,9 @@ function tickets(data: Record<string, unknown>, field: string): string[] {
   });
 }
 
-/** A budget's spend against its limit, in its unit; `usd` in an event written before units. */
+/** A budget's spend against its limit. */
 function spent(data: Record<string, unknown>): string {
-  const unit = text(data, "unit") === "tokens" ? "tokens" : "usd";
-  const amount = (field: string, legacy: string) =>
-    inUnit(number(data, field) ?? number(data, legacy) ?? 0, unit);
-  return `${amount("spent", "spentUsd")} of ${amount("limit", "limitUsd")}`;
+  return `${usd(number(data, "spentUsd") ?? 0)} of ${usd(number(data, "limitUsd") ?? 0)}`;
 }
 
 /** A run's cost beside its tokens: `n/a` when its model has no price. */
@@ -143,7 +140,10 @@ export function summarize(event: EventResponse): EventSummary {
     case "ci.restarted":
       return { name, label: `CI restarted on${prLabel}` };
     case "daily_budget.exceeded":
-      return { name, label: `Daily budget spent: ${spent(data)}` };
+      return {
+        name,
+        label: `Budget ${text(data, "budgetName") ?? ""} spent for the day: ${spent(data)}`,
+      };
     case "message.posted":
       return { name, label: "Message posted", quoted: [text(data, "text") ?? ""] };
     case "message.read":

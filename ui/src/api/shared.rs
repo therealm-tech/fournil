@@ -2,7 +2,6 @@ use std::borrow::Cow;
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
-use domain::budget::Amount;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 use validator::Validate;
@@ -146,24 +145,7 @@ impl From<crate::view::Spent> for CostResponse {
     }
 }
 
-/// An amount of a budget, in its unit: `{"usd": 10.0}` or `{"tokens": 2000000}`.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum AmountResponse {
-    Usd(f64),
-    Tokens(u64),
-}
-
-impl From<Amount> for AmountResponse {
-    fn from(amount: Amount) -> Self {
-        match amount {
-            Amount::Usd(usd) => Self::Usd(usd.0),
-            Amount::Tokens(tokens) => Self::Tokens(tokens.0),
-        }
-    }
-}
-
-/// The attempts a ticket used, of those its budget allows.
+/// The attempts a ticket used, of those its profile or the defaults allow.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AttemptsResponse {

@@ -1,10 +1,12 @@
 import type {
-  BudgetUnit,
+  BudgetResponse,
+  DefaultsResponse,
   ModelChoiceRequest,
   ModelProviderKind,
   ModelProviderResponse,
   ModelResponse,
 } from "./api/types";
+import { usd } from "./format";
 
 export type ModelRole = "specCheck" | "author" | "reviewer";
 
@@ -22,7 +24,7 @@ export const KIND_LABELS: Record<ModelProviderKind, string> = {
   openaiCompatible: "OpenAI-compatible endpoint",
 };
 
-/** What a dollar budget needs of a model: both its prices. */
+/** What a budget needs of a model: both its prices. */
 export function priced(model: ModelResponse): boolean {
   return (
     model.inputUsdPerMtok !== null &&
@@ -78,21 +80,33 @@ export function suggestedModels(
   return suggested;
 }
 
-export interface BudgetDraft {
-  unit: BudgetUnit;
-  perTicket: string;
+/** The attempts and the budget of the defaults or of a profile, as their form holds them. */
+export interface TermsDraft {
   attempts: string;
+  /** Empty for no limit. */
+  budgetId: string;
+}
+
+/** A budget as its form holds it: an empty amount sets no limit. */
+export interface BudgetDraft {
+  name: string;
+  perTicket: string;
   perDay: string;
 }
 
-export const SUGGESTED_BUDGET: BudgetDraft = {
-  unit: "usd",
-  perTicket: "10",
-  attempts: "4",
-  perDay: "80",
-};
+export const SUGGESTED_BUDGET: BudgetDraft = { name: "default", perTicket: "10", perDay: "80" };
 
-/** An amount as the budget form shows it: a bare number, or nothing. */
+export function termsDraft(
+  current: Pick<DefaultsResponse, "attempts" | "budget"> | undefined,
+): TermsDraft {
+  return { attempts: String(current?.attempts ?? 4), budgetId: current?.budget?.id ?? "" };
+}
+
+export function termsRequest(draft: TermsDraft): { attempts: number; budgetId: string | null } {
+  return { attempts: Number(draft.attempts), budgetId: draft.budgetId || null };
+}
+
+/** An amount as a form shows it: a bare number, or nothing. */
 export function draftAmount(value: number | null | undefined): string {
   return value === null || value === undefined ? "" : String(value);
 }
@@ -103,9 +117,15 @@ export function amount(value: string): number | null {
   return trimmed === "" ? null : Number(trimmed);
 }
 
-/** A budget's amount as a person reads it, in its unit. */
-export function showAmount(unit: BudgetUnit, value: number | null | undefined): string {
-  if (value === null || value === undefined) return "—";
-  if (unit === "usd") return `$${value}`;
-  return value >= 1_000_000 ? `${value / 1_000_000}M tokens` : `${value} tokens`;
+/** "small · $3.00 per ticket, $20.00 per day". */
+export function describeBudget(
+  budget: Pick<BudgetResponse, "name" | "perTicketUsd" | "perDayUsd">,
+): string {
+  const limits = [
+    { limit: budget.perTicketUsd, per: "ticket" },
+    { limit: budget.perDayUsd, per: "day" },
+  ].flatMap(({ limit, per }) =>
+    limit === null || limit === undefined ? [] : [`${usd(limit)} per ${per}`],
+  );
+  return `${budget.name} · ${limits.join(", ")}`;
 }

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use domain::budget::{Amount, Tokens, Usage};
+use domain::budget::{Tokens, Usage};
 use domain::ports::gateway::{GatewayAccess, ModelGateway};
 use domain::run::{Model, ModelAccess, Prices, RunId, RunModel, Usd};
 use domain::secret::Secret;
@@ -52,10 +52,6 @@ fn api_key() -> RunModel {
     model(ModelAccess::AnthropicApiKey(Secret::new(KEY)))
 }
 
-fn dollars(amount: f64) -> Amount {
-    Amount::Usd(Usd(amount))
-}
-
 fn messages(model: &str) -> Value {
     json!({"model": model, "max_tokens": 10, "stream": true, "messages": []})
 }
@@ -81,7 +77,7 @@ async fn answers_anthropic_after(provider: &MockServer, delay: Duration) {
 }
 
 impl Served {
-    fn open(&self, run: &str, model: &RunModel, budget: Amount) -> GatewayAccess {
+    fn open(&self, run: &str, model: &RunModel, budget: Option<Usd>) -> GatewayAccess {
         self.gateway
             .admit(&RunId(run.to_owned()), model, budget)
             .unwrap()
@@ -134,7 +130,7 @@ async fn forwards_a_call_with_the_workspace_key_in_place_of_the_run_token() {
         .expect(1)
         .mount(&served.provider)
         .await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
 
     let answer = served.call(&access, &messages("claude-test")).await;
 
@@ -146,7 +142,7 @@ async fn forwards_a_call_with_the_workspace_key_in_place_of_the_run_token() {
 async fn counts_what_the_provider_says_the_call_used() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     served
         .call(&access, &messages("claude-test"))
         .await
@@ -165,7 +161,7 @@ async fn counts_what_the_provider_says_the_call_used() {
 async fn reports_the_usage_once_it_changes() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let start = Usage {
         tokens: Tokens(0),
         cost: Some(Usd(0.0)),
@@ -188,7 +184,7 @@ async fn hands_a_subscription_run_a_token_pi_takes_for_one() {
         &model(ModelAccess::ClaudeSubscription(Secret::new(
             "sk-ant-oat01-real",
         ))),
-        dollars(1.0),
+        Some(Usd(1.0)),
     );
 
     assert!(access.token.expose().starts_with("sk-ant-oat01-"));
@@ -210,7 +206,7 @@ async fn forwards_a_subscription_call_with_the_subscription_token_as_a_bearer() 
         &model(ModelAccess::ClaudeSubscription(Secret::new(
             "sk-ant-oat01-real",
         ))),
-        dollars(1.0),
+        Some(Usd(1.0)),
     );
 
     let answer = served
@@ -248,7 +244,7 @@ async fn asks_an_openai_stream_for_its_usage_and_forwards_the_endpoint_key() {
             base_url: endpoint,
             key: Some(Secret::new("endpoint-key")),
         }),
-        dollars(1.0),
+        Some(Usd(1.0)),
     );
     served
         .client
@@ -272,7 +268,7 @@ async fn refuses_an_unknown_token() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
     let forged = GatewayAccess {
-        base_url: served.open("r1", &api_key(), dollars(1.0)).base_url,
+        base_url: served.open("r1", &api_key(), Some(Usd(1.0))).base_url,
         token: Secret::new("fournil-forged"),
     };
 
@@ -285,7 +281,7 @@ async fn refuses_an_unknown_token() {
 async fn refuses_a_token_once_its_run_is_closed() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     served.close("r1").await;
 
     let answer = served.call(&access, &messages("claude-test")).await;
@@ -297,7 +293,7 @@ async fn refuses_a_token_once_its_run_is_closed() {
 async fn refuses_a_call_to_another_model() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
 
     let answer = served.call(&access, &messages("claude-pricier")).await;
 
@@ -312,7 +308,7 @@ async fn takes_the_model_without_its_thinking_level() {
         id: Model("claude-test:high".to_owned()),
         ..api_key()
     };
-    let access = served.open("r1", &thinking, dollars(1.0));
+    let access = served.open("r1", &thinking, Some(Usd(1.0)));
 
     let answer = served.call(&access, &messages("claude-test")).await;
 
@@ -323,7 +319,7 @@ async fn takes_the_model_without_its_thinking_level() {
 async fn refuses_fallback_models() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let mut body = messages("claude-test");
     body["fallbacks"] = json!([{"model": "claude-pricier"}]);
 
@@ -336,7 +332,7 @@ async fn refuses_fallback_models() {
 async fn refuses_a_call_once_the_run_spent_its_budget() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), Amount::Tokens(Tokens(100)));
+    let access = served.open("r1", &api_key(), Some(Usd(0.01)));
     served
         .call(&access, &messages("claude-test"))
         .await
@@ -350,9 +346,61 @@ async fn refuses_a_call_once_the_run_spent_its_budget() {
 }
 
 #[tokio::test]
+async fn refuses_no_call_of_a_run_without_a_budget_and_counts_each() {
+    let served = served().await;
+    answers_anthropic(&served.provider).await;
+    let access = served.open("r1", &api_key(), None);
+
+    let mut statuses = Vec::new();
+    for _ in 0..3 {
+        let answer = served.call(&access, &messages("claude-test")).await;
+        statuses.push(answer.status().as_u16());
+        answer.text().await.unwrap();
+    }
+
+    let usage = served.close("r1").await;
+    assert_eq!(statuses, [200; 3]);
+    assert_eq!(usage.tokens, Tokens(4500));
+    assert!((usage.cost.unwrap().0 - 0.0315).abs() < 1e-9);
+}
+
+#[tokio::test]
+async fn counts_the_tokens_of_a_run_without_a_budget_or_a_price() {
+    let served = served().await;
+    answers_anthropic(&served.provider).await;
+    let unpriced = RunModel {
+        prices: None,
+        ..api_key()
+    };
+    let access = served.open("r1", &unpriced, None);
+    let answer = served.call(&access, &messages("claude-test")).await;
+    answer.text().await.unwrap();
+
+    let usage = served.close("r1").await;
+
+    assert_eq!((usage.tokens, usage.cost), (Tokens(1500), None));
+}
+
+#[tokio::test]
+async fn holds_back_a_call_of_a_run_without_a_budget_past_the_calls_it_may_have_under_way() {
+    let served = served().await;
+    answers_anthropic_after(&served.provider, Duration::from_millis(500)).await;
+    let access = served.open("r1", &api_key(), None);
+    for _ in 0..MAX_CALLS {
+        served
+            .call_under_way(&access, &messages("claude-test"))
+            .await;
+    }
+
+    let answer = served.call(&access, &messages("claude-test")).await;
+
+    assert_eq!(answer.status(), 429);
+}
+
+#[tokio::test]
 async fn keeps_an_anthropic_token_off_the_openai_path() {
     let served = served().await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let openai = access
         .base_url
         .replace(server::ANTHROPIC_PATH, server::OPENAI_PATH);
@@ -373,7 +421,7 @@ async fn keeps_an_anthropic_token_off_the_openai_path() {
 async fn counts_a_call_whose_run_stopped_listening() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     drop(served.call(&access, &messages("claude-test")).await);
 
     let usage = served.close("r1").await;
@@ -389,7 +437,7 @@ async fn charges_nothing_for_a_call_the_provider_refused() {
         .respond_with(ResponseTemplate::new(529).set_body_json(json!({"type": "error"})))
         .mount(&served.provider)
         .await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     served.call(&access, &messages("claude-test")).await;
 
     let usage = served.close("r1").await;
@@ -400,11 +448,11 @@ async fn charges_nothing_for_a_call_the_provider_refused() {
 #[tokio::test]
 async fn refuses_to_open_a_run_twice() {
     let served = served().await;
-    served.open("r1", &api_key(), dollars(1.0));
+    served.open("r1", &api_key(), Some(Usd(1.0)));
 
     let opened = served
         .gateway
-        .open(&RunId("r1".to_owned()), &api_key(), dollars(1.0))
+        .open(&RunId("r1".to_owned()), &api_key(), Some(Usd(1.0)))
         .await;
 
     assert!(opened.is_err());
@@ -429,7 +477,7 @@ async fn lets_a_run_in_through_its_control_api() {
     answers_anthropic(&served.provider).await;
     let remote = driven_with(&served, CONTROL).await;
     let access = remote
-        .open(&RunId("r1".to_owned()), &api_key(), dollars(1.0))
+        .open(&RunId("r1".to_owned()), &api_key(), Some(Usd(1.0)))
         .await
         .unwrap();
 
@@ -444,7 +492,7 @@ async fn returns_what_a_run_used_when_its_control_api_closes_it() {
     answers_anthropic(&served.provider).await;
     let remote = driven_with(&served, CONTROL).await;
     let run = RunId("r1".to_owned());
-    let access = remote.open(&run, &api_key(), dollars(1.0)).await.unwrap();
+    let access = remote.open(&run, &api_key(), Some(Usd(1.0))).await.unwrap();
     served
         .call(&access, &messages("claude-test"))
         .await
@@ -463,7 +511,7 @@ async fn reads_what_a_run_used_through_its_control_api_once_it_changes() {
     answers_anthropic(&served.provider).await;
     let remote = driven_with(&served, CONTROL).await;
     let run = RunId("r1".to_owned());
-    let access = remote.open(&run, &api_key(), dollars(1.0)).await.unwrap();
+    let access = remote.open(&run, &api_key(), Some(Usd(1.0))).await.unwrap();
     let known = Usage {
         tokens: Tokens(0),
         cost: Some(Usd(0.0)),
@@ -490,7 +538,7 @@ async fn reads_nothing_more_of_a_run_its_control_api_closed() {
     let served = served().await;
     let remote = driven_with(&served, CONTROL).await;
     let run = RunId("r1".to_owned());
-    remote.open(&run, &api_key(), dollars(1.0)).await.unwrap();
+    remote.open(&run, &api_key(), Some(Usd(1.0))).await.unwrap();
     remote.close(&run).await.unwrap();
 
     let used = tokio::time::timeout(
@@ -508,7 +556,7 @@ async fn refuses_a_control_call_without_the_control_token() {
     let remote = driven_with(&served, "another-token-of-at-least-32-bytes").await;
 
     let opened = remote
-        .open(&RunId("r1".to_owned()), &api_key(), dollars(1.0))
+        .open(&RunId("r1".to_owned()), &api_key(), Some(Usd(1.0)))
         .await;
 
     assert!(matches!(opened, Err(PortError::Denied(_))), "{opened:?}");
@@ -519,9 +567,9 @@ async fn refuses_to_let_a_run_in_twice_through_its_control_api() {
     let served = served().await;
     let remote = driven_with(&served, CONTROL).await;
     let run = RunId("r1".to_owned());
-    remote.open(&run, &api_key(), dollars(1.0)).await.unwrap();
+    remote.open(&run, &api_key(), Some(Usd(1.0))).await.unwrap();
 
-    let opened = remote.open(&run, &api_key(), dollars(1.0)).await;
+    let opened = remote.open(&run, &api_key(), Some(Usd(1.0))).await;
 
     assert!(opened.is_err());
 }
@@ -542,7 +590,7 @@ async fn carries_a_subscription_and_its_prices_through_the_control_api() {
     });
 
     let access = remote
-        .open(&RunId("r1".to_owned()), &subscription, dollars(1.0))
+        .open(&RunId("r1".to_owned()), &subscription, Some(Usd(1.0)))
         .await
         .unwrap();
 
@@ -577,7 +625,7 @@ fn refuses_a_short_control_token() {
 async fn counts_a_call_whose_run_hung_up_before_the_answer_began() {
     let served = served().await;
     answers_anthropic_after(&served.provider, Duration::from_millis(300)).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let hung_up = served
         .client
         .post(format!("{}/v1/messages", access.base_url))
@@ -597,7 +645,7 @@ async fn counts_a_call_whose_run_hung_up_before_the_answer_began() {
 async fn holds_back_a_call_its_budget_cannot_cover_beside_one_under_way() {
     let served = served().await;
     answers_anthropic_after(&served.provider, Duration::from_millis(500)).await;
-    let access = served.open("r1", &api_key(), Amount::Tokens(Tokens(500)));
+    let access = served.open("r1", &api_key(), Some(Usd(0.005)));
     let mut body = messages("claude-test");
     body["max_tokens"] = json!(600);
     served.call_under_way(&access, &body).await;
@@ -611,7 +659,7 @@ async fn holds_back_a_call_its_budget_cannot_cover_beside_one_under_way() {
 async fn holds_back_a_call_past_the_calls_a_run_may_have_under_way() {
     let served = served().await;
     answers_anthropic_after(&served.provider, Duration::from_millis(500)).await;
-    let access = served.open("r1", &api_key(), dollars(100.0));
+    let access = served.open("r1", &api_key(), Some(Usd(100.0)));
     for _ in 0..MAX_CALLS {
         served
             .call_under_way(&access, &messages("claude-test"))
@@ -627,7 +675,7 @@ async fn holds_back_a_call_past_the_calls_a_run_may_have_under_way() {
 async fn charges_what_a_call_reserved_when_its_run_closes_before_it_ends() {
     let served = served_draining(Duration::from_millis(50)).await;
     answers_anthropic_after(&served.provider, Duration::from_secs(5)).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let body = messages("claude-test");
     served.call_under_way(&access, &body).await;
 
@@ -649,7 +697,7 @@ async fn knows_no_usage_of_a_run_it_never_opened() {
 #[tokio::test]
 async fn refuses_an_unknown_token_before_reading_the_body() {
     let served = served().await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
 
     let answer = served
         .client
@@ -670,7 +718,7 @@ async fn refuses_an_unknown_token_before_reading_the_body() {
 async fn refuses_a_tool_the_provider_runs() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let mut body = messages("claude-test");
     body["tools"] = json!([{"type": "web_search_20250305", "name": "web_search"}]);
 
@@ -683,7 +731,7 @@ async fn refuses_a_tool_the_provider_runs() {
 async fn refuses_a_tool_the_provider_runs_added_on_the_way() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let mut body = messages("claude-test");
     body["messages"] = json!([{"role": "system", "content": [{
         "type": "tool_addition",
@@ -699,7 +747,7 @@ async fn refuses_a_tool_the_provider_runs_added_on_the_way() {
 async fn forwards_the_tools_a_run_runs_itself() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let mut body = messages("claude-test");
     body["tools"] = json!([
         {"name": "read", "input_schema": {"type": "object"}},
@@ -715,7 +763,7 @@ async fn forwards_the_tools_a_run_runs_itself() {
 async fn refuses_a_feature_billed_beside_the_tokens() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let mut body = messages("claude-test");
     body["speed"] = json!("fast");
 
@@ -728,7 +776,7 @@ async fn refuses_a_feature_billed_beside_the_tokens() {
 async fn refuses_a_stream_flag_that_is_not_a_boolean() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let mut body = messages("claude-test");
     body["stream"] = json!("true");
 
@@ -741,7 +789,7 @@ async fn refuses_a_stream_flag_that_is_not_a_boolean() {
 async fn refuses_a_model_named_in_another_case() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let mut body = messages("claude-test");
     body["Model"] = json!("claude-pricier");
 
@@ -754,7 +802,7 @@ async fn refuses_a_model_named_in_another_case() {
 async fn forwards_the_body_as_it_read_it() {
     let served = served().await;
     answers_anthropic(&served.provider).await;
-    let access = served.open("r1", &api_key(), dollars(1.0));
+    let access = served.open("r1", &api_key(), Some(Usd(1.0)));
     let twice = r#"{"model":"claude-pricier","model":"claude-test","max_tokens":10,"stream":true,"messages":[]}"#;
 
     served
@@ -799,7 +847,7 @@ async fn charges_what_a_call_reserved_when_the_provider_hangs_up_on_it() {
         .with_anthropic(&provider, Duration::from_secs(5));
     tokio::spawn(axum::serve(listener, router(gateway.clone())).into_future());
     let access = gateway
-        .admit(&RunId("r1".to_owned()), &api_key(), dollars(1.0))
+        .admit(&RunId("r1".to_owned()), &api_key(), Some(Usd(1.0)))
         .unwrap();
     let body = messages("claude-test");
     let answer = reqwest::Client::new()

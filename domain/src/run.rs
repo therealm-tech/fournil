@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::budget::{Amount, Usage};
+use crate::budget::Usage;
 use crate::outcome::{Outcome, ReviewComment, Role};
 use crate::ports::forge::CiFailure;
 use crate::repo::RepoRef;
@@ -51,6 +51,12 @@ impl fmt::Display for CommitId {
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Usd(pub f64);
+
+impl fmt::Display for Usd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "${:.2}", self.0)
+    }
+}
 
 impl std::ops::Add for Usd {
     type Output = Self;
@@ -146,8 +152,7 @@ pub struct RunModel {
     /// As its provider names it, a thinking level such as `:high` possibly after it.
     pub id: Model,
     pub access: ModelAccess,
-    /// `None` for a model without a price, whose usage has no cost: a dollar budget cannot
-    /// bound it.
+    /// `None` for a model without a price, whose usage has no cost: a budget cannot bound it.
     pub prices: Option<Prices>,
 }
 
@@ -159,20 +164,24 @@ impl RunModel {
     }
 }
 
-/// The budget a run counts against: its workspace's defaults, or one of its profiles.
+/// What a run counts against: its workspace's defaults or one of its profiles, and the budget
+/// that one picked.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Charge {
     pub workspace: uuid::Uuid,
     /// `None` for the defaults.
     pub profile: Option<String>,
+    /// The budget whose day the run counts in, `None` when it runs without one.
+    pub budget: Option<uuid::Uuid>,
 }
 
 /// The model a run works with and the most it may spend.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Allotment {
     pub model: RunModel,
-    pub budget: Amount,
+    /// `None` for no limit.
+    pub budget: Option<Usd>,
 }
 
 /// How to reach a repository with git, on the operator side only: it never enters a sandbox.
@@ -263,10 +272,10 @@ pub struct RunSpec {
     pub ticket: TicketId,
     pub role: Role,
     pub model: RunModel,
-    /// The most this run may spend: what is left of the ticket's budget, in its unit.
-    pub budget: Amount,
-    /// The budget the run counts against, which the manifest records for the daily
-    /// cap.
+    /// The most this run may spend: what is left of the ticket's amount or of the day's,
+    /// whichever is less. `None` for no limit.
+    pub budget: Option<Usd>,
+    /// What the run counts against, which the manifest records.
     pub charge: Charge,
     pub resume: Option<SessionId>,
     pub workspace: WorkspaceSpec,

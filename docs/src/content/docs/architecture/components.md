@@ -182,6 +182,7 @@ for the UI to show. The other components reach the schema's version alone:
 | `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | |
 | `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | |
 | `provider_models` | SELECT, INSERT, DELETE | SELECT | |
+| `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | |
 | `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | |
 | `profile_models` | SELECT, INSERT, DELETE | SELECT | |
 | `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | |

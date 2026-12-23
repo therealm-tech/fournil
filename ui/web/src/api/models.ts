@@ -8,17 +8,21 @@ import {
   zGetApiV1WorkspacesByWorkspaceSlugModelProvidersResponse,
   zGetApiV1WorkspacesByWorkspaceSlugProfilesResponse,
   zPatchApiV1WorkspacesByWorkspaceSlugModelProvidersByProviderIdResponse,
+  zPostApiV1WorkspacesByWorkspaceSlugBudgetsResponse,
   zPostApiV1WorkspacesByWorkspaceSlugModelProvidersResponse,
   zPostApiV1WorkspacesByWorkspaceSlugProfilesResponse,
+  zPutApiV1WorkspacesByWorkspaceSlugBudgetsByBudgetIdResponse,
   zPutApiV1WorkspacesByWorkspaceSlugDefaultsResponse,
   zPutApiV1WorkspacesByWorkspaceSlugProfilesByProfileNameResponse,
 } from "./generated/zod.gen";
 import { allPages } from "./queries";
 import type {
+  CreateBudgetRequest,
   CreateModelProviderRequest,
   CreateProfileRequest,
   ModelProviderResponse,
   ModelResponse,
+  UpdateBudgetRequest,
   UpdateDefaultsRequest,
   UpdateModelProviderRequest,
   UpdateProfileRequest,
@@ -154,12 +158,13 @@ export function useProfiles() {
   });
 }
 
+/** What a change to profiles or to budgets changes: each shows the other. */
 function useProfilesChanged() {
   const { slug } = useWorkspace();
   const queryClient = useQueryClient();
   return () =>
     Promise.all(
-      ["profiles", "budgets"].map((key) =>
+      ["defaults", "profiles", "budgets", "costs", "tickets"].map((key) =>
         queryClient.invalidateQueries({ queryKey: [key, slug] }),
       ),
     );
@@ -204,7 +209,7 @@ export function useDeleteProfile() {
   });
 }
 
-/** The defaults' budget and each profile's, which every member and viewer reads. */
+/** The workspace's budgets, which every member and viewer reads. */
 export function useBudgets() {
   const { slug } = useWorkspace();
   return useQuery({
@@ -216,5 +221,44 @@ export function useBudgets() {
         zGetApiV1WorkspacesByWorkspaceSlugBudgetsResponse,
         signal,
       ),
+  });
+}
+
+export function useCreateBudget() {
+  const { slug } = useWorkspace();
+  const changed = useProfilesChanged();
+  return useMutation({
+    mutationFn: (request: CreateBudgetRequest) =>
+      sendJson(
+        "POST",
+        workspaceApiPath(slug, "budgets"),
+        request,
+        zPostApiV1WorkspacesByWorkspaceSlugBudgetsResponse,
+      ),
+    onSuccess: changed,
+  });
+}
+
+export function useUpdateBudget() {
+  const { slug } = useWorkspace();
+  const changed = useProfilesChanged();
+  return useMutation({
+    mutationFn: ({ id, request }: { id: string; request: UpdateBudgetRequest }) =>
+      sendJson(
+        "PUT",
+        workspaceApiPath(slug, "budgets", id),
+        request,
+        zPutApiV1WorkspacesByWorkspaceSlugBudgetsByBudgetIdResponse,
+      ),
+    onSuccess: changed,
+  });
+}
+
+export function useDeleteBudget() {
+  const { slug } = useWorkspace();
+  const changed = useProfilesChanged();
+  return useMutation({
+    mutationFn: (id: string) => send("DELETE", workspaceApiPath(slug, "budgets", id)),
+    onSuccess: changed,
   });
 }

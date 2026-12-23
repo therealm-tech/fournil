@@ -1,12 +1,17 @@
 SELECT
-    id,
-    profile_name,
-    budget_unit,
-    attempts,
-    created_at,
-    updated_at,
-    per_ticket::text AS per_ticket,
-    daily::text AS daily,
+    profiles.id,
+    profiles.profile_name,
+    profiles.attempts,
+    profiles.budget_id,
+    profiles.created_at,
+    profiles.updated_at,
+    budgets.budget_name,
+    budgets.per_ticket_usd::text AS per_ticket,
+    budgets.per_day_usd::text AS daily,
     1::bigint AS total
 FROM profiles
-WHERE workspace_id = $1 AND profile_name IS NULL
+LEFT JOIN budgets
+    ON
+        profiles.workspace_id = budgets.workspace_id
+        AND profiles.budget_id = budgets.id
+WHERE profiles.workspace_id = $1 AND profiles.profile_name IS NULL

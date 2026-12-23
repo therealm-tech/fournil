@@ -30,7 +30,7 @@ pub struct CatalogueModel {
 }
 
 impl CatalogueModel {
-    /// Whether a dollar budget can count what it spends.
+    /// Whether a budget can count what it spends.
     #[must_use]
     pub fn priced(&self) -> bool {
         self.input_usd_per_mtok.is_some() && self.output_usd_per_mtok.is_some()

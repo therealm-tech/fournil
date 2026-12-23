@@ -1,6 +1,6 @@
-import type { AmountResponse, CostResponse } from "../api/types";
-import { bareUsd, budget, plural, tokens, usd } from "../format";
-import { share, unitOf } from "../spend";
+import type { CostResponse } from "../api/types";
+import { bareUsd, plural, tokens, usd } from "../format";
+import { share } from "../spend";
 import { Meter } from "./tile";
 
 function Partial() {
@@ -48,16 +48,16 @@ export function Cost({ cost, bare = false }: { cost: CostResponse; bare?: boolea
   );
 }
 
-/** How much of its budget a ticket spent, as a bar; none when the budget's unit cannot count it. */
+/** How much of its budget a ticket spent, as a bar; none without a limit or a price. */
 export function BudgetBar({
   cost,
-  limit,
+  limitUsd,
 }: {
   cost: CostResponse;
-  limit: AmountResponse | null | undefined;
+  limitUsd: number | null | undefined;
 }) {
-  if (!limit) return null;
-  const ratio = share(cost, limit);
+  if (limitUsd === null || limitUsd === undefined) return null;
+  const ratio = share(cost, limitUsd);
   if (ratio === undefined) return null;
   return (
     <div className="bar run" aria-hidden="true">
@@ -67,32 +67,26 @@ export function BudgetBar({
 }
 
 /**
- * What a ticket spent against its budget, in the budget's unit: tokens first for a budget in
- * tokens, with the dollars beside once every run has a price; dollars for a budget in dollars,
- * the runs with no price counted apart and never as nothing.
+ * What a ticket spent against the dollars it may spend, the runs with no price counted apart and
+ * never as nothing.
  */
 export function SpentOfBudget({
   cost,
-  limit,
+  limitUsd,
 }: {
   cost: CostResponse;
-  limit: AmountResponse | null | undefined;
+  limitUsd: number | null | undefined;
 }) {
-  if (!limit) return <Cost cost={cost} />;
-  const inTokens = unitOf(limit) === "tokens";
-  const dollarsKnown = cost.usd !== null && cost.usd !== undefined && cost.unpricedRuns === 0;
-  const ratio = share(cost, limit);
+  if (limitUsd === null || limitUsd === undefined) return <Cost cost={cost} />;
+  const ratio = share(cost, limitUsd);
   return (
     <div className="stack">
       <span className="num">
-        {inTokens ? tokens(cost.tokens) : usd(cost.usd ?? 0)}
-        <span className="meta"> / {budget(limit)}</span>
-        {inTokens && dollarsKnown && cost.tokens > 0 ? (
-          <span className="meta"> · {usd(cost.usd ?? 0)}</span>
-        ) : null}
+        {usd(cost.usd ?? 0)}
+        <span className="meta"> / {usd(limitUsd)}</span>
         {!cost.complete && <Partial />}
       </span>
-      {!inTokens && cost.unpricedRuns > 0 ? (
+      {cost.unpricedRuns > 0 ? (
         <span className="meta">+ {plural(cost.unpricedRuns, "run")} without a price</span>
       ) : null}
       {ratio === undefined ? null : (

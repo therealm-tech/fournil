@@ -4,13 +4,13 @@ use std::collections::HashMap;
 
 use axum::Json;
 use axum::extract::{Query, State};
-use domain::budget::Unit;
 use jiff::tz::TimeZone;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
 use super::shared::{CostResponse, Page, PageQuery, Time};
+use super::tickets::DEFAULTS;
 use super::{TAG_COSTS, read};
 use crate::access::Seat;
 use crate::error::ApiError;
@@ -22,8 +22,8 @@ use crate::view::{Spent, View, list, repository_id, ticket_id};
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CostGroupResponse {
-    /// The day as `YYYY-MM-DD` in UTC, or the id or name of the ticket, repository or
-    /// project.
+    /// The day as `YYYY-MM-DD` in UTC, or the id or name of the ticket, repository,
+    /// project or profile, `defaults` for the workspace defaults.
     pub key: String,
     pub cost: CostResponse,
     pub runs: u32,
@@ -36,6 +36,8 @@ pub enum CostGrouping {
     Ticket,
     Repository,
     Project,
+    /// The profile a run counts against, `defaults` for the workspace defaults.
+    Profile,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -63,6 +65,7 @@ fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
             .as_ref()
             .and_then(|r| view.project_of(r))
             .map(|p| p.name.clone()),
+        CostGrouping::Profile => Some(run.profile.as_deref().unwrap_or(DEFAULTS).to_owned()),
     }
 }
 
@@ -76,6 +79,15 @@ async fn list_costs(
     let repositories = list(query.repository_id.as_deref());
     let answer = state.with_view(&seat, |view| {
         let mut groups: HashMap<String, Spent> = HashMap::new();
+        if let CostGrouping::Profile = query.group_by {
+            let profiles = view.budgets.profiles.keys().cloned();
+            let defaults = view.budgets.defaults.iter().map(|_| DEFAULTS.to_owned());
+            groups.extend(
+                profiles
+                    .chain(defaults)
+                    .map(|name| (name, Spent::default())),
+            );
+        }
         for run in view.runs() {
             let Some(repo) = &run.repository else {
                 continue;
@@ -104,10 +116,10 @@ async fn list_costs(
         if let CostGrouping::Day = query.group_by {
             groups.sort_by(|a, b| b.0.cmp(&a.0));
         } else {
-            let unit = view.budgets.defaults.as_ref().map_or(Unit::Usd, |b| b.unit);
             groups.sort_by(|a, b| {
-                b.1.in_unit(unit)
-                    .total_cmp(&a.1.in_unit(unit))
+                b.1.usd
+                    .total_cmp(&a.1.usd)
+                    .then_with(|| b.1.tokens.cmp(&a.1.tokens))
                     .then_with(|| a.0.cmp(&b.0))
             });
         }
@@ -128,8 +140,9 @@ pub fn routes() -> ApiRouter<AppState> {
                 op.tag(TAG_COSTS)
                     .summary("Sum what runs spent")
                     .description(
-                        "Days newest first; tickets, repositories and projects \
-                         most expensive first.",
+                        "Days newest first; tickets, repositories, projects and \
+                         profiles most expensive first, those with no price by their tokens. Every profile \
+                         is listed, those that spent nothing too.",
                     ),
             )
         }),

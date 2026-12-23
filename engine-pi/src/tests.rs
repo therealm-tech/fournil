@@ -1,4 +1,3 @@
-use domain::budget::Amount;
 use domain::event::EventId;
 use domain::outcome::ReviewComment;
 use domain::ports::broker::BrokerMessage;
@@ -39,10 +38,11 @@ fn spec(role: Role, input: RunInput) -> RunSpec {
         },
         role,
         model: anthropic("claude-opus-5-5"),
-        budget: Amount::Usd(Usd(2.5)),
+        budget: Some(Usd(2.5)),
         charge: Charge {
             workspace: uuid::Uuid::nil(),
             profile: None,
+            budget: None,
         },
         resume: None,
         workspace: WorkspaceSpec {

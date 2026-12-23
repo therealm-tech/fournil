@@ -2,11 +2,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::EventId;
-use crate::budget::{Amount, Unit};
 use crate::lifecycle::{Next, Requester, Trigger};
 use crate::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
 use crate::repo::RepoRef;
-use crate::run::{Manifest, RunEnd, RunId};
+use crate::run::{Manifest, RunEnd, RunId, Usd};
 use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 /// Declares the closed type and its one-to-one map to the CloudEvents `type`, so that a type
@@ -301,37 +300,12 @@ pub struct TicketBudgetExceeded {
     pub spending: Spending,
 }
 
-/// What a budget or a cap counted, against its limit, in its unit: dollars with a fraction,
-/// tokens whole.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// What a budget counted, for a ticket or for a day, against its limit.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spending {
-    /// `usd` in an event written before budgets counted tokens.
-    #[serde(default)]
-    pub unit: Unit,
-    #[serde(alias = "spentUsd")]
-    pub spent: serde_json::Number,
-    #[serde(alias = "limitUsd")]
-    pub limit: serde_json::Number,
-}
-
-impl Spending {
-    /// # Panics
-    ///
-    /// When the two amounts are in different units.
-    #[must_use]
-    pub fn new(spent: Amount, limit: Amount) -> Self {
-        assert_eq!(
-            spent.unit(),
-            limit.unit(),
-            "{spent} and {limit} are in different units"
-        );
-        Self {
-            unit: limit.unit(),
-            spent: spent.number(),
-            limit: limit.number(),
-        }
-    }
+    pub spent_usd: Usd,
+    pub limit_usd: Usd,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -348,10 +322,13 @@ pub struct RunStarted {
     /// The commit the run started from, which holds the skills it loads.
     pub base: String,
     pub resumed_session: Option<String>,
-    /// The profile whose budget the run counts against, `null` for the workspace defaults.
+    /// The profile the run counts against, `null` for the workspace defaults.
     /// Absent from an event written before profiles.
     #[serde(default)]
     pub profile: Option<String>,
+    /// The budget whose day the run counts in, `null` when it runs without one.
+    #[serde(default)]
+    pub budget_id: Option<Uuid>,
     /// The issue's title as the run started. Absent from an event written before titles.
     #[serde(default)]
     pub title: Option<String>,
@@ -544,14 +521,15 @@ pub struct ConnectionExpiring {
     pub days: u8,
 }
 
-/// The day's runs, in UTC, spent the daily cap: no run starts until midnight.
+/// The day's runs, in UTC, spent the daily amount of a budget: no ticket that counts against it
+/// goes on until midnight.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyBudgetExceeded {
     pub day: jiff::civil::Date,
-    /// The profile whose cap it is; absent for the workspace's defaults.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
+    pub workspace_id: Uuid,
+    pub budget_id: Uuid,
+    pub budget_name: String,
     #[serde(flatten)]
     pub spending: Spending,
 }

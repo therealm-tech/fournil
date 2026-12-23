@@ -6,45 +6,32 @@ import {
   useProfiles,
   useUpdateProfile,
 } from "../api/models";
-import type {
-  BudgetRequest,
-  DefaultsResponse,
-  ModelChoiceRequest,
-  ProfileResponse,
-} from "../api/types";
+import type { DefaultsResponse, ModelChoiceRequest, ProfileResponse } from "../api/types";
 import { Confirm } from "../components/Confirm";
-import { budgetDraft, DefaultsForm } from "../components/Defaults";
+import { areSet, DefaultsForm } from "../components/Defaults";
 import {
-  BudgetFields,
   type Choice,
   ModelFailure,
   ModelSelect,
   showChoice,
+  TermsFields,
   useChoices,
 } from "../components/models";
 import { Empty, Loaded, Loading } from "../components/states";
+import { plural } from "../format";
 import {
-  amount,
-  type BudgetDraft,
+  describeBudget,
   MODEL_ROLES,
   type ModelRole,
   ROLE_LABELS,
-  showAmount,
+  termsDraft,
+  termsRequest,
 } from "../models";
 import { WorkspaceLink } from "../workspace";
 
 type ProfileModels = Partial<Record<ModelRole, ModelChoiceRequest>>;
 
 const NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
-
-function budgetRequest(draft: BudgetDraft): BudgetRequest {
-  return {
-    unit: draft.unit,
-    perTicket: Number(draft.perTicket),
-    attempts: Number(draft.attempts),
-    perDay: amount(draft.perDay),
-  };
-}
 
 function modelsOf(profile: ProfileResponse | undefined): ProfileModels {
   const models: ProfileModels = {};
@@ -55,11 +42,8 @@ function modelsOf(profile: ProfileResponse | undefined): ProfileModels {
   return models;
 }
 
-function budgetSummary(profile: ProfileResponse): string {
-  const { unit, perTicket, attempts, perDay } = profile.budget;
-  const daily =
-    perDay === null || perDay === undefined ? "" : ` · ${showAmount(unit, perDay)} a day`;
-  return `${showAmount(unit, perTicket)} a ticket · ${attempts} attempts${daily}`;
+function termsSummary({ attempts, budget }: ProfileResponse): string {
+  return `${plural(attempts, "attempt")} · ${budget ? describeBudget(budget) : "Unlimited"}`;
 }
 
 interface ProfileFormProps {
@@ -77,14 +61,14 @@ function ProfileForm({ defaults, choices, profile, onDone }: ProfileFormProps) {
   const nameHint = useId();
   const [name, setName] = useState("");
   const [models, setModels] = useState(() => modelsOf(profile));
-  const [budget, setBudget] = useState(() => budgetDraft(profile?.budget ?? defaults.budget));
+  const [terms, setTerms] = useState(() => termsDraft(profile));
   const mutation = profile ? update : create;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const request = {
       models: { specCheck: models.specCheck, author: models.author, reviewer: models.reviewer },
-      budget: budgetRequest(budget),
+      ...termsRequest(terms),
     };
     if (profile) update.mutate(request, { onSuccess: onDone });
     else create.mutate({ name, ...request }, { onSuccess: onDone });
@@ -129,7 +113,7 @@ function ProfileForm({ defaults, choices, profile, onDone }: ProfileFormProps) {
           })}
         </div>
       </fieldset>
-      <BudgetFields draft={budget} onChange={setBudget} />
+      <TermsFields draft={terms} onChange={setTerms} />
       <span className="row">
         <button type="submit" className="button primary" disabled={mutation.isPending}>
           {profile ? "Save" : "Create profile"}
@@ -177,7 +161,7 @@ function ProfileRow({
           </td>
         );
       })}
-      <td>{budgetSummary(profile)}</td>
+      <td>{termsSummary(profile)}</td>
       <td className="right">
         <span className="row">
           <button type="button" className="button small" onClick={onEdit}>
@@ -246,7 +230,7 @@ type Editing = { kind: "new" } | { kind: "edit"; profile: ProfileResponse } | un
 function ProfilesOf({ defaults, choices }: { defaults: DefaultsResponse; choices: Choice[] }) {
   const profiles = useProfiles();
   const [editing, setEditing] = useState<Editing>(undefined);
-  if (!defaults.budget) {
+  if (!areSet(defaults)) {
     return <Empty>A profile changes the workspace defaults: save them first.</Empty>;
   }
   return (
@@ -321,7 +305,7 @@ export function Profiles() {
         </div>
       </div>
       <p className="meta">
-        Each role runs with a model of a provider. A profile changes some roles and has its own
+        Each role runs with a model of a provider. A profile changes some roles and picks its own
         budget, for the tickets that carry its label.
       </p>
       <Loaded query={defaults}>{(current) => <Workspace defaults={current} />}</Loaded>

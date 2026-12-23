@@ -3,19 +3,7 @@
 import * as z from 'zod';
 
 /**
- * An amount of a budget, in its unit: `{"usd": 10.0}` or `{"tokens": 2000000}`.
- */
-export const zAmountResponse = z.union([
-    z.object({
-        usd: z.number()
-    }),
-    z.object({
-        tokens: z.int().gte(0)
-    })
-]);
-
-/**
- * The attempts a ticket used, of those its budget allows.
+ * The attempts a ticket used, of those its profile or the defaults allow.
  */
 export const zAttemptsResponse = z.object({
     limit: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).nullish(),
@@ -28,26 +16,17 @@ export const zAttentionReason = z.union([
     z.literal('to_merge')
 ]);
 
-/**
- * What a budget counts in.
- */
-export const zBudgetUnitResponse = z.enum(['usd', 'tokens']);
-
-/**
- * A profile's budget: its amounts are numbers in its unit, dollars or whole tokens.
- */
-export const zBudgetRequest = z.object({
-    attempts: z.int().gte(1).lte(100),
-    perDay: z.number().nullish(),
-    perTicket: z.number(),
-    unit: zBudgetUnitResponse
+export const zBudgetPath = z.object({
+    budgetId: z.uuid()
 });
 
-export const zBudgetResponse = z.object({
+/**
+ * The attempts and the spending caps of the workspace's defaults.
+ */
+export const zBudgetsResponse = z.object({
     attempts: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perDay: z.number().nullish(),
-    perTicket: z.number(),
-    unit: zBudgetUnitResponse
+    perDayUsd: z.number().nullish(),
+    perTicketUsd: z.number().nullish()
 });
 
 export const zCiResponse = z.union([
@@ -57,11 +36,12 @@ export const zCiResponse = z.union([
     z.literal('none')
 ]);
 
-export const zCostGrouping = z.enum([
-    'day',
-    'ticket',
-    'repository',
-    'project'
+export const zCostGrouping = z.union([
+    z.literal('day'),
+    z.literal('ticket'),
+    z.literal('repository'),
+    z.literal('project'),
+    z.literal('profile')
 ]);
 
 /**
@@ -82,6 +62,15 @@ export const zCostGroupResponse = z.object({
     cost: zCostResponse,
     key: z.string(),
     runs: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
+});
+
+/**
+ * A budget to create: at least one amount.
+ */
+export const zCreateBudgetRequest = z.object({
+    name: z.string().max(80),
+    perDayUsd: z.number().nullish(),
+    perTicketUsd: z.number().nullish()
 });
 
 /**
@@ -287,7 +276,7 @@ export const zModelProviderPath = z.object({
 
 /**
  * A model and its prices in US dollars per million tokens; `null` for a price nobody gave.
- * A dollar budget takes only a model with both.
+ * A budget takes only a model with both.
  */
 export const zModelResponse = z.object({
     id: z.string(),
@@ -335,6 +324,16 @@ export const zPageQuery = z.object({
 });
 
 /**
+ * The budget the defaults or a profile pick.
+ */
+export const zPickedBudgetResponse = z.object({
+    id: z.string(),
+    name: z.string(),
+    perDayUsd: z.number().nullish(),
+    perTicketUsd: z.number().nullish()
+});
+
+/**
  * The body of every error.
  */
 export const zProblemResponse = z.object({
@@ -354,7 +353,8 @@ export const zProfileModelsRequest = z.object({
 });
 
 export const zCreateProfileRequest = z.object({
-    budget: zBudgetRequest.nullish(),
+    attempts: z.int().gte(1).lte(100).optional().default(4),
+    budgetId: z.uuid().nullish(),
     models: zProfileModelsRequest.optional(),
     name: z.string()
 });
@@ -374,6 +374,26 @@ export const zProfilePath = z.object({
 
 export const zProjectPath = z.object({
     projectName: z.string()
+});
+
+/**
+ * A project with a repository the workspace holds or held.
+ */
+export const zProjectResponse = z.object({
+    budgets: zBudgetsResponse.nullish(),
+    defaultModels: z.boolean(),
+    name: z.string(),
+    repositories: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
+});
+
+/**
+ * One page of a collection.
+ */
+export const zPage12 = z.object({
+    items: z.array(zProjectResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
 });
 
 export const zProviderKindResponse = z.enum([
@@ -511,6 +531,18 @@ export const zAttentionResponse = z.object({
     since: zTime
 });
 
+export const zBudgetResponse = z.object({
+    createdAt: zTime,
+    id: z.string(),
+    name: z.string(),
+    perDayUsd: z.number().nullish(),
+    perTicketUsd: z.number().nullish(),
+    profileNames: z.array(z.string()),
+    spentToday: zCostResponse,
+    updatedAt: zTime,
+    usedByDefaults: z.boolean()
+});
+
 export const zCostsQuery = z.object({
     groupBy: zCostGrouping,
     projectName: z.string().nullish(),
@@ -534,7 +566,8 @@ export const zCreatedTokenResponse = z.object({
 });
 
 export const zDefaultsResponse = z.object({
-    budget: zBudgetResponse.nullish(),
+    attempts: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).nullish(),
+    budget: zPickedBudgetResponse.nullish(),
     models: zDefaultModelsResponse,
     updatedAt: zTime.nullish()
 });
@@ -649,6 +682,16 @@ export const zModelProviderResponse = z.object({
 /**
  * One page of a collection.
  */
+export const zPage11 = z.object({
+    items: z.array(zBudgetResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
+});
+
+/**
+ * One page of a collection.
+ */
 export const zPage17 = z.object({
     items: z.array(zMessageResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -697,7 +740,8 @@ export const zPage8 = z.object({
 });
 
 export const zProfileResponse = z.object({
-    budget: zBudgetResponse,
+    attempts: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    budget: zPickedBudgetResponse.nullish(),
     createdAt: zTime,
     label: z.string(),
     models: zProfileModelsResponse,
@@ -708,7 +752,7 @@ export const zProfileResponse = z.object({
 /**
  * One page of a collection.
  */
-export const zPage11 = z.object({
+export const zPage10 = z.object({
     items: z.array(zProfileResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -779,7 +823,7 @@ export const zTicketResponse = z.object({
     baseCommit: z.string().nullish(),
     blocks: z.array(z.string()),
     branch: z.string().nullish(),
-    budget: zAmountResponse.nullish(),
+    budgetUsd: z.number().nullish(),
     cost: zCostResponse,
     dependsOn: z.array(z.string()),
     id: z.string(),
@@ -804,7 +848,7 @@ export const zTicketSummaryResponse = z.object({
     activeRunId: z.string().nullish(),
     attempts: zAttemptsResponse,
     attention: zAttentionResponse.nullish(),
-    budget: zAmountResponse.nullish(),
+    budgetUsd: z.number().nullish(),
     cost: zCostResponse,
     dependsOn: z.array(z.string()),
     id: z.string(),
@@ -885,72 +929,20 @@ export const zPage16 = z.object({
 });
 
 /**
- * What the budgets count: every run of a ticket counts in it, whichever its role.
+ * A budget's name and amounts, all replaced: at least one amount.
  */
-export const zUnitResponse = z.enum(['usd', 'tokens']);
-
-/**
- * Spending caps, all in one unit.
- */
-export const zBudgetsResponse = z.object({
-    attempts: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    daily: zAmountResponse.nullish(),
-    perTicket: zAmountResponse,
-    unit: zUnitResponse
+export const zUpdateBudgetRequest = z.object({
+    name: z.string().max(80),
+    perDayUsd: z.number().nullish(),
+    perTicketUsd: z.number().nullish()
 });
 
 /**
- * A project with a repository the workspace holds or held.
- */
-export const zProjectResponse = z.object({
-    budgets: zBudgetsResponse.nullish(),
-    defaultModels: z.boolean(),
-    name: z.string(),
-    repositories: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
-});
-
-/**
- * One page of a collection.
- */
-export const zPage12 = z.object({
-    items: z.array(zProjectResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
-});
-
-/**
- * A model with no price, as a budget in tokens shows why it counts tokens.
- */
-export const zUnpricedModelResponse = z.object({
-    model: z.string(),
-    providerName: z.string().nullish()
-});
-
-/**
- * The budget of the defaults or of a profile.
- */
-export const zProfileBudgetResponse = z.object({
-    budget: zBudgetResponse,
-    profileName: z.string().nullish(),
-    unpriced: z.array(zUnpricedModelResponse)
-});
-
-/**
- * One page of a collection.
- */
-export const zPage10 = z.object({
-    items: z.array(zProfileBudgetResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
-});
-
-/**
- * The default models and budget of the workspace, both replaced.
+ * The default models, attempts and budget of the workspace, all replaced.
  */
 export const zUpdateDefaultsRequest = z.object({
-    budget: zBudgetRequest,
+    attempts: z.int().gte(1).lte(100).optional().default(4),
+    budgetId: z.uuid().nullish(),
     models: zDefaultModelsRequest
 });
 
@@ -973,10 +965,11 @@ export const zUpdateModelProviderRequest = z.object({
 });
 
 /**
- * A profile's models and budget, both replaced. Its name stays.
+ * A profile's models, attempts and budget, all replaced. Its name stays.
  */
 export const zUpdateProfileRequest = z.object({
-    budget: zBudgetRequest,
+    attempts: z.int().gte(1).lte(100).optional().default(4),
+    budgetId: z.uuid().nullish(),
     models: zProfileModelsRequest.optional()
 });
 
@@ -1567,7 +1560,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugDefaultsPath = z.object({
 export const zGetApiV1WorkspacesByWorkspaceSlugDefaultsResponse = zDefaultsResponse;
 
 /**
- * The default models and budget of the workspace, both replaced.
+ * The default models, attempts and budget of the workspace, all replaced.
  */
 export const zPutApiV1WorkspacesByWorkspaceSlugDefaultsBody = zUpdateDefaultsRequest;
 
@@ -1576,20 +1569,6 @@ export const zPutApiV1WorkspacesByWorkspaceSlugDefaultsPath = z.object({
 });
 
 export const zPutApiV1WorkspacesByWorkspaceSlugDefaultsResponse = zDefaultsResponse;
-
-export const zGetApiV1WorkspacesByWorkspaceSlugBudgetsPath = z.object({
-    workspaceSlug: z.string()
-});
-
-export const zGetApiV1WorkspacesByWorkspaceSlugBudgetsQuery = z.object({
-    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
-    perPage: z.int().gte(1).lte(100).optional()
-});
-
-/**
- * One page of a collection.
- */
-export const zGetApiV1WorkspacesByWorkspaceSlugBudgetsResponse = zPage10;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugProfilesPath = z.object({
     workspaceSlug: z.string()
@@ -1603,7 +1582,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugProfilesQuery = z.object({
 /**
  * One page of a collection.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugProfilesResponse = zPage11;
+export const zGetApiV1WorkspacesByWorkspaceSlugProfilesResponse = zPage10;
 
 export const zPostApiV1WorkspacesByWorkspaceSlugProfilesBody = zCreateProfileRequest;
 
@@ -1631,7 +1610,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugProfilesByProfileNamePath = z.obj
 export const zGetApiV1WorkspacesByWorkspaceSlugProfilesByProfileNameResponse = zProfileResponse;
 
 /**
- * A profile's models and budget, both replaced. Its name stays.
+ * A profile's models, attempts and budget, all replaced. Its name stays.
  */
 export const zPutApiV1WorkspacesByWorkspaceSlugProfilesByProfileNameBody = zUpdateProfileRequest;
 
@@ -1641,6 +1620,60 @@ export const zPutApiV1WorkspacesByWorkspaceSlugProfilesByProfileNamePath = z.obj
 });
 
 export const zPutApiV1WorkspacesByWorkspaceSlugProfilesByProfileNameResponse = zProfileResponse;
+
+export const zGetApiV1WorkspacesByWorkspaceSlugBudgetsPath = z.object({
+    workspaceSlug: z.string()
+});
+
+export const zGetApiV1WorkspacesByWorkspaceSlugBudgetsQuery = z.object({
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1WorkspacesByWorkspaceSlugBudgetsResponse = zPage11;
+
+/**
+ * A budget to create: at least one amount.
+ */
+export const zPostApiV1WorkspacesByWorkspaceSlugBudgetsBody = zCreateBudgetRequest;
+
+export const zPostApiV1WorkspacesByWorkspaceSlugBudgetsPath = z.object({
+    workspaceSlug: z.string()
+});
+
+export const zPostApiV1WorkspacesByWorkspaceSlugBudgetsResponse = zBudgetResponse;
+
+export const zDeleteApiV1WorkspacesByWorkspaceSlugBudgetsByBudgetIdPath = z.object({
+    workspaceSlug: z.string(),
+    budgetId: z.uuid()
+});
+
+/**
+ * no content
+ */
+export const zDeleteApiV1WorkspacesByWorkspaceSlugBudgetsByBudgetIdResponse = z.void();
+
+export const zGetApiV1WorkspacesByWorkspaceSlugBudgetsByBudgetIdPath = z.object({
+    workspaceSlug: z.string(),
+    budgetId: z.uuid()
+});
+
+export const zGetApiV1WorkspacesByWorkspaceSlugBudgetsByBudgetIdResponse = zBudgetResponse;
+
+/**
+ * A budget's name and amounts, all replaced: at least one amount.
+ */
+export const zPutApiV1WorkspacesByWorkspaceSlugBudgetsByBudgetIdBody = zUpdateBudgetRequest;
+
+export const zPutApiV1WorkspacesByWorkspaceSlugBudgetsByBudgetIdPath = z.object({
+    workspaceSlug: z.string(),
+    budgetId: z.uuid()
+});
+
+export const zPutApiV1WorkspacesByWorkspaceSlugBudgetsByBudgetIdResponse = zBudgetResponse;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugProjectsPath = z.object({
     workspaceSlug: z.string()

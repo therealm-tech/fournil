@@ -1,9 +1,8 @@
 //! What fournil and `fournil gateway` exchange through the control API, the workspaces'
 //! credentials included: none of these types derives `Debug`, so that none prints.
 
-use domain::budget::Amount;
 use domain::ports::gateway::GatewayAccess;
-use domain::run::{Model, ModelAccess, Prices, Rates, RunModel, Tier};
+use domain::run::{Model, ModelAccess, Prices, Rates, RunModel, Tier, Usd};
 use domain::secret::Secret;
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +12,16 @@ pub(crate) struct Open {
     model: String,
     access: Access,
     prices: Option<WirePrices>,
-    budget: Amount,
+    budget: Limit,
+}
+
+/// The most the run may spend. A missing or unreadable one is an error, never no limit: the
+/// caller says `unlimited`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Limit {
+    Unlimited,
+    Usd(f64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -52,7 +60,7 @@ struct WireTier {
 }
 
 impl Open {
-    pub(crate) fn new(model: &RunModel, budget: Amount) -> Self {
+    pub(crate) fn new(model: &RunModel, budget: Option<Usd>) -> Self {
         let access = match &model.access {
             ModelAccess::AnthropicApiKey(key) => Access::AnthropicApiKey {
                 key: key.expose().to_owned(),
@@ -79,11 +87,11 @@ impl Open {
                     })
                     .collect(),
             }),
-            budget,
+            budget: budget.map_or(Limit::Unlimited, |usd| Limit::Usd(usd.0)),
         }
     }
 
-    pub(crate) fn into_run(self) -> (RunModel, Amount) {
+    pub(crate) fn into_run(self) -> (RunModel, Option<Usd>) {
         let access = match self.access {
             Access::AnthropicApiKey { key } => ModelAccess::AnthropicApiKey(Secret::new(key)),
             Access::ClaudeSubscription { token } => {
@@ -110,7 +118,11 @@ impl Open {
             access,
             prices,
         };
-        (model, self.budget)
+        let budget = match self.budget {
+            Limit::Unlimited => None,
+            Limit::Usd(usd) => Some(Usd(usd)),
+        };
+        (model, budget)
     }
 }
 
@@ -166,4 +178,51 @@ impl From<Opened> for GatewayAccess {
 pub(crate) struct Known {
     pub(crate) tokens: u64,
     pub(crate) cost: Option<f64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn opened(budget: Option<Usd>) -> Value {
+        let model = RunModel {
+            id: Model("m".into()),
+            access: ModelAccess::AnthropicApiKey(Secret::new("k")),
+            prices: None,
+        };
+        serde_json::to_value(Open::new(&model, budget)).unwrap()
+    }
+
+    #[test]
+    fn carries_a_budget_or_its_absence_across() {
+        let budgets = [Some(Usd(2.5)), None];
+
+        let read = budgets.map(|budget| {
+            let open: Open = serde_json::from_value(opened(budget)).unwrap();
+            open.into_run().1
+        });
+
+        assert_eq!(read, budgets);
+    }
+
+    #[test]
+    fn refuses_a_run_that_says_nothing_readable_of_its_budget() {
+        let mut absent = opened(None);
+        absent.as_object_mut().unwrap().remove("budget");
+        let unreadable = [Value::Null, json!({"usd": null}), json!({"tokens": 1000})];
+        let bodies = unreadable.map(|budget| {
+            let mut body = opened(None);
+            body["budget"] = budget;
+            body
+        });
+
+        let read = bodies
+            .into_iter()
+            .chain([absent])
+            .map(|body| serde_json::from_value::<Open>(body).is_err());
+
+        assert!(read.eq([true; 4]));
+    }
 }

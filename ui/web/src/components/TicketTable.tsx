@@ -98,7 +98,7 @@ export function TicketTable({
               </td>
               <td className="mono">{ticket.profileName ?? "defaults"}</td>
               <td>
-                <SpentOfBudget cost={ticket.cost} limit={ticket.budget} />
+                <SpentOfBudget cost={ticket.cost} limitUsd={ticket.budgetUsd} />
               </td>
               <td className="right num">
                 {ticket.attempts.used}

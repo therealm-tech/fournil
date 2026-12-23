@@ -3,7 +3,7 @@ use std::path::Path;
 use serde_json::json;
 
 use super::*;
-use crate::budget::{Amount, Tokens, Usage};
+use crate::budget::{Tokens, Usage};
 use crate::lifecycle::{Next, Trigger};
 use crate::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
 use crate::repo::RepoRef;
@@ -219,8 +219,13 @@ fn only_what_a_person_must_act_on_needs_attention() {
         .into(),
         DailyBudgetExceeded {
             day: "2026-12-13".parse().unwrap(),
-            profile: None,
-            spending: Spending::new(Amount::Usd(Usd(10.0)), Amount::Usd(Usd(10.0))),
+            workspace_id: uuid::Uuid::nil(),
+            budget_id: uuid::Uuid::nil(),
+            budget_name: "small".into(),
+            spending: Spending {
+                spent_usd: Usd(10.0),
+                limit_usd: Usd(10.0),
+            },
         }
         .into(),
         AutoMergeEnabled {
@@ -248,6 +253,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         charge: Some(Charge {
             workspace: "0193c1e0-0000-7000-8000-00000000a0a0".parse().unwrap(),
             profile: None,
+            budget: None,
         }),
         model: Model("claude-opus-5-5".into()),
         base: CommitId("base".into()),
@@ -330,18 +336,6 @@ fn ends_a_run_with_no_price_with_its_tokens_and_no_cost() {
     let ended = RunEnded::new(&run);
 
     assert_eq!((ended.cost_usd, ended.tokens), (None, 412_000));
-}
-
-#[test]
-fn reads_a_budget_event_written_before_budgets_counted_tokens() {
-    let data = json!({"forge": "github", "repository": "acme/shop", "issue": 42, "spentUsd": 12.5, "limitUsd": 10.0});
-
-    let exceeded: TicketBudgetExceeded = serde_json::from_value(data).unwrap();
-
-    assert_eq!(
-        exceeded.spending,
-        Spending::new(Amount::Usd(Usd(12.5)), Amount::Usd(Usd(10.0)))
-    );
 }
 
 #[test]

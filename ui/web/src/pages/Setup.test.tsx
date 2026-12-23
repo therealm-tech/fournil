@@ -174,18 +174,18 @@ describe("First sign-in guide", () => {
     );
   });
 
-  it("proposes $10 per ticket, 4 attempts and $80 a day", async () => {
+  it("proposes a budget of $10 per ticket and $80 a day", async () => {
     const user = userEvent.setup();
     renderAt("/w/mara/setup?step=models", withProvider("anthropicApiKey"));
 
     await user.click(await screen.findByRole("button", { name: "Save" }));
 
-    await screen.findByRole("heading", { name: "Default budget" });
+    await screen.findByLabelText("Per day ($)");
     expect(
-      ["Per ticket", "Attempts", "Per day"].map(
+      ["Name", "Per ticket ($)", "Per day ($)"].map(
         (label) => (screen.getByLabelText(label) as HTMLInputElement).value,
       ),
-    ).toEqual(["10", "4", "80"]);
+    ).toEqual(["default", "10", "80"]);
   });
 
   it("sets the defaults and creates no profile", async () => {
@@ -197,7 +197,7 @@ describe("First sign-in guide", () => {
     await user.click(await screen.findByRole("button", { name: "Save and finish" }));
 
     expect(await screen.findByRole("heading", { name: "Board" })).toBeInTheDocument();
-    expect(data.defaults[FRESH]?.budget?.perTicket).toBe(10);
+    expect(data.defaults[FRESH]?.budget).toMatchObject({ name: "default", perTicketUsd: 10 });
     expect(data.profiles[FRESH] ?? []).toEqual([]);
   });
 

@@ -27,20 +27,32 @@ the key pair seals the stored credentials again: nobody enters them again.
 ## Defaults and profiles
 
 Under *Profiles*, owners and admins set the workspace defaults: the model of each role, the spec
-check, the author and the reviewer, among their providers' models, and the default budget: per
-ticket, attempts and per day. A workspace starts from Haiku for the spec check, Opus to write and
-review, $10 a ticket over 4 attempts and $80 a day. Below them, they create profiles: each changes
-the model of some roles and has a budget of its own, the defaults' unless they set another. A
-profile's name, never `defaults`, is fixed once created and gives it the label
-`fournil::profile::<name>`. A budget in dollars refuses a model with no price, its own or one it
-follows from the defaults. *Budget* shows every member and viewer the budget of the defaults and of
-each profile, and which models without a price keep a profile in tokens.
+check, the author and the reviewer, among their providers' models, the
+attempts a ticket gets, 4 unless changed, and the budget it counts in, or *Unlimited*. A workspace
+starts from Haiku for the spec check, and Opus to write and review. Below them, they create
+profiles: each changes the model of some roles, and has its own attempts and its own choice of
+budget, *Unlimited* unless they pick one. A profile's name, never `defaults`, is fixed once created and gives it the label
+`fournil::profile::<name>`. A profile with a budget takes no model without a
+price, its own or one it follows from the defaults: add the price to the provider, or leave the
+profile unlimited.
+
+## Budgets
+
+Under *Budget*, owners and admins name budgets in dollars: an amount per ticket, an amount per day,
+or both. Everything that picks a budget shares its day: once it is spent, none of their tickets goes
+on until the next day, UTC, or until the budget is raised. Every member and viewer sees each budget,
+what it spent today and what picks it. A budget still in use cannot be deleted.
+
+:::caution[Without a budget, nothing caps the spending]
+Any account that can start a ticket then spends the workspace's credit with no limit in dollars: a
+ticket stops at its attempts alone.
+:::
 
 ## What a ticket spends
 
 Every run of a ticket, its review included, counts against the budget of the ticket's profile, or
-the defaults' for a ticket without one; each profile's daily cap counts its own tickets alone. A
-budget in dollars needs a price for each model at the start of every attempt: pi's catalogue for
+the defaults' for a ticket without one, and is counted and shown without a budget too, in tokens
+when its model has no price. A budget needs a price for each model at the start of every attempt: pi's catalogue for
 Anthropic's models, the declared prices for an OpenAI-compatible endpoint's; a model that lost its
 price hands the ticket to a person.
 

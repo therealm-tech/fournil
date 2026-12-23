@@ -1,38 +1,27 @@
 import { type FormEvent, useState } from "react";
 import { useSaveDefaults } from "../api/models";
-import type {
-  BudgetResponse,
-  DefaultsResponse,
-  ModelChoiceRequest,
-  UpdateDefaultsRequest,
-} from "../api/types";
+import type { DefaultsResponse, ModelChoiceRequest, UpdateDefaultsRequest } from "../api/types";
 import {
-  amount,
-  type BudgetDraft,
-  draftAmount,
   MODEL_ROLES,
   type ModelRole,
   ROLE_LABELS,
-  SUGGESTED_BUDGET,
   suggestedModels,
+  type TermsDraft,
+  termsDraft,
+  termsRequest,
 } from "../models";
-import { BudgetFields, type Choice, ModelFailure, ModelSelect } from "./models";
+import { type Choice, ModelFailure, ModelSelect, TermsFields } from "./models";
 
 export type RoleModels = Partial<Record<ModelRole, ModelChoiceRequest>>;
 
-export function budgetDraft(budget: BudgetResponse | null | undefined): BudgetDraft {
-  if (!budget) return SUGGESTED_BUDGET;
-  return {
-    unit: budget.unit,
-    perTicket: draftAmount(budget.perTicket),
-    attempts: String(budget.attempts),
-    perDay: draftAmount(budget.perDay),
-  };
+/** Whether the workspace ever saved its defaults. */
+export function areSet(defaults: DefaultsResponse): boolean {
+  return defaults.attempts !== null && defaults.attempts !== undefined;
 }
 
 /** The models the defaults name, or those suggested for the workspace's first provider. */
 export function initialModels(current: DefaultsResponse, choices: readonly Choice[]): RoleModels {
-  if (current.budget !== null && current.budget !== undefined) {
+  if (areSet(current)) {
     const models: RoleModels = {};
     for (const role of MODEL_ROLES) {
       const choice = current.models[role];
@@ -53,18 +42,13 @@ export function initialModels(current: DefaultsResponse, choices: readonly Choic
 /** What `PUT /defaults` takes, once every role has a model. */
 export function defaultsRequest(
   models: RoleModels,
-  budget: BudgetDraft,
+  terms: TermsDraft,
 ): UpdateDefaultsRequest | undefined {
   const { specCheck, author, reviewer } = models;
   if (!specCheck || !author || !reviewer) return undefined;
   return {
     models: { specCheck, author, reviewer },
-    budget: {
-      unit: budget.unit,
-      perTicket: Number(budget.perTicket),
-      attempts: Number(budget.attempts),
-      perDay: amount(budget.perDay),
-    },
+    ...termsRequest(terms),
   };
 }
 
@@ -105,12 +89,12 @@ export function DefaultsForm({
 }) {
   const save = useSaveDefaults();
   const [models, setModels] = useState(() => initialModels(current, choices));
-  const [budget, setBudget] = useState(() => budgetDraft(current.budget));
+  const [terms, setTerms] = useState(() => termsDraft(current));
   const [saved, setSaved] = useState(false);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const request = defaultsRequest(models, budget);
+    const request = defaultsRequest(models, terms);
     if (!request) return;
     setSaved(false);
     save.mutate(request, { onSuccess: () => setSaved(true) });
@@ -119,7 +103,7 @@ export function DefaultsForm({
   return (
     <form className="stack-l" onSubmit={submit}>
       <DefaultModelFields choices={choices} models={models} onChange={setModels} />
-      <BudgetFields draft={budget} onChange={setBudget} />
+      <TermsFields draft={terms} onChange={setTerms} />
       <p className="meta">For tickets without a profile label.</p>
       <span className="row">
         <button type="submit" className="button primary" disabled={save.isPending}>

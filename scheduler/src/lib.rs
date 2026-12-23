@@ -15,7 +15,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use domain::budget::{Amount, Unit};
+use domain::budget::Budget;
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::event::{
     DailyBudgetExceeded, EventKind, NewEvent, RunEnded, Source, Spending, TicketMoved,
@@ -30,10 +30,10 @@ use domain::ports::forge::{ChangeRequests, Repositories, Tickets};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel};
+use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel, Usd};
 use domain::ticket::{TicketId, TicketState};
 use domain::workspace::{Directory, Stay, Workspace};
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::history::{History, RunStatus};
@@ -71,8 +71,8 @@ struct Memory {
     reported_stuck: BTreeMap<TicketId, jiff::Timestamp>,
     /// The repositories no workspace can work in, reported once until one can.
     reported_idle: BTreeSet<RepoRef>,
-    /// The caps already reported, by the subject of their event, so each is reported once.
-    reported_caps: BTreeSet<String>,
+    /// The budgets whose spent day is reported already, so each is reported once.
+    reported_days: BTreeSet<(Uuid, jiff::civil::Date)>,
     /// The reviewer runs whose verdict is on the pull request already.
     posted_verdicts: BTreeSet<RunId>,
     /// The runs whose end is in the event log already, by ticket.
@@ -89,11 +89,9 @@ struct Tick<'s> {
     active: BTreeSet<RunId>,
     /// The plan of the ticket being advanced, resolved before its step.
     plan: Option<Plan<'s>>,
-    /// The runs started since midnight, UTC, read once a daily cap needs them.
-    today: Option<Vec<Manifest>>,
-    /// What each budget with a daily cap spent today, and the runs started in this tick may
-    /// spend.
-    daily_spent: BTreeMap<Charge, Amount>,
+    /// What the runs started since midnight, UTC, spent of each budget, read once a daily
+    /// amount needs it.
+    today: Option<BTreeMap<Uuid, Usd>>,
     /// The models opened in this tick, by workspace, provider and model.
     models: BTreeMap<(Uuid, Uuid, String), Result<RunModel, Unavailable>>,
     /// The tickets of each repository in `running`, which the concurrency limit counts.
@@ -120,10 +118,10 @@ impl<'s> Tick<'s> {
 /// Why a run cannot start now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NoRun {
-    /// The ticket's own budget is spent, or its unit cannot count what the ticket spent: the
-    /// ticket needs a human.
+    /// The budget's amount per ticket is spent, or a run of the ticket has no price to count in
+    /// it: the ticket needs a human.
     Ticket,
-    /// The daily cap is reached: the ticket waits.
+    /// The budget's day is spent: the ticket waits.
     Capped,
     /// The workspace cannot give the run its model: the ticket needs a human, told why.
     Model(Trigger, String),
@@ -183,12 +181,12 @@ where
             active,
             plan: None,
             today: None,
-            daily_spent: BTreeMap::new(),
             models: BTreeMap::new(),
             running: BTreeMap::new(),
             projects: BTreeMap::new(),
         };
         self.cancel_untracked(&tick).await;
+        self.cancel_capped(&mut tick).await;
         self.report_idle(&directory, snapshot);
 
         let mut tickets: Vec<_> = snapshot
@@ -379,8 +377,8 @@ where
         Ok(mirrors)
     }
 
-    /// The model of the ticket's next run of `role`, and the most it may spend: what is left
-    /// of its own budget, and of its budget's daily cap.
+    /// The model of the ticket's next run of `role`, and the most it may spend: what is left of
+    /// its budget's amount per ticket or of its day, whichever is less.
     async fn allot(
         &mut self,
         tick: &mut Tick<'_>,
@@ -388,32 +386,29 @@ where
         role: Role,
     ) -> PortResult<Result<Allotment, NoRun>> {
         let plan = tick.plan();
-        let unit = plan.budget.unit;
-        let Some(mut budget) = history.remaining(plan.budget).filter(|r| !r.is_spent()) else {
-            return Ok(Err(NoRun::Ticket));
-        };
-        let charge = plan.charge();
-        if let Some(limit) = plan.budget.daily {
-            let spent = self.spent_today(tick, &charge, unit).await?;
-            let left = limit.minus(spent);
-            if left.is_spent() {
-                let day = tick.now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
-                let exceeded = DailyBudgetExceeded {
-                    day,
-                    profile: charge.profile.clone(),
-                    spending: Spending::new(spent, limit),
-                };
-                self.report_cap(tick, &charge, exceeded.into()).await;
+        let mut left = None;
+        if let Some(per_ticket) = plan.per_ticket() {
+            let used = history.usage();
+            let Some(spent) = used.cost.filter(|_| !used.spends(Some(per_ticket))) else {
+                return Ok(Err(NoRun::Ticket));
+            };
+            left = Some(per_ticket - spent);
+        }
+        if let Some(budget) = plan.budget {
+            let Some(day) = self.left_today(tick, plan.workspace.id, budget).await? else {
                 return Ok(Err(NoRun::Capped));
-            }
-            budget = budget.min(left);
+            };
+            left = match (left, day) {
+                (Some(ticket), Some(day)) => Some(Usd(ticket.0.min(day.0))),
+                (ticket, day) => ticket.or(day),
+            };
         }
         let Some(choice) = plan.model(role) else {
             let reason = format!("the workspace has no model for the {role:?} role");
             return Ok(Err(NoRun::Model(Trigger::ModelUnavailable, reason)));
         };
         let model = match self.model(tick, plan.workspace.id, choice).await? {
-            Ok(model) if unit == Unit::Usd && !model.priced() => {
+            Ok(model) if plan.budget.is_some() && !model.priced() => {
                 return Ok(Err(NoRun::Model(Trigger::ModelUnpriced, unpriced(&model))));
             }
             Ok(model) => model,
@@ -424,59 +419,88 @@ where
                 )));
             }
         };
-        Ok(Ok(Allotment { model, budget }))
+        Ok(Ok(Allotment {
+            model,
+            budget: left,
+        }))
     }
 
-    /// What the runs of `charge` started today spent, in `unit`.
-    async fn spent_today(
-        &self,
+    /// What is left of the day of `budget`: `Some(None)` when it has no daily amount, and `None`
+    /// once it is spent, which is reported.
+    async fn left_today(
+        &mut self,
         tick: &mut Tick<'_>,
-        charge: &Charge,
-        unit: Unit,
-    ) -> PortResult<Amount> {
-        if let Some(spent) = tick.daily_spent.get(charge) {
-            return Ok(*spent);
+        workspace: Uuid,
+        budget: &Budget,
+    ) -> PortResult<Option<Option<Usd>>> {
+        let Some(limit) = budget.daily else {
+            return Ok(Some(None));
+        };
+        let spent = self.spent_today(tick, budget.id).await?;
+        if spent < limit {
+            return Ok(Some(Some(limit - spent)));
         }
-        let today = if let Some(today) = tick.today.take() {
-            today
-        } else {
+        let day = tick.now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+        if self.memory.reported_days.insert((budget.id, day)) {
+            warn!(%workspace, budget = %budget.id, %day, %spent, %limit, "the budget's day is spent, none of its tickets goes on");
+            let exceeded = DailyBudgetExceeded {
+                day,
+                workspace_id: workspace,
+                budget_id: budget.id,
+                budget_name: budget.name.clone(),
+                spending: Spending {
+                    spent_usd: spent,
+                    limit_usd: limit,
+                },
+            };
+            self.log(tick, exceeded).await;
+        }
+        Ok(None)
+    }
+
+    /// What the runs started today and counted in `budget` spent, those still going included.
+    async fn spent_today(&self, tick: &mut Tick<'_>, budget: Uuid) -> PortResult<Usd> {
+        if tick.today.is_none() {
             let midnight = tick
                 .now
                 .to_zoned_datetime(jiff::tz::TimeZone::UTC)
                 .start_of_day()
                 .map_or(tick.now, |day| day.timestamp());
-            self.ports.artifacts.manifests_since(midnight).await?
-        };
-        let spent = counted(charged(&today, charge), unit);
-        debug!(workspace = %charge.workspace, profile = ?charge.profile, %spent, "spent today");
-        tick.today = Some(today);
-        tick.daily_spent.insert(charge.clone(), spent);
-        Ok(spent)
+            let runs = self.ports.artifacts.manifests_since(midnight).await?;
+            tick.today = Some(spent_by_budget(&runs));
+        }
+        let spent = tick.today.as_ref().and_then(|today| today.get(&budget));
+        Ok(spent.copied().unwrap_or_default())
     }
 
-    /// Counts a run's budget in what the daily cap of `charge` sees spent for the rest of the tick.
-    fn reserve(tick: &mut Tick<'_>, charge: &Charge, budget: Amount) {
-        if let Some(spent) = tick.daily_spent.get_mut(charge) {
-            *spent = spent.plus(budget);
+    /// Stops every run counted in a budget whose day is spent: its ticket waits, and goes on
+    /// the next day where it stopped.
+    async fn cancel_capped(&mut self, tick: &mut Tick<'_>) {
+        for run in tick.active.clone() {
+            let charge = match self.ports.artifacts.manifest(&run).await {
+                Ok(manifest) => manifest.filter(|m| m.end.is_none()).and_then(|m| m.charge),
+                Err(error) => {
+                    warn!(%run, %error, "cannot read the run's manifest");
+                    continue;
+                }
+            };
+            let directory = tick.directory;
+            let Some((workspace, budget)) = charge.and_then(|c| counted_in(directory, &c)) else {
+                continue;
+            };
+            match self.left_today(tick, workspace, budget).await {
+                Ok(Some(_)) => continue,
+                Ok(None) => {}
+                Err(error) => {
+                    warn!(%run, %error, "cannot read what the budget's day spent");
+                    continue;
+                }
+            }
+            info!(%run, budget = %budget.id, "the budget's day is spent, stopping the run");
+            if let Err(error) = self.ports.runner.cancel(&run).await {
+                warn!(%run, %error, "cannot cancel the run");
+            }
         }
-    }
-
-    /// Reports a spending cap of `charge` once per day, which the event's subject names.
-    async fn report_cap(&mut self, tick: &Tick<'_>, charge: &Charge, exceeded: EventKind) {
-        let key = format!(
-            "{}/{}/{}",
-            charge.workspace,
-            charge.profile.as_deref().unwrap_or_default(),
-            exceeded.subject()
-        );
-        if !self.memory.reported_caps.insert(key) {
-            return;
-        }
-        warn!(
-            subject = exceeded.subject(),
-            "spending cap reached, no run starts"
-        );
-        self.log(tick, exceeded).await;
     }
 
     /// The ticket's version once it moves again in this tick.
@@ -497,16 +521,23 @@ where
     }
 }
 
-/// What `runs` spent, in `unit`: a run with no price counts nothing in dollars.
-fn counted<'m>(runs: impl Iterator<Item = &'m Manifest>, unit: Unit) -> Amount {
-    runs.filter_map(|m| m.usage.in_unit(unit))
-        .fold(Amount::zero(unit), Amount::plus)
+/// What `runs` spent of each budget they count in.
+fn spent_by_budget(runs: &[Manifest]) -> BTreeMap<Uuid, Usd> {
+    let mut spent = BTreeMap::new();
+    for run in runs {
+        let budget = run.charge.as_ref().and_then(|charge| charge.budget);
+        if let Some((budget, cost)) = budget.zip(run.usage.cost) {
+            let total: &mut Usd = spent.entry(budget).or_default();
+            *total = *total + cost;
+        }
+    }
+    spent
 }
 
-/// The runs that counted against `charge`.
-fn charged<'m>(runs: &'m [Manifest], charge: &Charge) -> impl Iterator<Item = &'m Manifest> {
-    runs.iter()
-        .filter(move |m| m.charge.as_ref() == Some(charge))
+/// The budget `charge` names, as its workspace has it now, and that workspace.
+fn counted_in<'d>(directory: &'d Directory, charge: &Charge) -> Option<(Uuid, &'d Budget)> {
+    let workspace = directory.workspaces.get(&charge.workspace)?;
+    Some((workspace.id, workspace.budget(charge.budget?)?))
 }
 
 /// The workspace that holds `repo` and its defaults, when it can work there.
@@ -520,7 +551,7 @@ fn workable<'d>(
 
 fn unpriced(model: &RunModel) -> String {
     format!(
-        "the budget counts dollars, and the model `{}` has no price",
+        "the model `{}` has no price, which a budget needs",
         model.id.0
     )
 }

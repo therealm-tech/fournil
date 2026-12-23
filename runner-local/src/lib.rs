@@ -24,7 +24,7 @@ use domain::ports::gateway::ModelGateway;
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Bundle, Manifest, MirrorHead, RunEnd, RunId, RunSpec, SessionId};
+use domain::run::{Bundle, Manifest, MirrorHead, RunEnd, RunId, RunSpec, SessionId, Usd};
 use domain::ticket::TicketId;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -612,7 +612,7 @@ where
             output.process.stop(self.shared.config.stop_grace).await;
             match stop {
                 Stop::BudgetSpent => {
-                    info!(run = %spec.run, budget = %spec.budget, "the run spent its budget, stopping it");
+                    info!(run = %spec.run, budget = ?spec.budget, "the run spent its budget, stopping it");
                     Some(RunEnd::BudgetSpent)
                 }
                 Stop::Cancelled => {
@@ -827,7 +827,7 @@ enum Stop {
 
 /// How a run that used `usage` ended: one the gateway refused once it spent its budget, which
 /// its engine reports as a failed call, spent its budget.
-fn charged(end: RunEnd, usage: Usage, budget: domain::budget::Amount) -> RunEnd {
+fn charged(end: RunEnd, usage: Usage, budget: Option<Usd>) -> RunEnd {
     match end {
         RunEnd::Crashed { .. } if usage.spends(budget) => RunEnd::BudgetSpent,
         end => end,

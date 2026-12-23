@@ -18,7 +18,7 @@ use store_postgres::workspaces::{Workspace, WorkspaceRole};
 use crate::auth::{Auth, SessionId};
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::view::{Budgets, Scope};
+use crate::view::{Budgets, Scope, Terms};
 
 /// Who a request proved to be.
 #[derive(Debug, Clone)]
@@ -392,36 +392,37 @@ async fn budgets(
         default_models: defaults
             .as_ref()
             .is_some_and(|d| d.settings.models.len() == ModelRole::ALL.len()),
-        defaults: defaults.map(|d| d.settings.budget),
+        defaults: defaults.map(terms),
         profiles: profiles
             .into_iter()
-            .filter_map(|p| Some((p.name?, p.settings.budget)))
+            .filter_map(|p| Some((p.name.clone()?, terms(p))))
             .collect(),
     })
+}
+
+fn terms(profile: store_postgres::profiles::Profile) -> Terms {
+    Terms {
+        attempts: profile.settings.attempts,
+        budget: profile.budget,
+    }
 }
 
 /// The budgets of the test seats: the defaults, and the profile `fast`.
 #[cfg(test)]
 fn test_budgets() -> Budgets {
-    use domain::budget::{Amount, Unit};
-    use domain::run::Usd;
-    Budgets {
-        defaults: Some(domain::budget::Budget {
-            unit: Unit::Usd,
-            per_ticket: Amount::Usd(Usd(10.0)),
-            attempts: 3.try_into().expect("3 is not zero"),
+    let terms = |attempts: u32, per_ticket: f64| Terms {
+        attempts: attempts.try_into().expect("an attempt at least"),
+        budget: Some(domain::budget::Budget {
+            id: uuid::Uuid::from_u128(attempts.into()),
+            name: format!("budget-{attempts}"),
+            per_ticket: Some(domain::run::Usd(per_ticket)),
             daily: None,
         }),
+    };
+    Budgets {
+        defaults: Some(terms(3, 10.0)),
         default_models: true,
-        profiles: std::collections::BTreeMap::from([(
-            "fast".to_owned(),
-            domain::budget::Budget {
-                unit: Unit::Usd,
-                per_ticket: Amount::Usd(Usd(2.0)),
-                attempts: 1.try_into().expect("1 is not zero"),
-                daily: None,
-            },
-        )]),
+        profiles: [("fast".to_owned(), terms(1, 2.0))].into(),
     }
 }
 

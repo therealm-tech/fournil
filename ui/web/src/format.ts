@@ -1,4 +1,4 @@
-import type { AmountResponse, RepositoryResponse, UnitResponse } from "./api/types";
+import type { RepositoryResponse } from "./api/types";
 
 const NBSP = " ";
 
@@ -24,20 +24,14 @@ export function tokens(value: number): string {
   return `${compact.format(value)}${NBSP}tokens`;
 }
 
-/** A number of dollars or of tokens. */
-export function inUnit(value: number, unit: UnitResponse): string {
-  return unit === "usd" ? usd(value) : tokens(value);
+/** " of 4", or nothing for a workspace without defaults. */
+export function outOf(limit: number | null | undefined): string {
+  return limit === null || limit === undefined ? "" : ` of ${limit}`;
 }
 
-/** A budget's amount, in its unit. */
-export function budget(value: AmountResponse): string {
-  return "usd" in value ? usd(value.usd) : tokens(value.tokens);
-}
-
-/** " of $5.00", or nothing for a workspace without defaults. */
-export function outOf(limit: AmountResponse | number | null | undefined): string {
-  if (limit === null || limit === undefined) return "";
-  return ` of ${typeof limit === "number" ? limit : budget(limit)}`;
+/** " of $5.00", or nothing without a limit. */
+export function outOfUsd(limit: number | null | undefined): string {
+  return limit === null || limit === undefined ? "" : ` of ${usd(limit)}`;
 }
 
 /** "45 s", "14 min", "3 h", "2 d". */

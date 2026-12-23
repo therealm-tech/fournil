@@ -6,6 +6,7 @@
 //! last said of each ticket.
 
 pub mod accounts;
+pub mod budgets;
 pub mod connections;
 pub mod credentials;
 mod lock;
@@ -149,6 +150,11 @@ impl Database {
     #[must_use]
     pub fn profiles(&self) -> profiles::Profiles {
         profiles::Profiles::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn budgets(&self) -> budgets::Budgets {
+        budgets::Budgets::new(self.pool.clone())
     }
 
     #[must_use]

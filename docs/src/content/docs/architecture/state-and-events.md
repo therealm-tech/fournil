@@ -39,17 +39,19 @@ The scheduler's memory holds only what it has already done once: a spent cap or 
 reported, a verdict posted, a run's end recorded. After a restart, such a report can go out again,
 and a consumer counts a run's end once per `runId`; a verdict cannot, the forge holding its marker,
 nor can `ticket.stuck`, which the database records.
-The daily caps add up the cost of the runs in the artifact store since midnight UTC, each manifest
-recording the profile it counted against. They count in their budget's unit; in dollars, a run with
-no price counts nothing.
+A budget's day adds up the cost of the runs in the artifact store that started since midnight UTC,
+each manifest recording the profile and the budget it counted against. A run with no price has no
+budget, and counts in no day.
 
 The event log carries the same costs, so it alone answers what each agent run cost, and so each
 ticket, project or day. `run.started` opens the story of a ticket's run, naming the issue's title
-and the profile it counts against, `null` for the defaults, and `run.ended` closes the story of
+and the profile and the budget it counts against, `profile` being `null` for the defaults and
+`budgetId` for no budget, and `run.ended` closes the story of
 every agent run, with the ticket, the role, how the run ended (`finished` with the outcome's name,
 `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that died with Fournil), its
 `tokens` and its `costUsd`, null when its model has no price, and when it started and ended. A spent
-budget or cap is reported with its `unit`, what was `spent` and the `limit`. A run's cost is what
+budget is reported with `spentUsd` and `limitUsd`, and a spent day with the workspace, the id and
+the name of its budget too. A run's cost is what
 the model gateway counted when the runner closed it, so `costComplete` is true for every run that
 ended; a run whose gateway cannot be closed, and an interrupted run, record what the gateway had
 counted when the runner last read it.

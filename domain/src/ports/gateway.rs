@@ -1,8 +1,8 @@
 use std::future::Future;
 
 use super::PortResult;
-use crate::budget::{Amount, Usage};
-use crate::run::{RunId, RunModel};
+use crate::budget::Usage;
+use crate::run::{RunId, RunModel, Usd};
 use crate::secret::Secret;
 
 /// How a run reaches its model: fournil's gateway in front of the model's provider, and the
@@ -20,7 +20,8 @@ pub struct GatewayAccess {
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait ModelGateway: Send + Sync {
     /// Lets the run reach `model` until [`ModelGateway::close`], and refuses it a call once it
-    /// has spent `budget`.
+    /// has spent `budget`. With none, no amount ever refuses it one, and what it uses is
+    /// counted all the same.
     ///
     /// # Errors
     ///
@@ -29,7 +30,7 @@ pub trait ModelGateway: Send + Sync {
         &self,
         run: &RunId,
         model: &RunModel,
-        budget: Amount,
+        budget: Option<Usd>,
     ) -> impl Future<Output = PortResult<GatewayAccess>> + Send;
 
     /// What the run used so far, once it differs from `known`: at once when it already does,

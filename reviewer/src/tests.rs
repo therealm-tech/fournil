@@ -1,4 +1,4 @@
-use domain::budget::{Amount, Tokens, Usage};
+use domain::budget::{Tokens, Usage};
 use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
 use domain::repo::RepoRef;
 use domain::run::{
@@ -62,6 +62,7 @@ fn charge() -> Charge {
     Charge {
         workspace: uuid::Uuid::from_u128(1),
         profile: Some("careful".into()),
+        budget: None,
     }
 }
 
@@ -104,7 +105,7 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
         &mirrors,
         Allotment {
             model: model(),
-            budget: Amount::Usd(Usd(3.0)),
+            budget: Some(Usd(3.0)),
         },
         charge(),
     );
@@ -117,13 +118,7 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
             spec.budget,
             &spec.charge
         ),
-        (
-            Role::Reviewer,
-            &model(),
-            None,
-            Amount::Usd(Usd(3.0)),
-            &charge()
-        )
+        (Role::Reviewer, &model(), None, Some(Usd(3.0)), &charge())
     );
     assert_eq!(spec.workspace.target.base, changes().base);
     assert_eq!(spec.workspace.target.checkout, "b".repeat(40));
@@ -140,7 +135,7 @@ fn never_reaches_the_broker() {
         &[],
         Allotment {
             model: model(),
-            budget: Amount::Usd(Usd(3.0)),
+            budget: Some(Usd(3.0)),
         },
         charge(),
     );
@@ -158,7 +153,7 @@ fn hands_the_change_over_as_a_diff_beside_the_ticket() {
         &[],
         Allotment {
             model: model(),
-            budget: Amount::Usd(Usd(3.0)),
+            budget: Some(Usd(3.0)),
         },
         charge(),
     );

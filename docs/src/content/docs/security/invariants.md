@@ -28,10 +28,13 @@ whatever the test suite says.
   `mise.toml` is safe only because it grants nothing the agent does not already have: only the
   author, whose agent runs commands, gets its tools and its environment. Instructions and
   `mise.toml` come from the ticket's repository alone, never from a mirror.
-- **A ticket's budget covers all its attempts**, its review included, and the ticket stops at
-  whichever of the budget or the attempt limit is reached first. Each profile's daily cap, and the
-  defaults', applies across its own tickets. A budget and its cap count in the one unit it sets.
-- **A budget in dollars never covers a model with no price**: the API refuses one, and an attempt
+- **A budget's amount per ticket covers all the ticket's attempts**, its review included, and the
+  ticket stops at whichever of the amount or the attempt limit is reached first. Its day applies
+  across every ticket of the defaults and the profiles that pick it.
+- **Only the lack of a budget lifts the limit**: the gateway refuses to open a run whose budget it
+  cannot read, or that does not say it has none, and counts the run's usage and limits its calls
+  under way with or without a budget.
+- **A budget never covers a model with no price**: the API refuses one, and an attempt
   whose model has lost its price goes to a person instead of starting.
 - **A profile label counts only when an account with triage access or more applied it last.**
 - **Auto-merge requires a required CI check on the repository** and every gate passing: green CI,

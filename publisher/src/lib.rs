@@ -1,9 +1,7 @@
 //! The only component that writes code to the forge: it publishes what the agents wrote, posts
-//! the reviewer's verdict, keeps pull requests rebased, enables auto-merge and releases.
+//! the reviewer's verdict, keeps pull requests rebased and enables auto-merge.
 
 mod git;
-pub mod notes;
-pub mod release;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,7 +15,7 @@ use domain::outcome::{AuthorOutcome, Outcome, Verdict};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{
-    ChangeRequests, PullRequest, PullRequestDraft, PullRequestId, Releases, Repositories,
+    ChangeRequests, PullRequest, PullRequestDraft, PullRequestId, Repositories,
 };
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
@@ -84,21 +82,20 @@ pub struct Publisher<F, A, E> {
     locks: Mutex<HashMap<RepoRef, Arc<tokio::sync::Mutex<()>>>>,
 }
 
-pub(crate) fn event(cause: &Cause, kind: impl Into<EventKind>) -> NewEvent {
+fn event(cause: &Cause, kind: impl Into<EventKind>) -> NewEvent {
     NewEvent::new(Source::Publisher, jiff::Timestamp::now(), cause, kind)
 }
 
 /// The publisher's clone of a repository, its default branch freshly fetched.
-pub(crate) struct Fetched {
-    pub repo: RepoRef,
-    pub clone: Clone,
-    pub remote: GitRemote,
-    pub head: CommitId,
+struct Fetched {
+    clone: Clone,
+    remote: GitRemote,
+    head: CommitId,
 }
 
 impl<F, A, E> Publisher<F, A, E>
 where
-    F: ChangeRequests + Repositories + Releases,
+    F: ChangeRequests + Repositories,
     A: ArtifactStore,
     E: EventLog,
 {
@@ -137,11 +134,11 @@ where
         }
     }
 
-    pub(crate) async fn record(&self, event: NewEvent) -> PortResult<()> {
+    async fn record(&self, event: NewEvent) -> PortResult<()> {
         self.events.append(&event).await.map(|_| ())
     }
 
-    pub(crate) async fn lock(&self, repo: &RepoRef) -> tokio::sync::OwnedMutexGuard<()> {
+    async fn lock(&self, repo: &RepoRef) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut locks = self
                 .locks
@@ -152,7 +149,7 @@ where
         lock.lock_owned().await
     }
 
-    pub(crate) async fn fetch_default(&self, repo: &RepoRef) -> PortResult<Fetched> {
+    async fn fetch_default(&self, repo: &RepoRef) -> PortResult<Fetched> {
         let info = self.forge.repository(repo).await?;
         let remote = self.forge.remote(repo).await?;
         let clone = Clone::open(&self.clones.join(&repo.forge.0).join(&repo.path)).await?;
@@ -165,7 +162,6 @@ where
             })?;
         debug!(%repo, branch = info.default_branch, %head, "default branch fetched");
         Ok(Fetched {
-            repo: repo.clone(),
             clone,
             remote,
             head,
@@ -174,7 +170,7 @@ where
 
     /// Copies the run's bundle out of the artifact store and fetches its `branch`, checked
     /// against the commits the run recorded.
-    pub(crate) async fn fetch_run(
+    async fn fetch_run(
         &self,
         fetched: &Fetched,
         run: &RunId,
@@ -202,24 +198,23 @@ where
         Ok(tip)
     }
 
-    pub(crate) async fn push(
+    async fn push(
         &self,
         fetched: &Fetched,
         commit: &CommitId,
-        branch: &str,
-        ticket: Option<&TicketId>,
+        ticket: &TicketId,
         run: Option<&RunId>,
         cause: &Cause,
     ) -> PortResult<()> {
-        fetched.clone.push(&fetched.remote, commit, branch).await?;
+        let branch = ticket.branch();
+        fetched.clone.push(&fetched.remote, commit, &branch).await?;
         info!(branch, %commit, "branch pushed");
         self.record(event(
             cause,
             BranchPushed {
-                repository: (&fetched.repo).into(),
-                issue: ticket.map(|t| t.issue.0),
+                ticket: ticket.into(),
                 run_id: run.map(|r| r.0.clone()),
-                branch: branch.to_owned(),
+                branch,
                 tip: commit.0.clone(),
             },
         ))
@@ -269,15 +264,8 @@ where
                 }
             }
         };
-        self.push(
-            &fetched,
-            &commit,
-            &ticket.branch(),
-            Some(ticket),
-            Some(run),
-            cause,
-        )
-        .await?;
+        self.push(&fetched, &commit, ticket, Some(run), cause)
+            .await?;
         let draft = PullRequestDraft {
             title: issue.title.clone(),
             body: format!("{}\n\nCloses #{}", summary.trim(), ticket.issue),
@@ -331,15 +319,7 @@ where
         let upstream = fetched.clone.merge_base(&tip, &fetched.head).await?;
         match fetched.clone.rebase(&upstream, &fetched.head, &tip).await? {
             Rebased::Clean(commit) => {
-                self.push(
-                    &fetched,
-                    &commit,
-                    &ticket.branch(),
-                    Some(ticket),
-                    None,
-                    cause,
-                )
-                .await?;
+                self.push(&fetched, &commit, ticket, None, cause).await?;
                 Ok(Update::Rebased)
             }
             Rebased::Conflict(files) => {

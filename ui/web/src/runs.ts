@@ -36,7 +36,7 @@ export function runOutcome(run: RunSummaryResponse): ShownOutcome | undefined {
   return run.end ? ENDS[run.end] : undefined;
 }
 
-export const ROLES: RoleResponse[] = ["author", "reviewer", "releaser", "spec_check"];
+export const ROLES: RoleResponse[] = ["author", "reviewer", "spec_check"];
 
 export function isRole(value: string | undefined): value is RoleResponse {
   return ROLES.some((role) => role === value);
@@ -53,7 +53,7 @@ export function roleSummary(runs: readonly RunSummaryResponse[]): string {
 
 /**
  * Whether a run answers what the user typed: part of its id, or its ticket's issue number or
- * title, or its release's version. Case is ignored, and so is a leading `#`.
+ * title. Case is ignored, and so is a leading `#`.
  */
 export function runMatches(
   run: RunSummaryResponse,
@@ -65,7 +65,6 @@ export function runMatches(
   const haystack = [
     run.id,
     shortId(run.id),
-    run.releaseVersion ?? "",
     ticket ? String(ticket.issue) : "",
     ticket?.title ?? "",
   ];

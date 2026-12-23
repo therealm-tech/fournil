@@ -3,12 +3,10 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::path::PathBuf;
 
-use domain::event::{EventKind, Payload};
+use domain::ports::PortResult;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::runner::Runner;
-use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{Manifest, RunId};
 use store_postgres::purges::{Purge, Purges};
@@ -22,74 +20,22 @@ pub trait Copies: Send + Sync {
     fn forget(&self, repo: &RepoRef) -> impl Future<Output = PortResult<()>> + Send;
 }
 
-/// A release run as the event log tells it: what a purge knows of one that recorded no
-/// release manifest.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PastRelease {
-    pub run: RunId,
-    pub repo: RepoRef,
-    pub started_at: jiff::Timestamp,
-}
-
-/// The release runs that ended, from the event log.
-#[cfg_attr(test, mockall::automock)]
-pub trait ReleaseHistory: Send + Sync {
-    fn releases(&self) -> PortResult<Vec<PastRelease>>;
-}
-
-/// The release runs of the `run.ended` events in the log at `path`.
-pub struct EventLogReleases {
-    pub path: PathBuf,
-}
-
-impl ReleaseHistory for EventLogReleases {
-    fn releases(&self) -> PortResult<Vec<PastRelease>> {
-        let events = match event_log_jsonl::read_events(&self.path) {
-            Ok(events) => events,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(PortError::Other(Box::new(error))),
-        };
-        Ok(events
-            .into_iter()
-            .filter_map(|event| match event.payload {
-                Payload::Known(EventKind::RunEnded(ended)) if ended.issue.is_none() => {
-                    Some(PastRelease {
-                        run: RunId(ended.run_id),
-                        repo: RepoRef::new(&ended.repository.forge, &ended.repository.repository),
-                        started_at: ended.started_at,
-                    })
-                }
-                _ => None,
-            })
-            .collect())
-    }
-}
-
-pub struct Purger<R, A, C, H> {
+pub struct Purger<R, A, C> {
     purges: Purges,
     workspaces: Workspaces,
     runner: R,
     artifacts: A,
     copies: C,
-    history: H,
 }
 
-impl<R: Runner, A: ArtifactStore, C: Copies, H: ReleaseHistory> Purger<R, A, C, H> {
-    pub fn new(
-        purges: Purges,
-        workspaces: Workspaces,
-        runner: R,
-        artifacts: A,
-        copies: C,
-        history: H,
-    ) -> Self {
+impl<R: Runner, A: ArtifactStore, C: Copies> Purger<R, A, C> {
+    pub fn new(purges: Purges, workspaces: Workspaces, runner: R, artifacts: A, copies: C) -> Self {
         Self {
             purges,
             workspaces,
             runner,
             artifacts,
             copies,
-            history,
         }
     }
 
@@ -142,43 +88,17 @@ impl<R: Runner, A: ArtifactStore, C: Copies, H: ReleaseHistory> Purger<R, A, C, 
         }
         Ok(())
     }
-}
 
-impl<R: Runner, A: ArtifactStore, C: Copies, H: ReleaseHistory> Purger<R, A, C, H> {
-    /// The runs the deleted workspace made on `repo` during the purge's stay: its ticket runs,
-    /// its release runs, and the release runs that recorded no workspace but started then.
+    /// The runs the deleted workspace made on `repo` during the purge's stay.
     async fn runs(&self, purge: &Purge, repo: &RepoRef) -> PortResult<BTreeSet<RunId>> {
-        let mut runs: BTreeSet<RunId> = self
+        Ok(self
             .artifacts
             .manifests_since(purge.attached_at)
             .await?
             .into_iter()
             .filter(|run| run.ticket.repo == *repo && made_during(run, purge))
             .map(|run| run.run)
-            .collect();
-        let recorded = self
-            .artifacts
-            .release_manifests_since(purge.attached_at)
-            .await?;
-        runs.extend(
-            recorded
-                .iter()
-                .filter(|release| release.repo == *repo && release.workspace == purge.workspace_id)
-                .map(|release| release.run.clone()),
-        );
-        let recorded: BTreeSet<&RunId> = recorded.iter().map(|release| &release.run).collect();
-        runs.extend(
-            self.history
-                .releases()?
-                .into_iter()
-                .filter(|past| {
-                    past.repo == *repo
-                        && during(past.started_at, purge)
-                        && !recorded.contains(&past.run)
-                })
-                .map(|past| past.run),
-        );
-        Ok(runs)
+            .collect())
     }
 }
 

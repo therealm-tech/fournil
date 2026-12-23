@@ -4,9 +4,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::budget::{Amount, Usage};
-use crate::outcome::{Outcome, ReleaserOutcome, ReviewComment, Role};
-use crate::ports::forge::{CiFailure, MergedPullRequest};
-use crate::release::{ReleaseNote, Version};
+use crate::outcome::{Outcome, ReviewComment, Role};
+use crate::ports::forge::CiFailure;
 use crate::repo::RepoRef;
 use crate::secret::Secret;
 use crate::ticket::{Comment, TicketId};
@@ -176,14 +175,6 @@ pub struct Allotment {
     pub budget: Amount,
 }
 
-/// What a release run works with: the defaults' releaser of the workspace holding the
-/// repository.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Releaser {
-    pub allotment: Allotment,
-    pub workspace: uuid::Uuid,
-}
-
 /// How to reach a repository with git, on the operator side only: it never enters a sandbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitRemote {
@@ -271,13 +262,11 @@ pub struct RunSpec {
     pub run: RunId,
     pub ticket: TicketId,
     pub role: Role,
-    /// The title of the ticket's milestone, which the manifest records for its spending cap.
-    pub milestone: Option<String>,
     pub model: RunModel,
     /// The most this run may spend: what is left of the ticket's budget, in its unit.
     pub budget: Amount,
-    /// The budget the run counts against, which the manifest records for the daily and
-    /// per-milestone caps.
+    /// The budget the run counts against, which the manifest records for the daily
+    /// cap.
     pub charge: Charge,
     pub resume: Option<SessionId>,
     pub workspace: WorkspaceSpec,
@@ -285,52 +274,6 @@ pub struct RunSpec {
     /// The project whose broker the run may use: set for an author run of a project that has
     /// one.
     pub broker_project: Option<String>,
-}
-
-/// A release run: the releaser makes the release commit of `version` and writes its note. The
-/// workspace is on the default branch, named by `target.checkout`, at `target.base`, its
-/// `origin` a remote it fetches with no credential and where `origin/HEAD` and the default
-/// branch both point at `target.base`, the forge's tags included; `mise install` runs first, as
-/// before an author run. The run's bundle holds the release commit, any tag left out.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReleaseSpec {
-    pub run: RunId,
-    pub target: TargetSpec,
-    pub version: Version,
-    pub model: RunModel,
-    pub budget: Amount,
-    /// The workspace the release belongs to, which its manifest records.
-    pub workspace: uuid::Uuid,
-    /// The pull requests merged since the previous release, which the note covers.
-    pub pull_requests: Vec<MergedPullRequest>,
-}
-
-/// A release run whose engine started: how it ended and what it spent, and its commit, as a
-/// bundle in the artifact store, once the releaser is done.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReleaseRun {
-    pub end: RunEnd,
-    /// Set once the releaser ended with `done` and its commit is bundled.
-    pub bundle: Option<Bundle>,
-    pub usage: Usage,
-    pub started_at: jiff::Timestamp,
-    pub ended_at: jiff::Timestamp,
-}
-
-impl ReleaseRun {
-    /// The commit and the note, not yet checked, of a releaser that is done.
-    #[must_use]
-    pub fn released(&self) -> Option<(&Bundle, &ReleaseNote)> {
-        match (&self.end, &self.bundle) {
-            (
-                RunEnd::Finished {
-                    outcome: Outcome::Releaser(ReleaserOutcome::Done { note }),
-                },
-                Some(bundle),
-            ) => Some((bundle, note)),
-            _ => None,
-        }
-    }
 }
 
 /// The commits an author run produced, as a git bundle in the artifact store.
@@ -356,28 +299,14 @@ pub enum RunEnd {
     },
 }
 
-/// The record of a release run in the artifact store, written before its engine starts: the
-/// workspace it belongs to, whose purge erases it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReleaseManifest {
-    pub run: RunId,
-    pub repo: RepoRef,
-    pub version: Version,
-    pub workspace: uuid::Uuid,
-    pub started_at: jiff::Timestamp,
-}
-
 /// The record of a run in the artifact store, written when it starts and when it ends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
     pub run: RunId,
     pub ticket: TicketId,
     pub role: Role,
-    /// The run spec's milestone: what the per-milestone cap adds up.
-    #[serde(default)]
-    pub milestone: Option<String>,
-    /// The run spec's charge: what the daily and per-milestone caps add up, and the workspace
-    /// whose deletion erases the run. None in a manifest written before workspaces.
+    /// The run spec's charge: what the daily cap adds up, and the workspace whose
+    /// deletion erases the run. None in a manifest written before workspaces.
     #[serde(default)]
     pub charge: Option<Charge>,
     pub model: Model,

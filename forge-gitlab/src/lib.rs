@@ -6,7 +6,6 @@ mod change_requests;
 mod check;
 mod ci;
 mod model;
-mod releases;
 mod repositories;
 mod tickets;
 pub mod transport;

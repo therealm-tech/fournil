@@ -24,15 +24,6 @@ fn instructions() -> &'static str {
         .map_or(SKILL, |(_, body)| body.trim_start())
 }
 
-#[derive(Debug, Clone, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct RepositoryParams {
-    /// The forge's name, as `list_projects` gives it.
-    forge: String,
-    /// The repository's path on its forge, as `list_projects` gives it.
-    path: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct TicketRef {
@@ -63,8 +54,6 @@ struct CreateTicketParams {
     description: String,
     /// Facts a test or a command can check once the change is done, one per entry.
     acceptance_criteria: Vec<String>,
-    /// The exact title of an open milestone of the repository: the version that ships it.
-    milestone: String,
     /// Tickets of the same project that must be merged before this one starts.
     #[serde(default)]
     depends_on: Vec<TicketRef>,
@@ -85,19 +74,6 @@ struct ProjectView {
 struct RepositoryView {
     forge: String,
     path: String,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
-struct MilestoneList {
-    /// The open milestones; fournil works on the lowest version first.
-    milestones: Vec<MilestoneView>,
-}
-
-#[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
-struct MilestoneView {
-    title: String,
-    open_issues: u32,
-    closed_issues: u32,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -123,26 +99,12 @@ enum Refusal {
         dependency: TicketId,
         project: String,
     },
-    #[error("{repo} has no open milestone `{milestone}`; {}", open_milestones(.open))]
-    NoSuchMilestone {
-        repo: RepoRef,
-        milestone: String,
-        open: Vec<String>,
-    },
     #[error("{0} does not exist")]
     NoSuchDependency(TicketId),
     #[error("{0} is closed without a merge, so it can never satisfy a dependency")]
     ClosedDependency(TicketId),
     #[error("the forge failed: {0}")]
     Forge(#[from] PortError),
-}
-
-fn open_milestones(open: &[String]) -> String {
-    if open.is_empty() {
-        "it has none: ask the user to create one".to_owned()
-    } else {
-        format!("its open milestones are: {}", open.join(", "))
-    }
 }
 
 /// The MCP server of `fournil mcp`. It creates issues and nothing else: a maintainer starts a
@@ -191,23 +153,7 @@ impl<T: Tickets + 'static> TicketServer<T> {
     }
 
     #[tool(
-        description = "The open milestones of a repository fournil manages. A milestone's title is the version it releases.",
-        annotations(read_only_hint = true)
-    )]
-    async fn list_milestones(
-        &self,
-        Parameters(params): Parameters<RepositoryParams>,
-    ) -> Result<Json<MilestoneList>, String> {
-        let repo = RepoRef::new(&params.forge, &params.path);
-        tracing::debug!(%repo, "listing milestones");
-        self.open_milestones(&repo)
-            .await
-            .map(|milestones| Json(MilestoneList { milestones }))
-            .map_err(|refusal| refused(&refusal))
-    }
-
-    #[tool(
-        description = "Opens an issue in a repository fournil manages, with its acceptance criteria, its milestone and a `Depends-on:` line for its dependencies. Follow the server's instructions on writing tickets.",
+        description = "Opens an issue in a repository fournil manages, with its acceptance criteria and a `Depends-on:` line for its dependencies. Follow the server's instructions on writing tickets.",
         annotations(destructive_hint = false, idempotent_hint = false)
     )]
     async fn create_ticket(
@@ -221,7 +167,6 @@ impl<T: Tickets + 'static> TicketServer<T> {
             title: params.title,
             description: params.description,
             acceptance_criteria: params.acceptance_criteria,
-            milestone: params.milestone,
             depends_on: params.depends_on.iter().map(TicketId::from).collect(),
         };
         let ticket = self.create(&draft).await.map_err(|r| refused(&r))?;
@@ -248,20 +193,6 @@ impl<T: Tickets> TicketServer<T> {
             .ok_or_else(|| Refusal::NotManaged(repo.clone()))
     }
 
-    async fn open_milestones(&self, repo: &RepoRef) -> Result<Vec<MilestoneView>, Refusal> {
-        self.project_of(repo)?;
-        let milestones = self.tickets.milestones(repo).await?;
-        Ok(milestones
-            .into_iter()
-            .filter(|m| m.open)
-            .map(|m| MilestoneView {
-                title: m.title,
-                open_issues: m.open_issues,
-                closed_issues: m.closed_issues,
-            })
-            .collect())
-    }
-
     async fn create(&self, draft: &TicketDraft) -> Result<TicketId, Refusal> {
         let project = self.project_of(&draft.repo)?;
         draft.validate()?;
@@ -272,23 +203,10 @@ impl<T: Tickets> TicketServer<T> {
             });
         }
         draft.body(&self.forges)?;
-        self.check_milestone(draft).await?;
         for dependency in &draft.depends_on {
             self.check_dependency(dependency).await?;
         }
         Ok(self.tickets.create(draft).await?)
-    }
-
-    async fn check_milestone(&self, draft: &TicketDraft) -> Result<(), Refusal> {
-        let open = self.open_milestones(&draft.repo).await?;
-        if open.iter().any(|m| m.title == draft.milestone.trim()) {
-            return Ok(());
-        }
-        Err(Refusal::NoSuchMilestone {
-            repo: draft.repo.clone(),
-            milestone: draft.milestone.clone(),
-            open: open.into_iter().map(|m| m.title).collect(),
-        })
     }
 
     async fn check_dependency(&self, dependency: &TicketId) -> Result<(), Refusal> {

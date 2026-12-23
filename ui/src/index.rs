@@ -22,16 +22,8 @@ const RUN_ENDED: &str = "tech.therealm.fournil.run.ended";
 const QUESTIONS_POSTED: &str = "tech.therealm.fournil.questions.posted";
 const BRANCH_PUSHED: &str = "tech.therealm.fournil.branch.pushed";
 const PULL_REQUEST_OPENED: &str = "tech.therealm.fournil.pull_request.opened";
-const MILESTONE_CLOSED: &str = "tech.therealm.fournil.milestone.closed";
-const MILESTONE_STUCK: &str = "tech.therealm.fournil.milestone.stuck";
-const RELEASE_PULL_REQUEST_OPENED: &str = "tech.therealm.fournil.release_pull_request.opened";
-const RELEASE_PUBLISHED: &str = "tech.therealm.fournil.release.published";
 pub const MESSAGE_POSTED: &str = "tech.therealm.fournil.message.posted";
 const MESSAGE_READ: &str = "tech.therealm.fournil.message.read";
-
-/// The role of a run that makes a release commit: it has no ticket, and its end names the
-/// version it releases where a ticket run names its milestone.
-pub const RELEASER: &str = "releaser";
 
 /// The states in which a person must act on the ticket.
 const STATES_NEEDING_A_PERSON: &[&str] = &["waiting-user", "needs-human", "awaiting-merge"];
@@ -47,10 +39,6 @@ pub struct EventIndex {
     /// The positions of the `message.posted` events.
     messages: Vec<usize>,
     reads: HashMap<String, Vec<MessageRead>>,
-    milestones_closed: HashMap<(RepoRef, String), jiff::Timestamp>,
-    releases: BTreeMap<(RepoRef, String), ReleaseHistory>,
-    /// The positions of the events about each release.
-    release_events: HashMap<(RepoRef, String), Vec<usize>>,
     indexed_at: Option<jiff::Timestamp>,
 }
 
@@ -64,13 +52,10 @@ pub struct Run {
     pub model: Option<String>,
     pub base: Option<String>,
     pub resumed_session: Option<String>,
-    /// The workspace the run was charged to, or whose releaser it ran; `None` for a run whose
-    /// events name none.
+    /// The workspace the run was charged to; `None` for a run whose events name none.
     pub workspace: Option<uuid::Uuid>,
     pub started_at: jiff::Timestamp,
     pub ended: Option<RunEnded>,
-    /// The version a `releaser` run makes the release commit of.
-    pub release_version: Option<String>,
     /// The profile whose budget it counts against, `None` for the workspace defaults.
     pub profile: Option<String>,
 }
@@ -84,7 +69,6 @@ pub struct RunEnded {
     pub tokens: u64,
     pub cost_complete: bool,
     pub ended_at: Option<jiff::Timestamp>,
-    pub milestone: Option<String>,
 }
 
 /// What a run spent: its tokens, and their cost unless its model has no price.
@@ -139,7 +123,6 @@ pub struct TicketHistory {
     pub escalation: Option<String>,
     pub branch: Option<String>,
     pub pull_request: Option<u64>,
-    pub milestone: Option<String>,
     pub needed_a_person: bool,
     /// Its runs, in the order they started.
     pub runs: Vec<String>,
@@ -153,39 +136,6 @@ pub struct StateChange {
     /// `None` when the scheduler let the ticket go.
     pub to: Option<String>,
     pub trigger: Option<String>,
-    pub at: jiff::Timestamp,
-}
-
-/// What the log says of the release of one version of one repository, or of the milestone of
-/// that title.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct ReleaseHistory {
-    pub pull_request: Option<ReleasePullRequest>,
-    pub published: Option<Published>,
-    /// Why it was last reported stuck, and when.
-    pub stuck: Option<(String, jiff::Timestamp)>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ReleasePullRequest {
-    pub number: u64,
-    pub url: String,
-    /// `None` when the event does not say.
-    pub note: Option<NoteSource>,
-    pub opened_at: jiff::Timestamp,
-}
-
-/// How the publisher wrote the note it opened the release pull request with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NoteSource {
-    Releaser,
-    /// The pull requests by title, with why the releaser's note was set aside.
-    Titles(Option<String>),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Published {
-    pub url: String,
     pub at: jiff::Timestamp,
 }
 
@@ -242,12 +192,8 @@ impl TicketHistory {
                     self.title = Some(title.to_owned());
                 }
             }
-            RUN_ENDED | MESSAGE_POSTED => {
-                if let Some(milestone) = event.text("milestone") {
-                    self.milestone = Some(milestone.to_owned());
-                }
+            RUN_ENDED => {
                 if let Some(run) = &event.run_id
-                    && event.kind == RUN_ENDED
                     && !self.runs.contains(run)
                 {
                     self.runs.push(run.clone());
@@ -264,50 +210,6 @@ impl TicketHistory {
             self.needed_a_person = true;
         }
     }
-}
-
-impl ReleaseHistory {
-    /// Adds an event about the release, after those it went through.
-    pub fn apply(&mut self, event: &LoggedEvent) {
-        let text = |field: &str| event.text(field).map(str::to_owned);
-        match event.kind.as_str() {
-            MILESTONE_STUCK => {
-                self.stuck = Some((text("reason").unwrap_or_default(), event.time));
-            }
-            RELEASE_PULL_REQUEST_OPENED => {
-                let note = event.data.get("note");
-                let field = |name: &str| note.and_then(|n| n.get(name)).and_then(Value::as_str);
-                self.pull_request = Some(ReleasePullRequest {
-                    number: event
-                        .data
-                        .get("pullRequest")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    url: text("url").unwrap_or_default(),
-                    note: match field("source") {
-                        Some("releaser") => Some(NoteSource::Releaser),
-                        Some("titles") => {
-                            Some(NoteSource::Titles(field("reason").map(str::to_owned)))
-                        }
-                        _ => None,
-                    },
-                    opened_at: event.time,
-                });
-            }
-            _ => {
-                self.published = Some(Published {
-                    url: text("url").unwrap_or_default(),
-                    at: event.time,
-                });
-            }
-        }
-    }
-}
-
-/// The release an event is about: its repository and version, or milestone.
-fn release_key(event: &LoggedEvent) -> Option<(RepoRef, String)> {
-    let version = event.text("version").or_else(|| event.text("milestone"))?;
-    Some((event.repository.clone()?, version.to_owned()))
 }
 
 impl EventIndex {
@@ -342,19 +244,6 @@ impl EventIndex {
             RUN_ENDED => self.run_ended(event),
             MESSAGE_POSTED => self.messages.push(position),
             MESSAGE_READ => self.message_read(event),
-            MILESTONE_CLOSED => {
-                if let (Some(repo), Some(milestone)) = (&event.repository, event.text("milestone"))
-                {
-                    self.milestones_closed
-                        .insert((repo.clone(), milestone.to_owned()), event.time);
-                }
-            }
-            MILESTONE_STUCK | RELEASE_PULL_REQUEST_OPENED | RELEASE_PUBLISHED => {
-                if let Some(key) = release_key(event) {
-                    self.releases.entry(key.clone()).or_default().apply(event);
-                    self.release_events.entry(key).or_default().push(position);
-                }
-            }
             _ => {}
         }
     }
@@ -373,7 +262,6 @@ impl EventIndex {
             workspace: event.workspace,
             started_at: event.time,
             ended: None,
-            release_version: None,
             profile: None,
         });
         run.role = text("role").unwrap_or_default();
@@ -404,7 +292,6 @@ impl EventIndex {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             ended_at: event.timestamp("endedAt"),
-            milestone: text("milestone"),
         };
         let run = self.runs.entry(id.clone()).or_insert_with(|| Run {
             id: id.clone(),
@@ -417,12 +304,8 @@ impl EventIndex {
             workspace: event.workspace,
             started_at: event.timestamp("startedAt").unwrap_or(event.time),
             ended: None,
-            release_version: None,
             profile: None,
         });
-        if run.role == RELEASER {
-            run.release_version.clone_from(&ended.milestone);
-        }
         run.ended = Some(ended);
     }
 
@@ -493,32 +376,6 @@ impl EventIndex {
     #[must_use]
     pub fn reads(&self, message_id: &str) -> &[MessageRead] {
         self.reads.get(message_id).map_or(&[], Vec::as_slice)
-    }
-
-    #[must_use]
-    pub fn milestone_closed_at(&self, repo: &RepoRef, milestone: &str) -> Option<jiff::Timestamp> {
-        self.milestones_closed
-            .get(&(repo.clone(), milestone.to_owned()))
-            .copied()
-    }
-
-    /// What the log says of each release, by repository and version.
-    pub fn releases(&self) -> impl Iterator<Item = (&(RepoRef, String), &ReleaseHistory)> {
-        self.releases.iter()
-    }
-
-    #[must_use]
-    pub fn release(&self, repo: &RepoRef, version: &str) -> Option<&ReleaseHistory> {
-        self.releases.get(&(repo.clone(), version.to_owned()))
-    }
-
-    /// The events about the release `version` of `repo`, in the order the log stored them.
-    pub fn release_events(
-        &self,
-        repo: &RepoRef,
-        version: &str,
-    ) -> impl Iterator<Item = &LoggedEvent> + Clone {
-        self.positions_of(self.release_events.get(&(repo.clone(), version.to_owned())))
     }
 
     fn positions_of<'s>(

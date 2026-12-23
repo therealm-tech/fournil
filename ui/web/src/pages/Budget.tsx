@@ -31,8 +31,6 @@ function BudgetRow({ row }: { row: ProfileBudgetResponse }) {
       <td className="num">{showAmount(budget.unit, budget.perTicket)}</td>
       <td className="num">{budget.attempts}</td>
       <td className="num">{showAmount(budget.unit, budget.perDay)}</td>
-      <td className="num">{showAmount(budget.unit, budget.perMilestone)}</td>
-      <td className="num">{row.profileName ? "—" : showAmount(budget.unit, budget.perRelease)}</td>
     </tr>
   );
 }
@@ -50,8 +48,6 @@ function BudgetTable({ rows }: { rows: ProfileBudgetResponse[] }) {
               <th scope="col">Per ticket</th>
               <th scope="col">Attempts</th>
               <th scope="col">Per day</th>
-              <th scope="col">Per milestone</th>
-              <th scope="col">Per release</th>
             </tr>
           </thead>
           <tbody>
@@ -83,7 +79,7 @@ export function Budget() {
       </div>
       <p className="meta">
         Each profile has its own budget, in its own unit, counted apart. Tickets without a profile
-        label, and releases, use the workspace defaults.
+        label use the workspace defaults.
       </p>
       <Loaded query={budgets}>{(rows) => <BudgetTable rows={rows} />}</Loaded>
     </main>

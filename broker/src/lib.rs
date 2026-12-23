@@ -131,7 +131,6 @@ impl<L: EventLog> MessageBroker<L> {
             project: grant.project.clone(),
             run_id: grant.run.0.clone(),
             role: role_name(grant.role).to_owned(),
-            milestone: grant.milestone.clone(),
             text: text.to_owned(),
         };
         let event = NewEvent::new(

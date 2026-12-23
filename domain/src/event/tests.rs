@@ -7,7 +7,7 @@ use crate::budget::{Amount, Tokens, Usage};
 use crate::lifecycle::{Next, Trigger};
 use crate::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
 use crate::repo::RepoRef;
-use crate::run::{Charge, CommitId, Manifest, Model, ReleaseRun, RunEnd, RunId, Usd};
+use crate::run::{Charge, CommitId, Manifest, Model, RunEnd, RunId, Usd};
 use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 fn ticket() -> TicketId {
@@ -160,45 +160,6 @@ fn every_type_has_a_contract_fixture_that_still_reads_as_that_type() {
 }
 
 #[test]
-fn reads_a_release_pull_request_opened_before_its_note_source_was_recorded() {
-    let mut json: serde_json::Value = serde_json::from_str(&fixture(
-        "tech.therealm.fournil.release_pull_request.opened",
-    ))
-    .unwrap();
-    json["data"].as_object_mut().unwrap().remove("note");
-
-    let event: Event = serde_json::from_value(json).unwrap();
-
-    assert!(
-        matches!(
-            &event.payload,
-            Payload::Known(EventKind::ReleasePullRequestOpened(
-                ReleasePullRequestOpened { note: None, .. }
-            ))
-        ),
-        "{event:?}"
-    );
-}
-
-#[test]
-fn reads_why_a_release_pull_request_lists_its_pull_requests_by_title() {
-    let line = fixture("tech.therealm.fournil.release_pull_request.opened");
-
-    let event: Event = serde_json::from_str(&line).unwrap();
-
-    assert!(
-        matches!(
-            &event.payload,
-            Payload::Known(EventKind::ReleasePullRequestOpened(ReleasePullRequestOpened {
-                note: Some(ReleaseNoteSource::Titles { reason }),
-                ..
-            })) if reason == "the note cites #41, which is not in the release"
-        ),
-        "{event:?}"
-    );
-}
-
-#[test]
 fn every_contract_fixture_names_the_subject_its_data_gives() {
     for type_name in EventKind::TYPES {
         let event: Event = serde_json::from_str(&fixture(type_name)).unwrap();
@@ -228,21 +189,6 @@ fn names_every_type_in_reverse_dns_with_an_entity_and_a_verb() {
         .collect();
 
     assert!(malformed.is_empty(), "{malformed:?}");
-}
-
-#[test]
-fn names_a_branch_pushed_for_a_release_by_its_branch() {
-    let kind = EventKind::from(BranchPushed {
-        repository: (&RepoRef::new("github", "acme/shop")).into(),
-        issue: None,
-        run_id: None,
-        branch: "fournil/release-1.2.0".into(),
-        tip: "abc".into(),
-    });
-
-    let subject = kind.subject();
-
-    assert_eq!(subject, "branch/github:acme/shop@fournil/release-1.2.0");
 }
 
 #[test]
@@ -293,7 +239,6 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         run: RunId("0193c1f0-0000-7000-8000-000000000000".into()),
         ticket: ticket(),
         role: Role::Author,
-        milestone: Some("1.2.0".into()),
         charge: Some(Charge {
             workspace: "0193c1e0-0000-7000-8000-00000000a0a0".parse().unwrap(),
             profile: None,
@@ -368,54 +313,6 @@ fn counts_the_cost_of_every_run_that_ended_as_complete() {
             ("cancelled".to_owned(), true),
             ("crashed".to_owned(), true),
         ]
-    );
-}
-
-#[test]
-fn ends_a_release_run_on_the_release_it_makes_with_no_issue() {
-    let release = crate::release::Release {
-        repo: RepoRef::new("github", "acme/shop"),
-        version: "1.2.0".parse().unwrap(),
-    };
-    let run = ReleaseRun {
-        end: RunEnd::Crashed {
-            reason: "the releaser ran past its timeout".into(),
-        },
-        bundle: None,
-        usage: Usage {
-            tokens: Tokens(30_000),
-            cost: Some(Usd(0.25)),
-        },
-        started_at: "2026-12-13T10:00:00Z".parse().unwrap(),
-        ended_at: "2026-12-13T10:30:00Z".parse().unwrap(),
-    };
-
-    let ended = EventKind::from(RunEnded::release(
-        &release,
-        &RunId("rel1".into()),
-        uuid::Uuid::from_u128(0xac),
-        &run,
-    ));
-
-    assert_eq!(ended.subject(), "release/github:acme/shop@1.2.0");
-    assert_eq!(
-        serde_json::to_value(stored(ended)).unwrap()["data"],
-        json!({
-            "forge": "github",
-            "repository": "acme/shop",
-            "issue": null,
-            "workspaceId": "00000000-0000-0000-0000-0000000000ac",
-            "runId": "rel1",
-            "role": "releaser",
-            "milestone": "1.2.0",
-            "end": "crashed",
-            "outcome": null,
-            "costUsd": 0.25,
-            "tokens": 30000,
-            "costComplete": true,
-            "startedAt": "2026-12-13T10:00:00Z",
-            "endedAt": "2026-12-13T10:30:00Z",
-        })
     );
 }
 

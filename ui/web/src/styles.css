@@ -846,7 +846,7 @@ button {
   border-top: 1px solid var(--line-soft);
 }
 
-/* Milestone switcher */
+/* Switcher */
 
 .switcher {
   position: relative;
@@ -895,10 +895,6 @@ button {
 
 .switcher ul a[aria-current="page"] {
   background: var(--line-soft);
-}
-
-.switcher .align-end {
-  right: 0;
 }
 
 /* Workspaces */
@@ -1946,19 +1942,6 @@ fieldset.field legend {
   margin-bottom: var(--space-1);
 }
 
-/* Releases */
-
-.boxes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-5);
-  align-items: flex-start;
-}
-
-.boxes > .grow {
-  flex: 1 1 420px;
-}
-
 .box h2,
 .box h3 {
   margin: 0;
@@ -2366,10 +2349,6 @@ fieldset.field legend {
   height: 2px;
   border-radius: 0;
   background: var(--line-strong);
-}
-
-.merged-goal {
-  margin-top: auto;
 }
 
 /* The main line: arrows, the auto-merge switch, and the dashed loops back. */

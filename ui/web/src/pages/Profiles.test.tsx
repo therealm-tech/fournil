@@ -49,7 +49,7 @@ describe("Profiles", () => {
       expect(sent).toEqual({
         name: "fast",
         models: { author: { providerId: ANTHROPIC_PROVIDER, model: "claude-haiku-5-5" } },
-        budget: { unit: "usd", perTicket: 10, attempts: 4, perDay: 80, perMilestone: null },
+        budget: { unit: "usd", perTicket: 10, attempts: 4, perDay: 80 },
       }),
     );
   });
@@ -129,26 +129,18 @@ describe("Workspace defaults", () => {
     await waitFor(() =>
       expect(captured.sent).toMatchObject({
         models: { author: { providerId: LOCAL_PROVIDER, model: "qwen3-coder-30b" } },
-        budget: { unit: "tokens", perTicket: 2_000_000, attempts: 4, perDay: 80, perRelease: 5 },
+        budget: { unit: "tokens", perTicket: 2_000_000, attempts: 4, perDay: 80 },
       }),
     );
   });
 
-  it("says the releaser always runs on its default model", async () => {
-    renderAt(PROFILES);
-
-    expect(await screen.findByLabelText("Releaser")).toHaveAccessibleDescription(
-      "A release has no issue: always this model.",
-    );
-  });
-
-  it("suggests haiku, opus and sonnet, and $10 a ticket, for defaults never set", async () => {
+  it("suggests haiku and opus, and $10 a ticket, for defaults never set", async () => {
     const data = sampleData();
     data.defaults = {};
     const user = userEvent.setup();
     renderAt(PROFILES, data);
     const captured = capturePut();
-    await screen.findByLabelText("Releaser");
+    await screen.findByLabelText("Reviewer");
 
     await user.click(defaults().getByRole("button", { name: "Save" }));
 
@@ -159,15 +151,12 @@ describe("Workspace defaults", () => {
           specCheck: anthropic("claude-haiku-5-5"),
           author: anthropic("claude-opus-5-5"),
           reviewer: anthropic("claude-opus-5-5"),
-          releaser: anthropic("claude-sonnet-5-5"),
         },
         budget: {
           unit: "usd",
           perTicket: 10,
           attempts: 4,
           perDay: 80,
-          perMilestone: null,
-          perRelease: 5,
         },
       }),
     );

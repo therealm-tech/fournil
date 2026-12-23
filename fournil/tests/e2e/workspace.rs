@@ -1,5 +1,5 @@
 //! The workspace a scenario runs in: it holds the sandbox repository, reaches Anthropic with
-//! the test's credential, and runs every role on `FOURNIL_E2E_MODEL`, each ticket and release
+//! the test's credential, and runs every role on `FOURNIL_E2E_MODEL`, each ticket
 //! capped at `FOURNIL_E2E_TICKET_BUDGET`.
 
 use std::collections::BTreeMap;
@@ -111,9 +111,7 @@ fn defaults(provider: uuid::Uuid) -> ProfileSettings {
             per_ticket: budget,
             attempts: 2.try_into().unwrap(),
             daily: Some(Amount::Usd(Usd(5.0))),
-            per_milestone: None,
         },
-        per_release: Some(budget),
         models: ModelRole::ALL
             .into_iter()
             .map(|role| {

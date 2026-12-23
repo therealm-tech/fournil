@@ -1,18 +1,14 @@
-use std::collections::HashMap;
-
 use domain::ports::forge::Tickets;
 use domain::ports::{PortError, PortResult};
 use domain::repo::{DependencyRef, RepoRef, parse_depends_on};
 use domain::ticket::{
-    Comment, DependencyStatus, Issue, IssueNumber, Milestone, ProfileLabel, TicketDraft, TicketId,
+    Comment, DependencyStatus, Issue, IssueNumber, ProfileLabel, TicketDraft, TicketId,
     TicketState, profile_of_label,
 };
 use serde_json::json;
 use tracing::{debug, info};
 
-use crate::model::{
-    self, IssueStatistics, LabelEvent, LinkedIssue, MergeRequest, MilestoneRef, Note,
-};
+use crate::model::{self, LabelEvent, LinkedIssue, MergeRequest, Note};
 use crate::transport::{Method, Transport};
 use crate::{Accounts, GitlabForge};
 
@@ -28,30 +24,12 @@ impl<T: Transport> GitlabForge<T> {
         ))
     }
 
-    async fn milestone(&self, project: &str, milestone: &MilestoneRef) -> PortResult<Milestone> {
-        let stats: IssueStatistics = self
-            .api
-            .get(
-                &format!("{project}/issues_statistics"),
-                &[("milestone", &milestone.title)],
-            )
-            .await?;
-        Ok(Milestone {
-            id: milestone.id,
-            title: milestone.title.clone(),
-            open: milestone.state == "active",
-            open_issues: stats.statistics.counts.opened,
-            closed_issues: stats.statistics.counts.closed,
-        })
-    }
-
     async fn tracked_issue(
         &self,
         repo: &RepoRef,
         project: &str,
         issue: model::Issue,
         accounts: &mut Accounts<'_, T>,
-        milestones: &mut HashMap<u64, Milestone>,
     ) -> PortResult<Option<Issue>> {
         let path = format!("{project}/issues/{}", issue.iid);
         let events: Vec<LabelEvent> = self
@@ -80,19 +58,6 @@ impl<T: Transport> GitlabForge<T> {
                 applied_by,
             });
         }
-        let milestone = match &issue.milestone {
-            Some(m) if m.project_id.is_some() => {
-                if let std::collections::hash_map::Entry::Vacant(entry) = milestones.entry(m.id) {
-                    entry.insert(self.milestone(project, m).await?);
-                }
-                milestones.get(&m.id).cloned()
-            }
-            Some(m) => {
-                debug!(issue = issue.iid, milestone = %m.title, "a group milestone is not a release of the project");
-                None
-            }
-            None => None,
-        };
         let links: Vec<LinkedIssue> = self.api.get_all(&format!("{path}/links"), &[]).await?;
         let (depends_on, unresolved_depends_on) =
             self.dependencies(repo, issue.description.as_deref().unwrap_or(""), &links);
@@ -107,7 +72,6 @@ impl<T: Transport> GitlabForge<T> {
             state,
             ready_by,
             ready_at: ready.map(|e| e.created_at),
-            milestone,
             depends_on,
             unresolved_depends_on,
             profile_labels,
@@ -188,7 +152,6 @@ impl<T: Transport> Tickets for GitlabForge<T> {
             .get_all(&format!("{project}/issues"), &[("state", "opened")])
             .await?;
         let mut accounts = Accounts::new(self, &project);
-        let mut milestones = HashMap::new();
         let mut tracked = Vec::new();
         for issue in issues {
             if !issue
@@ -199,7 +162,7 @@ impl<T: Transport> Tickets for GitlabForge<T> {
                 continue;
             }
             if let Some(issue) = self
-                .tracked_issue(repo, &project, issue, &mut accounts, &mut milestones)
+                .tracked_issue(repo, &project, issue, &mut accounts)
                 .await?
             {
                 tracked.push(issue);
@@ -316,25 +279,12 @@ impl<T: Transport> Tickets for GitlabForge<T> {
         let body = draft
             .body(&self.directory)
             .map_err(|e| PortError::Other(Box::new(e)))?;
-        let milestones: Vec<MilestoneRef> = self
-            .api
-            .get(
-                &format!("{project}/milestones"),
-                &[("title", &draft.milestone)],
-            )
-            .await?;
-        let milestone = milestones.first().ok_or_else(|| {
-            PortError::NotFound(format!(
-                "the milestone {} of {}",
-                draft.milestone, draft.repo
-            ))
-        })?;
         let issue: model::Issue = self
             .api
             .send(
                 Method::Post,
                 &format!("{project}/issues"),
-                json!({"title": draft.title, "description": body, "milestone_id": milestone.id}),
+                json!({"title": draft.title, "description": body}),
             )
             .await?;
         let ticket = TicketId {
@@ -343,19 +293,6 @@ impl<T: Transport> Tickets for GitlabForge<T> {
         };
         info!(%ticket, "opened the issue");
         Ok(ticket)
-    }
-
-    async fn milestones(&self, repo: &RepoRef) -> PortResult<Vec<Milestone>> {
-        let project = self.project(repo)?;
-        let refs: Vec<MilestoneRef> = self
-            .api
-            .get_all(&format!("{project}/milestones"), &[])
-            .await?;
-        let mut milestones = Vec::with_capacity(refs.len());
-        for milestone in &refs {
-            milestones.push(self.milestone(&project, milestone).await?);
-        }
-        Ok(milestones)
     }
 }
 
@@ -380,7 +317,6 @@ mod tests {
             "state": "opened",
             "labels": labels,
             "author": user(7, "alice"),
-            "milestone": {"id": 31, "title": "1.2.0", "state": "active", "project_id": 1},
             "moved_to_id": null,
             "duplicated_to_id": null,
         })
@@ -396,12 +332,8 @@ mod tests {
         json!({"user": user(user_id, username), "created_at": at, "label": {"name": label}, "action": action})
     }
 
-    fn statistics(opened: u32, closed: u32) -> serde_json::Value {
-        json!({"statistics": {"counts": {"all": opened + closed, "opened": opened, "closed": closed}}})
-    }
-
     #[tokio::test]
-    async fn reads_a_tracked_issue_with_who_made_it_ready_and_its_milestone() {
+    async fn reads_a_tracked_issue_with_who_made_it_ready() {
         let forge = forge(vec![
             route(
                 &format!("GET {PROJECT}/issues?state=opened&per_page=100"),
@@ -422,10 +354,6 @@ mod tests {
             ),
             member(9, Some(30)),
             member(7, None),
-            route(
-                &format!("GET {PROJECT}/issues_statistics?milestone=1.2.0"),
-                statistics(3, 2),
-            ),
             route(
                 &format!("GET {PROJECT}/issues/4/links?per_page=100"),
                 json!([]),
@@ -450,13 +378,6 @@ mod tests {
                     access: Access::Write
                 }),
                 ready_at: Some("2026-12-01T10:00:00Z".parse().unwrap()),
-                milestone: Some(Milestone {
-                    id: 31,
-                    title: "1.2.0".into(),
-                    open: true,
-                    open_issues: 3,
-                    closed_issues: 2,
-                }),
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
                 profile_labels: vec![],
@@ -481,10 +402,6 @@ mod tests {
             ),
             member(9, Some(40)),
             member(7, Some(40)),
-            route(
-                &format!("GET {PROJECT}/issues_statistics?milestone=1.2.0"),
-                statistics(1, 0),
-            ),
             route(
                 &format!("GET {PROJECT}/issues/4/links?per_page=100"),
                 json!([]),
@@ -529,10 +446,6 @@ mod tests {
             member(9, Some(40)),
             member(7, Some(40)),
             route(
-                &format!("GET {PROJECT}/issues_statistics?milestone=1.2.0"),
-                statistics(1, 0),
-            ),
-            route(
                 &format!("GET {PROJECT}/issues/4/links?per_page=100"),
                 json!([]),
             ),
@@ -563,10 +476,6 @@ mod tests {
             ),
             member(7, Some(30)),
             route(
-                &format!("GET {PROJECT}/issues_statistics?milestone=1.2.0"),
-                statistics(1, 0),
-            ),
-            route(
                 &format!("GET {PROJECT}/issues/4/links?per_page=100"),
                 json!([
                     {"iid": 2, "link_type": "is_blocked_by", "references": {"full": reference("acme/shop", 2)}},
@@ -596,32 +505,6 @@ mod tests {
             issues[0].unresolved_depends_on,
             ["https://elsewhere.example/x/-/issues/1"]
         );
-    }
-
-    #[tokio::test]
-    async fn leaves_out_the_milestone_of_a_group() {
-        let mut grouped = issue(4, &["fournil::ready"], "");
-        grouped["milestone"] =
-            json!({"id": 50, "title": "2.0.0", "state": "active", "group_id": 3});
-        let forge = forge(vec![
-            route(
-                &format!("GET {PROJECT}/issues?state=opened&per_page=100"),
-                json!([grouped]),
-            ),
-            route(
-                &format!("GET {PROJECT}/issues/4/resource_label_events?per_page=100"),
-                json!([]),
-            ),
-            member(7, Some(30)),
-            route(
-                &format!("GET {PROJECT}/issues/4/links?per_page=100"),
-                json!([]),
-            ),
-        ]);
-
-        let issues = forge.tracked_issues(&shop()).await.unwrap();
-
-        assert_eq!(issues[0].milestone, None);
     }
 
     #[tokio::test]
@@ -767,50 +650,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opens_a_drafted_issue_in_its_milestone_without_a_state_label() {
+    async fn opens_a_drafted_issue_without_a_state_label() {
         let draft = TicketDraft {
             repo: shop(),
             title: "Add a cart".into(),
             description: "Keep items.".into(),
             acceptance_criteria: vec!["an item stays".into()],
-            milestone: "1.2.0".into(),
             depends_on: vec![],
         };
         let forge = forge(vec![
-            route(
-                &format!("GET {PROJECT}/milestones?title=1.2.0"),
-                json!([{"id": 31, "title": "1.2.0", "state": "active", "project_id": 1}]),
-            ),
             route(&format!("POST {PROJECT}/issues"), issue(12, &[], "")).expecting(json!({
                 "title": "Add a cart",
                 "description": "Keep items.\n\n## Acceptance criteria\n\n- [ ] an item stays\n",
-                "milestone_id": 31,
             })),
         ]);
 
         let created = forge.create(&draft).await.unwrap();
 
         assert_eq!(created, ticket(12));
-    }
-
-    #[tokio::test]
-    async fn refuses_to_open_an_issue_in_a_missing_milestone() {
-        let draft = TicketDraft {
-            repo: shop(),
-            title: "Add a cart".into(),
-            description: String::new(),
-            acceptance_criteria: vec!["x".into()],
-            milestone: "9.9.9".into(),
-            depends_on: vec![],
-        };
-        let forge = forge(vec![route(
-            &format!("GET {PROJECT}/milestones?title=9.9.9"),
-            json!([]),
-        )]);
-
-        let result = forge.create(&draft).await;
-
-        assert!(matches!(result, Err(PortError::NotFound(m)) if m.contains("9.9.9")));
     }
 
     #[tokio::test]

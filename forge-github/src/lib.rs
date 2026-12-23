@@ -7,7 +7,6 @@ mod check;
 mod ci;
 mod labels;
 mod model;
-mod releases;
 mod repositories;
 mod tickets;
 

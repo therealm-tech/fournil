@@ -5,12 +5,11 @@ sidebar:
   order: 6
 ---
 
-A forge adapter speaks to one GitHub or GitLab instance behind one port shaped by what Fournil
-does, not by either API: list ready issues, set a ticket's state, open a change request, read its
-CI and review status, merge, list repositories, read a milestone, publish a release. The GitHub
-adapter authenticates as a GitHub App; the GitLab adapter as a bot account with a project or group
-access token. The operator names each forge; every repository is a forge and a path, and the
-binary routes each call to the adapter of its forge.
+A forge adapter speaks to one GitHub or GitLab instance behind one port shaped by what Fournil does,
+not by either API: list ready issues, set a ticket's state, open a change request, read its CI and
+review status, merge, list repositories. The GitHub adapter authenticates as a GitHub App; the
+GitLab adapter as a bot account with a project or group access token. The operator names each forge;
+every repository is a forge and a path, and the binary routes each call to the adapter of its forge.
 
 ```mermaid
 flowchart TB

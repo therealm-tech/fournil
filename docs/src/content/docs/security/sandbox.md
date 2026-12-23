@@ -29,24 +29,23 @@ key and the database included: the [threat model](/security/threat-model/) and t
 
 ## Local runner
 
-The local process runner runs the engine as a child process in a process group of its own, with
-an emptied environment: `PATH`, the locale, for the author and the releaser what `mise` sets for
-the repository's tools and where mise keeps them, the variables the operator passes through, and
-the engine's own, the run's gateway token and broker token among them. Its `HOME` is a
-directory of the run's own, so nothing in the home of Fournil's account, its git configuration,
-SSH keys or CLI logins, is in reach of the agent. What a run starts with is the
-operator's: the home starts as a copy of a template directory, empty without one, and the
-variables the operator sets go over all the others, so an operator shapes the agents' machine
-without a change to Fournil. Stopping a run stops the whole
-group, and so whatever the agent started. When Fournil stops, it stops its children and leaves
-their manifests without an end: the next scheduler resumes their sessions. It keeps a bare cache
-of every repository it fetches; each run gets its own copy, from which the workspace is cloned,
-and its directory is removed once the manifest is written. The fetch reads the operator's
-credential from its own environment, through a credential helper given on its command line, so
-the token is written to no git configuration and no command line. Git runs without the
-configuration of Fournil's account, which keeps its credential helpers, signing keys and hooks
-away from the agent, and commits under the runner's own identity: through `GIT_CONFIG_GLOBAL`
-for Fournil's own git commands, through the run's home for the agent's.
+The local process runner runs the engine as a child process in a process group of its own, with an
+emptied environment: `PATH`, the locale, for the author what `mise` sets for the repository's tools
+and where mise keeps them, the variables the operator passes through, and the engine's own, the
+run's gateway token and broker token among them. Its `HOME` is a directory of the run's own, so
+nothing in the home of Fournil's account, its git configuration, SSH keys or CLI logins, is in reach
+of the agent. What a run starts with is the operator's: the home starts as a copy of a template
+directory, empty without one, and the variables the operator sets go over all the others, so an
+operator shapes the agents' machine without a change to Fournil. Stopping a run stops the whole
+group, and so whatever the agent started. When Fournil stops, it stops its children and leaves their
+manifests without an end: the next scheduler resumes their sessions. It keeps a bare cache of every
+repository it fetches; each run gets its own copy, from which the workspace is cloned, and its
+directory is removed once the manifest is written. The fetch reads the operator's credential from
+its own environment, through a credential helper given on its command line, so the token is written
+to no git configuration and no command line. Git runs without the configuration of Fournil's
+account, which keeps its credential helpers, signing keys and hooks away from the agent, and commits
+under the runner's own identity: through `GIT_CONFIG_GLOBAL` for Fournil's own git commands, through
+the run's home for the agent's.
 
 ## Docker runner
 
@@ -126,27 +125,27 @@ flowchart TB
   pod -.->|"refused by NetworkPolicy"| metadata["cloud metadata endpoint"]
 ```
 
-The Kubernetes runner, [runner-kubernetes](https://github.com/therealm-tech/fournil/tree/main/runner-kubernetes), lays each run out the same way,
-then starts it in a pod of its own, in a namespace that holds nothing but run pods. The pod's
-first process sleeps; the runner copies the run's directory in, the ticket's repository, the
-workspace, the mirrors, the home and the engine's state, as one archive through `exec`, installs
-the repository's tools with mise there for the author and the releaser, then starts the engine
-through another `exec`, whose output it reads as the local runner reads a child's. The engine
-there is the image's pi; the binary `[runner.local.pi]` names still lists the models and their
-prices at start-up. The engine's variables, the run's gateway token and broker token among
-them, come from a Secret of the run's own, which the pod owns, so that the cluster deletes it
-with the pod: the pod mounts no
-other Secret, no service account token, no host path and no volume but two empty directories of
-the configured size, runs as an unprivileged user of a user namespace of its own on a read-only
-root filesystem with every capability dropped, under the `RuntimeClass` the operator names, a
-sandboxing runtime such as gVisor, and is killed by the cluster past its deadline whatever
-becomes of Fournil. When the engine ends, the runner kills whatever it left, the pod makes a
-bundle of the agent's commits, and the runner fetches it into the run's copy of the ticket's
-repository once it reads as a git bundle, objects checked, and bundles from there as the local
-runner does; it copies the engine's state back, extracting regular files and directories only,
-then deletes the pod. Every command the runner runs in a pod has a deadline and a cap on what it
-prints, past which its connection is dropped rather than drained, and the engine's lines and
-logs are capped too: nothing an agent writes holds Fournil up or fills its memory or its disk.
+The Kubernetes runner,
+[runner-kubernetes](https://github.com/therealm-tech/fournil/tree/main/runner-kubernetes), lays each
+run out the same way, then starts it in a pod of its own, in a namespace that holds nothing but run
+pods. The pod's first process sleeps; the runner copies the run's directory in, the ticket's
+repository, the workspace, the mirrors, the home and the engine's state, as one archive through
+`exec`, installs the repository's tools with mise there for the author, then starts the engine
+through another `exec`, whose output it reads as the local runner reads a child's. The engine there
+is the image's pi; the binary `[runner.local.pi]` names still lists the models and their prices at
+start-up. The engine's variables, the run's gateway token and broker token among them, come from a
+Secret of the run's own, which the pod owns, so that the cluster deletes it with the pod: the pod
+mounts no other Secret, no service account token, no host path and no volume but two empty
+directories of the configured size, runs as an unprivileged user of a user namespace of its own on a
+read-only root filesystem with every capability dropped, under the `RuntimeClass` the operator
+names, a sandboxing runtime such as gVisor, and is killed by the cluster past its deadline whatever
+becomes of Fournil. When the engine ends, the runner kills whatever it left, the pod makes a bundle
+of the agent's commits, and the runner fetches it into the run's copy of the ticket's repository
+once it reads as a git bundle, objects checked, and bundles from there as the local runner does; it
+copies the engine's state back, extracting regular files and directories only, then deletes the pod.
+Every command the runner runs in a pod has a deadline and a cap on what it prints, past which its
+connection is dropped rather than drained, and the engine's lines and logs are capped too: nothing
+an agent writes holds Fournil up or fills its memory or its disk.
 
 ### Network
 

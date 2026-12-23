@@ -134,14 +134,12 @@ function Amount({
   );
 }
 
-/** A budget's unit and amounts; with `release`, the release budget too. */
+/** A budget's unit and amounts. */
 export function BudgetFields({
   draft,
-  release,
   onChange,
 }: {
   draft: BudgetDraft;
-  release?: boolean;
   onChange: (draft: BudgetDraft) => void;
 }) {
   const set = (field: keyof BudgetDraft) => (value: string) =>
@@ -178,21 +176,6 @@ export function BudgetFields({
           onChange={set("attempts")}
         />
         <Amount label="Per day" value={draft.perDay} unit={draft.unit} onChange={set("perDay")} />
-        <Amount
-          label="Per milestone"
-          value={draft.perMilestone}
-          unit={draft.unit}
-          onChange={set("perMilestone")}
-        />
-        {release ? (
-          <Amount
-            label="Per release"
-            value={draft.perRelease}
-            unit={draft.unit}
-            required
-            onChange={set("perRelease")}
-          />
-        ) : null}
       </div>
     </fieldset>
   );

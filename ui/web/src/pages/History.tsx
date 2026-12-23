@@ -1,4 +1,4 @@
-import { useEventPages, useMilestones } from "../api/queries";
+import { useEventPages } from "../api/queries";
 import type { EventResponse, EventsQuery } from "../api/types";
 import { useNow } from "../clock";
 import { RepoPicker } from "../components/RepoPicker";
@@ -89,15 +89,12 @@ export function History() {
   const { get, set } = useFilters();
   const { project, error } = useProject();
   const repositoryId = get("repositoryId");
-  const milestoneTitle = get("milestone");
   const ticketId = get("ticketId");
   const runId = get("runId");
   const category = get("event");
-  const milestones = useMilestones(project?.name);
   const query: EventsQuery = {
     ...(project ? { projectName: project.name } : {}),
     ...(repositoryId ? { repositoryId } : {}),
-    ...(milestoneTitle ? { milestoneTitle } : {}),
     ...(ticketId ? { ticketId } : {}),
     ...(runId ? { runId } : {}),
     ...(category === ATTENTION ? { needsAttention: true } : {}),
@@ -119,21 +116,6 @@ export function History() {
               selected={splitList(repositoryId)}
               onChange={(ids) => set({ repositoryId: joinList(ids) })}
             />
-          </div>
-          <div className="field">
-            <label htmlFor="history-milestone">Milestone</label>
-            <select
-              id="history-milestone"
-              value={milestoneTitle ?? ""}
-              onChange={(event) => set({ milestone: event.target.value })}
-            >
-              <option value="">All</option>
-              {milestones.data?.items.map((milestone) => (
-                <option key={milestone.title} value={milestone.title}>
-                  {milestone.title}
-                </option>
-              ))}
-            </select>
           </div>
           <div className="field">
             <label htmlFor="history-event">Event</label>

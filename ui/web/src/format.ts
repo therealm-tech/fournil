@@ -116,5 +116,4 @@ export const ROLE_LABELS = {
   spec_check: "spec check",
   author: "author",
   reviewer: "reviewer",
-  releaser: "releaser",
 } as const;

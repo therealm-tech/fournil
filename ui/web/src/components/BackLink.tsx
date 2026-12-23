@@ -3,8 +3,8 @@ import { WorkspaceLink } from "../workspace";
 
 /**
  * React Router's browser history numbers its entries in `history.state.idx`, from 0 where the
- * app was opened, and keeps the number on a replace: `location.key` alone would count a filter
- * change as a page to go back to, and leave the app.
+ * app was opened, and keeps the number on a replace: `location.key` alone would count a
+ * renamed workspace's new address as a page to go back to, and leave the app.
  */
 function cameFromThisApp(): boolean {
   const state: unknown = window.history.state;

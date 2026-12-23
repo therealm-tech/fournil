@@ -16,10 +16,6 @@ pages it concerns explain the design it follows from.
 - **Login failures and logouts are counted in memory**, per process: a restart forgets them,
   and several UI processes behind one address each count their own. The epoch, in the database,
   is what drops sessions everywhere.
-- **One milestone at a time per repository.** Fournil works only on a repository's open milestone
-  with the lowest version, and releases by tagging the default branch, so it cannot backport a fix
-  to an earlier version or work on two versions at once. Lifting this takes maintenance branches
-  per version.
 - **`fournil standalone` serves the web UI beside the engine's socket.** The UI listens in the
   process that holds the run tokens and credentials in the gateway's memory, the private key that
   opens every stored model credential and, in the Docker mode, the engine's socket: a flaw in the
@@ -66,9 +62,9 @@ pages it concerns explain the design it follows from.
   metadata endpoints and one other container, not every address the host routes to: another
   machine of the host's network stays out of reach only through the firewall's ranges. Nothing
   bounds the disk a run's files take but the filesystem of the engine's data root.
-- **A run pod or container installs its repository's tools on every author and releaser run**:
-  nothing of a run outlives its pod or container, so a repository with a heavy `mise.toml` pays
-  its download each time.
+- **A run pod or container installs its repository's tools on every author run**: nothing of a run
+  outlives its pod or container, so a repository with a heavy `mise.toml` pays its download each
+  time.
 - **A message reaches an agent when it reads.** The unread messages come with each start and
   resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
   with `done`; nothing interrupts it mid-run.
@@ -77,24 +73,12 @@ pages it concerns explain the design it follows from.
   a run that resumes a session reads instructions its earlier run may have planted.
 - **No atomic change across repositories.** Linked tickets merge one at a time, in dependency
   order.
-- **No coordinated release of a project.** Each repository releases on its own milestones and
-  versions.
 - **Context repositories are read, not built.** Nothing is installed and no test runs in them.
-- **No dependency outside the project**, and GitLab group milestones are not handled.
+- **No dependency outside the project.** A ticket that depends on one goes to a person.
 - **A wide context costs fetches and disk**: every repository it matches is mirrored and fetched
   before each run.
-- **A note covers the pull requests merged before its release run started.** One merged between
-  the run and the merge of the release pull request is in the tag but not in the note, unless a
-  person adds it there. The note that replaces one whose markers were removed can, the other way
-  round, list a pull request merged after the release pull request: the forge lists merged pull
-  requests since a tag, not up to a commit.
-- **A release run counts against the defaults' `per_release` alone**: it belongs to no ticket,
-  so the daily and per-milestone caps leave it out.
 - **A purge leaves the event log.** The event log is history, shared by every workspace, and
   keeps the deleted workspace's events.
-- **A purge leaves a release run that names no workspace and has no `run.ended`.** Nothing ties
-  such a run to a workspace, so its directory stays in the artifact store.
-- **A closed milestone whose title is not semver is not released.**
 - **Costs are the model gateway's estimates** and can differ from the provider's bill: it
   prices the tokens the provider reports with the prices of pi's catalogue of the pinned version,
   or those an endpoint declares, and counts an answer that reports no usage from its size.
@@ -115,13 +99,12 @@ pages it concerns explain the design it follows from.
   connections a run pod opens, nor a deadline on the headers that open a request.
 - **The model gateway forwards what the pinned version of pi sends**: a version that sends a new
   field, beta or tool type has its calls refused until the gateway lets it through.
-- **pi does not read `.claude/skills`.** A repository's skills reach the author and the releaser
-  from `.agents/skills` and `.pi/skills`; its `CLAUDE.md` is read only where it has no
-  `AGENTS.md`.
-- **The `[env]` of the branch's `mise.toml` reaches the author's and the releaser's pi.** The
-  runner gives pi itself the environment mise computes in the checked-out branch, leaving out
-  only the variables the run sets. A branch whose `mise.toml` sets `NODE_OPTIONS` or a proxy
-  variable runs code inside pi, gateway token included. The spec check and the reviewer run no mise.
+- **pi does not read `.claude/skills`.** A repository's skills reach the author from
+  `.agents/skills` and `.pi/skills`; its `CLAUDE.md` is read only where it has no `AGENTS.md`.
+- **The `[env]` of the branch's `mise.toml` reaches the author's pi.** The runner gives pi itself
+  the environment mise computes in the checked-out branch, leaving out only the variables the run
+  sets. A branch whose `mise.toml` sets `NODE_OPTIONS` or a proxy variable runs code inside pi,
+  gateway token included. The spec check and the reviewer run no mise.
 - **The outcome is text the model writes.** No model is held to the outcome's schema: a last
   message without a valid outcome ends the run as crashed, and the attempt counts.
 - **A run that dies with Fournil records what the gateway had counted** when its manifest was
@@ -143,8 +126,6 @@ pages it concerns explain the design it follows from.
   generate its keys, change its permissions or add a webhook there.
 - **A forge connection is checked once an hour.** A token revoked at the forge serves nothing,
   but the UI shows the connection usable until its next check.
-- **A release run stopped with Fournil has no `run.ended`**: only the release circuit's memory
-  knew of it, and the next Fournil runs the release again.
 - **A run that ends just as its ticket stops being tracked can have no `run.ended`**: the
   scheduler reports the ends of the runs of the tickets it advances and of the runs it cancels,
   and a run that ended before the tick that found its ticket untracked is neither.

@@ -81,10 +81,9 @@ truth to reconcile with the forge each time a person changes a label by hand.
 
 ## One port per forge, shaped by Fournil's verbs
 
-GitHub and GitLab differ on scoped labels,
-checks versus pipelines, dependency links and group milestones. A port mirroring either API would
-make the other adapter a translation layer; a port listing what Fournil needs keeps both adapters
-honest. Several forges at once are several adapters behind the same port.
+GitHub and GitLab differ on scoped labels, checks versus pipelines, and dependency links. A port
+mirroring either API would make the other adapter a translation layer; a port listing what Fournil
+needs keeps both adapters honest. Several forges at once are several adapters behind the same port.
 
 ## A ticket is one repository
 
@@ -126,14 +125,14 @@ agent's last message.
 
 ## What a run used is counted on the way to its model, not from what it says
 
-The agent's commands run as the engine's user and can write to the engine's output, and the
-author's and the releaser's extensions run inside the engine: whatever the engine reports, on its
-output or through any channel the run's processes reach, the agent can forge. The provider's own
-reports are counted per key, after the fact, and cannot stop a run halfway through its budget.
-The [model gateway](/architecture/model-gateway/) sits on the only path from a run to its model
-and holds the credential the run never gets, so the usage it reads in the provider's answers is
-the provider's, and it refuses the next call once the budget is spent. It costs a hop on every
-call and a component to deploy for the run pods.
+The agent's commands run as the engine's user and can write to the engine's output, and the author's
+extensions run inside the engine: whatever the engine reports, on its output or through any channel
+the run's processes reach, the agent can forge. The provider's own reports are counted per key,
+after the fact, and cannot stop a run halfway through its budget. The [model
+gateway](/architecture/model-gateway/) sits on the only path from a run to its model and holds the
+credential the run never gets, so the usage it reads in the provider's answers is the provider's,
+and it refuses the next call once the budget is spent. It costs a hop on every call and a component
+to deploy for the run pods.
 
 ## The run pods' gateway is a process of its own
 
@@ -243,44 +242,25 @@ calling merge itself. The forge evaluates branch protection at the moment of the
 seconds before, and a repository that requires a human approval gets "merged as soon as a person
 approves" without Fournil knowing its rules.
 
-## A closed milestone triggers the release
+## The label alone starts a ticket
 
-One path covers both modes: `auto_release` only
-decides who closes the milestone. A person closing it is an explicit decision, which removes the
-race with a ticket added at the last moment and the case of a freshly created, still empty
-milestone.
+A person who reads an issue and sets `fournil::ready` has decided it is worth doing, and that is
+all Fournil waits for: a second condition, on how the team plans its issues, would leave a
+labelled ticket waiting for a reason its label does not show. How a team groups its issues, and
+when it ships what was merged, stay its own business.
 
-## An agent makes the release commit, the repository's CI publishes
+## Tickets run in the order they were labelled
 
-What a release bumps
-depends on the stack (`pyproject.toml` and `uv.lock`, `Cargo.toml`, a chart's `Chart.yaml`), and
-no convention for it is shared widely enough for Fournil to require one of the repositories it
-manages. The releaser is an agent, so it reads how the repository releases from its own skill or
-`AGENTS.md`, and falls back on the ecosystem's standard tools. It runs in the sandbox like the
-author, without a forge credential, and its commit reaches the default branch through a pull
-request: the repository's CI checks it, and a person merges it, since the version manifests are
-sensitive paths. Building and publishing the artifacts stays with the repository's CI, started by
-the tag: Fournil holds no registry credential and runs no build step on the operator side. The
-tag goes on the merge commit, because a squash or a merge commit is not the commit the releaser
-made.
+The time `fournil::ready` was last applied orders the queue. It is on the forge, so a restart
+keeps the order, and a person changes it with the gesture they know: setting the label again
+sends a ticket to the back. An issue's number would order the queue by when the need was
+written down, not by when someone decided to work on it.
 
-## A release run goes on in the background
+## A dependency is judged on its merge alone
 
-It takes as long as an agent takes; run within the
-tick, it would hold every ticket of every repository until it ended. The circuit keeps the run
-in memory, so a restart only starts it again.
-
-## Release notes come from git, written by the releaser and checked by Fournil
-
-The tag
-contains everything merged on the default branch; notes built from the milestone's issues would
-leave out whatever landed outside it. The releaser writes them for the project's users, from the
-pull requests merged since the previous tag, listed when the release run starts. A note is
-published to the outside and must not invent anything, so each line cites its pull requests,
-Fournil checks the citations against that list before anything is published, renders the links
-itself, and puts the note in the release pull request for a person to read and edit before
-merging. A note that does not check out falls back on the pull requests' titles and labels,
-which a model does not write.
+A dependency still open leaves its dependents `blocked`, whether or not anyone started it:
+Fournil does not guess that a dependency nobody labelled will never come, since a person can
+label or merge it at any time.
 
 ## A budget counts in one unit
 

@@ -13,9 +13,7 @@ use domain::outcome::Role;
 use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{Engine, Invocation};
 use domain::ports::gateway::GatewayAccess;
-use domain::run::{
-    Model, ModelAccess, Prices, ReleaseSpec, RunDirs, RunId, RunModel, RunSpec, SessionId,
-};
+use domain::run::{Model, ModelAccess, Prices, RunDirs, RunId, RunModel, RunSpec, SessionId};
 use domain::secret::Secret;
 
 pub use binary::BinaryError;
@@ -55,8 +53,7 @@ const ISOLATED: [&str; 5] = [
     "--no-mcp",
     "--no-approve",
 ];
-/// The author and the releaser follow the repository's own instructions, those it gates
-/// behind project trust included.
+/// The author follows the repository's own instructions, those it gates behind project trust included.
 const TRUSTED: &str = "--approve";
 /// Where pi keeps its sessions in the agent directory, one directory per working directory:
 /// `sessions/<workspace>/<time>_<session>.jsonl`.
@@ -252,7 +249,7 @@ impl Pi {
         ];
         match role {
             Role::SpecCheck | Role::Reviewer => args.extend(ISOLATED.map(str::to_owned)),
-            Role::Author | Role::Releaser => args.push(TRUSTED.to_owned()),
+            Role::Author => args.push(TRUSTED.to_owned()),
         }
         args
     }
@@ -294,29 +291,6 @@ impl Engine for Pi {
             secret_env,
             stdin: Some(prompt::message(spec, &dirs.mirrors, broker)),
             files: Self::files(&spec.model, gateway, broker),
-        }
-    }
-
-    fn release_invocation(
-        &self,
-        spec: &ReleaseSpec,
-        engine_state: &Path,
-        gateway: &GatewayAccess,
-    ) -> Invocation {
-        let role = Role::Releaser;
-        Invocation {
-            program: self.program.clone(),
-            args: Self::common_args(
-                role,
-                &spec.model,
-                engine_state,
-                &spec.run,
-                prompt::system(role, false),
-            ),
-            env: vec![(OFFLINE.to_owned(), "1".to_owned())],
-            secret_env: vec![model_credential(&spec.model, gateway)],
-            stdin: Some(prompt::release_message(spec)),
-            files: Self::files(&spec.model, gateway, None),
         }
     }
 

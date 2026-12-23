@@ -1,5 +1,4 @@
 use domain::outcome::ReviewComment;
-use domain::release::{NoteLine, NoteSection, ReleaseNote, SectionKind};
 use serde_json::json;
 
 use super::*;
@@ -162,35 +161,6 @@ fn reads_a_spec_checks_questions() {
             ..
         }) if questions == ["Which currency?"]
     ));
-}
-
-#[test]
-fn reads_a_releasers_note() {
-    let text = fenced(&json!({"outcome": "done", "note": {"sections": [
-        {"section": "features", "lines": [{"text": "Carts", "pull_requests": [8, 9]}]},
-    ]}}));
-
-    let event = ending(Role::Releaser, &text).unwrap();
-
-    let Some(EngineEvent::Finished {
-        outcome: Outcome::Releaser(ReleaserOutcome::Done { note }),
-        ..
-    }) = event
-    else {
-        panic!("no note: {event:?}");
-    };
-    assert_eq!(
-        note,
-        ReleaseNote {
-            sections: vec![NoteSection {
-                section: SectionKind::Features,
-                lines: vec![NoteLine {
-                    text: "Carts".into(),
-                    pull_requests: vec![8, 9],
-                }],
-            }],
-        }
-    );
 }
 
 #[test]

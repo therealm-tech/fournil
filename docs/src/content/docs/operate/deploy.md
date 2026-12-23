@@ -92,11 +92,11 @@ super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil
 ```
 
 `database.url` names the owner, which only `fournil migrate` connects as; `fournil standalone`
-connects as the scheduler's role and the UI's, and `fournil ui` as the UI's, each role with its
-own password file. The [configuration reference](/reference/configuration/) lists every other key: auto-merge and
-auto-release, the runners, the timings, the chat webhooks and the login providers. A key pair
-seals the workspaces' model credentials: the web UI is given only its public key, which seals,
-and the loop of `fournil standalone` its private key, which alone opens them.
+connects as the scheduler's role and the UI's, and `fournil ui` as the UI's, each role with its own
+password file. The [configuration reference](/reference/configuration/) lists every other key:
+auto-merge, the runners, the timings, the chat webhooks and the login providers. A key pair seals
+the workspaces' model credentials: the web UI is given only its public key, which seals, and the
+loop of `fournil standalone` its private key, which alone opens them.
 
 ```sh
 fournil key-pair --private-key-file /run/secrets/fournil-model-credentials.pem --public-key-file /run/secrets/fournil-model-credentials.pub
@@ -175,10 +175,9 @@ to it, and give it a [model provider and its defaults](/use/models-and-budgets/)
 
 ## Starting a ticket
 
-A maintainer, an account with the triage role or more, starts a ticket by labelling an issue that
-has a milestone `fournil::ready`; the label then shows where the ticket stands
-([Ticket lifecycle](/workflow/ticket-lifecycle/)). Removing the `fournil::*` label cancels
-it.
+A maintainer, an account with the triage role or more, starts a ticket by labelling an issue
+`fournil::ready`; the label then shows where the ticket stands ([Ticket
+lifecycle](/workflow/ticket-lifecycle/)). Removing the `fournil::*` label cancels it.
 
 The maintainer picks a profile of the workspace for a ticket with its label
 `fournil::profile::<name>`: the ticket's runs then take the profile's models for the roles it

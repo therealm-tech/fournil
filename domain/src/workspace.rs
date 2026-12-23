@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use uuid::Uuid;
 
-use crate::budget::{Amount, Budget};
+use crate::budget::Budget;
 use crate::outcome::Role;
 use crate::repo::RepoRef;
 
@@ -16,21 +16,18 @@ pub struct ModelChoice {
     pub model: String,
 }
 
-/// What a ticket with no profile label runs with, and what a release run does.
+/// What a ticket with no profile label runs with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Defaults {
-    /// A model for every role, the releaser's included.
+    /// A model for every role.
     pub models: BTreeMap<Role, ModelChoice>,
     pub budget: Budget,
-    /// The most one release run may spend.
-    pub per_release: Amount,
 }
 
 /// What a ticket whose label names it runs with.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Profile {
-    /// Some of the spec check's, the author's and the reviewer's: the others follow the
-    /// defaults.
+    /// Some roles' models: the others follow the defaults.
     pub models: BTreeMap<Role, ModelChoice>,
     pub budget: Budget,
 }

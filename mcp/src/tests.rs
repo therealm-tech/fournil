@@ -1,5 +1,4 @@
 use domain::ports::forge::MockTickets;
-use domain::ticket::Milestone;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -53,7 +52,6 @@ fn cart() -> CreateTicketParams {
         title: "Add a cart".into(),
         description: "Users keep items for later.".into(),
         acceptance_criteria: vec!["an item added stays in the cart".into()],
-        milestone: "1.2.0".into(),
         depends_on: vec![
             dependency("github", "acme/shop", 12),
             dependency("corp", "platform/auth", 3),
@@ -61,23 +59,9 @@ fn cart() -> CreateTicketParams {
     }
 }
 
-fn milestone(title: &str, open: bool) -> Milestone {
-    Milestone {
-        id: 1,
-        title: title.into(),
-        open,
-        open_issues: 2,
-        closed_issues: 5,
-    }
-}
-
-/// A forge whose `acme/shop` has the open milestone `1.2.0` and a closed `1.1.0`, and whose
-/// dependencies all answer `status`.
+/// A forge whose dependencies all answer `status`.
 fn forge(status: DependencyStatus) -> MockTickets {
     let mut tickets = MockTickets::new();
-    tickets.expect_milestones().returning(|_| {
-        Box::pin(async { Ok(vec![milestone("1.1.0", false), milestone("1.2.0", true)]) })
-    });
     tickets
         .expect_dependency()
         .returning(move |_| Box::pin(async move { Ok(status) }));
@@ -115,45 +99,6 @@ async fn lists_the_projects_and_their_repositories() {
 }
 
 #[tokio::test]
-async fn lists_only_the_open_milestones_of_a_repository() {
-    let server = server(forge(DependencyStatus::Open));
-    let params = RepositoryParams {
-        forge: "github".into(),
-        path: "acme/shop".into(),
-    };
-
-    let milestones = server.list_milestones(Parameters(params)).await;
-
-    assert_eq!(
-        milestones.map(|json| json.0),
-        Ok(MilestoneList {
-            milestones: vec![MilestoneView {
-                title: "1.2.0".into(),
-                open_issues: 2,
-                closed_issues: 5,
-            }]
-        })
-    );
-}
-
-#[tokio::test]
-async fn refuses_to_list_the_milestones_of_a_repository_it_does_not_manage() {
-    let mut tickets = MockTickets::new();
-    tickets.expect_milestones().never();
-    let params = RepositoryParams {
-        forge: "github".into(),
-        path: "acme/secret".into(),
-    };
-
-    let milestones = server(tickets).list_milestones(Parameters(params)).await;
-
-    assert_eq!(
-        milestones.map(|json| json.0),
-        Err("github:acme/secret is not a repository fournil manages: call `list_projects`".into())
-    );
-}
-
-#[tokio::test]
 async fn opens_the_issue_and_links_it() {
     let mut tickets = forge(DependencyStatus::Open);
     let expected = TicketDraft {
@@ -161,7 +106,6 @@ async fn opens_the_issue_and_links_it() {
         title: "Add a cart".into(),
         description: "Users keep items for later.".into(),
         acceptance_criteria: vec!["an item added stays in the cart".into()],
-        milestone: "1.2.0".into(),
         depends_on: vec![
             ticket("github", "acme/shop", 12),
             ticket("corp", "platform/auth", 3),
@@ -229,38 +173,6 @@ async fn refuses_a_dependency_outside_the_tickets_project() {
 }
 
 #[tokio::test]
-async fn refuses_a_milestone_that_is_not_open_and_names_the_open_ones() {
-    let params = CreateTicketParams {
-        milestone: "1.1.0".into(),
-        ..cart()
-    };
-
-    let created = create(never_creating(forge(DependencyStatus::Open)), params).await;
-
-    assert_eq!(
-        created,
-        Err(
-            "github:acme/shop has no open milestone `1.1.0`; its open milestones are: 1.2.0".into()
-        )
-    );
-}
-
-#[tokio::test]
-async fn asks_for_a_milestone_to_be_created_when_the_repository_has_none_open() {
-    let mut tickets = MockTickets::new();
-    tickets
-        .expect_milestones()
-        .returning(|_| Box::pin(async { Ok(vec![milestone("1.1.0", false)]) }));
-
-    let created = create(never_creating(tickets), cart()).await;
-
-    assert_eq!(
-        created,
-        Err("github:acme/shop has no open milestone `1.2.0`; it has none: ask the user to create one".into())
-    );
-}
-
-#[tokio::test]
 async fn refuses_a_dependency_closed_without_a_merge() {
     let statuses = [DependencyStatus::Closed, DependencyStatus::NotPlanned];
 
@@ -281,9 +193,6 @@ async fn refuses_a_dependency_closed_without_a_merge() {
 #[tokio::test]
 async fn refuses_a_dependency_that_does_not_exist() {
     let mut tickets = MockTickets::new();
-    tickets
-        .expect_milestones()
-        .returning(|_| Box::pin(async { Ok(vec![milestone("1.2.0", true)]) }));
     tickets
         .expect_dependency()
         .returning(|_| Box::pin(async { Err(PortError::NotFound("issue".into())) }));
@@ -364,7 +273,7 @@ async fn offers_its_tools_with_closed_input_schemas() {
     let tools = answers[1]["result"]["tools"].as_array().unwrap();
     let mut names: Vec<_> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort_unstable();
-    assert_eq!(names, ["create_ticket", "list_milestones", "list_projects"]);
+    assert_eq!(names, ["create_ticket", "list_projects"]);
     let create = tools.iter().find(|t| t["name"] == "create_ticket").unwrap();
     assert_eq!(create["inputSchema"]["additionalProperties"], false);
 }
@@ -376,7 +285,7 @@ async fn answers_a_refused_call_with_a_tool_error_the_agent_reads() {
         "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": "create_ticket", "arguments": {
             "forge": "github", "path": "acme/shop", "title": "Add a cart",
-            "description": "", "acceptance_criteria": [], "milestone": "1.2.0",
+            "description": "", "acceptance_criteria": [],
         }},
     });
 

@@ -141,8 +141,6 @@ function Aside({ ticket }: { ticket: TicketResponse }) {
       <section className="box" aria-label="Details">
         <h2>Details</h2>
         <dl className="kv">
-          <dt>Milestone</dt>
-          <dd>{ticket.milestoneTitle ?? "None"}</dd>
           <dt>Blocks</dt>
           <dd>
             <TicketList ticketIds={ticket.blocks} />
@@ -201,13 +199,7 @@ export function Ticket() {
   const { data: repository } = useRepository(ticket.data?.repositoryId);
   return (
     <main className="page">
-      <BackLink
-        parent={href("/", {
-          project: repository?.projectName,
-          milestone: ticket.data?.milestoneTitle ?? undefined,
-        })}
-        parentLabel="Board"
-      />
+      <BackLink parent={href("/", { project: repository?.projectName })} parentLabel="Board" />
       <Loaded query={ticket}>
         {(current) => (
           <>

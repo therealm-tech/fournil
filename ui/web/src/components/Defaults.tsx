@@ -27,8 +27,6 @@ export function budgetDraft(budget: BudgetResponse | null | undefined): BudgetDr
     perTicket: draftAmount(budget.perTicket),
     attempts: String(budget.attempts),
     perDay: draftAmount(budget.perDay),
-    perMilestone: draftAmount(budget.perMilestone),
-    perRelease: draftAmount(budget.perRelease),
   };
 }
 
@@ -57,17 +55,15 @@ export function defaultsRequest(
   models: RoleModels,
   budget: BudgetDraft,
 ): UpdateDefaultsRequest | undefined {
-  const { specCheck, author, reviewer, releaser } = models;
-  if (!specCheck || !author || !reviewer || !releaser) return undefined;
+  const { specCheck, author, reviewer } = models;
+  if (!specCheck || !author || !reviewer) return undefined;
   return {
-    models: { specCheck, author, reviewer, releaser },
+    models: { specCheck, author, reviewer },
     budget: {
       unit: budget.unit,
       perTicket: Number(budget.perTicket),
       attempts: Number(budget.attempts),
       perDay: amount(budget.perDay),
-      perMilestone: amount(budget.perMilestone),
-      perRelease: Number(budget.perRelease),
     },
   };
 }
@@ -92,7 +88,6 @@ export function DefaultModelFields({
             label={ROLE_LABELS[role]}
             choices={choices}
             value={models[role]}
-            {...(role === "releaser" ? { hint: "A release has no issue: always this model." } : {})}
             onChange={(choice) => onChange({ ...models, [role]: choice })}
           />
         ))}
@@ -124,8 +119,8 @@ export function DefaultsForm({
   return (
     <form className="stack-l" onSubmit={submit}>
       <DefaultModelFields choices={choices} models={models} onChange={setModels} />
-      <BudgetFields draft={budget} release onChange={setBudget} />
-      <p className="meta">For tickets without a profile label, and for releases.</p>
+      <BudgetFields draft={budget} onChange={setBudget} />
+      <p className="meta">For tickets without a profile label.</p>
       <span className="row">
         <button type="submit" className="button primary" disabled={save.isPending}>
           Save

@@ -7,10 +7,7 @@ import {
   zGetApiV1WorkspacesByWorkspaceSlugCostsResponse,
   zGetApiV1WorkspacesByWorkspaceSlugEventsResponse,
   zGetApiV1WorkspacesByWorkspaceSlugMessagesResponse,
-  zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesByMilestoneTitleResponse,
-  zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesResponse,
   zGetApiV1WorkspacesByWorkspaceSlugProjectsResponse,
-  zGetApiV1WorkspacesByWorkspaceSlugReleasesResponse,
   zGetApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdResponse,
   zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
   zGetApiV1WorkspacesByWorkspaceSlugRunsByRunIdResponse,
@@ -24,7 +21,6 @@ import type {
   EventsQuery,
   MessagesQuery,
   Page,
-  ReleasesQuery,
   RepositoryResponse,
   RunsQuery,
   TicketsQuery,
@@ -37,8 +33,6 @@ export const MAX_PAGE = 100;
 export const LIVE_KEYS = [
   "projects",
   "repositories",
-  "milestones",
-  "milestone",
   "tickets",
   "ticket",
   "runs",
@@ -46,7 +40,6 @@ export const LIVE_KEYS = [
   "messages",
   "events",
   "costs",
-  "releases",
 ] as const;
 
 function nextPage<Item>(last: Page<Item>): number | undefined {
@@ -149,37 +142,6 @@ export function useRepository(repositoryId: string | undefined) {
   });
 }
 
-export function useMilestones(projectName: string | undefined, state?: "open" | "closed") {
-  const { slug } = useWorkspace();
-  return useQuery({
-    queryKey: ["milestones", slug, projectName, state],
-    queryFn: ({ signal }) =>
-      getJson(
-        withQuery(workspaceApiPath(slug, "projects", projectName ?? "", "milestones"), {
-          state,
-          perPage: 20,
-        }),
-        zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesResponse,
-        signal,
-      ),
-    enabled: projectName !== undefined,
-  });
-}
-
-export function useMilestone(projectName: string | undefined, title: string | undefined) {
-  const { slug } = useWorkspace();
-  return useQuery({
-    queryKey: ["milestone", slug, projectName, title],
-    queryFn: ({ signal }) =>
-      getJson(
-        workspaceApiPath(slug, "projects", projectName ?? "", "milestones", title ?? ""),
-        zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameMilestonesByMilestoneTitleResponse,
-        signal,
-      ),
-    enabled: projectName !== undefined && title !== undefined,
-  });
-}
-
 export function useTicketPages(query: TicketsQuery, perPage: number, enabled = true) {
   const { slug } = useWorkspace();
   return useInfiniteQuery({
@@ -197,7 +159,7 @@ export function useTicketPages(query: TicketsQuery, perPage: number, enabled = t
   });
 }
 
-/** Every ticket of the query: only for one a milestone or a state keeps small. */
+/** Every ticket of the query: only for one its states keep small. */
 export function useAllTickets(query: TicketsQuery, enabled = true) {
   const { slug } = useWorkspace();
   return useQuery({
@@ -415,25 +377,5 @@ export function useCosts(query: CostsQuery, enabled = true) {
         signal,
       ),
     enabled,
-  });
-}
-
-/**
- * Every release of the query. A person may edit a release note on the forge, which no event
- * announces: they are read again every minute.
- */
-export function useReleases(query: ReleasesQuery, enabled = true) {
-  const { slug } = useWorkspace();
-  return useQuery({
-    queryKey: ["releases", slug, query],
-    queryFn: ({ signal }) =>
-      allPages(
-        workspaceApiPath(slug, "releases"),
-        query,
-        zGetApiV1WorkspacesByWorkspaceSlugReleasesResponse,
-        signal,
-      ),
-    enabled,
-    refetchInterval: 60_000,
   });
 }

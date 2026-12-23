@@ -62,7 +62,7 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | workspace content | an old link leading to another workspace | a slug stays its workspace's for good, and taken by none once it is deleted |
 | workspace slugs | an account listing them through `slug-taken` | slugs are not secret: one grants nothing without a membership |
 | workspace content | an account attaching repositories it should not read | only an instance admin attaches, and lists the instance's repositories |
-| workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays, and a run or a message through the workspace it was charged to: tickets, runs, messages, releases, milestones, projects and events of a repository it never held stay out |
+| workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays, and a run or a message through the workspace it was charged to: tickets, runs, messages, projects and events of a repository it never held stay out |
 | workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the Docker runner: a container of its own per run, mounting nothing of the host, on a network that keeps it from the others; the local runner gives none, its agents reading what Fournil's account reads ([Limitations](/security/limitations/)) |
 | workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
@@ -103,7 +103,6 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | workspace content | a run started while its repository changes workspace | a run, its end and its broker messages show to the workspace they were charged to alone; the stays decide only for events that name no workspace |
 | budgets | an outsider labelling an issue with a costly profile | a profile label counts only when someone with triage access or more applied it last |
 | a deleted workspace's data | another workspace attaching the repository | the purge erases the deleted workspace's runs, and keeps what the other makes |
-| a deleted workspace's data | a release run still being prepared when the purge comes | its manifest, naming its workspace, is written before anything is prepared, so the purge cancels it, being prepared or running, and erases its directory |
 | database | a component's role password leaked, or the component taken over | the role reaches its component's tables alone, never the schema; only `fournil migrate` holds the owner's password, and no long-running process does: in the Docker Compose mode, each service mounts its own secrets alone |
 | database | a role's password in the server's logs, or in Fournil's | `fournil migrate` sends a SCRAM-SHA-256 verifier it computes itself, never the password, and logs none of the statements it runs |
 | database | a component started on a schema its build does not know | it checks the schema's version first and refuses to start |

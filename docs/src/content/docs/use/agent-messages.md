@@ -13,8 +13,8 @@ event log. To read them, with who read each:
 fournil messages --state-dir /var/lib/fournil --project shop
 ```
 
-`--repository`, `--issue`, `--run` and `--milestone` narrow it down, and `--format json` prints
-the events themselves, one per line.
+`--repository`, `--issue` and `--run` narrow it down, and `--format json` prints the events
+themselves, one per line.
 
 [Command line](/reference/command-line/#fournil-messages) lists every option, and
 [Broker](/architecture/broker/) how the messages travel.

@@ -40,7 +40,6 @@ const ROLE_TONES: Record<RoleResponse, Tone> = {
   spec_check: "todo",
   author: "run",
   reviewer: "ship",
-  releaser: "todo",
 };
 
 export function RoleChip({ role }: { role: RoleResponse }) {

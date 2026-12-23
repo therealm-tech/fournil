@@ -57,7 +57,7 @@ describe("Flow", () => {
     ]);
   });
 
-  it("sums up the milestone in tiles", async () => {
+  it("sums up the project in tiles", async () => {
     renderAt("/w/acme/flow");
 
     await screen.findByRole("region", { name: "A person decides" });
@@ -66,17 +66,20 @@ describe("Flow", () => {
       ["In flight", "Slots busy", "Needs a person", "Merged"].map(
         (label) => screen.getByText(label, { selector: "dt" }).closest(".tile")?.textContent,
       ),
-    ).toEqual(["In flight7", "Slots busy2 / 7", "Needs a person3", "Merged1 / 11"]);
+    ).toEqual(["In flight7", "Slots busy2 / 7", "Needs a person3", "Merged2"]);
   });
 
-  it("counts the merged tickets of the milestone against its total, latest first", async () => {
+  it("counts the merged tickets, latest first", async () => {
     renderAt("/w/acme/flow");
 
     const merged = await screen.findByRole("region", { name: "Merged" });
 
-    expect(merged).toHaveTextContent("1 of 11");
-    expect(within(merged).getByRole("link")).toHaveTextContent("#142 Idempotency keys on payouts");
-    expect(merged).toHaveTextContent("0.4.0 ships at 11");
+    expect(merged).toHaveTextContent(/^5Merged2/);
+    expect(
+      within(merged)
+        .getAllByRole("link")
+        .map((link) => link.textContent),
+    ).toEqual(["#142 Idempotency keys on payouts merged", "#132 Rate limit headers merged"]);
   });
 
   it("fills a free slot when the update stream reports an event", async () => {
@@ -96,15 +99,5 @@ describe("Flow", () => {
         { timeout: 3000 },
       ),
     ).toHaveTextContent("#146 Refund button on the order page");
-  });
-
-  it("shows the release waiting for its merge when no milestone is open", async () => {
-    const data = sampleData();
-    data.milestones = data.milestones.filter((milestone) => milestone.state === "closed");
-
-    renderAt("/w/acme/flow", data);
-
-    const release = await screen.findByRole("region", { name: "0.3.2 in api on github" });
-    expect(within(release).getByText("to merge")).toBeInTheDocument();
   });
 });

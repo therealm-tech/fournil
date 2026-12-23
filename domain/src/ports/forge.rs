@@ -4,11 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use super::PortResult;
 use crate::outcome::{ReviewComment, Verdict};
-use crate::release::Release;
 use crate::repo::{ForgeId, RepoRef};
 use crate::run::{CommitId, GitRemote, RunId};
 use crate::ticket::{
-    Account, Comment, DependencyStatus, Issue, Milestone, TicketDraft, TicketId, TicketState,
+    Account, Comment, DependencyStatus, Issue, TicketDraft, TicketId, TicketState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -81,31 +80,6 @@ pub struct RepositoryInfo {
     pub required_check: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MergedPullRequest {
-    pub number: u64,
-    pub title: String,
-    pub labels: Vec<String>,
-    pub url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReleaseDraft {
-    /// `v` and the milestone's title, as [`Release::tag`] writes it.
-    pub tag: String,
-    pub target: CommitId,
-    pub notes: String,
-}
-
-/// A release the forge published, as it stands now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PublishedRelease {
-    pub url: String,
-    /// Its notes, as a person may have edited them since.
-    pub notes: String,
-    pub published_at: Option<jiff::Timestamp>,
-}
-
 /// The issues: what the puller reads, the scheduler labels and comments, `fournil mcp` creates.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Tickets: Send + Sync {
@@ -142,9 +116,6 @@ pub trait Tickets: Send + Sync {
 
     /// Opens the issue with no `fournil::*` label: setting `ready` is a maintainer's call.
     fn create(&self, draft: &TicketDraft) -> impl Future<Output = PortResult<TicketId>> + Send;
-
-    fn milestones(&self, repo: &RepoRef)
-    -> impl Future<Output = PortResult<Vec<Milestone>>> + Send;
 }
 
 /// The pull requests, all written by the publisher.
@@ -173,26 +144,6 @@ pub trait ChangeRequests: Send + Sync {
 
     fn rerun_ci(&self, pull_request: &PullRequestId)
     -> impl Future<Output = PortResult<()>> + Send;
-
-    /// The pull request of the release branch [`Release::branch`], whatever its state.
-    fn release_pull_request(
-        &self,
-        release: &Release,
-    ) -> impl Future<Output = PortResult<Option<PullRequest>>> + Send;
-
-    /// Opens the pull request of the pushed release branch, or updates the open one. fournil
-    /// never enables auto-merge on it: a person merges a release.
-    fn open_release_pull_request(
-        &self,
-        release: &Release,
-        draft: &PullRequestDraft,
-    ) -> impl Future<Output = PortResult<PullRequest>> + Send;
-
-    /// The description of a pull request, as a person may have edited it.
-    fn pull_request_body(
-        &self,
-        pull_request: &PullRequestId,
-    ) -> impl Future<Output = PortResult<String>> + Send;
 
     /// Posts the verdict of the review run `run` as a comment, never as an approval. Posting
     /// the verdict of a run already on the pull request does nothing.
@@ -225,60 +176,8 @@ pub trait Repositories: Send + Sync {
     ) -> impl Future<Output = PortResult<Vec<RepositoryInfo>>> + Send;
 }
 
-/// Milestones closing into releases.
-#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
-pub trait Releases: Send + Sync {
-    fn commit_ci(
-        &self,
-        repo: &RepoRef,
-        commit: &CommitId,
-    ) -> impl Future<Output = PortResult<CiStatus>> + Send;
-
-    fn close_milestone(
-        &self,
-        repo: &RepoRef,
-        milestone: u64,
-    ) -> impl Future<Output = PortResult<()>> + Send;
-
-    /// The commit a tag points to, or `None` when there is no such tag.
-    fn tag(
-        &self,
-        repo: &RepoRef,
-        name: &str,
-    ) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
-
-    /// The pull requests merged on the default branch after `since_tag`, or ever.
-    fn merged_pull_requests(
-        &self,
-        repo: &RepoRef,
-        since_tag: Option<String>,
-    ) -> impl Future<Output = PortResult<Vec<MergedPullRequest>>> + Send;
-
-    /// The commit a merged pull request landed as on its base branch, `None` while it is not
-    /// merged: the merge commit, or the squashed or rebased commit.
-    fn merge_commit(
-        &self,
-        pull_request: &PullRequestId,
-    ) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
-
-    /// The forge's release of the tag `tag`, `None` when there is none.
-    fn published_release(
-        &self,
-        repo: &RepoRef,
-        tag: &str,
-    ) -> impl Future<Output = PortResult<Option<PublishedRelease>>> + Send;
-
-    /// Creates the tag on the target and publishes the release in one forge call, so the tag
-    /// never exists without its release; an existing release is left as it is.
-    fn publish_release(
-        &self,
-        repo: &RepoRef,
-        draft: &ReleaseDraft,
-    ) -> impl Future<Output = PortResult<String>> + Send;
-}
-
 /// A forge behind the verbs fournil needs. Every argument names its forge in a [`RepoRef`]:
 /// one adapter serves one forge, and the binary routes each call to the adapter of its forge.
-pub trait Forge: Tickets + ChangeRequests + Repositories + Releases {}
+pub trait Forge: Tickets + ChangeRequests + Repositories {}
 
-impl<T: Tickets + ChangeRequests + Repositories + Releases> Forge for T {}
+impl<T: Tickets + ChangeRequests + Repositories> Forge for T {}

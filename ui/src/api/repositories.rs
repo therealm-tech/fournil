@@ -33,7 +33,6 @@ pub struct RepositoryResponse {
     pub concurrency: u32,
     pub active_runs: u32,
     pub auto_merge: bool,
-    pub auto_release: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -96,7 +95,6 @@ fn repository(view: &View<'_>, config: &RepositoryConfig) -> RepositoryResponse 
         concurrency: config.concurrency.get(),
         active_runs: u32::try_from(active_runs).unwrap_or(u32::MAX),
         auto_merge: config.auto_merge,
-        auto_release: config.auto_release.enabled,
     }
 }
 

@@ -1,7 +1,7 @@
 //! A workspace's defaults and its profiles: the model each role runs on, by provider, and a
-//! budget. The defaults give every role a model and carry the release budget; a profile sets
-//! some roles' models, never the releaser's, and a budget of its own. Whether a model exists
-//! and has a price is the caller's to check: the store keeps the shape.
+//! budget. The defaults give every role a model; a profile sets some roles' models, and a budget
+//! of its own. Whether a model exists and has a price is the caller's to check: the store keeps
+//! the shape.
 
 #[cfg(test)]
 mod tests;
@@ -26,17 +26,10 @@ pub enum ModelRole {
     SpecCheck,
     Author,
     Reviewer,
-    /// The defaults' only.
-    Releaser,
 }
 
 impl ModelRole {
-    pub const ALL: [Self; 4] = [
-        Self::SpecCheck,
-        Self::Author,
-        Self::Reviewer,
-        Self::Releaser,
-    ];
+    pub const ALL: [Self; 3] = [Self::SpecCheck, Self::Author, Self::Reviewer];
 
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -44,7 +37,6 @@ impl ModelRole {
             Self::SpecCheck => "spec_check",
             Self::Author => "author",
             Self::Reviewer => "reviewer",
-            Self::Releaser => "releaser",
         }
     }
 
@@ -64,8 +56,6 @@ pub struct ModelChoice {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProfileSettings {
     pub budget: Budget,
-    /// The most one release run may spend: the defaults' only, which they always have.
-    pub per_release: Option<Amount>,
     pub models: BTreeMap<ModelRole, ModelChoice>,
 }
 
@@ -111,8 +101,6 @@ struct ProfileRow {
     per_ticket: String,
     attempts: i32,
     daily: Option<String>,
-    per_milestone: Option<String>,
-    per_release: Option<String>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
     total: i64,
@@ -170,7 +158,6 @@ impl ProfileRow {
             "tokens" => Unit::Tokens,
             _ => Unit::Usd,
         };
-        let optional = |text: Option<String>| text.map(|t| amount(unit, &t)).transpose();
         let attempts = u32::try_from(self.attempts)
             .ok()
             .and_then(NonZeroU32::new)
@@ -183,10 +170,8 @@ impl ProfileRow {
                     unit,
                     per_ticket: amount(unit, &self.per_ticket)?,
                     attempts,
-                    daily: optional(self.daily)?,
-                    per_milestone: optional(self.per_milestone)?,
+                    daily: self.daily.map(|d| amount(unit, &d)).transpose()?,
                 },
-                per_release: optional(self.per_release)?,
                 models,
             },
             created_at: timestamp(self.created_at),
@@ -240,8 +225,6 @@ impl Profiles {
             .bind(numeric(budget.per_ticket))
             .bind(attempts(budget.attempts))
             .bind(budget.daily.map(numeric))
-            .bind(budget.per_milestone.map(numeric))
-            .bind(settings.per_release.map(numeric))
             .fetch_one(&mut *tx)
             .await?;
         replace_models(&mut tx, workspace, id, &settings.models).await?;
@@ -301,7 +284,6 @@ impl Profiles {
             .bind(numeric(budget.per_ticket))
             .bind(attempts(budget.attempts))
             .bind(budget.daily.map(numeric))
-            .bind(budget.per_milestone.map(numeric))
             .fetch_one(&mut *tx)
             .await?;
         replace_models(&mut tx, workspace, id, &settings.models).await?;
@@ -333,7 +315,6 @@ impl Profiles {
                 .bind(numeric(budget.per_ticket))
                 .bind(attempts(budget.attempts))
                 .bind(budget.daily.map(numeric))
-                .bind(budget.per_milestone.map(numeric))
                 .fetch_optional(&mut *tx)
                 .await?;
         let Some(id) = id else {

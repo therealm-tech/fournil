@@ -1,37 +1,28 @@
 import {
   useAllTickets,
   useCosts,
-  useMilestone,
-  useMilestones,
   useRepositories,
   useRepositoryIndex,
   useRuns,
 } from "../api/queries";
-import type {
-  MilestoneResponse,
-  ProjectResponse,
-  RepositoryResponse,
-  TicketSummaryResponse,
-} from "../api/types";
+import type { ProjectResponse, RepositoryResponse, TicketSummaryResponse } from "../api/types";
 import {
-  BOARD_STATES,
   boardOrder,
   countByGroup,
   GROUPS,
   type Group,
   groupOf,
   isGroup,
+  OPEN_STATES,
   oldestAttention,
   stateDetail,
 } from "../board";
 import { useNow } from "../clock";
 import { ConnectionsNotice } from "../components/ConnectionsNotice";
 import { Cost } from "../components/cost";
-import { MilestoneSwitcher } from "../components/MilestoneSwitcher";
 import { NoDefaults } from "../components/NoDefaults";
-import { NoOpenMilestone } from "../components/NoOpenMilestone";
 import { RepoPicker } from "../components/RepoPicker";
-import { Failure, Loaded, Loading } from "../components/states";
+import { Failure, Loading } from "../components/states";
 import { TicketTable } from "../components/TicketTable";
 import { Meter, Tile } from "../components/tile";
 import { href, joinList, splitList, useFilters } from "../filters";
@@ -40,16 +31,12 @@ import { useProject } from "../project";
 import { NO_COST } from "../spend";
 import { WorkspaceLink } from "../workspace";
 
-const DAY_MS = 86_400_000;
-
 function Tiles({
   project,
-  milestone,
   tickets,
   repositoryId,
 }: {
   project: ProjectResponse;
-  milestone: MilestoneResponse;
   tickets: TicketSummaryResponse[] | undefined;
   repositoryId: string | undefined;
 }) {
@@ -60,26 +47,17 @@ function Tiles({
   const spentToday = today.data?.items[0]?.cost;
   const runsToday = runs.data?.total;
   const live = runs.data?.items.filter((run) => run.end === null || run.end === undefined).length;
-  const { merged, total } = milestone.tickets;
   const waiting = tickets?.filter((ticket) => ticket.attention).length;
   const oldest = tickets ? oldestAttention(tickets) : undefined;
 
   return (
     <dl className="tiles" aria-label="Key figures">
       <Tile label="Cost today" value={<Cost cost={spentToday ?? NO_COST} />} meter={null} />
-      <Tile label="Milestone spend" value={<Cost cost={milestone.cost} />} meter={null} />
       <Tile
         label="Runs today"
         value={runsToday ?? "–"}
         meter={runsToday ? <Meter ratio={(live ?? 0) / runsToday} /> : null}
         note={live ? <span className="ember-text">{live}&nbsp;live</span> : undefined}
-      />
-      <Tile
-        label="Merged"
-        value={merged}
-        of={`/ ${total}`}
-        meter={<Meter ratio={total ? merged / total : 0} tone="ok" />}
-        note={`tickets in ${milestone.title}`}
       />
       <Tile
         label="Needs a person"
@@ -229,30 +207,20 @@ function Slots({ repositories }: { repositories: RepositoryResponse[] }) {
   );
 }
 
-function day(milestone: MilestoneResponse, now: Date): string | undefined {
-  if (!milestone.startedAt) return undefined;
-  return `day ${Math.floor(between(milestone.startedAt, now) / DAY_MS) + 1}`;
-}
-
-/** The board of the open milestone the URL names, or of the project's first open one. */
+/** The open tickets of the project, those that wait on a person first. */
 export function Board() {
   const { get, set } = useFilters();
   const { project, error } = useProject();
-  const now = useNow(60_000);
-  const open = useMilestones(project?.name, "open");
-  const title = get("milestone") ?? open.data?.items[0]?.title;
-  const milestone = useMilestone(project?.name, title);
   const repositoryId = get("repositoryId");
   const state = get("state");
   const selected = isGroup(state) ? state : undefined;
   const tickets = useAllTickets(
     {
       projectName: project?.name,
-      milestoneTitle: title,
-      state: BOARD_STATES,
+      state: OPEN_STATES,
       ...(repositoryId ? { repositoryId } : {}),
     },
-    project !== undefined && title !== undefined,
+    project !== undefined,
   );
   const repositories = useRepositories(project?.name);
   const repository = useRepositoryIndex(project?.name);
@@ -260,22 +228,6 @@ export function Board() {
 
   if (error) return <Failure error={error} />;
   if (project === undefined) return <Loading />;
-  const notices = (
-    <>
-      <ConnectionsNotice />
-      {project.defaultModels ? null : <NoDefaults />}
-    </>
-  );
-  if (open.data && title === undefined) {
-    return (
-      <main className="page">
-        <h1>Board</h1>
-        {notices}
-        <NoOpenMilestone project={project} />
-      </main>
-    );
-  }
-
   const all = tickets.data ? [...tickets.data].sort(boardOrder) : undefined;
   const rows = all?.filter((ticket) => !selected || groupOf(ticket.state)?.id === selected);
   const slotRepositories = (repositories.data ?? []).filter(
@@ -284,74 +236,53 @@ export function Board() {
 
   return (
     <main className="page">
-      {notices}
-      <Loaded query={milestone}>
-        {(current) => {
-          const days = day(current, now);
-          return (
-            <>
-              <div className="page-head">
-                <div className="page-title">
-                  <span className="meta">
-                    {project.name} / milestone {current.title}
-                    {days ? ` · ${days}` : ""}
-                  </span>
-                  <h1>Board</h1>
-                </div>
-                <div className="page-actions">
-                  <MilestoneSwitcher projectName={project.name} milestone={current} compact />
-                  <div className="picker-slot">
-                    <RepoPicker
-                      projectName={project.name}
-                      selected={picked}
-                      onChange={(ids) => set({ repositoryId: joinList(ids) })}
-                    />
-                  </div>
-                </div>
-              </div>
-              <Tiles
-                project={project}
-                milestone={current}
-                tickets={all}
-                repositoryId={repositoryId}
+      <ConnectionsNotice />
+      {project.defaultModels ? null : <NoDefaults />}
+      <div className="page-head">
+        <div className="page-title">
+          <span className="meta">{project.name}</span>
+          <h1>Board</h1>
+        </div>
+        <div className="page-actions">
+          <div className="picker-slot">
+            <RepoPicker
+              projectName={project.name}
+              selected={picked}
+              onChange={(ids) => set({ repositoryId: joinList(ids) })}
+            />
+          </div>
+        </div>
+      </div>
+      <Tiles project={project} tickets={all} repositoryId={repositoryId} />
+      {tickets.error ? (
+        <Failure error={tickets.error} />
+      ) : all === undefined || rows === undefined ? (
+        <Loading />
+      ) : (
+        <>
+          <StateFilter
+            tickets={all}
+            selected={selected}
+            onSelect={(group) => set({ state: group })}
+          />
+          <div className="with-side">
+            <section className="stack" aria-label="Tickets">
+              <TicketTable
+                tickets={rows}
+                repository={repository}
+                empty={all.length === 0 ? "No open ticket." : "No ticket in this state."}
               />
-              {tickets.error ? (
-                <Failure error={tickets.error} />
-              ) : all === undefined || rows === undefined ? (
-                <Loading />
-              ) : (
-                <>
-                  <StateFilter
-                    tickets={all}
-                    selected={selected}
-                    onSelect={(group) => set({ state: group })}
-                  />
-                  <div className="with-side">
-                    <section className="stack" aria-label="Tickets">
-                      <TicketTable
-                        tickets={rows}
-                        repository={repository}
-                        milestone={false}
-                        empty="No ticket in this state."
-                      />
-                      <WorkspaceLink
-                        to={href("/tickets", { project: project.name })}
-                        className="more"
-                      >
-                        All tickets
-                      </WorkspaceLink>
-                    </section>
-                    <aside className="side-panels">
-                      <WaitingList tickets={all} projectName={project.name} />
-                      <Slots repositories={slotRepositories} />
-                    </aside>
-                  </div>
-                </>
-              )}
-            </>
-          );
-        }}
-      </Loaded>
+              <WorkspaceLink to={href("/tickets", { project: project.name })} className="more">
+                All tickets
+              </WorkspaceLink>
+            </section>
+            <aside className="side-panels">
+              <WaitingList tickets={all} projectName={project.name} />
+              <Slots repositories={slotRepositories} />
+            </aside>
+          </div>
+        </>
+      )}
     </main>
   );
 }

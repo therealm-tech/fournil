@@ -134,7 +134,6 @@ mod tests {
                 project: project.into(),
                 run_id: format!("run-of-{from}"),
                 role: "author".into(),
-                milestone: None,
                 text: text.into(),
             },
         )

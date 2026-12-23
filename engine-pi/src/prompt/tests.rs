@@ -37,29 +37,6 @@ fn requires_of_each_author_outcome_the_field_it_is_read_with() {
 }
 
 #[test]
-fn asks_the_releaser_for_a_note_whose_lines_cite_pull_requests() {
-    let [done, failed] = [0, 1].map(|i| variants(Role::Releaser)[i].clone());
-
-    let section = &done["properties"]["note"]["properties"]["sections"]["items"];
-    assert_eq!(done["required"], json!(["outcome", "note"]));
-    assert_eq!(failed["required"], json!(["outcome", "reason"]));
-    assert_eq!(
-        section["properties"]["section"]["enum"],
-        json!([
-            "breaking_changes",
-            "features",
-            "fixes",
-            "dependencies",
-            "other"
-        ])
-    );
-    assert_eq!(
-        section["properties"]["lines"]["items"]["required"],
-        json!(["text", "pull_requests"])
-    );
-}
-
-#[test]
 fn ends_the_system_prompt_with_the_role_s_schema() {
     let system = system(Role::SpecCheck, false);
 

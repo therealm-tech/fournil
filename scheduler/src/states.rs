@@ -6,8 +6,8 @@
 //! no longer count once the label had moved.
 
 use domain::event::{
-    MilestoneStuck, QuestionsPosted, ReplyReceived, RunStarted, Spending, TicketBudgetExceeded,
-    TicketEscalated, TicketMoved, role_name,
+    QuestionsPosted, ReplyReceived, RunStarted, Spending, TicketBudgetExceeded, TicketEscalated,
+    TicketMoved, role_name,
 };
 use domain::lifecycle::{Allowance, Asker, Next, Requester, Trigger};
 use domain::observation::TicketObservation;
@@ -19,7 +19,6 @@ use domain::ports::forge::{
     ChangeRequests, CiStatus, PullRequest, PullRequestState, Repositories, Tickets,
 };
 use domain::ports::runner::Runner;
-use domain::release;
 use domain::repo::RepoRef;
 use domain::run::{
     Allotment, CommitId, Feedback, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec,
@@ -30,16 +29,13 @@ use tracing::{debug, info, warn};
 
 use crate::history::{History, RunStatus};
 use crate::ports::Workspaces;
-use crate::ports::{Publication, Publisher, ReleaseCircuit, Reviewer, Update};
+use crate::ports::{Publication, Publisher, Reviewer, Update};
 use crate::{Error, NoRun, Scheduler, Tick, comments, gates, older_than, plan, trust, workable};
 
-/// Where a ticket's dependencies and milestone leave it.
+/// Where a ticket's dependencies leave it.
 enum Prerequisites {
     Met,
-    Unmet {
-        /// A dependency's milestone that is not active in its repository.
-        waits_on: Option<(RepoRef, String)>,
-    },
+    Unmet,
     Unsatisfiable(String),
 }
 
@@ -89,7 +85,7 @@ struct Loop {
     what: &'static str,
 }
 
-impl<F, R, A, L, P, V, C, W> Scheduler<F, R, A, L, P, V, C, W>
+impl<F, R, A, L, P, V, W> Scheduler<F, R, A, L, P, V, W>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runner,
@@ -97,7 +93,6 @@ where
     L: EventLog,
     P: Publisher,
     V: Reviewer,
-    C: ReleaseCircuit,
     W: Workspaces,
 {
     pub(crate) async fn advance(
@@ -256,7 +251,7 @@ where
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
     ) -> Result<(), Error> {
-        match self.prerequisites(tick, ticket) {
+        match self.prerequisites(ticket) {
             Prerequisites::Unsatisfiable(reason) => {
                 self.needs_human(
                     tick,
@@ -275,16 +270,12 @@ where
                 self.transition(tick, ticket, TicketState::SpecCheck, trigger, None)
                     .await
             }
-            Prerequisites::Unmet { .. } => {
+            Prerequisites::Unmet => {
                 let trigger = Trigger::SpecPassed {
                     prerequisites_met: false,
                 };
                 self.transition(tick, ticket, TicketState::SpecCheck, trigger, None)
-                    .await?;
-                self.memory
-                    .blocked_since
-                    .insert(ticket.issue.ticket.clone(), tick.now);
-                Ok(())
+                    .await
             }
         }
     }
@@ -364,7 +355,7 @@ where
         let to = match run.role {
             Role::SpecCheck => Asker::SpecCheck,
             Role::Author => Asker::Author,
-            role @ (Role::Reviewer | Role::Releaser) => {
+            role @ Role::Reviewer => {
                 warn!(ticket = %ticket.issue.ticket, ?role, "waiting for a user after a run that asks nothing");
                 return Ok(());
             }
@@ -449,7 +440,7 @@ where
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
     ) -> Result<(), Error> {
-        match self.prerequisites(tick, ticket) {
+        match self.prerequisites(ticket) {
             Prerequisites::Met => {
                 self.transition(
                     tick,
@@ -471,28 +462,7 @@ where
                 )
                 .await
             }
-            Prerequisites::Unmet { waits_on } => {
-                let id = &ticket.issue.ticket;
-                let since = *self
-                    .memory
-                    .blocked_since
-                    .entry(id.clone())
-                    .or_insert(tick.now);
-                if let Some((repo, milestone)) = waits_on
-                    && older_than(tick.now, since, self.config.timing.stuck_after)
-                    && self.memory.reported_stuck.insert(id.clone())
-                {
-                    warn!(ticket = %id, %repo, %milestone, "blocked too long on a milestone that is not active");
-                    let reason = format!("{id} has waited on it since {since}");
-                    let stuck = MilestoneStuck {
-                        repository: (&repo).into(),
-                        milestone,
-                        reason,
-                    };
-                    self.log(tick, stuck).await;
-                }
-                Ok(())
-            }
+            Prerequisites::Unmet => Ok(()),
         }
     }
 
@@ -502,7 +472,7 @@ where
         ticket: &TicketObservation,
         history: &History<'_>,
     ) -> Result<(), Error> {
-        match self.prerequisites(tick, ticket) {
+        match self.prerequisites(ticket) {
             Prerequisites::Unsatisfiable(reason) => {
                 return self
                     .needs_human(
@@ -515,7 +485,7 @@ where
                     )
                     .await;
             }
-            Prerequisites::Unmet { .. } => return Ok(()),
+            Prerequisites::Unmet => return Ok(()),
             Prerequisites::Met => {}
         }
         let repo = &ticket.issue.ticket.repo;
@@ -525,7 +495,7 @@ where
             debug!(ticket = %ticket.issue.ticket, running, limit, "no free slot");
             return Ok(());
         }
-        match self.allot(tick, ticket, history, Role::Author).await? {
+        match self.allot(tick, history, Role::Author).await? {
             Err(NoRun::Capped) => return Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
                 return self
@@ -793,7 +763,7 @@ where
         history: &History<'_>,
         pull_request: &PullRequest,
     ) -> Result<(), Error> {
-        let allotment = match self.allot(tick, ticket, history, Role::Reviewer).await? {
+        let allotment = match self.allot(tick, history, Role::Reviewer).await? {
             Ok(allotment) => allotment,
             Err(NoRun::Capped) => return Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
@@ -832,7 +802,7 @@ where
                 &mirrors,
             )
             .await?;
-        Self::reserve(tick, ticket, &charge, budget);
+        Self::reserve(tick, &charge, budget);
         info!(ticket = %ticket.issue.ticket, %run, %budget, "review started");
         let started = RunStarted {
             ticket: (&ticket.issue.ticket).into(),
@@ -1066,7 +1036,7 @@ where
         let trigger = (back.trigger)(allowance);
         match allowance {
             Allowance::Left => {
-                match self.allot(tick, ticket, history, Role::Author).await? {
+                match self.allot(tick, history, Role::Author).await? {
                     Err(NoRun::Capped) => return Ok(()),
                     Err(NoRun::Model(trigger, reason)) => {
                         return self
@@ -1213,11 +1183,10 @@ where
         history: &History<'_>,
         request: Request,
     ) -> Result<Result<RunId, NoRun>, Error> {
-        let Allotment { model, budget } =
-            match self.allot(tick, ticket, history, request.role).await? {
-                Ok(allotment) => allotment,
-                Err(no) => return Ok(Err(no)),
-            };
+        let Allotment { model, budget } = match self.allot(tick, history, request.role).await? {
+            Ok(allotment) => allotment,
+            Err(no) => return Ok(Err(no)),
+        };
         let charge = tick.plan().charge();
         let id = &ticket.issue.ticket;
         let (target, mirrors) = self.workspace(tick, &id.repo).await?;
@@ -1238,7 +1207,6 @@ where
             run: run.clone(),
             ticket: id.clone(),
             role: request.role,
-            milestone: ticket.issue.milestone.as_ref().map(|m| m.title.clone()),
             model,
             budget,
             charge: charge.clone(),
@@ -1256,7 +1224,7 @@ where
             broker_project: self.broker_project(id, request.role),
         };
         self.ports.runner.start(spec).await?;
-        Self::reserve(tick, ticket, &charge, budget);
+        Self::reserve(tick, &charge, budget);
         info!(ticket = %id, %run, role = ?request.role, %budget, resumed = request.resume.is_some(), "run started");
         let started = RunStarted {
             ticket: id.into(),
@@ -1303,7 +1271,7 @@ where
         Ok((target, mirrors))
     }
 
-    fn prerequisites(&self, tick: &Tick<'_>, ticket: &TicketObservation) -> Prerequisites {
+    fn prerequisites(&self, ticket: &TicketObservation) -> Prerequisites {
         let id = &ticket.issue.ticket;
         let project = self.project(&id.repo);
         if let Some(entry) = ticket.issue.unresolved_depends_on.first() {
@@ -1325,35 +1293,15 @@ where
                 ));
             }
         }
-        let active = |repo: &RepoRef| {
-            tick.snapshot
-                .repository(repo)
-                .and_then(|r| release::active(&r.milestones))
-                .map(|(_, m)| m.id)
-        };
-        let own_active = ticket
-            .issue
-            .milestone
-            .as_ref()
-            .is_some_and(|m| active(&id.repo) == Some(m.id));
-        let mut merged = true;
-        let mut waits_on = None;
-        for dependency in &ticket.dependencies {
-            if dependency.status == domain::ticket::DependencyStatus::Merged {
-                continue;
-            }
-            merged = false;
-            if let Some(milestone) = &dependency.milestone
-                && active(&dependency.ticket.repo) != Some(milestone.id)
-            {
-                waits_on = Some((dependency.ticket.repo.clone(), milestone.title.clone()));
-            }
-        }
-        debug!(ticket = %id, own_active, merged, "prerequisites");
-        if own_active && merged {
+        let merged = ticket
+            .dependencies
+            .iter()
+            .all(|d| d.status == domain::ticket::DependencyStatus::Merged);
+        debug!(ticket = %id, merged, "prerequisites");
+        if merged {
             Prerequisites::Met
         } else {
-            Prerequisites::Unmet { waits_on }
+            Prerequisites::Unmet
         }
     }
 
@@ -1405,9 +1353,6 @@ where
                     self.ports.forge.set_state(id, to).await?;
                 }
                 self.memory.entered.insert(id.clone(), (to, tick.now));
-                if to != TicketState::Blocked {
-                    self.memory.blocked_since.remove(id);
-                }
                 info!(ticket = %id, %from, %to, ?trigger, "moved");
             }
             Next::Untracked => {

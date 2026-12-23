@@ -3,8 +3,7 @@ use std::fmt::Write;
 use domain::budget::Unit;
 use domain::config::ChatKind;
 use domain::event::{
-    ConnectionExpiring, DailyBudgetExceeded, EventKind, MilestoneBudgetExceeded, MilestoneStuck,
-    QuestionsPosted, ReleasePublished, ReleasePullRequestOpened, Spending, Ticket,
+    ConnectionExpiring, DailyBudgetExceeded, EventKind, QuestionsPosted, Spending, Ticket,
     TicketBudgetExceeded, TicketEscalated,
 };
 use domain::repo::ForgeDirectory;
@@ -62,44 +61,6 @@ impl Message {
                 details: vec![spent(spending)],
                 link: None,
             },
-            EventKind::MilestoneBudgetExceeded(exceeded) => Self::milestone_budget(exceeded),
-            EventKind::MilestoneStuck(MilestoneStuck {
-                repository,
-                milestone,
-                reason,
-            }) => Self {
-                headline: format!(
-                    "Milestone {milestone} of {} is stuck",
-                    repository.repository
-                ),
-                details: vec![reason.clone()],
-                link: None,
-            },
-            EventKind::ReleasePullRequestOpened(ReleasePullRequestOpened {
-                repository,
-                version,
-                url,
-                ..
-            }) => Self {
-                headline: format!("{} {version} is ready to merge", repository.repository),
-                details: Vec::new(),
-                link: Some(Link {
-                    label: "Review the pull request",
-                    url: url.clone(),
-                }),
-            },
-            EventKind::ReleasePublished(ReleasePublished {
-                repository,
-                version,
-                url,
-            }) => Self {
-                headline: format!("{} {version} is released", repository.repository),
-                details: Vec::new(),
-                link: Some(Link {
-                    label: "Release notes",
-                    url: url.clone(),
-                }),
-            },
             EventKind::ConnectionExpiring(expiring) => Self::expiring(expiring),
             // Listed rather than matched with `_`, so a new event a person must act on cannot
             // go unannounced: it fails to compile here until it has a message.
@@ -113,34 +74,10 @@ impl Message {
             | EventKind::VerdictPosted(_)
             | EventKind::AutoMergeEnabled(_)
             | EventKind::CiRestarted(_)
-            | EventKind::MilestoneClosed(_)
             | EventKind::MessagePosted(_)
             | EventKind::MessageRead(_) => return None,
         };
         Some(message.cut_details())
-    }
-
-    fn milestone_budget(exceeded: &MilestoneBudgetExceeded) -> Self {
-        let MilestoneBudgetExceeded {
-            repository,
-            milestone,
-            profile,
-            spending,
-        } = exceeded;
-        Self {
-            headline: match profile {
-                Some(profile) => format!(
-                    "Milestone {milestone} of {} spent the budget of profile {profile}",
-                    repository.repository
-                ),
-                None => format!(
-                    "Milestone {milestone} of {} spent its budget",
-                    repository.repository
-                ),
-            },
-            details: vec![spent(spending)],
-            link: None,
-        }
     }
 
     fn expiring(expiring: &ConnectionExpiring) -> Self {
@@ -317,7 +254,7 @@ fn discord_escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use domain::budget::{Amount, Tokens};
-    use domain::event::{AutoMergeEnabled, ReleaseNoteSource, Repository};
+    use domain::event::AutoMergeEnabled;
     use domain::repo::{ForgeId, ForgeKind};
     use domain::run::Usd;
 
@@ -336,13 +273,6 @@ mod tests {
             forge: "github".into(),
             repository: "acme/shop".into(),
             issue: 42,
-        }
-    }
-
-    fn repository(path: &str) -> Repository {
-        Repository {
-            forge: "github".into(),
-            repository: path.into(),
         }
     }
 
@@ -421,7 +351,7 @@ mod tests {
 
     #[test]
     fn names_the_budget_spent_by_its_scope() {
-        let spent: [(EventKind, &str); 3] = [
+        let spent: [(EventKind, &str); 2] = [
             (
                 TicketBudgetExceeded {
                     ticket: ticket(),
@@ -439,16 +369,6 @@ mod tests {
                 .into(),
                 "The daily budget is spent",
             ),
-            (
-                MilestoneBudgetExceeded {
-                    repository: repository("acme/shop"),
-                    milestone: "1.2.0".into(),
-                    profile: None,
-                    spending: dollars(),
-                }
-                .into(),
-                "Milestone 1.2.0 of acme/shop spent its budget",
-            ),
         ];
 
         for (kind, headline) in spent {
@@ -457,26 +377,6 @@ mod tests {
             assert_eq!(message.headline, headline);
             assert_eq!(message.details, ["$10.50 spent of $10.00"], "{headline}");
         }
-    }
-
-    #[test]
-    fn says_why_a_milestone_is_stuck() {
-        let kind = MilestoneStuck {
-            repository: repository("acme/billing"),
-            milestone: "2.0.0".into(),
-            reason: "closed with 2 open issues".into(),
-        };
-
-        let message = message(kind);
-
-        assert_eq!(
-            message,
-            Message {
-                headline: "Milestone 2.0.0 of acme/billing is stuck".into(),
-                details: vec!["closed with 2 open issues".into()],
-                link: None,
-            }
-        );
     }
 
     #[test]
@@ -505,55 +405,6 @@ mod tests {
                         .into()
                 ],
                 link: None,
-            }
-        );
-    }
-
-    #[test]
-    fn links_a_published_release_to_its_notes() {
-        let kind = ReleasePublished {
-            repository: repository("acme/shop"),
-            version: "1.2.0".into(),
-            url: "https://github.com/acme/shop/releases/tag/1.2.0".into(),
-        };
-
-        let message = message(kind);
-
-        assert_eq!(
-            message,
-            Message {
-                headline: "acme/shop 1.2.0 is released".into(),
-                details: vec![],
-                link: Some(Link {
-                    label: "Release notes",
-                    url: "https://github.com/acme/shop/releases/tag/1.2.0".into(),
-                }),
-            }
-        );
-    }
-
-    #[test]
-    fn links_a_release_pull_request_for_a_person_to_merge() {
-        let kind = ReleasePullRequestOpened {
-            repository: repository("acme/shop"),
-            version: "1.2.0".into(),
-            run_id: "run-a".into(),
-            pull_request: 9,
-            url: "https://github.com/acme/shop/pull/9".into(),
-            note: Some(ReleaseNoteSource::Releaser),
-        };
-
-        let message = message(kind);
-
-        assert_eq!(
-            message,
-            Message {
-                headline: "acme/shop 1.2.0 is ready to merge".into(),
-                details: vec![],
-                link: Some(Link {
-                    label: "Review the pull request",
-                    url: "https://github.com/acme/shop/pull/9".into(),
-                }),
             }
         );
     }

@@ -18,7 +18,6 @@ pub struct Grant {
     pub ticket: TicketId,
     pub run: RunId,
     pub role: Role,
-    pub milestone: Option<String>,
 }
 
 /// A message another ticket of the project posted, as it reaches an agent.

@@ -4,8 +4,8 @@
 use std::path::Path;
 
 use domain::event::{
-    Event, EventKind, MilestoneStuck, Payload, QuestionsPosted, ReplyReceived, Ticket,
-    TicketEscalated, TicketMoved, VerdictPosted,
+    Event, EventKind, Payload, QuestionsPosted, ReplyReceived, Ticket, TicketEscalated,
+    TicketMoved, VerdictPosted,
 };
 use domain::run::{Manifest, RunEnd};
 
@@ -78,13 +78,6 @@ impl Log {
     pub fn verdicts(&self, ticket: &Ticket) -> Vec<&VerdictPosted> {
         self.select(|k| match k {
             EventKind::VerdictPosted(v) if v.ticket == *ticket => Some(v),
-            _ => None,
-        })
-    }
-
-    pub fn stuck(&self) -> Vec<&MilestoneStuck> {
-        self.select(|k| match k {
-            EventKind::MilestoneStuck(s) => Some(s),
             _ => None,
         })
     }

@@ -193,7 +193,6 @@ impl Fixture {
                 issue: IssueNumber(7),
             },
             role: Role::Author,
-            milestone: None,
             model: RunModel {
                 id: Model("claude-opus-5-5".into()),
                 access: ModelAccess::AnthropicApiKey(Secret::new("a-model-key")),

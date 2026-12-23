@@ -188,25 +188,23 @@ task coverage
 
 The tests of the GitHub adapter against a real repository,
 [therealm-tech/fournil-sandbox](https://github.com/therealm-tech/fournil-sandbox), are ignored by
-default and run one at a time. They need the private key of a GitHub App installed on it, read
-from `~/.config/fournil/github-app.pem` unless `FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE` names
-another file; `FOURNIL_SANDBOX_GITHUB_APP_ID` and `FOURNIL_SANDBOX_GITHUB_REPO` point them at
-another app or repository. They create issues, labels, milestones, branches, pull requests and
-releases, and remove them, failed or not; their issues are closed as not planned, since deleting
-one takes the repository's admin. Two of them wait for a CI run on the sandbox, about ten minutes
-in all:
+default and run one at a time. They need the private key of a GitHub App installed on it, read from
+`~/.config/fournil/github-app.pem` unless `FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE` names another
+file; `FOURNIL_SANDBOX_GITHUB_APP_ID` and `FOURNIL_SANDBOX_GITHUB_REPO` point them at another app or
+repository. They create issues, labels, branches and pull requests, and remove them, failed or not;
+their issues are closed as not planned, since deleting one takes the repository's admin. Two of them
+wait for a CI run on the sandbox, about ten minutes in all:
 
 ```sh
 task test:sandbox:github
 ```
 
 The tests of the GitLab adapter against a real project,
-[gleroy/fournil-sandbox](https://gitlab.com/gleroy/fournil-sandbox), are ignored by default and
-run one at a time. They need a token with the `api` scope and the Owner role on it in
-`GITLAB_TOKEN`; `FOURNIL_SANDBOX_GITLAB_URL` and `FOURNIL_SANDBOX_GITLAB_PROJECT` point them at
-another instance or project. They create issues, labels, milestones, branches, merge requests,
-pipelines, tags and releases, and delete them, failed or not. One of them waits for a CI run on the
-sandbox, about a minute:
+[gleroy/fournil-sandbox](https://gitlab.com/gleroy/fournil-sandbox), are ignored by default and run
+one at a time. They need a token with the `api` scope and the Owner role on it in `GITLAB_TOKEN`;
+`FOURNIL_SANDBOX_GITLAB_URL` and `FOURNIL_SANDBOX_GITLAB_PROJECT` point them at another instance or
+project. They create issues, labels, branches, merge requests and pipelines, and delete them, failed
+or not. One of them waits for a CI run on the sandbox, about a minute:
 
 ```sh
 task test:sandbox:gitlab
@@ -221,15 +219,14 @@ a budget of a few cents:
 task test:engine
 ```
 
-The end-to-end tests run `fournil standalone` on both sandboxes with `pi` on a real model, so they cost
-money too and `task test` leaves them out. Each one files a ticket in a milestone of its own,
-labels it `fournil::ready` as a person, and follows it: on each forge, a ticket goes through the
-spec check, the author, CI and the reviewer to a merged pull request, then its milestone is
-released: the releaser's pull request, merged as a person, gets its tag and its forge release; a
-test that passes for the author but fails in CI goes back to the author; and a question the spec
-check asks is answered and the ticket resumes. Each test then stops fournil with `SIGTERM` and
-removes the milestones, issues, pull requests, branches, releases and tags it created, failed or
-not; the commits merged on a sandbox's default branch stay. They need, beside the settings of the adapter tests above:
+The end-to-end tests run `fournil standalone` on both sandboxes with `pi` on a real model, so they
+cost money too and `task test` leaves them out. Each one files a ticket, labels it `fournil::ready`
+as a person, and follows it: on each forge, a ticket goes through the spec check, the author, CI and
+the reviewer to a merged pull request; a test that passes for the author but fails in CI goes back
+to the author; and a question the spec check asks is answered and the ticket resumes. Each test then
+stops fournil with `SIGTERM` and removes the issues, pull requests and branches it created, failed
+or not; the commits merged on a sandbox's default branch stay. They need, beside the settings of the
+adapter tests above:
 
 - a model provider credential in `ANTHROPIC_API_KEY` or `ANTHROPIC_OAUTH_TOKEN`, which each test
   seals, to a key pair of its own, in a workspace it creates in that database to hold the sandbox
@@ -240,9 +237,9 @@ not; the commits merged on a sandbox's default branch stay. They need, beside th
 - the database of `DATABASE_URL`, which `task test:e2e` starts.
 
 The agents run on `claude-haiku-5-5` unless `FOURNIL_E2E_MODEL` names another model, with a budget
-of one dollar per ticket and per release unless `FOURNIL_E2E_TICKET_BUDGET` sets another. A test
-waits for agents and CI runs, from ten minutes to half an hour; one that fails keeps fournil's
-state directory, `fournil.log` included, and prints where:
+of one dollar per ticket unless `FOURNIL_E2E_TICKET_BUDGET` sets another. A test waits for agents
+and CI runs, from ten minutes to half an hour; one that fails keeps fournil's state directory,
+`fournil.log` included, and prints where:
 
 ```sh
 task test:e2e

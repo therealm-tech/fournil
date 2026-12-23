@@ -12,7 +12,7 @@ use domain::ticket::{DependencyStatus, Issue, IssueNumber, TicketId, TicketState
 use uuid::Uuid;
 
 use crate::forge::ForgeSnapshot;
-use crate::index::{EventIndex, LoggedEvent, ReleaseHistory, Run, TicketHistory};
+use crate::index::{EventIndex, LoggedEvent, Run, TicketHistory};
 
 pub struct View<'a> {
     pub config: &'a OperatorConfig,
@@ -140,11 +140,6 @@ impl Standing {
             Self::Closed => "closed",
             Self::Untracked => "untracked",
         }
-    }
-
-    #[must_use]
-    pub fn is_over(self) -> bool {
-        matches!(self, Self::Merged | Self::Closed)
     }
 
     #[must_use]
@@ -439,25 +434,6 @@ impl<'a> View<'a> {
         )
     }
 
-    /// What the log says of the release `version` of `repo` inside the workspace's stays.
-    #[must_use]
-    pub fn release(&self, repo: &RepoRef, version: &str) -> Option<Cow<'a, ReleaseHistory>> {
-        within(
-            self.index.release(repo, version)?,
-            &self.index.release_events(repo, version),
-            |e| self.covers(repo, e.time),
-            ReleaseHistory::apply,
-        )
-    }
-
-    /// When the log says `repo` closed `milestone`, if it was inside the workspace's stays.
-    #[must_use]
-    pub fn milestone_closed_at(&self, repo: &RepoRef, milestone: &str) -> Option<jiff::Timestamp> {
-        self.index
-            .milestone_closed_at(repo, milestone)
-            .filter(|at| self.covers(repo, *at))
-    }
-
     #[must_use]
     pub fn standing(&self, ticket: &TicketId) -> Standing {
         if let Some(forge) = self.live(&ticket.repo) {
@@ -500,34 +476,6 @@ impl<'a> View<'a> {
             _ => change.to.is_none(),
         };
         matches.then_some(change.at)
-    }
-
-    #[must_use]
-    pub fn milestone_of(&self, ticket: &TicketId) -> Option<Cow<'a, str>> {
-        if let Some(forge) = self.live(&ticket.repo) {
-            if let Some(issue) = forge.issue(ticket) {
-                return issue
-                    .milestone
-                    .as_ref()
-                    .map(|m| Cow::Borrowed(m.title.as_str()));
-            }
-            if let Some(milestone) = forge.milestone_of(ticket) {
-                return Some(Cow::Borrowed(milestone));
-            }
-        }
-        match self.history(ticket)? {
-            Cow::Borrowed(history) => history.milestone.as_deref().map(Cow::Borrowed),
-            Cow::Owned(history) => history.milestone.map(Cow::Owned),
-        }
-    }
-
-    /// The milestone a run counts toward: the one its end recorded, or its ticket's.
-    #[must_use]
-    pub fn milestone_of_run(&self, run: &'a Run) -> Option<Cow<'a, str>> {
-        match run.ended.as_ref().and_then(|e| e.milestone.as_deref()) {
-            Some(milestone) => Some(Cow::Borrowed(milestone)),
-            None => self.milestone_of(run.ticket.as_ref()?),
-        }
     }
 
     /// Every run charged to the workspace, and of those that name none, every run of a

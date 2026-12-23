@@ -210,8 +210,6 @@ pub struct Budget {
     pub attempts: NonZeroU32,
     /// What the tickets counted against this budget spend together in a day, UTC.
     pub daily: Option<Amount>,
-    /// What the tickets counted against this budget spend together in one milestone.
-    pub per_milestone: Option<Amount>,
 }
 
 #[cfg(test)]

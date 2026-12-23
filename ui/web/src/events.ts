@@ -129,26 +129,6 @@ export function summarize(event: EventResponse): EventSummary {
       return { name, label: `CI restarted on${prLabel}` };
     case "daily_budget.exceeded":
       return { name, label: `Daily budget spent: ${spent(data)}` };
-    case "milestone_budget.exceeded":
-      return {
-        name,
-        label: `Budget of ${text(data, "milestone") ?? "the milestone"} spent: ${spent(data)}`,
-      };
-    case "milestone.closed":
-      return { name, label: `${text(data, "milestone") ?? "Milestone"} closed` };
-    case "milestone.stuck":
-      return {
-        name,
-        label: `${text(data, "milestone") ?? "Milestone"} cannot close`,
-        quoted: [text(data, "reason") ?? ""],
-      };
-    case "release_pull_request.opened":
-      return {
-        name,
-        label: `Release pull request${prLabel} opened for ${text(data, "version") ?? ""}`,
-      };
-    case "release.published":
-      return { name, label: `${text(data, "version") ?? "Release"} published` };
     case "message.posted":
       return { name, label: "Message posted", quoted: [text(data, "text") ?? ""] };
     case "message.read":
@@ -184,7 +164,7 @@ export const EVENT_CATEGORIES = {
   messages: { label: "Messages", types: ["message.posted", "message.read"] },
   budgets: {
     label: "Budgets",
-    types: ["ticket_budget.exceeded", "daily_budget.exceeded", "milestone_budget.exceeded"],
+    types: ["ticket_budget.exceeded", "daily_budget.exceeded"],
   },
 } as const;
 

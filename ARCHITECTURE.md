@@ -7,12 +7,12 @@ What Fournil does and how to run it are in the [README](README.md).
 
 ## Overview
 
-Fournil is a reconciler. On every tick it reads the issues, milestones and pull requests of the
+Fournil is a reconciler. On every tick it reads the issues and pull requests of the
 repositories it manages, on GitHub and GitLab forges, decides the next step of each ticket, and
 takes it. The forges are the source of truth for the state of the work. A coding agent writes the
 code in a sandbox that holds no forge credential; Fournil publishes what the agent wrote, has
-another agent review it, merges it when the gates pass, and ships a release when a milestone
-closes.
+another agent review it, and merges it when the gates pass. A ticket runs on its `fournil::ready`
+label alone, in the order the labels were applied.
 
 ## Crates
 
@@ -26,7 +26,7 @@ any of them can move to its own process without touching the others.
 | [fournil](fournil/) | the binary: `standalone`, `ui`, `mcp`, `gateway`, `messages` | [Overview](https://therealm-tech.github.io/fournil/architecture/overview/) |
 | [puller](puller/) | reads the forges into observations | [Components](https://therealm-tech.github.io/fournil/architecture/components/#puller) |
 | [scheduler](scheduler/) | decides each ticket's next step | [Components](https://therealm-tech.github.io/fournil/architecture/components/#scheduler) |
-| [publisher](publisher/) | pushes, opens and merges pull requests, publishes releases | [Components](https://therealm-tech.github.io/fournil/architecture/components/#publisher), [Releases](https://therealm-tech.github.io/fournil/workflow/releases/) |
+| [publisher](publisher/) | pushes, opens and merges pull requests | [Components](https://therealm-tech.github.io/fournil/architecture/components/#publisher) |
 | [reviewer](reviewer/) | has an agent review a change | [Components](https://therealm-tech.github.io/fournil/architecture/components/#reviewer) |
 | [notifier-webhook](notifier-webhook/) | posts to Slack, Discord and Teams | [Components](https://therealm-tech.github.io/fournil/architecture/components/#notifier) |
 | [runner-local](runner-local/) | runs agents as processes of the host | [Runs](https://therealm-tech.github.io/fournil/architecture/runs/), [Run sandbox](https://therealm-tech.github.io/fournil/security/sandbox/) |

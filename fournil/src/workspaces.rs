@@ -192,7 +192,6 @@ fn role(role: ModelRole) -> Role {
         ModelRole::SpecCheck => Role::SpecCheck,
         ModelRole::Author => Role::Author,
         ModelRole::Reviewer => Role::Reviewer,
-        ModelRole::Releaser => Role::Releaser,
     }
 }
 
@@ -212,7 +211,7 @@ fn models(settings: &ProfileSettings) -> BTreeMap<Role, ModelChoice> {
         .collect()
 }
 
-/// The defaults work can start under: a model for every role, and a release budget.
+/// The defaults work can start under: a model for every role.
 fn defaults_of(settings: ProfileSettings) -> Option<Defaults> {
     let models = models(&settings);
     if models.len() < Role::ALL.len() {
@@ -220,16 +219,13 @@ fn defaults_of(settings: ProfileSettings) -> Option<Defaults> {
     }
     Some(Defaults {
         models,
-        per_release: settings.per_release?,
         budget: settings.budget,
     })
 }
 
 fn profile_of(settings: ProfileSettings) -> Profile {
-    let mut models = models(&settings);
-    models.remove(&Role::Releaser);
     Profile {
-        models,
+        models: models(&settings),
         budget: settings.budget,
     }
 }
@@ -316,9 +312,7 @@ mod tests {
                 per_ticket: Amount::Usd(Usd(10.0)),
                 attempts: 3.try_into().unwrap(),
                 daily: None,
-                per_milestone: None,
             },
-            per_release: Some(Amount::Usd(Usd(5.0))),
             models: roles
                 .iter()
                 .map(|r| {
@@ -355,7 +349,7 @@ mod tests {
             .workspace_of(&RepoRef::new("github", "acme/shop"))
             .unwrap();
         assert_eq!(workspace.id, acme);
-        assert_eq!(workspace.defaults.as_ref().unwrap().models.len(), 4);
+        assert_eq!(workspace.defaults.as_ref().unwrap().models.len(), 3);
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

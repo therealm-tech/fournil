@@ -32,8 +32,10 @@ export const GROUPS: readonly GroupInfo[] = [
   { id: "merged", label: "Merged", chip: "Merged", states: ["merged"] },
 ];
 
-/** Every state the Board shows: a closed or untracked ticket has left the milestone's work. */
-export const BOARD_STATES = GROUPS.flatMap((group) => group.states).join(",");
+/** Every state of a ticket Fournil has not finished with. */
+export const OPEN_STATES = GROUPS.filter((group) => group.id !== "merged")
+  .flatMap((group) => group.states)
+  .join(",");
 
 const BY_STATE = new Map(
   GROUPS.flatMap((group) => group.states.map((state) => [state, group] as const)),

@@ -16,7 +16,6 @@ import type {
   MemberResponse,
   MembershipPreviewResponse,
   MessageResponse,
-  MilestoneResponse,
   ModelChoiceRequest,
   ModelChoiceResponse,
   ModelProviderResponse,
@@ -26,7 +25,6 @@ import type {
   ProfileBudgetResponse,
   ProfileResponse,
   ProjectResponse,
-  ReleaseResponse,
   RepositoryResponse,
   RunResponse,
   RunSummaryResponse,
@@ -114,7 +112,6 @@ function heldBy(data: FakeData, holder: string | undefined): RepositoryResponse[
         concurrency: 1,
         activeRuns: 0,
         autoMerge: true,
-        autoRelease: false,
       }),
     );
   return [...known, ...others];
@@ -540,7 +537,7 @@ export function createHandlers(data: FakeData) {
       if (!managesWorkspace(found.role)) return forbidden();
       return HttpResponse.json<DefaultsResponse>(
         data.defaults[found.id] ?? {
-          models: { specCheck: null, author: null, reviewer: null, releaser: null },
+          models: { specCheck: null, author: null, reviewer: null },
           budget: null,
           updatedAt: null,
         },
@@ -557,15 +554,12 @@ export function createHandlers(data: FakeData) {
           specCheck: chosen(found, body.models.specCheck),
           author: chosen(found, body.models.author),
           reviewer: chosen(found, body.models.reviewer),
-          releaser: chosen(found, body.models.releaser),
         },
         budget: {
           unit: body.budget.unit,
           perTicket: body.budget.perTicket,
           attempts: body.budget.attempts,
           perDay: body.budget.perDay ?? null,
-          perMilestone: body.budget.perMilestone ?? null,
-          perRelease: body.budget.perRelease,
         },
         updatedAt: new Date().toISOString(),
       };
@@ -597,7 +591,7 @@ export function createHandlers(data: FakeData) {
         name: body.name,
         label: `fournil::profile::${body.name}`,
         models: profileModels(found, body.models),
-        budget: { ...budget, perRelease: null },
+        budget,
         createdAt: now,
         updatedAt: now,
       };
@@ -613,7 +607,7 @@ export function createHandlers(data: FakeData) {
       if (profile === undefined) return notFound("profile");
       const body = (await request.json()) as UpdateProfileRequest;
       profile.models = profileModels(found, body.models);
-      profile.budget = { ...body.budget, perRelease: null };
+      profile.budget = body.budget;
       profile.updatedAt = new Date().toISOString();
       return HttpResponse.json(profile);
     }),
@@ -722,22 +716,6 @@ export function createHandlers(data: FakeData) {
       return project ? HttpResponse.json<ProjectResponse>(project) : notFound("project");
     }),
 
-    http.get(`${W}/projects/:projectName/milestones`, ({ params, request }) => {
-      const url = new URL(request.url);
-      const state = url.searchParams.get("state");
-      const milestones = data.milestones.filter(
-        (m) => m.projectName === params.projectName && (state === null || m.state === state),
-      );
-      return HttpResponse.json<Page<MilestoneResponse>>(paginate(milestones, url));
-    }),
-
-    http.get(`${W}/projects/:projectName/milestones/:milestoneTitle`, ({ params }) => {
-      const milestone = data.milestones.find(
-        (m) => m.projectName === params.projectName && m.title === params.milestoneTitle,
-      );
-      return milestone ? HttpResponse.json<MilestoneResponse>(milestone) : notFound("milestone");
-    }),
-
     http.get(`${W}/repositories`, ({ params, request }) => {
       const holder = workspace(params)?.id;
       const url = new URL(request.url);
@@ -762,7 +740,6 @@ export function createHandlers(data: FakeData) {
       const url = new URL(request.url);
       const shown = forReader(params);
       const inProject = repositoryIds(url.searchParams.get("projectName"));
-      const milestone = url.searchParams.get("milestoneTitle");
       const attention = flag(url, "attention");
       const states = oneOf(url, "state");
       const repositories = oneOf(url, "repositoryId");
@@ -775,7 +752,6 @@ export function createHandlers(data: FakeData) {
           states(t.state) &&
           profiles(t.profileName ?? "defaults") &&
           (!q || (t.title ?? "").toLowerCase().includes(q) || String(t.issue) === q) &&
-          (milestone === null || t.milestoneTitle === milestone) &&
           (attention === undefined ||
             (t.attention !== null && t.attention !== undefined) === attention),
       );
@@ -794,7 +770,6 @@ export function createHandlers(data: FakeData) {
       const inProject = repositoryIds(url.searchParams.get("projectName"));
       const repositories = oneOf(url, "repositoryId");
       const ticketId = url.searchParams.get("ticketId");
-      const milestone = url.searchParams.get("milestoneTitle");
       const active = flag(url, "active");
       const since = url.searchParams.get("since");
       const runs = data.runs.filter(
@@ -802,8 +777,6 @@ export function createHandlers(data: FakeData) {
           inProject.includes(r.repositoryId) &&
           repositories(r.repositoryId) &&
           (ticketId === null || r.ticketId === ticketId) &&
-          (milestone === null ||
-            (r.ticketId && ticket(r.ticketId)?.milestoneTitle === milestone)) &&
           (active === undefined || (r.end === null || r.end === undefined) === active) &&
           (since === null || r.startedAt >= since),
       );
@@ -830,7 +803,6 @@ export function createHandlers(data: FakeData) {
       const repositories = oneOf(url, "repositoryId");
       const ticketId = url.searchParams.get("ticketId");
       const runId = url.searchParams.get("runId");
-      const milestone = url.searchParams.get("milestoneTitle");
       const direction = url.searchParams.get("direction") ?? "all";
       const q = url.searchParams.get("q")?.toLowerCase();
       const side = (s: { repositoryId: string; ticketId: string; runId: string }) =>
@@ -840,7 +812,6 @@ export function createHandlers(data: FakeData) {
       const messages = data.messages.filter(
         (m) =>
           (project === null || m.projectName === project) &&
-          (milestone === null || m.milestoneTitle === milestone) &&
           (!q || m.text.toLowerCase().includes(q)) &&
           ((direction !== "received" && side(m)) || (direction !== "sent" && m.reads.some(side))),
       );
@@ -883,22 +854,6 @@ export function createHandlers(data: FakeData) {
         runs: group.length,
       }));
       return HttpResponse.json<Page<CostGroupResponse>>(paginate(items, url));
-    }),
-
-    http.get(`${W}/releases`, ({ request }) => {
-      const url = new URL(request.url);
-      const inProject = repositoryIds(url.searchParams.get("projectName"));
-      const repositories = oneOf(url, "repositoryId");
-      const states = oneOf(url, "state");
-      const version = url.searchParams.get("version");
-      const releases = data.releases.filter(
-        (r) =>
-          inProject.includes(r.repositoryId) &&
-          repositories(r.repositoryId) &&
-          states(r.state) &&
-          (version === null || r.version === version),
-      );
-      return HttpResponse.json<Page<ReleaseResponse>>(paginate(releases, url));
     }),
 
     http.delete("/api/v1/session", () => new HttpResponse(null, { status: 204 })),

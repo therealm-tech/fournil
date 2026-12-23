@@ -7,7 +7,6 @@ pub mod host;
 mod local;
 mod prepare;
 mod process;
-mod release;
 mod tree;
 
 use std::collections::HashMap;
@@ -25,9 +24,7 @@ use domain::ports::gateway::ModelGateway;
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{
-    Bundle, Manifest, MirrorHead, ReleaseRun, ReleaseSpec, RunEnd, RunId, RunSpec, SessionId,
-};
+use domain::run::{Bundle, Manifest, MirrorHead, RunEnd, RunId, RunSpec, SessionId};
 use domain::ticket::TicketId;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -79,8 +76,6 @@ pub struct LocalRunnerConfig {
     pub identity: GitIdentity,
     /// How long an engine asked to stop has before it is killed.
     pub stop_grace: Duration,
-    /// How long a release run may take.
-    pub release_timeout: Duration,
 }
 
 impl LocalRunnerConfig {
@@ -95,7 +90,6 @@ impl LocalRunnerConfig {
             env: Vec::new(),
             identity: GitIdentity::default(),
             stop_grace: Duration::from_secs(10),
-            release_timeout: Duration::from_mins(30),
         }
     }
 }
@@ -156,7 +150,7 @@ impl Shared {
 /// would set their engine's variables, `NODE_OPTIONS` among them, and so run code in it.
 fn gets_tools(role: Role) -> bool {
     match role {
-        Role::Author | Role::Releaser => true,
+        Role::Author => true,
         Role::SpecCheck | Role::Reviewer => false,
     }
 }
@@ -461,7 +455,6 @@ where
             ticket: spec.ticket.clone(),
             run: spec.run.clone(),
             role: spec.role,
-            milestone: spec.milestone.clone(),
         };
         self.broker.open(grant).await.map(Some)
     }
@@ -525,7 +518,6 @@ where
             run: spec.run.clone(),
             ticket: spec.ticket.clone(),
             role: spec.role,
-            milestone: spec.milestone.clone(),
             charge: Some(spec.charge.clone()),
             model: spec.model.id.clone(),
             base: spec.workspace.target.base.clone(),
@@ -823,10 +815,6 @@ where
         let _ = done.wait_for(|done| *done).await;
         info!(%run, "run cancelled");
         Ok(())
-    }
-
-    async fn release(&self, spec: ReleaseSpec) -> PortResult<ReleaseRun> {
-        release::run(&self.inner, spec).await
     }
 }
 

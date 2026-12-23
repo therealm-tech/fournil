@@ -170,7 +170,6 @@ export function Messages() {
   const repositoryId = get("repositoryId");
   const ticketId = get("ticketId");
   const runId = get("runId");
-  const milestoneTitle = get("milestone");
   const q = get("q");
   const direction = isDirection(get("direction")) ? (get("direction") as MessageDirection) : "all";
   const [text, setText] = useState(q ?? "");
@@ -179,7 +178,6 @@ export function Messages() {
     ...(repositoryId ? { repositoryId } : {}),
     ...(ticketId ? { ticketId } : {}),
     ...(runId ? { runId } : {}),
-    ...(milestoneTitle ? { milestoneTitle } : {}),
     ...(q ? { q } : {}),
     direction,
   });
@@ -225,13 +223,6 @@ export function Messages() {
       label: `Run: ${shortId(runId)}`,
       clear: { runId: undefined },
     });
-  if (milestoneTitle) {
-    chips.push({
-      name: `Milestone: ${milestoneTitle}`,
-      label: `Milestone: ${milestoneTitle}`,
-      clear: { milestone: undefined },
-    });
-  }
   if (direction !== "all") {
     chips.push({
       name: `Direction: ${direction}`,
@@ -246,7 +237,6 @@ export function Messages() {
       repositoryId: undefined,
       ticketId: undefined,
       runId: undefined,
-      milestone: undefined,
       direction: undefined,
       q: undefined,
     });

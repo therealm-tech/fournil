@@ -1,6 +1,5 @@
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 use axum::Json;
@@ -23,8 +22,8 @@ use crate::view::{Spent, View, list, repository_id, ticket_id};
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CostGroupResponse {
-    /// The day as `YYYY-MM-DD` in UTC, or the id or name of the ticket, milestone, repository
-    /// or project.
+    /// The day as `YYYY-MM-DD` in UTC, or the id or name of the ticket, repository or
+    /// project.
     pub key: String,
     pub cost: CostResponse,
     pub runs: u32,
@@ -35,7 +34,6 @@ pub struct CostGroupResponse {
 pub enum CostGrouping {
     Day,
     Ticket,
-    Milestone,
     Repository,
     Project,
 }
@@ -47,7 +45,6 @@ pub struct CostsQuery {
     pub project_name: Option<String>,
     /// Comma-separated repository ids.
     pub repository_id: Option<String>,
-    pub milestone_title: Option<String>,
     pub ticket_id: Option<String>,
     /// The runs started at or after it.
     pub since: Option<Time>,
@@ -60,7 +57,6 @@ fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
     match grouping {
         CostGrouping::Day => Some(TimeZone::UTC.to_datetime(run.started_at).date().to_string()),
         CostGrouping::Ticket => run.ticket.as_ref().map(ticket_id),
-        CostGrouping::Milestone => view.milestone_of_run(run).map(Cow::into_owned),
         CostGrouping::Repository => run.repository.as_ref().map(repository_id),
         CostGrouping::Project => run
             .repository
@@ -91,10 +87,6 @@ async fn list_costs(
                 && repositories
                     .as_ref()
                     .is_none_or(|r| r.contains(repository_id(repo).as_str()))
-                && query
-                    .milestone_title
-                    .as_ref()
-                    .is_none_or(|m| view.milestone_of_run(run).as_deref() == Some(m.as_str()))
                 && query
                     .ticket_id
                     .as_ref()
@@ -136,7 +128,7 @@ pub fn routes() -> ApiRouter<AppState> {
                 op.tag(TAG_COSTS)
                     .summary("Sum what runs spent")
                     .description(
-                        "Days newest first; tickets, milestones, repositories and projects \
+                        "Days newest first; tickets, repositories and projects \
                          most expensive first.",
                     ),
             )

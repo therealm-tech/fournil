@@ -12,11 +12,9 @@ use domain::ports::PortResult;
 use domain::ports::artifacts::MockArtifactStore;
 use domain::ports::event_log::MockEventLog;
 use domain::ports::forge::{
-    ChangeRequests, CiFailure, CiStatus, MergedPullRequest, PublishedRelease, PullRequest,
-    PullRequestDraft, PullRequestId, PullRequestState, ReleaseDraft, Releases, Repositories,
-    RepositoryInfo,
+    ChangeRequests, CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId,
+    PullRequestState, Repositories, RepositoryInfo,
 };
-use domain::release::Release;
 use domain::repo::{ForgeId, RepoRef};
 use domain::run::{Bundle, CommitId, GitRemote, RunId};
 use domain::secret::Secret;
@@ -37,19 +35,6 @@ mockall::mock! {
             ticket: &TicketId,
             draft: &PullRequestDraft,
         ) -> impl Future<Output = PortResult<PullRequest>> + Send;
-        fn release_pull_request(
-            &self,
-            release: &Release,
-        ) -> impl Future<Output = PortResult<Option<PullRequest>>> + Send;
-        fn open_release_pull_request(
-            &self,
-            release: &Release,
-            draft: &PullRequestDraft,
-        ) -> impl Future<Output = PortResult<PullRequest>> + Send;
-        fn pull_request_body(
-            &self,
-            pull_request: &PullRequestId,
-        ) -> impl Future<Output = PortResult<String>> + Send;
         fn ci_failures(
             &self,
             pull_request: &PullRequestId,
@@ -80,43 +65,6 @@ mockall::mock! {
             forge: &ForgeId,
             namespace: &str,
         ) -> impl Future<Output = PortResult<Vec<RepositoryInfo>>> + Send;
-    }
-
-    impl Releases for Forge {
-        fn commit_ci(
-            &self,
-            repo: &RepoRef,
-            commit: &CommitId,
-        ) -> impl Future<Output = PortResult<CiStatus>> + Send;
-        fn close_milestone(
-            &self,
-            repo: &RepoRef,
-            milestone: u64,
-        ) -> impl Future<Output = PortResult<()>> + Send;
-        fn tag(
-            &self,
-            repo: &RepoRef,
-            name: &str,
-        ) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
-        fn merged_pull_requests(
-            &self,
-            repo: &RepoRef,
-            since_tag: Option<String>,
-        ) -> impl Future<Output = PortResult<Vec<MergedPullRequest>>> + Send;
-        fn merge_commit(
-            &self,
-            pull_request: &PullRequestId,
-        ) -> impl Future<Output = PortResult<Option<CommitId>>> + Send;
-        fn published_release(
-            &self,
-            repo: &RepoRef,
-            tag: &str,
-        ) -> impl Future<Output = PortResult<Option<PublishedRelease>>> + Send;
-        fn publish_release(
-            &self,
-            repo: &RepoRef,
-            draft: &ReleaseDraft,
-        ) -> impl Future<Output = PortResult<String>> + Send;
     }
 }
 

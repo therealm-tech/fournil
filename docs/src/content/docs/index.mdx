@@ -1,6 +1,6 @@
 ---
 title: Fournil
-description: A software factory that runs coding agents through your tickets and ships a release when a milestone closes.
+description: A software factory that runs coding agents through your tickets, from a labelled issue to a merged pull request.
 template: splash
 ---
 
@@ -13,10 +13,8 @@ import { Card, CardGrid } from "@astrojs/starlight/components";
 
 <p class="fournil-headline">Label an issue.<br />Get a reviewed, merged pull request.</p>
 
-Fournil runs coding agents through the tickets of a milestone: an agent writes each change in a
-sandbox, another reviews it, and it is merged once CI is green. When the milestone closes, an
-agent prepares the release pull request; once a person merges it, Fournil tags and publishes the
-release.
+Fournil runs coding agents through your tickets, in the order you label them: an agent writes
+each change in a sandbox, another reviews it, and it is merged once CI is green.
 
 <div class="fournil-actions">
 
@@ -33,15 +31,13 @@ stands.
 
 <div class="fournil-flow">
 
-1. **`ready`** A person labels the issue: someone with triage access, on an issue with a
-   milestone.
+1. **`ready`** A person labels the issue: someone with triage access.
 2. **`spec-check`** An agent checks the spec: missing information becomes questions on the
    issue.
 3. **`running`** An agent writes the change, in a sandbox that holds no forge credential.
 4. **`ci` · `review`** CI runs, then an agent reviews: a red CI or requested changes go back to
    the author.
-5. **`merging`** The forge merges it, or it waits for a person; a closed milestone becomes a
-   release pull request.
+5. **`merging`** The forge merges it, or it waits for a person.
 
 </div>
 

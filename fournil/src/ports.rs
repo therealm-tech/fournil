@@ -1,24 +1,20 @@
-//! The scheduler's own ports, served by the publisher, the reviewer and the release circuit,
-//! and the runner it drives, which starts nothing while the instance lock is lost.
+//! The scheduler's own ports, served by the publisher and the reviewer, and the runner it drives, which starts nothing while the instance lock is lost.
 
 use std::sync::Arc;
 
-use domain::config::RepositoryConfig;
 use domain::event::Cause;
 use domain::outcome::Verdict;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
 use domain::ports::engine::Engine;
 use domain::ports::event_log::EventLog;
-use domain::ports::forge::{ChangeRequests, PullRequest, PullRequestId, Releases, Repositories};
+use domain::ports::forge::{ChangeRequests, PullRequest, PullRequestId, Repositories};
 use domain::ports::gateway::ModelGateway;
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{
-    Allotment, Charge, Manifest, MirrorSpec, ReleaseRun, ReleaseSpec, Releaser, RunId, RunSpec,
-};
-use domain::ticket::{Issue, Milestone, TicketId};
+use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunSpec};
+use domain::ticket::{Issue, TicketId};
 use runner_local::HostRunner;
 use runner_local::host::Host;
 use scheduler::ports::{Changes, Publication, Update};
@@ -63,18 +59,13 @@ impl<R: Runner> Runner for Leased<R> {
     async fn cancel(&self, run: &RunId) -> PortResult<()> {
         self.runner.cancel(run).await
     }
-
-    async fn release(&self, spec: ReleaseSpec) -> PortResult<ReleaseRun> {
-        self.check()?;
-        self.runner.release(spec).await
-    }
 }
 
 pub struct Publisher<F, A, E>(pub Arc<publisher::Publisher<F, A, E>>);
 
 impl<F, A, E> scheduler::ports::Publisher for Publisher<F, A, E>
 where
-    F: ChangeRequests + Repositories + Releases,
+    F: ChangeRequests + Repositories,
     A: ArtifactStore,
     E: EventLog,
 {
@@ -147,7 +138,7 @@ pub struct Reviewer<F, A, E, R>(pub reviewer::Reviewer<F, A, E, R>);
 
 impl<F, A, E, R> scheduler::ports::Reviewer for Reviewer<F, A, E, R>
 where
-    F: ChangeRequests + Repositories + Releases,
+    F: ChangeRequests + Repositories,
     A: ArtifactStore,
     E: EventLog,
     R: Runner,
@@ -167,29 +158,6 @@ where
     }
 }
 
-pub struct ReleaseCircuit<F, A, E, R>(pub publisher::release::ReleaseCircuit<F, A, E, R>);
-
-impl<F, A, E, R> scheduler::ports::ReleaseCircuit for ReleaseCircuit<F, A, E, R>
-where
-    F: ChangeRequests + Repositories + Releases,
-    A: ArtifactStore,
-    E: EventLog,
-    R: Runner + 'static,
-{
-    async fn advance(
-        &self,
-        repository: &RepositoryConfig,
-        milestones: &[Milestone],
-        releaser: Option<Releaser>,
-        now: jiff::Timestamp,
-        cause: &Cause,
-    ) -> PortResult<()> {
-        self.0
-            .advance(repository, milestones, releaser, now, cause)
-            .await
-    }
-}
-
 /// The runner's mirrors and the publisher's clones, which a purge erases.
 pub struct Copies<E, A, B, G, H, F, PA, PE> {
     pub runner: HostRunner<E, A, B, G, H>,
@@ -203,7 +171,7 @@ where
     B: Broker + 'static,
     G: ModelGateway + 'static,
     H: Host,
-    F: ChangeRequests + Repositories + Releases,
+    F: ChangeRequests + Repositories,
     PA: ArtifactStore,
     PE: EventLog,
 {
@@ -255,7 +223,6 @@ mod tests {
                 issue: IssueNumber(7),
             },
             role: Role::Author,
-            milestone: None,
             model: model(),
             budget: Amount::Usd(Usd(5.0)),
             charge: Charge {
@@ -325,30 +292,6 @@ mod tests {
         let started = runner.start(spec()).await;
 
         assert!(started.is_ok(), "{started:?}");
-    }
-
-    #[tokio::test]
-    async fn refuses_a_release_run_while_the_lock_is_lost() {
-        let (_held, lease) = watch::channel(false);
-        let mut inner = MockRunner::new();
-        inner.expect_release().never();
-        let runner = Leased::new(inner, Lease::from(lease));
-        let spec = ReleaseSpec {
-            run: RunId("release".into()),
-            target: spec().workspace.target,
-            version: "1.2.0".parse().unwrap(),
-            model: model(),
-            budget: Amount::Usd(Usd(1.0)),
-            workspace: uuid::Uuid::nil(),
-            pull_requests: Vec::new(),
-        };
-
-        let released = runner.release(spec).await;
-
-        assert!(
-            matches!(released, Err(PortError::Transient(_))),
-            "{released:?}"
-        );
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

@@ -20,11 +20,9 @@ import { Invite } from "./pages/Invite";
 import { Join } from "./pages/Join";
 import { Members } from "./pages/Members";
 import { Messages } from "./pages/Messages";
-import { Milestone } from "./pages/Milestone";
 import { NewWorkspace } from "./pages/NewWorkspace";
 import { Profiles } from "./pages/Profiles";
 import { Providers as ModelProviders } from "./pages/Providers";
-import { Releases } from "./pages/Releases";
 import { Repositories } from "./pages/Repositories";
 import { Reset } from "./pages/Reset";
 import { Run } from "./pages/Run";
@@ -88,8 +86,6 @@ export function AppRoutes() {
           <Route path="tickets/:ticketId" element={<Ticket />} />
           <Route path="messages" element={<Messages />} />
           <Route path="history" element={<History />} />
-          <Route path="releases" element={<Releases />} />
-          <Route path="projects/:projectName/milestones/:milestoneTitle" element={<Milestone />} />
           <Route path="budget" element={<Budget />} />
           <Route element={<ManagersOnly />}>
             <Route path="members" element={<Members />} />

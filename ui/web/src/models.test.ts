@@ -44,14 +44,13 @@ describe("latestOf", () => {
 });
 
 describe("suggestedModels", () => {
-  it("puts haiku on the spec check, opus on authoring and reviewing, sonnet on releases", () => {
+  it("puts haiku on the spec check, opus on authoring and reviewing", () => {
     const suggested = suggestedModels(provider("anthropicApiKey"), ANTHROPIC);
 
     expect(suggested).toEqual({
       specCheck: { providerId: "p1", model: "claude-haiku-5-5" },
       author: { providerId: "p1", model: "claude-opus-5-5" },
       reviewer: { providerId: "p1", model: "claude-opus-5-5" },
-      releaser: { providerId: "p1", model: "claude-sonnet-5-5" },
     });
   });
 
@@ -59,7 +58,6 @@ describe("suggestedModels", () => {
     const suggested = suggestedModels(provider("openaiCompatible"), models("qwen3-coder"));
 
     expect(Object.values(suggested).map((choice) => choice.model)).toEqual([
-      "qwen3-coder",
       "qwen3-coder",
       "qwen3-coder",
       "qwen3-coder",

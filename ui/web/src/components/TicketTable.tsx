@@ -50,18 +50,15 @@ function StateCell({ ticket }: { ticket: TicketSummaryResponse }) {
 }
 
 /**
- * Tickets with their state, profile, spend against their budget and attempts: the Tickets page,
- * and the Board's open milestone, which leaves out the milestone column.
+ * Tickets with their state, profile, spend against their budget and attempts.
  */
 export function TicketTable({
   tickets,
   repository,
-  milestone = true,
   empty,
 }: {
   tickets: TicketSummaryResponse[];
   repository: RepositoryIndex;
-  milestone?: boolean;
   empty: string;
 }) {
   if (tickets.length === 0) return <Empty>{empty}</Empty>;
@@ -71,7 +68,6 @@ export function TicketTable({
         <thead>
           <tr>
             <th scope="col">Ticket</th>
-            {milestone ? <th scope="col">Milestone</th> : null}
             <th scope="col">State</th>
             <th scope="col">Profile</th>
             <th scope="col">Spent / budget</th>
@@ -97,7 +93,6 @@ export function TicketTable({
                   </span>
                 </div>
               </th>
-              {milestone ? <td className="mono">{ticket.milestoneTitle ?? "—"}</td> : null}
               <td>
                 <StateCell ticket={ticket} />
               </td>

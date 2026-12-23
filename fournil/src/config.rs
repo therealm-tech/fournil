@@ -119,7 +119,6 @@ context = [{ forge = "corp", path = "platform/libs/**" }]
 forge = "github"
 path = "acme/shop"
 auto_merge = true
-auto_release = { enabled = true, grace = "30m" }
 
 [model_providers]
 private_key_file = "/run/secrets/model-credentials.pem"
@@ -155,7 +154,6 @@ url_file = "/run/secrets/slack-webhook"
 
         let repo = &config.projects[0].repositories[0];
         assert!(repo.auto_merge);
-        assert_eq!(repo.auto_release.grace, Duration::from_mins(30));
         assert_eq!(config.timing.poll_interval, Duration::from_secs(30));
         assert_eq!(config.engines.pi.pass_env, ["HTTPS_PROXY"]);
         assert_eq!(config.runner.env["UV_CACHE_DIR"], "/var/cache/uv");

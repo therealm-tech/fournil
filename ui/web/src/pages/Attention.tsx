@@ -1,25 +1,13 @@
-import {
-  MAX_PAGE,
-  useMilestones,
-  useReleases,
-  useRepositoryIndex,
-  useTicketPages,
-} from "../api/queries";
-import type {
-  AttentionReason,
-  MilestoneResponse,
-  ReleaseResponse,
-  TicketSummaryResponse,
-} from "../api/types";
+import { MAX_PAGE, useRepositoryIndex, useTicketPages } from "../api/queries";
+import type { AttentionReason, TicketSummaryResponse } from "../api/types";
 import { useNow } from "../clock";
 import { Chip } from "../components/chips";
 import { Cost } from "../components/cost";
 import { RepoPicker } from "../components/RepoPicker";
 import { ticketPath } from "../components/refs";
-import { NoteSource, ReleaseNote } from "../components/release";
 import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
-import { href, joinList, splitList, useFilters } from "../filters";
+import { joinList, splitList, useFilters } from "../filters";
 import { ago, inFuture, outOf, when } from "../format";
 import { useProject } from "../project";
 import { WorkspaceLink } from "../workspace";
@@ -79,67 +67,18 @@ function What({ ticket }: { ticket: TicketSummaryResponse }) {
   }
 }
 
-/** A release pull request, which a person merges once they have read its note. */
-function ReleaseRow({
-  release,
-  projectName,
-  repository,
-  now,
-}: {
-  release: ReleaseResponse;
-  projectName: string | undefined;
-  repository: ReturnType<typeof useRepositoryIndex>;
-  now: Date;
-}) {
-  const pullRequest = release.pullRequest;
-  return (
-    <tr>
-      <th scope="row">
-        <div className="stack">
-          <WorkspaceLink to={href("/releases", { project: projectName })}>
-            Release {release.version}
-          </WorkspaceLink>
-          <span className="mono meta">release</span>
-        </div>
-      </th>
-      <td>
-        <RepositoryName id={release.repositoryId} repository={repository(release.repositoryId)} />
-      </td>
-      <td>
-        <div className="stack">
-          {pullRequest && (
-            <a href={pullRequest.url}>
-              #{pullRequest.number} release {release.version}
-            </a>
-          )}
-          <NoteSource release={release} />
-          <details className="detail">
-            <summary>Release note</summary>
-            <ReleaseNote release={release} />
-          </details>
-        </div>
-      </td>
-      <td className="right num">{pullRequest && ago(pullRequest.openedAt, now)}</td>
-    </tr>
-  );
-}
-
 function Section({
   reason,
   tickets,
-  releases = [],
-  projectName,
   repository,
 }: {
   reason: AttentionReason;
   tickets: TicketSummaryResponse[];
-  releases?: ReleaseResponse[];
-  projectName: string | undefined;
   repository: ReturnType<typeof useRepositoryIndex>;
 }) {
   const section = SECTIONS[reason];
   const now = useNow(30_000);
-  const count = tickets.length + releases.length;
+  const count = tickets.length;
   return (
     <section className="section" aria-label={section.label}>
       <h2>
@@ -208,68 +147,9 @@ function Section({
                   </td>
                 </tr>
               ))}
-              {releases.map((release) => (
-                <ReleaseRow
-                  key={`${release.repositoryId}@${release.version}`}
-                  release={release}
-                  projectName={projectName}
-                  repository={repository}
-                  now={now}
-                />
-              ))}
             </tbody>
           </table>
         </div>
-      )}
-    </section>
-  );
-}
-
-/** The repositories where a milestone waits for a person to close it, every check passed. */
-function toClose(milestone: MilestoneResponse) {
-  return milestone.repositories.filter(
-    (repository) =>
-      repository.open &&
-      repository.nextRelease &&
-      !repository.nextRelease.autoRelease &&
-      repository.nextRelease.checks.every((check) => check.passed),
-  );
-}
-
-function MilestonesToClose({
-  projectName,
-  selected,
-  repository,
-}: {
-  projectName: string;
-  selected: string[];
-  repository: ReturnType<typeof useRepositoryIndex>;
-}) {
-  const open = useMilestones(projectName, "open");
-  const rows = (open.data?.items ?? []).flatMap((milestone) =>
-    toClose(milestone)
-      .filter((r) => selected.length === 0 || selected.includes(r.repositoryId))
-      .map((r) => ({ milestone, repository: r })),
-  );
-  return (
-    <section className="section" aria-label="Milestones to close">
-      <h2>Milestones to close</h2>
-      {open.error ? (
-        <Failure error={open.error} />
-      ) : rows.length === 0 ? (
-        <Empty>None.</Empty>
-      ) : (
-        <ul className="plain-list box">
-          {rows.map(({ milestone, repository: r }) => (
-            <li key={`${milestone.title}-${r.repositoryId}`} className="spread">
-              <span>
-                <span className="mono">{milestone.title}</span> in{" "}
-                <RepositoryName id={r.repositoryId} repository={repository(r.repositoryId)} />
-              </span>
-              <a href={r.url}>Close on the forge</a>
-            </li>
-          ))}
-        </ul>
       )}
     </section>
   );
@@ -282,14 +162,6 @@ export function Attention() {
   const pages = useTicketPages(
     { projectName: project?.name, attention: true, ...(repositoryId ? { repositoryId } : {}) },
     MAX_PAGE,
-    project !== undefined,
-  );
-  const releases = useReleases(
-    {
-      projectName: project?.name,
-      state: "awaiting_merge",
-      ...(repositoryId ? { repositoryId } : {}),
-    },
     project !== undefined,
   );
   const repository = useRepositoryIndex(project?.name);
@@ -322,8 +194,6 @@ export function Attention() {
             key={reason}
             reason={reason}
             tickets={tickets.filter((ticket) => ticket.attention?.reason === reason)}
-            {...(reason === "to_merge" ? { releases: releases.data ?? [] } : {})}
-            projectName={project?.name}
             repository={repository}
           />
         ))
@@ -332,13 +202,6 @@ export function Attention() {
         <button type="button" className="button more" onClick={() => pages.fetchNextPage()}>
           Show more
         </button>
-      )}
-      {project && (
-        <MilestonesToClose
-          projectName={project.name}
-          selected={splitList(repositoryId)}
-          repository={repository}
-        />
       )}
     </main>
   );

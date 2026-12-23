@@ -37,7 +37,7 @@ export default defineConfig({
 		starlight({
 			title: "Fournil",
 			description:
-				"A software factory: coding agents work through your tickets, and a closed milestone ships a release.",
+				"A software factory: coding agents work through your tickets, from a labelled issue to a merged pull request.",
 			logo: { src: "../assets/logo.svg" },
 			favicon: "/favicon.svg",
 			social: [

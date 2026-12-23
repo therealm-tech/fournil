@@ -12,7 +12,7 @@ const BUDGETS: &str = "/api/v1/workspaces/acme/budgets";
 const PROJECTS: &str = "/api/v1/workspaces/acme/projects";
 
 fn budget(unit: &str) -> Value {
-    json!({"unit": unit, "perTicket": 10, "attempts": 4, "perDay": 80, "perMilestone": null})
+    json!({"unit": unit, "perTicket": 10, "attempts": 4, "perDay": 80})
 }
 
 /// Every role of `acme` on `model` of `provider`, counted in `unit`.
@@ -24,8 +24,6 @@ pub(crate) async fn defaults(
     unit: &str,
 ) -> Answer {
     let choice = json!({"providerId": provider, "model": model});
-    let mut budget = budget(unit);
-    budget["perRelease"] = json!(5);
     let answer = owner
         .send(
             ui,
@@ -33,9 +31,9 @@ pub(crate) async fn defaults(
             DEFAULTS,
             Some(json!({
                 "models": {
-                    "specCheck": choice, "author": choice, "reviewer": choice, "releaser": choice,
+                    "specCheck": choice, "author": choice, "reviewer": choice,
                 },
-                "budget": budget,
+                "budget": budget(unit),
             })),
         )
         .await;
@@ -60,7 +58,7 @@ async fn shows_a_viewer_every_budget(pool: PgPool) {
     assert_eq!(answer.status, StatusCode::OK, "{:?}", answer.body);
     assert_eq!(answer.body["total"], 2);
     assert_eq!(answer.body["items"][0]["profileName"], Value::Null);
-    assert_eq!(answer.body["items"][0]["budget"]["perRelease"], 5.0);
+    assert_eq!(answer.body["items"][0]["budget"]["perTicket"], 10.0);
     assert_eq!(answer.body["items"][1]["profileName"], "fast");
     assert!(!answer.body.to_string().contains(&id), "{:?}", answer.body);
 }
@@ -113,7 +111,7 @@ async fn answers_defaults_never_set_with_none(pool: PgPool) {
 
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(answer.body["budget"], Value::Null);
-    assert_eq!(answer.body["models"]["releaser"], Value::Null);
+    assert_eq!(answer.body["models"]["author"], Value::Null);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -255,10 +253,9 @@ async fn refuses_default_models_with_no_price_that_dollar_profiles_follow(pool: 
             DEFAULTS,
             Some(json!({
                 "models": {
-                    "specCheck": choice, "author": choice, "reviewer": choice, "releaser": choice,
+                    "specCheck": choice, "author": choice, "reviewer": choice,
                 },
-                "budget": {"unit": "tokens", "perTicket": 1_000_000, "attempts": 4,
-                           "perRelease": 100_000},
+                "budget": {"unit": "tokens", "perTicket": 1_000_000, "attempts": 4},
             })),
         )
         .await;
@@ -283,9 +280,9 @@ async fn refuses_a_model_its_provider_does_not_offer(pool: PgPool) {
             DEFAULTS,
             Some(json!({
                 "models": {
-                    "specCheck": choice, "author": choice, "reviewer": choice, "releaser": choice,
+                    "specCheck": choice, "author": choice, "reviewer": choice,
                 },
-                "budget": {"unit": "usd", "perTicket": 10, "attempts": 4, "perRelease": 5},
+                "budget": {"unit": "usd", "perTicket": 10, "attempts": 4},
             })),
         )
         .await;

@@ -2,13 +2,12 @@
 
 use std::future::Future;
 
-use domain::config::RepositoryConfig;
 use domain::event::Cause;
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
 use domain::ports::forge::{PullRequest, PullRequestId};
-use domain::run::{Allotment, Charge, Manifest, MirrorSpec, Releaser, RunId, RunModel};
-use domain::ticket::{Issue, Milestone, TicketId};
+use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel};
+use domain::ticket::{Issue, TicketId};
 use domain::workspace::{Directory, ModelChoice};
 use uuid::Uuid;
 
@@ -93,7 +92,7 @@ pub trait Publisher: Send + Sync {
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Reviewer: Send + Sync {
     /// Starts the run `run` through the runner, which records it in the artifact store under
-    /// the issue's ticket and milestone: the scheduler reads its verdict there.
+    /// the issue's ticket: the scheduler reads its verdict there.
     fn start(
         &self,
         run: RunId,
@@ -102,21 +101,6 @@ pub trait Reviewer: Send + Sync {
         allotment: Allotment,
         charge: Charge,
         mirrors: &[MirrorSpec],
-    ) -> impl Future<Output = PortResult<()>> + Send;
-}
-
-/// Turns closed milestones into releases, and closes complete ones under `auto_release`.
-#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
-pub trait ReleaseCircuit: Send + Sync {
-    /// Takes the next step of the repository's releases, from its milestones as just read; a
-    /// release run it starts works with `releaser`, and none starts without one.
-    fn advance(
-        &self,
-        repository: &RepositoryConfig,
-        milestones: &[Milestone],
-        releaser: Option<Releaser>,
-        now: jiff::Timestamp,
-        cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;
 }
 

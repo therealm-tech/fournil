@@ -6,7 +6,7 @@ use super::PortResult;
 use crate::outcome::{Outcome, Role};
 use crate::ports::broker::BrokerAccess;
 use crate::ports::gateway::GatewayAccess;
-use crate::run::{ReleaseSpec, RunDirs, RunSpec, SessionId};
+use crate::run::{RunDirs, RunSpec, SessionId};
 use crate::secret::Secret;
 
 /// The process a runner starts for an engine. The runner starts it with an emptied
@@ -89,15 +89,6 @@ pub trait Engine: Send + Sync {
         dirs: &RunDirs,
         gateway: &GatewayAccess,
         broker: Option<&'a BrokerAccess>,
-    ) -> Invocation;
-
-    /// The releaser's invocation, in a workspace on the default branch, its engine state in
-    /// `engine_state`, reaching its model through `gateway`.
-    fn release_invocation(
-        &self,
-        spec: &ReleaseSpec,
-        engine_state: &Path,
-        gateway: &GatewayAccess,
     ) -> Invocation;
 
     /// Whether the file at `path`, relative to a run's engine state, is part of `session`. A

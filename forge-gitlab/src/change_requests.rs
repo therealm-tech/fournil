@@ -6,7 +6,6 @@ use domain::ports::forge::{
     ChangeRequest, ChangeRequests, CiFailure, CiStatus, PullRequest, PullRequestDraft,
     PullRequestId, PullRequestState,
 };
-use domain::release::Release;
 use domain::repo::RepoRef;
 use domain::run::{CommitId, GitRemote, RunId};
 use domain::ticket::TicketId;
@@ -404,26 +403,6 @@ impl<T: Transport> ChangeRequests for GitlabForge<T> {
         Ok(())
     }
 
-    async fn release_pull_request(&self, release: &Release) -> PortResult<Option<PullRequest>> {
-        self.pull_request_on(&release.repo, &release.branch()).await
-    }
-
-    async fn open_release_pull_request(
-        &self,
-        release: &Release,
-        draft: &PullRequestDraft,
-    ) -> PortResult<PullRequest> {
-        self.open_on(&release.repo, &release.branch(), draft).await
-    }
-
-    async fn pull_request_body(&self, pull_request: &PullRequestId) -> PortResult<String> {
-        let mr: MergeRequest = self
-            .api
-            .get(&self.merge_request_path(pull_request)?, &[])
-            .await?;
-        Ok(mr.description.unwrap_or_default())
-    }
-
     async fn post_verdict(
         &self,
         pull_request: &PullRequestId,
@@ -494,7 +473,6 @@ impl<T: Transport> ChangeRequests for GitlabForge<T> {
 #[cfg(test)]
 mod tests {
     use domain::ports::PortError;
-    use domain::release::Version;
     use domain::ticket::{Access, Account};
     use serde_json::json;
 
@@ -768,26 +746,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn updates_the_open_release_merge_request_instead_of_opening_another() {
-        let release = Release {
-            repo: shop(),
-            version: "1.2.0".parse::<Version>().unwrap(),
-        };
+    async fn updates_the_open_merge_request_instead_of_opening_another() {
         let draft = PullRequestDraft {
-            title: "Release 1.2.0".into(),
+            title: "Add a cart".into(),
             body: "notes".into(),
         };
         let forge = forge(vec![
             project(&json!({})),
             route(
-                &list("fournil/release-1.2.0", Some("opened")),
+                &list("fournil/4", Some("opened")),
                 json!([merge_request(10, &json!({}))]),
             ),
             route(
                 &format!("PUT {PROJECT}/merge_requests/10"),
                 merge_request(10, &json!({})),
             )
-            .expecting(json!({"title": "Release 1.2.0", "description": "notes"})),
+            .expecting(json!({"title": "Add a cart", "description": "notes"})),
             route(
                 &format!("GET {PROJECT}/merge_requests/10"),
                 merge_request(
@@ -801,36 +775,9 @@ mod tests {
             ),
         ]);
 
-        let pull_request = forge
-            .open_release_pull_request(&release, &draft)
-            .await
-            .unwrap();
+        let pull_request = forge.open_pull_request(&ticket(4), &draft).await.unwrap();
 
         assert_eq!(pull_request.id, pr(10));
-    }
-
-    #[tokio::test]
-    async fn reads_the_description_of_a_merge_request_as_a_person_left_it() {
-        let forge = forge(vec![
-            route(
-                &format!("GET {PROJECT}/merge_requests/10"),
-                merge_request(10, &json!({"description": "Releases 1.2.0, edited."})),
-            ),
-            route(
-                &format!("GET {PROJECT}/merge_requests/11"),
-                merge_request(11, &json!({"description": null})),
-            ),
-        ]);
-
-        let bodies = [
-            forge.pull_request_body(&pr(10)).await,
-            forge.pull_request_body(&pr(11)).await,
-        ];
-
-        assert_eq!(
-            bodies.map(Result::unwrap),
-            ["Releases 1.2.0, edited.".to_owned(), String::new()]
-        );
     }
 
     #[tokio::test]

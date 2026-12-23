@@ -38,7 +38,6 @@ pub struct TicketSummaryResponse {
     pub state: TicketStateResponse,
     /// When it entered its state.
     pub since: Option<Time>,
-    pub milestone_title: Option<String>,
     pub pull_request: Option<PullRequestResponse>,
     pub attempts: AttemptsResponse,
     pub cost: CostResponse,
@@ -155,7 +154,6 @@ pub struct TicketsQuery {
     pub project_name: Option<String>,
     /// Comma-separated repository ids.
     pub repository_id: Option<String>,
-    pub milestone_title: Option<String>,
     /// Comma-separated states, as `state` writes them.
     pub state: Option<String>,
     /// Only the tickets waiting on a person.
@@ -294,7 +292,6 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
         url: view.ticket_url(ticket),
         state: standing.into(),
         since: since.map(Time),
-        milestone_title: view.milestone_of(ticket).map(Cow::into_owned),
         pull_request: forge.and_then(|f| f.pull_request(ticket)).map(pull_request),
         attempts: AttemptsResponse {
             used: attempts(&runs),
@@ -354,10 +351,6 @@ async fn list_tickets(
                     || repositories
                         .as_ref()
                         .is_some_and(|r| !r.contains(repository_id(&ticket.repo).as_str()))
-                    || query
-                        .milestone_title
-                        .as_ref()
-                        .is_some_and(|m| view.milestone_of(ticket).as_deref() != Some(m.as_str()))
                 {
                     return None;
                 }

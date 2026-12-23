@@ -411,7 +411,6 @@ fn test_budgets() -> Budgets {
             per_ticket: Amount::Usd(Usd(10.0)),
             attempts: 3.try_into().expect("3 is not zero"),
             daily: None,
-            per_milestone: Some(Amount::Usd(Usd(50.0))),
         }),
         default_models: true,
         profiles: std::collections::BTreeMap::from([(
@@ -421,7 +420,6 @@ fn test_budgets() -> Budgets {
                 per_ticket: Amount::Usd(Usd(2.0)),
                 attempts: 1.try_into().expect("1 is not zero"),
                 daily: None,
-                per_milestone: None,
             },
         )]),
     }

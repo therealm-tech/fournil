@@ -1,6 +1,6 @@
 import { Link, useLocation } from "react-router";
 import { useLogOut } from "../api/accounts";
-import { useReleases, useRunCount, useSession, useTicketCount } from "../api/queries";
+import { useRunCount, useSession, useTicketCount } from "../api/queries";
 import type { WorkspaceResponse } from "../api/types";
 import { useUpdates } from "../api/updates";
 import { useWorkspaces } from "../api/workspaces";
@@ -29,7 +29,7 @@ interface Item {
 }
 
 const ITEMS: readonly Item[] = [
-  { label: "Board", path: "/", icon: "board", matches: ["/projects/"] },
+  { label: "Board", path: "/", icon: "board", matches: [] },
   { label: "Tickets", path: "/tickets", icon: "tickets", matches: ["/tickets/"] },
   { label: "Live flow", path: "/flow", icon: "flow", matches: [] },
   {
@@ -42,7 +42,6 @@ const ITEMS: readonly Item[] = [
   { label: "Runs", path: "/runs", icon: "runs", matches: ["/runs/"], counter: "liveRuns" },
   { label: "Messages", path: "/messages", icon: "messages", matches: [], freeText: true },
   { label: "History", path: "/history", icon: "history", matches: [] },
-  { label: "Releases", path: "/releases", icon: "releases", matches: [] },
 ];
 
 const SETTINGS: readonly Item[] = [
@@ -57,11 +56,8 @@ const SETTINGS: readonly Item[] = [
 
 function useCounters(projectName: string | undefined): Counters {
   const enabled = projectName !== undefined;
-  const { data: tickets } = useTicketCount({ projectName, attention: true }, enabled);
-  const { data: releases } = useReleases({ projectName, state: "awaiting_merge" }, enabled);
+  const { data: attention } = useTicketCount({ projectName, attention: true }, enabled);
   const { data: liveRuns } = useRunCount({ projectName, active: true }, enabled);
-  const attention =
-    tickets === undefined || releases === undefined ? undefined : tickets + releases.length;
   return { attention, liveRuns };
 }
 

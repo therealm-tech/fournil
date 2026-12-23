@@ -78,9 +78,7 @@ pub(crate) fn settings(provider: Uuid) -> ProfileSettings {
             per_ticket: Amount::Usd(Usd(10.0)),
             attempts: NonZeroU32::new(4).unwrap(),
             daily: Some(Amount::Usd(Usd(80.0))),
-            per_milestone: None,
         },
-        per_release: Some(Amount::Usd(Usd(5.0))),
         models: ModelRole::ALL
             .into_iter()
             .map(|role| {

@@ -51,7 +51,7 @@ const UI: &[Grant] = &[
 ];
 
 /// The scheduler reads the workspaces before each tick, checks their forge connections again,
-/// and its purger marks the purges done.
+/// records the alerts it sends for stuck tickets, and its purger marks the purges done.
 const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
@@ -69,6 +69,7 @@ const SCHEDULER: &[Grant] = &[
          expires_at, checked_at, unusable_reason, warned_days)",
     ),
     grant("repository_purges", "SELECT, UPDATE (done_at)"),
+    grant("stuck_alerts", "SELECT, INSERT, UPDATE (blocked_since)"),
 ];
 
 const SCHEMA_VERSION_ONLY: &[Grant] = &[SCHEMA_VERSION];

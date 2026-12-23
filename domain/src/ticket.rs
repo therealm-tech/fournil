@@ -194,6 +194,9 @@ pub struct Issue {
     pub ready_by: Option<Account>,
     /// When `fournil::ready` was last applied: runs before it belong to an earlier start.
     pub ready_at: Option<jiff::Timestamp>,
+    /// When the label of `state` was last applied; `None` when the forge does not show it.
+    #[serde(default)]
+    pub state_since: Option<jiff::Timestamp>,
     /// The `Depends-on:` entries of the body, merged with the forge's own dependency links.
     pub depends_on: Vec<TicketId>,
     /// The `Depends-on:` entries that name no issue of a configured forge, as written.

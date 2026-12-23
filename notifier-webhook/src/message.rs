@@ -4,7 +4,7 @@ use domain::budget::Unit;
 use domain::config::ChatKind;
 use domain::event::{
     ConnectionExpiring, DailyBudgetExceeded, EventKind, QuestionsPosted, Spending, Ticket,
-    TicketBudgetExceeded, TicketEscalated,
+    TicketBudgetExceeded, TicketEscalated, TicketStuck,
 };
 use domain::repo::ForgeDirectory;
 use serde_json::{Value, json};
@@ -44,6 +44,22 @@ impl Message {
             EventKind::TicketEscalated(TicketEscalated { ticket, reason, .. }) => Self {
                 headline: format!("{} needs a human", name(ticket)),
                 details: vec![reason.clone()],
+                link: issue(ticket, "Open the issue"),
+            },
+            EventKind::TicketStuck(TicketStuck {
+                ticket,
+                blocked_since,
+                waits_on,
+            }) => Self {
+                headline: format!(
+                    "{} has been blocked since {}",
+                    name(ticket),
+                    blocked_since.strftime("%Y-%m-%d %H:%M UTC")
+                ),
+                details: vec![format!(
+                    "Waiting for {} to be merged",
+                    waits_on.iter().map(name).collect::<Vec<_>>().join(", ")
+                )],
                 link: issue(ticket, "Open the issue"),
             },
             EventKind::TicketBudgetExceeded(TicketBudgetExceeded { ticket, spending }) => Self {
@@ -377,6 +393,31 @@ mod tests {
             assert_eq!(message.headline, headline);
             assert_eq!(message.details, ["$10.50 spent of $10.00"], "{headline}");
         }
+    }
+
+    #[test]
+    fn names_what_a_stuck_ticket_waits_on_and_since_when() {
+        let dependency = |repository: &str, issue| Ticket {
+            forge: "github".into(),
+            repository: repository.into(),
+            issue,
+        };
+        let kind = TicketStuck {
+            ticket: ticket(),
+            blocked_since: "2026-12-06T09:30:00Z".parse().unwrap(),
+            waits_on: vec![dependency("acme/auth", 3), dependency("acme/shop", 40)],
+        };
+
+        let message = message(kind);
+
+        assert_eq!(
+            message,
+            Message {
+                headline: "acme/shop#42 has been blocked since 2026-12-06 09:30 UTC".into(),
+                details: vec!["Waiting for acme/auth#3, acme/shop#40 to be merged".into()],
+                link: Some(issue_link("Open the issue")),
+            }
+        );
     }
 
     #[test]

@@ -119,6 +119,22 @@ pub enum Unavailable {
     Unreadable,
 }
 
+/// Which blocked tickets `ticket.stuck` was sent for, kept across restarts.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait StuckAlerts: Send + Sync {
+    /// The `blocked_since` of the last alert recorded for `ticket`.
+    fn last(
+        &self,
+        ticket: &TicketId,
+    ) -> impl Future<Output = PortResult<Option<jiff::Timestamp>>> + Send;
+
+    fn record(
+        &self,
+        ticket: &TicketId,
+        blocked_since: jiff::Timestamp,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+}
+
 /// The workspaces, read from the database.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Workspaces: Send + Sync {

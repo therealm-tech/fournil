@@ -7,7 +7,7 @@
 
 use domain::event::{
     QuestionsPosted, ReplyReceived, RunStarted, Spending, TicketBudgetExceeded, TicketEscalated,
-    TicketMoved, role_name,
+    TicketMoved, TicketStuck, role_name,
 };
 use domain::lifecycle::{Allowance, Asker, Next, Requester, Trigger};
 use domain::observation::TicketObservation;
@@ -24,12 +24,11 @@ use domain::run::{
     Allotment, CommitId, Feedback, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec,
     SessionId, TargetSpec, TicketText, WorkspaceSpec,
 };
-use domain::ticket::{Comment, TicketId, TicketState};
+use domain::ticket::{Comment, DependencyStatus, TicketId, TicketState};
 use tracing::{debug, info, warn};
 
 use crate::history::{History, RunStatus};
-use crate::ports::Workspaces;
-use crate::ports::{Publication, Publisher, Reviewer, Update};
+use crate::ports::{Publication, Publisher, Reviewer, StuckAlerts, Update, Workspaces};
 use crate::{Error, NoRun, Scheduler, Tick, comments, gates, older_than, plan, trust, workable};
 
 /// Where a ticket's dependencies leave it.
@@ -85,7 +84,7 @@ struct Loop {
     what: &'static str,
 }
 
-impl<F, R, A, L, P, V, W> Scheduler<F, R, A, L, P, V, W>
+impl<F, R, A, L, P, V, W, S> Scheduler<F, R, A, L, P, V, W, S>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runner,
@@ -94,6 +93,7 @@ where
     P: Publisher,
     V: Reviewer,
     W: Workspaces,
+    S: StuckAlerts,
 {
     pub(crate) async fn advance(
         &mut self,
@@ -462,8 +462,48 @@ where
                 )
                 .await
             }
-            Prerequisites::Unmet => Ok(()),
+            Prerequisites::Unmet => self.report_stuck(tick, ticket).await,
         }
+    }
+
+    /// Sends `ticket.stuck` once per time the ticket is blocked. The alert is recorded after
+    /// the event, so a crash in between sends it twice rather than never.
+    async fn report_stuck(
+        &mut self,
+        tick: &Tick<'_>,
+        ticket: &TicketObservation,
+    ) -> Result<(), Error> {
+        let id = &ticket.issue.ticket;
+        let Some(since) = ticket.issue.state_since else {
+            debug!(ticket = %id, "the forge does not show since when the ticket is blocked");
+            return Ok(());
+        };
+        if !older_than(tick.now, since, self.config.timing.stuck_after)
+            || self.memory.reported_stuck.get(id) == Some(&since)
+        {
+            return Ok(());
+        }
+        if self.ports.stuck_alerts.last(id).await? != Some(since) {
+            let stuck = TicketStuck {
+                ticket: id.into(),
+                blocked_since: since,
+                waits_on: ticket
+                    .dependencies
+                    .iter()
+                    .filter(|d| d.status != DependencyStatus::Merged)
+                    .map(|d| (&d.ticket).into())
+                    .collect(),
+            };
+            if !self.log(tick, stuck).await {
+                return Ok(());
+            }
+            info!(ticket = %id, %since, "blocked for too long");
+            if let Err(error) = self.ports.stuck_alerts.record(id, since).await {
+                warn!(ticket = %id, %error, "cannot record that the ticket was reported stuck");
+            }
+        }
+        self.memory.reported_stuck.insert(id.clone(), since);
+        Ok(())
     }
 
     async fn queued(
@@ -1286,7 +1326,7 @@ where
                     dependency.ticket
                 ));
             }
-            if dependency.status == domain::ticket::DependencyStatus::NotPlanned {
+            if dependency.status == DependencyStatus::NotPlanned {
                 return Prerequisites::Unsatisfiable(format!(
                     "the dependency {} was closed as not planned",
                     dependency.ticket
@@ -1296,7 +1336,7 @@ where
         let merged = ticket
             .dependencies
             .iter()
-            .all(|d| d.status == domain::ticket::DependencyStatus::Merged);
+            .all(|d| d.status == DependencyStatus::Merged);
         debug!(ticket = %id, merged, "prerequisites");
         if merged {
             Prerequisites::Met

@@ -1,4 +1,4 @@
-//! The scheduler's own ports, served by the publisher and the reviewer, and the runner it drives, which starts nothing while the instance lock is lost.
+//! The scheduler's own ports, served by the publisher, the reviewer and the database, and the runner it drives, which starts nothing while the instance lock is lost.
 
 use std::sync::Arc;
 
@@ -178,6 +178,25 @@ where
     async fn forget(&self, repo: &RepoRef) -> PortResult<()> {
         self.runner.forget_repository(repo).await?;
         self.publisher.forget_repository(repo).await
+    }
+}
+
+/// The alerts of stuck tickets, in the database.
+pub struct StuckAlerts(pub store_postgres::stuck_alerts::StuckAlerts);
+
+impl scheduler::ports::StuckAlerts for StuckAlerts {
+    async fn last(&self, ticket: &TicketId) -> PortResult<Option<jiff::Timestamp>> {
+        self.0
+            .last(ticket)
+            .await
+            .map_err(|error| PortError::Transient(Box::new(error)))
+    }
+
+    async fn record(&self, ticket: &TicketId, blocked_since: jiff::Timestamp) -> PortResult<()> {
+        self.0
+            .record(ticket, blocked_since)
+            .await
+            .map_err(|error| PortError::Transient(Box::new(error)))
     }
 }
 

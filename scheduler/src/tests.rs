@@ -7,7 +7,8 @@ use domain::budget::{Amount, Budget, Tokens, Unit, Usage};
 use domain::config::OperatorConfig;
 use domain::event::{
     Cause, DailyBudgetExceeded, EventId, EventKind, QuestionsPosted, ReplyReceived, RunEnded,
-    RunStarted, Source, TicketBudgetExceeded, TicketEscalated, TicketMoved, ticket_version,
+    RunStarted, Source, TicketBudgetExceeded, TicketEscalated, TicketMoved, TicketStuck,
+    ticket_version,
 };
 use domain::lifecycle::{Next, Trigger};
 use domain::observation::{Dependency, RepositoryObservation, Snapshot, TicketObservation};
@@ -34,7 +35,8 @@ use domain::workspace::{Defaults, Directory, ModelChoice, Profile, Stay, Workspa
 use uuid::Uuid;
 
 use crate::ports::{
-    Changes, MockPublisher, MockReviewer, MockWorkspaces, Publication, Unavailable, Update,
+    Changes, MockPublisher, MockReviewer, MockStuckAlerts, MockWorkspaces, Publication,
+    Unavailable, Update,
 };
 use crate::{Ports, Scheduler, comments};
 
@@ -75,6 +77,7 @@ type TestScheduler = Scheduler<
     MockPublisher,
     MockReviewer,
     MockWorkspaces,
+    MockStuckAlerts,
 >;
 
 /// Everything the scheduler did in one tick, as its ports saw it.
@@ -142,7 +145,11 @@ struct World {
     required_check: bool,
     ci_failures: Vec<CiFailure>,
     open_pull_request: Option<PullRequest>,
+    /// The alerts of the database, which outlive a scheduler.
+    stuck_alerts: StuckRecords,
 }
+
+type StuckRecords = Arc<Mutex<BTreeMap<TicketId, jiff::Timestamp>>>;
 
 fn workspace_id() -> Uuid {
     Uuid::from_u128(0x5e)
@@ -249,6 +256,7 @@ fn observed(issue: u64, state: TicketState) -> TicketObservation {
             state,
             ready_by: Some(account("grace", Access::Write)),
             ready_at: Some(ready_at()),
+            state_since: Some(ready_at()),
             depends_on: vec![],
             unresolved_depends_on: vec![],
             profile_labels: vec![],
@@ -581,6 +589,21 @@ fn components(
     (events, publisher, reviewer, workspaces)
 }
 
+fn stuck_alerts(records: &StuckRecords) -> MockStuckAlerts {
+    let mut alerts = MockStuckAlerts::new();
+    let r = records.clone();
+    alerts.expect_last().returning(move |ticket| {
+        let last = r.lock().unwrap().get(ticket).copied();
+        Box::pin(async move { Ok(last) })
+    });
+    let r = records.clone();
+    alerts.expect_record().returning(move |ticket, since| {
+        r.lock().unwrap().insert(ticket.clone(), since);
+        Box::pin(async { Ok(()) })
+    });
+    alerts
+}
+
 impl World {
     fn new() -> Self {
         let repository = |repo| RepositoryObservation {
@@ -610,6 +633,7 @@ impl World {
             required_check: true,
             ci_failures: vec![],
             open_pull_request: None,
+            stuck_alerts: StuckRecords::default(),
         }
     }
 
@@ -647,6 +671,7 @@ impl World {
             publisher,
             reviewer,
             workspaces,
+            stuck_alerts: stuck_alerts(&self.stuck_alerts),
         };
         (Scheduler::new(ports, self.config), calls)
     }
@@ -1157,6 +1182,102 @@ mod blocked {
         let calls = world.tick().await;
 
         assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
+    fn stuck(calls: &Calls) -> Vec<&TicketStuck> {
+        calls
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                EventKind::TicketStuck(stuck) => Some(stuck),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Blocked since [`ready_at`], two hours before the tick.
+    fn stuck_after(minutes: u64) -> World {
+        let mut world = blocked_on(DependencyStatus::Open);
+        world.config.timing.stuck_after = std::time::Duration::from_mins(minutes);
+        world
+    }
+
+    fn blocked_again_at(world: &mut World, since: jiff::Timestamp) {
+        world.snapshot.repositories[0].tickets[0].issue.state_since = Some(since);
+    }
+
+    #[tokio::test]
+    async fn reports_once_a_ticket_blocked_past_the_delay_with_what_it_waits_on() {
+        let mut world = stuck_after(120);
+        world.snapshot.repositories[0].tickets[0]
+            .dependencies
+            .push(Dependency {
+                ticket: ticket(2),
+                status: DependencyStatus::Merged,
+            });
+
+        let calls = world.ticks(3).await;
+
+        let dependency = TicketId {
+            repo: auth(),
+            issue: IssueNumber(3),
+        };
+        assert_eq!(
+            stuck(&calls),
+            [&TicketStuck {
+                ticket: (&ticket(1)).into(),
+                blocked_since: ready_at(),
+                waits_on: vec![(&dependency).into()],
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn says_nothing_of_a_ticket_blocked_for_less_than_the_delay() {
+        let world = stuck_after(121);
+
+        let calls = world.tick().await;
+
+        assert_eq!(stuck(&calls), Vec::<&TicketStuck>::new());
+    }
+
+    #[tokio::test]
+    async fn reports_a_ticket_whose_delay_ran_out_across_a_restart() {
+        let mut before = stuck_after(120);
+        before.snapshot.taken_at = at(119);
+        let mut after = stuck_after(120);
+        after.stuck_alerts = before.stuck_alerts.clone();
+        let early = before.tick().await;
+
+        let calls = after.tick().await;
+
+        assert_eq!((stuck(&early).len(), stuck(&calls).len()), (0, 1));
+    }
+
+    #[tokio::test]
+    async fn does_not_report_a_ticket_again_after_a_restart() {
+        let before = stuck_after(60);
+        let mut after = stuck_after(60);
+        after.stuck_alerts = before.stuck_alerts.clone();
+        before.tick().await;
+
+        let calls = after.tick().await;
+
+        assert_eq!(stuck(&calls), Vec::<&TicketStuck>::new());
+    }
+
+    #[tokio::test]
+    async fn reports_a_ticket_blocked_again_after_an_earlier_report() {
+        let before = stuck_after(60);
+        let mut after = stuck_after(60);
+        after.stuck_alerts = before.stuck_alerts.clone();
+        blocked_again_at(&mut after, at(30));
+        before.tick().await;
+
+        let calls = after.tick().await;
+
+        let since: Vec<_> = stuck(&calls).iter().map(|s| s.blocked_since).collect();
+        assert_eq!(since, [at(30)]);
     }
 }
 

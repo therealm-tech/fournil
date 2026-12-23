@@ -112,8 +112,23 @@ flowchart TD
   check -->|"open"| wait["blocked, re-evaluated every tick"]
   check -->|"closed as not planned"| human["needs-human"]
   check -->|"outside the ticket's project"| human
+  wait -->|"past stuck_after"| stuck["ticket.stuck, sent once"]
   ok --> queued["queued once all are satisfied"]
 ```
+
+### A ticket blocked for too long
+
+A ticket that stays `blocked` for [`timing.stuck_after`](/reference/configuration/#timing) makes
+Fournil send one `tech.therealm.fournil.ticket.stuck` event, which the
+[notifier](/architecture/components/#notifier) posts to the chat webhooks:
+
+> **acme/shop#42 has been blocked since 2026-12-06 09:30 UTC**
+> - Waiting for platform/auth#3 to be merged
+
+Its `blockedSince` is when `fournil::blocked` was last applied, read from the issue's history on the
+forge, and its `waitsOn` lists the dependencies not merged. The ticket does not move: it is queued
+once they are merged, as any blocked ticket is. One that leaves `blocked` and comes back counts from
+its new label, and can be reported again.
 
 ## Asking the user
 

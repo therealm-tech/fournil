@@ -274,6 +274,7 @@ impl Started<'_> {
                 publisher: ports::Publisher(Arc::clone(&publisher)),
                 reviewer: ports::Reviewer(reviewer::Reviewer::new(publisher, leased)),
                 workspaces: workspaces::Workspaces::new(database.clone(), keyring, engine),
+                stuck_alerts: ports::StuckAlerts(database.stuck_alerts()),
             },
             config.clone(),
         );

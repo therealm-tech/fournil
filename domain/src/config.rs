@@ -884,6 +884,10 @@ pub struct Timing {
     #[serde(default, with = "humantime_serde")]
     #[cfg_attr(test, schemars(with = "String"))]
     pub close_unanswered_after: Option<Duration>,
+    /// How long a ticket may stay blocked before `ticket.stuck` is sent.
+    #[serde(default = "stuck_after", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
+    pub stuck_after: Duration,
 }
 
 impl Default for Timing {
@@ -893,6 +897,7 @@ impl Default for Timing {
             ci_timeout: ci_timeout(),
             reminder_interval: reminder_interval(),
             close_unanswered_after: None,
+            stuck_after: stuck_after(),
         }
     }
 }
@@ -907,6 +912,10 @@ fn ci_timeout() -> Duration {
 
 fn reminder_interval() -> Duration {
     Duration::from_hours(24)
+}
+
+fn stuck_after() -> Duration {
+    Duration::from_hours(7 * 24)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

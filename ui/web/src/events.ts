@@ -32,6 +32,15 @@ function texts(data: Record<string, unknown>, field: string): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
+/** Each ticket of a list, as `owner/repo#12`. */
+function tickets(data: Record<string, unknown>, field: string): string[] {
+  const value = data[field];
+  if (!Array.isArray(value)) return [];
+  return value.map((ticket: Record<string, unknown>) => {
+    return `${text(ticket, "repository")}#${number(ticket, "issue")}`;
+  });
+}
+
 /** A budget's spend against its limit, in its unit; `usd` in an event written before units. */
 function spent(data: Record<string, unknown>): string {
   const unit = text(data, "unit") === "tokens" ? "tokens" : "usd";
@@ -81,6 +90,12 @@ export function summarize(event: EventResponse): EventSummary {
         label: "Handed to a person",
         state: "needs-human",
         quoted: [text(data, "reason") ?? ""],
+      };
+    case "ticket.stuck":
+      return {
+        name,
+        label: `Blocked for too long, waiting for ${tickets(data, "waitsOn").join(", ")}`,
+        state: "blocked",
       };
     case "ticket_budget.exceeded":
       return { name, label: `Budget spent: ${spent(data)}` };
@@ -146,6 +161,7 @@ export const EVENT_CATEGORIES = {
       "ticket.observed",
       "ticket.moved",
       "ticket.escalated",
+      "ticket.stuck",
       "questions.posted",
       "reply.received",
     ],

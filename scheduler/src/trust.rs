@@ -95,6 +95,7 @@ mod tests {
             state: TicketState::Ready,
             ready_by: Some(account("maintainer", Access::Triage)),
             ready_at: Some(at(8)),
+            state_since: Some(at(8)),
             depends_on: vec![],
             unresolved_depends_on: vec![],
             profile_labels: vec![],

@@ -209,8 +209,14 @@ fn versions_a_ticket_above_its_observation_for_each_move_in_the_tick() {
 #[test]
 fn only_what_a_person_must_act_on_needs_attention() {
     let ticket: Ticket = (&ticket()).into();
-    let kinds: [EventKind; 4] = [
+    let kinds: [EventKind; 5] = [
         escalated().into(),
+        TicketStuck {
+            ticket: ticket.clone(),
+            blocked_since: "2026-12-06T09:30:00Z".parse().unwrap(),
+            waits_on: vec![],
+        }
+        .into(),
         DailyBudgetExceeded {
             day: "2026-12-13".parse().unwrap(),
             profile: None,
@@ -231,7 +237,7 @@ fn only_what_a_person_must_act_on_needs_attention() {
 
     let attention = kinds.map(|k| k.needs_attention());
 
-    assert_eq!(attention, [true, true, false, false]);
+    assert_eq!(attention, [true, true, true, false, false]);
 }
 
 fn manifest(end: Option<RunEnd>) -> Manifest {

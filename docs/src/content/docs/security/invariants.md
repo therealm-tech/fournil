@@ -14,6 +14,8 @@ whatever the test suite says.
   of authors.
 - **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
   and merges. The mirrors are fetched outside it and reach the agent read-only.
+- **The web UI calls no forge about a ticket.** `fournil standalone` reads the forges and keeps what
+  they said in the database, where the UI's role may only read it.
 - **Only the operator's configuration sets what a project reads.** A context declared in a
   repository is refused.
 - **The reviewer never loads instructions from the branch it reviews**: no skill, no `AGENTS.md`,

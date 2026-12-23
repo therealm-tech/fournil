@@ -1,21 +1,44 @@
 //! Reads the forge and turns what it finds into observations.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 
 use domain::config::{OperatorConfig, RepositoryConfig};
 use domain::event::{Cause, NewEvent, Source, TicketObserved, ticket_version};
-use domain::observation::{Dependency, RepositoryObservation, Snapshot, TicketObservation};
-use domain::ports::PortError;
+use domain::observation::{
+    Dependency, PullRequestRecord, RepositoryObservation, Snapshot, TicketObservation,
+    TicketRecord, Tracked,
+};
 use domain::ports::event_log::EventLog;
-use domain::ports::forge::{ChangeRequests, Tickets};
+use domain::ports::forge::{ChangeRequests, PullRequestState, Tickets};
+use domain::ports::{PortError, PortResult};
 use domain::repo::{ForgeId, RepoRef};
 use domain::ticket::{DependencyStatus, Issue, TicketId, TicketState};
 use tracing::{debug, warn};
 
+/// Where the puller keeps what it read, for the web UI.
+#[cfg_attr(test, mockall::automock)]
+pub trait Observations: Send + Sync {
+    /// The records of `tracked`, and of every other ticket the forge may still say something
+    /// new of: its issue or its pull request is not known to be closed.
+    fn known(
+        &self,
+        tracked: &[TicketId],
+    ) -> impl Future<Output = PortResult<Vec<TicketRecord>>> + Send;
+
+    /// Keeps `records` as read at `at`, each over the earlier one of its ticket.
+    fn record(
+        &self,
+        at: jiff::Timestamp,
+        records: &[TicketRecord],
+    ) -> impl Future<Output = PortResult<()>> + Send;
+}
+
 /// Reads every managed repository of every project, and never decides anything.
-pub struct Puller<F, L> {
+pub struct Puller<F, L, O> {
     forge: F,
     events: L,
+    observations: O,
     repositories: Vec<RepoRef>,
     last_seen: BTreeMap<TicketId, TicketState>,
 }
@@ -25,9 +48,9 @@ struct RepositoryRead {
     issues: Vec<Issue>,
 }
 
-impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
+impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> {
     #[must_use]
-    pub fn new(forge: F, events: L, config: &OperatorConfig) -> Self {
+    pub fn new(forge: F, events: L, observations: O, config: &OperatorConfig) -> Self {
         let repositories = config
             .projects
             .iter()
@@ -37,6 +60,7 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
         Self {
             forge,
             events,
+            observations,
             repositories,
             last_seen: BTreeMap::new(),
         }
@@ -50,6 +74,11 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
             .iter()
             .flat_map(|r| &r.issues)
             .map(|i| i.ticket.clone())
+            .collect();
+        let issues: Vec<_> = read
+            .iter()
+            .flat_map(|r| &r.issues)
+            .map(|i| (i.ticket.clone(), i.title.clone(), Tracked::from(i)))
             .collect();
 
         let mut repositories = Vec::with_capacity(read.len());
@@ -80,7 +109,74 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
             unreachable,
         };
         self.record(&snapshot).await;
+        if let Err(error) = self.keep(&snapshot, issues).await {
+            warn!(%error, "cannot keep what the forges said, the web UI shows the previous pass");
+        }
         snapshot
+    }
+
+    /// Keeps what this pass read of each ticket, for the web UI, and asks the forge what the
+    /// scheduler does not need: where an issue that is no longer tracked stands, and the pull
+    /// request of a ticket whose state has none, until both are closed.
+    async fn keep(
+        &self,
+        snapshot: &Snapshot,
+        issues: Vec<(TicketId, String, Tracked)>,
+    ) -> PortResult<()> {
+        let tickets: Vec<_> = issues.iter().map(|(ticket, ..)| ticket.clone()).collect();
+        let mut known: BTreeMap<_, _> = self
+            .observations
+            .known(&tickets)
+            .await?
+            .into_iter()
+            .map(|record| (record.ticket.clone(), record))
+            .collect();
+        let mut asking = Asking {
+            forge: &self.forge,
+            limited: snapshot
+                .unreachable
+                .iter()
+                .map(|r| r.forge.clone())
+                .collect(),
+        };
+        let mut records = Vec::with_capacity(issues.len() + known.len());
+        for (ticket, title, tracked) in issues {
+            let earlier = known.remove(&ticket).and_then(|r| r.pull_request);
+            let pull_request = match snapshot.ticket(&ticket) {
+                Some(seen) if has_pull_request(tracked.state) => {
+                    seen.pull_request.as_ref().map(Into::into)
+                }
+                Some(_) if earlier.is_some() => asking.pull_request(&ticket, earlier).await,
+                _ => earlier,
+            };
+            records.push(TicketRecord {
+                ticket,
+                title,
+                tracked: Some(tracked),
+                status: None,
+                pull_request,
+            });
+        }
+        for (ticket, mut record) in known {
+            if !snapshot.observed(&ticket.repo) {
+                continue;
+            }
+            let was = record.tracked.take();
+            let opened_one = was.is_some_and(|t| has_pull_request(t.state));
+            let unsettled = record
+                .pull_request
+                .as_ref()
+                .is_some_and(|pr| pr.state == PullRequestState::Open);
+            if unsettled || (opened_one && record.pull_request.is_none()) {
+                record.pull_request = asking.pull_request(&ticket, record.pull_request).await;
+            }
+            if !record.status.is_some_and(is_closed) {
+                record.status = asking.status(&ticket, record.status).await;
+            }
+            records.push(record);
+        }
+        debug!(tickets = records.len(), "keeping what the forges said");
+        self.observations.record(snapshot.taken_at, &records).await
     }
 
     async fn read_repositories(&self) -> (Vec<RepositoryRead>, Vec<RepoRef>) {
@@ -193,6 +289,63 @@ impl<F: Tickets + ChangeRequests, L: EventLog> Puller<F, L> {
     }
 }
 
+/// Asks a forge about one ticket at a time, and leaves alone those that rate-limit or could
+/// not be read in this pass. A question left unanswered keeps the earlier answer.
+struct Asking<'a, F> {
+    forge: &'a F,
+    limited: BTreeSet<ForgeId>,
+}
+
+impl<F: Tickets + ChangeRequests> Asking<'_, F> {
+    async fn pull_request(
+        &mut self,
+        ticket: &TicketId,
+        earlier: Option<PullRequestRecord>,
+    ) -> Option<PullRequestRecord> {
+        if self.limited.contains(&ticket.repo.forge) {
+            return earlier;
+        }
+        match self.forge.pull_request(ticket).await {
+            Ok(pull_request) => pull_request.as_ref().map(Into::into),
+            Err(error) => {
+                self.failed(ticket, &error);
+                earlier
+            }
+        }
+    }
+
+    async fn status(
+        &mut self,
+        ticket: &TicketId,
+        earlier: Option<DependencyStatus>,
+    ) -> Option<DependencyStatus> {
+        if self.limited.contains(&ticket.repo.forge) {
+            return earlier;
+        }
+        match self.forge.dependency(ticket).await {
+            Ok(status) => Some(status),
+            Err(error) => {
+                self.failed(ticket, &error);
+                earlier
+            }
+        }
+    }
+
+    fn failed(&mut self, ticket: &TicketId, error: &PortError) {
+        warn!(%ticket, %error, "cannot read the ticket for the web UI, its earlier record stays");
+        if matches!(error, PortError::RateLimited { .. }) {
+            self.limited.insert(ticket.repo.forge.clone());
+        }
+    }
+}
+
+fn is_closed(status: DependencyStatus) -> bool {
+    matches!(
+        status,
+        DependencyStatus::Merged | DependencyStatus::Closed | DependencyStatus::NotPlanned
+    )
+}
+
 fn has_pull_request(state: TicketState) -> bool {
     matches!(
         state,
@@ -206,15 +359,13 @@ fn has_pull_request(state: TicketState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::future::Future;
+    use std::sync::{Arc, Mutex};
 
     use domain::event::{EventId, EventKind};
+    use domain::observation::CiRecord;
     use domain::outcome::Verdict;
-    use domain::ports::PortResult;
     use domain::ports::event_log::MockEventLog;
-    use domain::ports::forge::{
-        CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId, PullRequestState,
-    };
+    use domain::ports::forge::{CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId};
     use domain::run::{CommitId, GitRemote, RunId};
     use domain::ticket::{Access, Account, Comment, IssueNumber, TicketDraft};
     use mockall::predicate::eq;
@@ -348,6 +499,45 @@ mod tests {
         events
     }
 
+    /// Observations that know no ticket and keep whatever they are given.
+    fn forgetful() -> MockObservations {
+        let mut observations = MockObservations::new();
+        observations
+            .expect_known()
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        observations
+            .expect_record()
+            .returning(|_, _| Box::pin(async { Ok(()) }));
+        observations
+    }
+
+    /// Observations that know `known`, and write down what they are given.
+    fn knowing(known: Vec<TicketRecord>) -> (MockObservations, Arc<Mutex<Vec<TicketRecord>>>) {
+        let kept = Arc::new(Mutex::new(Vec::new()));
+        let written = Arc::clone(&kept);
+        let mut observations = MockObservations::new();
+        observations.expect_known().returning(move |_| {
+            let known = known.clone();
+            Box::pin(async move { Ok(known) })
+        });
+        observations.expect_record().returning(move |_, records| {
+            *written.lock().unwrap() = records.to_vec();
+            Box::pin(async { Ok(()) })
+        });
+        (observations, kept)
+    }
+
+    fn record(number: u64, state: Option<TicketState>) -> TicketRecord {
+        let ticket = ticket(shop(), number);
+        TicketRecord {
+            tracked: state.map(|s| Tracked::from(&issue(shop(), number, s))),
+            title: "Add a cart".into(),
+            status: None,
+            pull_request: Some((&pull_request(&ticket)).into()),
+            ticket,
+        }
+    }
+
     fn unavailable() -> PortError {
         PortError::Transient("connection reset".into())
     }
@@ -358,7 +548,7 @@ mod tests {
             issue(shop(), 1, TicketState::Ready),
             issue(auth(), 3, TicketState::Queued),
         ]);
-        let mut puller = Puller::new(forge, quiet_log(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
 
         let snapshot = puller.pull(now()).await;
 
@@ -385,7 +575,7 @@ mod tests {
                 }
             })
         });
-        let mut puller = Puller::new(forge, quiet_log(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
 
         let snapshot = puller.pull(now()).await;
 
@@ -407,7 +597,7 @@ mod tests {
             .expect_tracked_issues()
             .with(eq(auth()))
             .returning(|_| Box::pin(async { Ok(vec![]) }));
-        let mut puller = Puller::new(forge, quiet_log(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
 
         let snapshot = puller.pull(now()).await;
 
@@ -421,7 +611,7 @@ mod tests {
         dependent.depends_on = vec![ticket(auth(), 3)];
         let mut forge = forge_with(vec![dependent, issue(auth(), 3, TicketState::Queued)]);
         forge.expect_dependency().never();
-        let mut puller = Puller::new(forge, quiet_log(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
 
         let snapshot = puller.pull(now()).await;
 
@@ -444,7 +634,7 @@ mod tests {
             .expect_dependency()
             .with(eq(ticket(billing(), 9)))
             .returning(|_| Box::pin(async { Ok(DependencyStatus::Merged) }));
-        let mut puller = Puller::new(forge, quiet_log(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
 
         let snapshot = puller.pull(now()).await;
 
@@ -482,7 +672,7 @@ mod tests {
                 let reply = returned.clone();
                 Box::pin(async move { Ok(vec![reply]) })
             });
-        let mut puller = Puller::new(forge, quiet_log(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
 
         let snapshot = puller.pull(now()).await;
 
@@ -516,7 +706,7 @@ mod tests {
             let pr = pull_request(ticket);
             Box::pin(async move { Ok(Some(pr)) })
         });
-        let mut puller = Puller::new(forge, quiet_log(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
 
         let snapshot = puller.pull(now()).await;
 
@@ -539,7 +729,7 @@ mod tests {
         forge
             .expect_pull_request()
             .returning(|_| Box::pin(async { Err(unavailable()) }));
-        let mut puller = Puller::new(forge, quiet_log(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
 
         let snapshot = puller.pull(now()).await;
 
@@ -566,8 +756,116 @@ mod tests {
             .times(1)
             .returning(|_| Box::pin(async { Ok(EventId::generate()) }));
         let forge = forge_with(vec![issue(shop(), 1, TicketState::Ready)]);
-        let mut puller = Puller::new(forge, events, &config());
+        let mut puller = Puller::new(forge, events, forgetful(), &config());
         puller.pull(now()).await;
+
+        let snapshot = puller.pull(now()).await;
+
+        assert!(snapshot.tracks(&ticket(shop(), 1)));
+    }
+
+    #[tokio::test]
+    async fn keeps_each_tracked_ticket_with_its_pull_request() {
+        let mut forge = forge_with(vec![issue(shop(), 1, TicketState::Ci)]);
+        forge.expect_pull_request().times(1).returning(|ticket| {
+            let pr = pull_request(ticket);
+            Box::pin(async move { Ok(Some(pr)) })
+        });
+        let (observations, kept) = knowing(vec![]);
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+
+        puller.pull(now()).await;
+
+        assert_eq!(*kept.lock().unwrap(), [record(1, Some(TicketState::Ci))]);
+    }
+
+    #[tokio::test]
+    async fn asks_where_a_ticket_no_longer_tracked_stands_and_keeps_its_title() {
+        let mut forge = forge_with(vec![]);
+        forge
+            .expect_dependency()
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(DependencyStatus::Merged) }));
+        forge.expect_pull_request().times(1).returning(|ticket| {
+            let mut pr = pull_request(ticket);
+            pr.state = PullRequestState::Merged;
+            Box::pin(async move { Ok(Some(pr)) })
+        });
+        let (observations, kept) = knowing(vec![record(1, Some(TicketState::Merging))]);
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+
+        puller.pull(now()).await;
+
+        let kept = kept.lock().unwrap();
+        assert_eq!(kept[0].title, "Add a cart");
+        assert_eq!(kept[0].tracked, None);
+        assert_eq!(kept[0].status, Some(DependencyStatus::Merged));
+        assert_eq!(
+            kept[0].pull_request.as_ref().map(|pr| pr.state),
+            Some(PullRequestState::Merged)
+        );
+    }
+
+    #[tokio::test]
+    async fn follows_the_pull_request_of_a_ticket_handed_to_a_person() {
+        let mut forge = forge_with(vec![issue(shop(), 1, TicketState::NeedsHuman)]);
+        forge.expect_pull_request().times(1).returning(|ticket| {
+            let mut pr = pull_request(ticket);
+            pr.ci = CiStatus::Red;
+            Box::pin(async move { Ok(Some(pr)) })
+        });
+        let (observations, kept) = knowing(vec![record(1, Some(TicketState::Ci))]);
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+
+        puller.pull(now()).await;
+
+        let kept = kept.lock().unwrap();
+        assert_eq!(
+            kept[0].pull_request.as_ref().map(|pr| pr.ci),
+            Some(CiRecord::Red)
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_the_record_of_a_ticket_in_a_repository_it_cannot_read() {
+        let mut forge = MockForge::new();
+        forge
+            .expect_tracked_issues()
+            .returning(|_| Box::pin(async { Err(unavailable()) }));
+        forge.expect_dependency().never();
+        forge.expect_pull_request().never();
+        let (observations, kept) = knowing(vec![record(1, Some(TicketState::Ci))]);
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+
+        puller.pull(now()).await;
+
+        assert_eq!(*kept.lock().unwrap(), []);
+    }
+
+    #[tokio::test]
+    async fn stops_asking_a_forge_that_rate_limits_and_keeps_what_it_said() {
+        let mut forge = forge_with(vec![]);
+        forge
+            .expect_pull_request()
+            .times(1)
+            .returning(|_| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
+        forge.expect_dependency().never();
+        let (observations, kept) = knowing(vec![record(1, None), record(2, None)]);
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+
+        puller.pull(now()).await;
+
+        assert_eq!(*kept.lock().unwrap(), [record(1, None), record(2, None)]);
+    }
+
+    #[tokio::test]
+    async fn still_gives_the_scheduler_its_snapshot_when_nothing_can_be_kept() {
+        let forge = forge_with(vec![issue(shop(), 1, TicketState::Ready)]);
+        let mut observations = MockObservations::new();
+        observations
+            .expect_known()
+            .returning(|_| Box::pin(async { Err(unavailable()) }));
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
 
         let snapshot = puller.pull(now()).await;
 

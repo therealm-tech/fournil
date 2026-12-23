@@ -141,7 +141,7 @@ fn ids(page: &Value, field: &str) -> Vec<String> {
 }
 
 fn tracked(issues: Vec<domain::ticket::Issue>) -> impl FnOnce(&mut ForgeSnapshot) {
-    move |forge| forge.set_tracked(&RepoRef::new("github", "acme/shop"), issues)
+    move |forge| forge.set_tracked(&issues)
 }
 
 fn moved(id: &str, issue: u64, to: Option<&str>, trigger: &str, time: &str) -> LoggedEvent {
@@ -467,7 +467,7 @@ async fn shows_a_tracked_ticket_with_its_title_and_label_from_the_forge() {
 }
 
 #[tokio::test]
-async fn shows_a_ticket_of_the_log_merged_since_with_no_title() {
+async fn shows_a_ticket_of_the_log_merged_since() {
     let ui = Fixture::new(vec![moved(
         "e1",
         4,
@@ -481,7 +481,7 @@ async fn shows_a_ticket_of_the_log_merged_since_with_no_title() {
 
     let ticket = &page["items"][0];
     assert_eq!(ticket["state"], "merged");
-    assert_eq!(ticket["title"], Value::Null);
+    assert_eq!(ticket["title"], "Add a --json flag");
     assert_eq!(ticket["since"], "2026-12-13T10:00:00Z");
 }
 
@@ -500,7 +500,7 @@ async fn keeps_the_tickets_in_the_states_asked_for() {
 }
 
 #[tokio::test]
-async fn keeps_the_title_of_a_closed_ticket_across_a_restart() {
+async fn keeps_the_title_its_last_run_logged_of_a_ticket_never_observed() {
     let started = event(
         "e1",
         "run.started",
@@ -514,12 +514,37 @@ async fn keeps_the_title_of_a_closed_ticket_across_a_restart() {
     let ui = Fixture::new(vec![
         started,
         moved("e2", 4, None, "issue_closed", "2026-12-13T09:00:00Z"),
-    ])
-    .forge(|forge| forge.set_status(ticket(4), DependencyStatus::Closed));
+    ]);
 
     let page = ui.body("/api/v1/workspaces/acme/tickets").await;
 
     assert_eq!(page["items"][0]["title"], "Add a --json flag");
+}
+
+/// A ticket in `ci` as the forge said at 10:00, and a move to `review` logged at `moved_at`.
+fn observed_then_moved(moved_at: &str) -> Fixture {
+    Fixture::new(vec![moved("e1", 1, Some("review"), "ci_green", moved_at)]).forge(|forge| {
+        forge.set_tracked(&[issue(1, "one", TicketState::Ci)]);
+        forge.set_observed_at("2026-12-13T10:00:00Z".parse().unwrap());
+    })
+}
+
+#[tokio::test]
+async fn shows_the_state_the_tick_of_the_last_pass_moved_a_ticket_to() {
+    let ui = observed_then_moved("2026-12-13T10:00:00Z");
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(page["items"][0]["state"], "review");
+}
+
+#[tokio::test]
+async fn shows_the_state_the_forge_said_after_the_last_move() {
+    let ui = observed_then_moved("2026-12-13T09:59:00Z");
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(page["items"][0]["state"], "ci");
 }
 
 #[tokio::test]
@@ -676,7 +701,7 @@ async fn shows_a_tickets_pull_request_and_its_ci_from_the_forge() {
     let ui = Fixture::new(Vec::new())
         .forge(tracked(vec![issue(1, "t", TicketState::Ci)]))
         .forge(|forge| {
-            forge.set_pull_request(ticket(1), Some(pull_request(1, PullRequestState::Open)));
+            forge.set_pull_request(ticket(1), pull_request(1, PullRequestState::Open));
         });
 
     let ticket = ui

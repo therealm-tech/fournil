@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use domain::budget::{Budget, Unit};
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
+use domain::observation::Tracked;
 use domain::ports::forge::PullRequestState;
 use domain::repo::{ForgeDirectory, RepoRef};
-use domain::ticket::{DependencyStatus, Issue, IssueNumber, TicketId, TicketState};
+use domain::ticket::{DependencyStatus, TicketId, TicketState};
 use uuid::Uuid;
 
 use crate::forge::ForgeSnapshot;
@@ -41,12 +42,11 @@ impl Budgets {
     /// The profile whose budget `issue`'s runs count against: the one profile a maintainer's
     /// label names. `None` for the defaults, which labels the scheduler refuses fall back to too.
     #[must_use]
-    pub fn profile_of(&self, issue: &Issue) -> Option<&str> {
-        let mut counted = issue.profile_labels.iter().filter(|label| label.counts());
-        match (counted.next(), counted.next()) {
-            (Some(label), None) => self
+    pub fn profile_of(&self, issue: &Tracked) -> Option<&str> {
+        match issue.profiles.as_slice() {
+            [name] => self
                 .profiles
-                .get_key_value(&label.name)
+                .get_key_value(name)
                 .map(|(name, _)| name.as_str()),
             _ => None,
         }
@@ -240,11 +240,7 @@ pub fn ticket_id(ticket: &TicketId) -> String {
 
 #[must_use]
 pub fn parse_ticket_id(id: &str) -> Option<TicketId> {
-    let (repo, issue) = id.rsplit_once('#')?;
-    Some(TicketId {
-        repo: parse_repository_id(repo)?,
-        issue: IssueNumber(issue.parse().ok()?),
-    })
+    id.parse().ok()
 }
 
 /// The values of a comma-separated filter, or `None` when it is unset.
@@ -322,10 +318,10 @@ impl<'a> View<'a> {
     }
 
     /// The open issues the forges track in the repositories the workspace holds.
-    pub fn tracked(&self) -> impl Iterator<Item = &'a Issue> {
+    pub fn tracked(&self) -> impl Iterator<Item = (&'a TicketId, &'a Tracked)> {
         self.forge
             .tracked()
-            .filter(|i| self.live(&i.ticket.repo).is_some())
+            .filter(|(ticket, _)| self.live(&ticket.repo).is_some())
     }
 
     /// The projects of the repositories the workspace holds or held.
@@ -369,7 +365,7 @@ impl<'a> View<'a> {
             .tickets()
             .map(|(t, _)| t)
             .filter(|t| self.logged_within(t));
-        let tracked = self.tracked().map(|i| &i.ticket);
+        let tracked = self.tracked().map(|(ticket, _)| ticket);
         logged.chain(tracked).collect()
     }
 
@@ -434,11 +430,14 @@ impl<'a> View<'a> {
         )
     }
 
+    /// Where the ticket stands: as the forge last said, or as the scheduler moved it since, which
+    /// the next pass over the forges reads back.
     #[must_use]
     pub fn standing(&self, ticket: &TicketId) -> Standing {
         if let Some(forge) = self.live(&ticket.repo) {
             if let Some(issue) = forge.issue(ticket) {
-                return Standing::Tracked(issue.state);
+                let moved = self.moved_since(ticket, forge.observed_at(ticket));
+                return Standing::Tracked(moved.unwrap_or(issue.state));
             }
             match forge.status(ticket) {
                 Some(DependencyStatus::Merged) => return Standing::Merged,
@@ -464,6 +463,14 @@ impl<'a> View<'a> {
             },
             None => Standing::Untracked,
         }
+    }
+
+    /// The state the scheduler moved the ticket to at `at` or later: a pass and the moves it leads
+    /// to carry the same time.
+    fn moved_since(&self, ticket: &TicketId, at: Option<jiff::Timestamp>) -> Option<TicketState> {
+        let history = self.history(ticket)?;
+        let change = history.state.as_ref().filter(|c| Some(c.at) >= at)?;
+        change.to.as_deref()?.parse().ok()
     }
 
     /// When the ticket entered where it stands, as the log recorded it.

@@ -20,10 +20,10 @@ pages it concerns explain the design it follows from.
   process that holds the run tokens and credentials in the gateway's memory, the private key that
   opens every stored model credential and, in the Docker mode, the engine's socket: a flaw in the
   UI or its API that runs code reaches all of them, and the engine is root on the host with a
-  rootful Docker. `fournil ui` as a process of its own holds the forge credentials, the public key
-  and the configuration, but neither the engine, the runs' tokens nor the private key; it runs on
+  rootful Docker. `fournil ui` as a process of its own holds the public key and the configuration,
+  but neither the forge credentials, the engine, the runs' tokens nor the private key; it runs on
   the machine of `fournil standalone`, whose state directory it reads, so whoever takes that
-  machine reaches the private key as well. Everything a person reaches goes through a session or an API token, and the listener
+  machine reaches the private key and the forge credentials as well. Everything a person reaches goes through a session or an API token, and the listener
   is on the loopback unless `--listen` says otherwise.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
   ticket. The instance lock keeps a second `fournil standalone` on the same database off, from any
@@ -33,7 +33,8 @@ pages it concerns explain the design it follows from.
   the lock over from another machine does not see the runs the other left going, and resumes
   their sessions beside them.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
-  workspace, and the scheduler's reads every workspace's sealed model credentials: what keeps one
+  workspace, the titles of their tickets included, and the scheduler's reads every workspace's sealed
+  model credentials: what keeps one
   workspace from another's rows is the code of the component, not the database.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
   newer `fournil migrate` comes goes on with the schema it started on until it stops.

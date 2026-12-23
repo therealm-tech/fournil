@@ -1,6 +1,6 @@
 ---
 title: Web UI
-description: "How fournil ui indexes the event log, reads the forges and serves its API and app."
+description: "How fournil ui indexes the event log, reads what the forges said and serves its API and app."
 sidebar:
   order: 9
 ---
@@ -12,15 +12,15 @@ It serves a public JSON API under `/api/v1`, its OpenAPI document at `/openapi.j
 reference at `/docs`, and a React single-page app, embedded in the binary, that reads only that
 API. Its sources are the event log, which it indexes in memory at start-up and then follows as it
 grows, for the history, the runs, their costs and the broker's messages; the artifact store, for
-the transcripts; and the forge ports, for the current state of the tickets. It keeps no store of
-its own. The API pushes what changes as server-sent events, so a page follows a running
+the transcripts; and the database, for what the forges last said of the tickets. It calls no forge
+about them, and holds none of the credentials that `[forges]` names. The API pushes what changes as server-sent events, so a page follows a running
 transcript or the board without polling.
 
 ```mermaid
 flowchart TB
   subgraph ui["web UI"]
     index["index of the event log,<br/>in memory"]
-    snapshot["forges' snapshot,<br/>every poll_interval"]
+    snapshot["what the forges said,<br/>in memory"]
     view["View: the workspace's bounds"]
     api["/api/v1, /openapi.json, /docs"]
     spa["React app, embedded"]
@@ -29,7 +29,9 @@ flowchart TB
     view --> api
   end
   log[("events.jsonl")] -->|"read whole, then follow every 500 ms"| index
-  forges["forges"] -->|"tracked issues, pull requests, CI"| snapshot
+  forges["forges"] -->|"every poll_interval"| puller["puller, in fournil standalone"]
+  puller -->|"titles, states, pull requests, CI"| db
+  db -->|"after each pass"| snapshot
   artifacts[("artifact store")] -->|"transcripts"| api
   db[("PostgreSQL")] -->|"accounts, workspaces, providers, profiles"| api
   spa -->|"JSON, server-sent events"| api
@@ -58,15 +60,21 @@ engine reported what it spent. A ticket's profile is the one its counted label n
 tracks it, and the one its latest run counted against once it does not: the forges are read for the
 labels of tracked issues only, so a closed ticket keeps the profile it ran under.
 
-## Reading the forges
+## What the forges said
 
-The forges are read with Fournil's own credentials through the same adapters, every
-`timing.poll_interval`, never for an API request: the tracked issues of each managed repository, the
-pull request of each tracked ticket that opened one, and for a ticket the log knows that the forge
-no longer tracks, whether its issue merged, closed or merely lost its label, until it is closed,
-with its pull request until that settles. A forge that rate-limits the UI is left alone until the
-next poll. A title read stays known while the UI runs, so a merged ticket shows its title until a
-restart. A transcript is read from the run's engine state,
+`fournil standalone` alone reads the forges, and [keeps](/architecture/components/#puller) what they
+say of each ticket in the database. Every second the UI looks there for a new pass and, when there is
+one, reads every ticket again into memory, so that no API request waits for a forge nor for that
+read. A workspace is shown the tickets of the repositories it holds, and no other.
+
+Between two passes, one `timing.poll_interval` apart, a state the scheduler moved a ticket to wins
+over the one the forge said before: the event log carries the move with the time of the pass it
+followed. The next pass reads the label back. When `fournil standalone` stops, the UI goes on showing
+its last pass.
+
+## Transcripts and updates
+
+A transcript is read from the run's engine state,
 `runs/<run>/engine/sessions/*/<time>_<session>.jsonl` with the session its manifest names, and every
 message becomes the input, the agent's text, a tool call or a tool result, as text the UI never
 interprets. Each message of the update stream carries the position of the stream as its id, the last

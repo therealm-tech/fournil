@@ -87,7 +87,7 @@ fn questions(id: &str, time: &str) -> LoggedEvent {
 }
 
 fn tracked(state: TicketState) -> impl FnOnce(&mut ForgeSnapshot) {
-    move |forge| forge.set_tracked(&shop(), vec![crate::forge::tests::issue(1, "t", state)])
+    move |forge| forge.set_tracked(&[crate::forge::tests::issue(1, "t", state)])
 }
 
 async fn get(ui: &Instance, browser: &mut Browser, uri: &str) -> (StatusCode, Value) {

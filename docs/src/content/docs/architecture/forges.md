@@ -13,8 +13,8 @@ every repository is a forge and a path, and the binary routes each call to the a
 
 ```mermaid
 flowchart TB
-  subgraph fournil["fournil standalone, fournil ui, fournil mcp"]
-    callers["puller, scheduler, publisher,<br/>UI, MCP server"] -->|"Forge port:<br/>Fournil's verbs"| router["route by the repository's forge"]
+  subgraph fournil["fournil standalone, fournil mcp"]
+    callers["puller, scheduler, publisher,<br/>MCP server"] -->|"Forge port:<br/>Fournil's verbs"| router["route by the repository's forge"]
   end
   router --> gh["forge-github<br/>GitHub App, installation tokens"]
   router --> gl["forge-gitlab<br/>access token"]

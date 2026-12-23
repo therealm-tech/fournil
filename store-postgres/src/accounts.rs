@@ -349,6 +349,12 @@ impl Accounts {
         crate::workspaces::Workspaces::new(self.pool.clone())
     }
 
+    /// What the forges last said of the tickets, on the same database.
+    #[must_use]
+    pub fn observations(&self) -> crate::observations::Observations {
+        crate::observations::Observations::new(self.pool.clone())
+    }
+
     /// The workspaces' model providers, on the same database.
     #[must_use]
     pub fn providers(&self) -> crate::providers::ModelProviders {

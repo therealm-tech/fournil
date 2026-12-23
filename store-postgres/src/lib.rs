@@ -2,12 +2,14 @@
 //! `fournil migrate` applies and the role each component connects as, the lock that keeps a
 //! single `fournil standalone` active, the accounts of the people who sign in to `fournil ui`, their
 //! workspaces, each workspace's model providers, defaults and profiles, its forge connections,
-//! the purges a deleted workspace leaves, and the alerts sent for stuck tickets.
+//! the purges a deleted workspace leaves, the alerts sent for stuck tickets, and what the forges
+//! last said of each ticket.
 
 pub mod accounts;
 pub mod connections;
 pub mod credentials;
 mod lock;
+pub mod observations;
 pub mod profiles;
 pub mod providers;
 pub mod purges;
@@ -152,6 +154,11 @@ impl Database {
     #[must_use]
     pub fn connections(&self) -> connections::ForgeConnections {
         connections::ForgeConnections::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn observations(&self) -> observations::Observations {
+        observations::Observations::new(self.pool.clone())
     }
 
     #[must_use]

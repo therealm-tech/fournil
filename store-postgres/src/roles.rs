@@ -48,10 +48,13 @@ const UI: &[Grant] = &[
          ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days)",
     ),
     grant("repository_purges", "INSERT"),
+    grant("ticket_observations", "SELECT"),
+    grant("observation_passes", "SELECT"),
 ];
 
 /// The scheduler reads the workspaces before each tick, checks their forge connections again,
-/// records the alerts it sends for stuck tickets, and its purger marks the purges done.
+/// records the alerts it sends for stuck tickets, its purger marks the purges done, and the puller
+/// beside it keeps what the forges said.
 const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
@@ -70,6 +73,8 @@ const SCHEDULER: &[Grant] = &[
     ),
     grant("repository_purges", "SELECT, UPDATE (done_at)"),
     grant("stuck_alerts", "SELECT, INSERT, UPDATE (blocked_since)"),
+    grant("ticket_observations", READ_WRITE),
+    grant("observation_passes", "SELECT, INSERT, UPDATE"),
 ];
 
 const SCHEMA_VERSION_ONLY: &[Grant] = &[SCHEMA_VERSION];

@@ -64,6 +64,8 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | workspace content | an account attaching repositories it should not read | only an instance admin attaches, and lists the instance's repositories |
 | workspace content | a workspace reading a repository another one holds | every read goes through the workspace's stays, and a run or a message through the workspace it was charged to: tickets, runs, messages, projects and events of a repository it never held stay out |
 | workspace content | an agent of another workspace's run | the Kubernetes runner: a pod of its own per run, with no Secret but its own; the Docker runner: a container of its own per run, mounting nothing of the host, on a network that keeps it from the others; the local runner gives none, its agents reading what Fournil's account reads ([Limitations](/security/limitations/)) |
+| workspace content | a copy of the database | the titles, states and pull request links of its tickets are there in the clear, never an issue's body nor its comments; they go at the pass that follows the workspace's deletion |
+| forge credentials | a compromised `fournil ui` | it is a process that reads none: what the forges say reaches it through the database, which its role only reads; served by `fournil standalone`, it runs beside them ([Limitations](/security/limitations/)) |
 | workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and the forges' current state only of what it holds now |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
 | member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |

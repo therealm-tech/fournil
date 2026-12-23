@@ -1,0 +1,1 @@
+SELECT kept_at FROM observation_passes

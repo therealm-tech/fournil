@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::event::Cause;
-use crate::ports::forge::PullRequest;
+use crate::ports::forge::{CiStatus, PullRequest, PullRequestState};
 use crate::repo::RepoRef;
-use crate::ticket::{Comment, DependencyStatus, Issue, TicketId};
+use crate::ticket::{Comment, DependencyStatus, Issue, TicketId, TicketState};
 
 /// What the puller read from the forges in one pass: the input of one scheduler tick.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,10 +73,87 @@ pub struct Dependency {
     pub status: DependencyStatus,
 }
 
+/// What the forge last said of a ticket, tracked or not, as the web UI shows it: neither the
+/// issue's body nor its comments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketRecord {
+    pub ticket: TicketId,
+    pub title: String,
+    /// `None` once the forge no longer tracks the issue.
+    pub tracked: Option<Tracked>,
+    /// Where an issue the forge no longer tracks stands; `None` until the forge said.
+    pub status: Option<DependencyStatus>,
+    pub pull_request: Option<PullRequestRecord>,
+}
+
+/// What a tracked issue says beyond its title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tracked {
+    pub state: TicketState,
+    /// The login of who last applied `fournil::ready`.
+    pub ready_by: Option<String>,
+    pub ready_at: Option<jiff::Timestamp>,
+    pub depends_on: Vec<TicketId>,
+    /// The profiles its labels name, those a maintainer applied alone.
+    pub profiles: Vec<String>,
+}
+
+impl From<&Issue> for Tracked {
+    fn from(issue: &Issue) -> Self {
+        Self {
+            state: issue.state,
+            ready_by: issue.ready_by.as_ref().map(|account| account.login.clone()),
+            ready_at: issue.ready_at,
+            depends_on: issue.depends_on.clone(),
+            profiles: issue
+                .profile_labels
+                .iter()
+                .filter(|label| label.counts())
+                .map(|label| label.name.clone())
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRequestRecord {
+    pub number: u64,
+    pub url: String,
+    pub state: PullRequestState,
+    pub ci: CiRecord,
+    pub auto_merge: bool,
+}
+
+/// A [`CiStatus`] without its dates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CiRecord {
+    None,
+    Pending,
+    Green,
+    Red,
+}
+
+impl From<&PullRequest> for PullRequestRecord {
+    fn from(pull_request: &PullRequest) -> Self {
+        Self {
+            number: pull_request.id.number,
+            url: pull_request.url.clone(),
+            state: pull_request.state,
+            ci: match pull_request.ci {
+                CiStatus::None => CiRecord::None,
+                CiStatus::Pending { .. } => CiRecord::Pending,
+                CiStatus::Green => CiRecord::Green,
+                CiStatus::Red => CiRecord::Red,
+            },
+            auto_merge: pull_request.auto_merge,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ticket::{Access, Account, IssueNumber, TicketState};
+    use crate::ticket::{Access, Account, IssueNumber, ProfileLabel};
 
     fn ticket(issue: u64) -> TicketId {
         TicketId {
@@ -151,5 +228,22 @@ mod tests {
         let found = [1, 2].map(|n| snapshot.ticket(&ticket(n)).is_some());
 
         assert_eq!(found, [true, false]);
+    }
+
+    #[test]
+    fn records_only_the_profiles_a_maintainer_s_label_names() {
+        let label = |name: &str, access| ProfileLabel {
+            name: name.into(),
+            applied_by: Some(Account {
+                login: "ada".into(),
+                access,
+            }),
+        };
+        let mut issue = observed(1).issue;
+        issue.profile_labels = vec![label("fast", Access::Triage), label("costly", Access::Read)];
+
+        let tracked = Tracked::from(&issue);
+
+        assert_eq!(tracked.profiles, ["fast"]);
     }
 }

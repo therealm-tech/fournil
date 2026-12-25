@@ -4,29 +4,31 @@ import {
   useRepositories,
   useRepositoryIndex,
   useRuns,
+  useTicketCount,
 } from "../api/queries";
 import type { ProjectResponse, RepositoryResponse, TicketSummaryResponse } from "../api/types";
 import {
-  boardOrder,
   countByGroup,
   GROUPS,
   type Group,
   groupOf,
+  inProgress,
   isGroup,
   OPEN_STATES,
   oldestAttention,
-  stateDetail,
+  upNext,
 } from "../board";
 import { useNow } from "../clock";
 import { ConnectionsNotice } from "../components/ConnectionsNotice";
-import { Cost } from "../components/cost";
+import { Eyebrow } from "../components/Eyebrow";
 import { NoDefaults } from "../components/NoDefaults";
 import { RepoPicker } from "../components/RepoPicker";
-import { Failure, Loading } from "../components/states";
+import { Empty, Failure, Loading } from "../components/states";
 import { TicketTable } from "../components/TicketTable";
-import { Meter, Tile } from "../components/tile";
+import { Tile } from "../components/tile";
+import { UpNextTable } from "../components/UpNextTable";
 import { href, joinList, splitList, useFilters } from "../filters";
-import { between, duration, repositoryName, startOfToday } from "../format";
+import { between, duration, plural, startOfDaysAgo, startOfToday, tokens, usd } from "../format";
 import { useProject } from "../project";
 import { NO_COST } from "../spend";
 import { WorkspaceLink } from "../workspace";
@@ -34,10 +36,13 @@ import { WorkspaceLink } from "../workspace";
 function Tiles({
   project,
   tickets,
+  repositories,
   repositoryId,
 }: {
   project: ProjectResponse;
   tickets: TicketSummaryResponse[] | undefined;
+  /** Those the page shows. */
+  repositories: readonly RepositoryResponse[];
   repositoryId: string | undefined;
 }) {
   const now = useNow(60_000);
@@ -50,19 +55,59 @@ function Tiles({
   const waiting = tickets?.filter((ticket) => ticket.attention).length;
   const oldest = tickets ? oldestAttention(tickets) : undefined;
 
+  const merged = useTicketCount({ ...scope, state: "merged", since: startOfDaysAgo(6, now) });
+  const waitingTurn = tickets ? upNext(tickets).length : 0;
+  const used = tickets?.filter((ticket) => ticket.state === "running").length ?? 0;
+  const capacity = repositories.reduce((sum, repository) => sum + repository.concurrency, 0);
+  const cost = spentToday ?? NO_COST;
+  const priced = cost.usd !== null && cost.usd !== undefined;
+
   return (
     <dl className="tiles" aria-label="Key figures">
-      <Tile label="Cost today" value={<Cost cost={spentToday ?? NO_COST} />} meter={null} />
+      <Tile
+        label="Open tickets"
+        value={tickets?.length ?? "–"}
+        note={waitingTurn ? `${waitingTurn} up next` : undefined}
+      />
       <Tile
         label="Runs today"
         value={runsToday ?? "–"}
-        meter={runsToday ? <Meter ratio={(live ?? 0) / runsToday} /> : null}
-        note={live ? <span className="ember-text">{live}&nbsp;live</span> : undefined}
+        note={
+          <>
+            {live ? (
+              <>
+                <span className="ember-text">{live}&nbsp;live</span> ·{" "}
+              </>
+            ) : null}
+            {used} of {plural(capacity, "slot")}
+          </>
+        }
+      />
+      <Tile
+        label="Cost today"
+        value={priced ? usd(cost.usd ?? 0) : tokens(cost.tokens)}
+        note={
+          !priced
+            ? "no price"
+            : cost.unpricedRuns > 0
+              ? `+ ${plural(cost.unpricedRuns, "run")} without a price`
+              : undefined
+        }
+      />
+      <Tile
+        label="Merged, last 7 days"
+        value={merged.data ?? "–"}
+        note={
+          merged.data ? (
+            <WorkspaceLink to={href("/tickets", { project: project.name, state: "merged" })}>
+              See them
+            </WorkspaceLink>
+          ) : undefined
+        }
       />
       <Tile
         label="Needs a person"
         value={waiting ?? "–"}
-        meter={null}
         tone={waiting ? "alert" : undefined}
         note={oldest ? `oldest ${duration(between(oldest, now))}` : undefined}
       />
@@ -121,89 +166,40 @@ function StateFilter({
   );
 }
 
-function WaitingList({
+function Tables({
   tickets,
-  projectName,
+  selected,
+  repository,
 }: {
   tickets: TicketSummaryResponse[];
-  projectName: string;
+  selected: Group | undefined;
+  repository: (id: string) => RepositoryResponse | undefined;
 }) {
-  const now = useNow(30_000);
-  const waiting = tickets
-    .filter((ticket) => ticket.attention)
-    .sort((a, b) => (a.attention?.since ?? "").localeCompare(b.attention?.since ?? ""));
-  return (
-    <section className="panel" aria-labelledby="board-waiting">
-      <h2 id="board-waiting">
-        Needs a person <span className="count alert-text">{waiting.length}</span>
-      </h2>
-      {waiting.length === 0 ? (
-        <span className="meta">Nobody is waited on.</span>
-      ) : (
-        <ul className="plain-list panel-list">
-          {waiting.map((ticket) => (
-            <li key={ticket.id}>
-              <WorkspaceLink
-                to={href("/attention", { project: projectName })}
-                className="panel-link"
-              >
-                <span className="row-title">{ticket.title ?? `Issue #${ticket.issue}`}</span>
-                <span className="meta">
-                  {stateDetail(ticket)}
-                  {ticket.attention && ` · ${duration(between(ticket.attention.since, now))}`}
-                </span>
-              </WorkspaceLink>
-            </li>
-          ))}
-        </ul>
-      )}
-    </section>
+  if (tickets.length === 0) return <Empty>No open ticket.</Empty>;
+  const progress = inProgress(tickets).filter(
+    (ticket) => !selected || groupOf(ticket)?.id === selected,
   );
-}
-
-/** A repository's run slots, the busy ones first. */
-function slotsOf(repository: RepositoryResponse): { number: number; busy: boolean }[] {
-  return Array.from({ length: repository.concurrency }, (_, index) => ({
-    number: index + 1,
-    busy: index < repository.activeRuns,
-  }));
-}
-
-function Slots({ repositories }: { repositories: RepositoryResponse[] }) {
-  const busy = (r: RepositoryResponse) => Math.min(r.activeRuns, r.concurrency);
-  const used = repositories.reduce((sum, r) => sum + busy(r), 0);
-  const capacity = repositories.reduce((sum, r) => sum + r.concurrency, 0);
-  const widest = Math.max(1, ...repositories.map((r) => r.concurrency));
+  const next = upNext(tickets);
   return (
-    <section className="panel" aria-labelledby="board-slots">
-      <h2 id="board-slots">
-        Slots{" "}
-        <span className="count">
-          {used}&nbsp;/&nbsp;{capacity}
-        </span>
-      </h2>
-      <ul className="slot-rows">
-        {repositories.map((r) => (
-          <li key={r.id}>
-            <span className="mono slot-name" title={r.path}>
-              {repositoryName(r, r.id)}
-            </span>
-            <span
-              className="slot-cells"
-              aria-hidden="true"
-              style={{ width: `${(r.concurrency / widest) * 100}%` }}
-            >
-              {slotsOf(r).map((slot) => (
-                <span key={slot.number} className={slot.busy ? "busy" : ""} />
-              ))}
-            </span>
-            <span className="num meta">
-              {busy(r)}/{r.concurrency}
-            </span>
-          </li>
-        ))}
-      </ul>
-    </section>
+    <>
+      {selected !== "queue" && (
+        <section className="section" aria-label="In progress">
+          <h2>
+            In progress <span className="count">{progress.length}</span>
+          </h2>
+          <TicketTable tickets={progress} label="In progress" empty="Nothing in progress." />
+        </section>
+      )}
+      {(!selected || selected === "queue") && (
+        <section className="section" aria-label="Up next">
+          <h2>
+            Up next <span className="count">{next.length}</span>
+            <span className="meta">Oldest ready first</span>
+          </h2>
+          <UpNextTable tickets={next} open={tickets} repository={repository} />
+        </section>
+      )}
+    </>
   );
 }
 
@@ -228,9 +224,8 @@ export function Board() {
 
   if (error) return <Failure error={error} />;
   if (project === undefined) return <Loading />;
-  const all = tickets.data ? [...tickets.data].sort(boardOrder) : undefined;
-  const rows = all?.filter((ticket) => !selected || groupOf(ticket.state)?.id === selected);
-  const slotRepositories = (repositories.data ?? []).filter(
+  const all = tickets.data;
+  const shownRepositories = (repositories.data ?? []).filter(
     (r) => picked.length === 0 || picked.includes(r.id),
   );
 
@@ -240,7 +235,7 @@ export function Board() {
       {project.defaultModels ? null : <NoDefaults />}
       <div className="page-head">
         <div className="page-title">
-          <span className="meta">{project.name}</span>
+          <Eyebrow project={project} />
           <h1>Board</h1>
         </div>
         <div className="page-actions">
@@ -253,10 +248,15 @@ export function Board() {
           </div>
         </div>
       </div>
-      <Tiles project={project} tickets={all} repositoryId={repositoryId} />
+      <Tiles
+        project={project}
+        tickets={all}
+        repositories={shownRepositories}
+        repositoryId={repositoryId}
+      />
       {tickets.error ? (
         <Failure error={tickets.error} />
-      ) : all === undefined || rows === undefined ? (
+      ) : all === undefined ? (
         <Loading />
       ) : (
         <>
@@ -265,22 +265,10 @@ export function Board() {
             selected={selected}
             onSelect={(group) => set({ state: group })}
           />
-          <div className="with-side">
-            <section className="stack" aria-label="Tickets">
-              <TicketTable
-                tickets={rows}
-                repository={repository}
-                empty={all.length === 0 ? "No open ticket." : "No ticket in this state."}
-              />
-              <WorkspaceLink to={href("/tickets", { project: project.name })} className="more">
-                All tickets
-              </WorkspaceLink>
-            </section>
-            <aside className="side-panels">
-              <WaitingList tickets={all} projectName={project.name} />
-              <Slots repositories={slotRepositories} />
-            </aside>
-          </div>
+          <Tables tickets={all} selected={selected} repository={repository} />
+          <WorkspaceLink to={href("/tickets", { project: project.name, state: "all" })}>
+            All tickets, merged ones included
+          </WorkspaceLink>
         </>
       )}
     </main>

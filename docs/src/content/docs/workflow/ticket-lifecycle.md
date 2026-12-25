@@ -128,7 +128,8 @@ Fournil send one `tech.therealm.fournil.ticket.stuck` event, which the
 
 Its `blockedSince` is when `fournil::blocked` was last applied, read from the issue's history on the
 forge, and its `waitsOn` lists the dependencies not merged. The ticket does not move: it is queued
-once they are merged, as any blocked ticket is. One that leaves `blocked` and comes back counts from
+once they are merged, as any blocked ticket is. Until then it shows as *Stuck* among [what needs a
+person](/use/tickets/#what-needs-a-person). One that leaves `blocked` and comes back counts from
 its new label, and can be reported again.
 
 ## Asking the user

@@ -33,11 +33,24 @@ describe("Tickets", () => {
     renderAt("/w/acme/tickets");
     await screen.findByRole("link", { name: "Webhook delivery table" });
 
-    await user.click(screen.getByRole("button", { name: "Merged" }));
+    await user.click(screen.getByRole("button", { name: /^Merged/ }));
 
     await waitFor(() =>
       expect(listed()).toEqual(["Idempotency keys on payouts", "Rate limit headers"]),
     );
+  });
+
+  it("counts the tickets of each state, within the other filters", async () => {
+    renderAt("/w/acme/tickets?profile=local");
+
+    expect(await screen.findByRole("button", { name: "Open 1" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Merged 0" })).toBeVisible();
+  });
+
+  it("says so when no ticket matches", async () => {
+    renderAt("/w/acme/tickets?q=nothing-like-it");
+
+    expect(await screen.findByText("No ticket matches.")).toBeInTheDocument();
   });
 
   it("keeps the tickets of the profile picked", async () => {
@@ -72,7 +85,7 @@ describe("Tickets", () => {
     const row = await rowOf("Paginate /orders");
 
     expect(row).toHaveTextContent("local");
-    expect(row).toHaveTextContent("n/a · 410K tokens");
+    expect(row).toHaveTextContent("410K tokenspartialno price");
   });
 
   it("counts the runs with no price apart from the dollars", async () => {
@@ -80,7 +93,7 @@ describe("Tickets", () => {
 
     const row = await rowOf("Gift cards");
 
-    expect(row).toHaveTextContent("$2.40 / $10.00+ 2 runs without a price");
+    expect(row).toHaveTextContent("$2.40 of $10+ 2 runs without a price");
   });
 
   it("shows the attempts against their limit", async () => {

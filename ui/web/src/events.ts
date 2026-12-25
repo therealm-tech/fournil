@@ -1,5 +1,6 @@
 import type { EventResponse } from "./api/types";
-import { plural, tokens, usd } from "./format";
+import { stoppedLabel } from "./board";
+import { between, duration, plural, repositoryName, tokens, usd } from "./format";
 
 const PREFIX = "tech.therealm.fournil.";
 
@@ -9,8 +10,6 @@ export interface EventSummary {
   name: string;
   /** One line on what happened. */
   label: string;
-  /** The ticket state it moved to, when it moved one. */
-  state?: string;
   /** Words an agent or a person wrote, shown apart as untrusted text. */
   quoted?: string[];
   /** A link to the forge, such as the pull request it opened. */
@@ -32,12 +31,12 @@ function texts(data: Record<string, unknown>, field: string): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 }
 
-/** Each ticket of a list, as `owner/repo#12`. */
+/** Each ticket of a list, as "worker #131". */
 function tickets(data: Record<string, unknown>, field: string): string[] {
   const value = data[field];
   if (!Array.isArray(value)) return [];
   return value.map((ticket: Record<string, unknown>) => {
-    return `${text(ticket, "repository")}#${number(ticket, "issue")}`;
+    return `${repositoryName(undefined, text(ticket, "repository") ?? "")} #${number(ticket, "issue")}`;
   });
 }
 
@@ -46,16 +45,76 @@ function spent(data: Record<string, unknown>): string {
   return `${usd(number(data, "spentUsd") ?? 0)} of ${usd(number(data, "limitUsd") ?? 0)}`;
 }
 
-/** A run's cost beside its tokens: `n/a` when its model has no price. */
+/** What a run spent: its tokens when its model has no price. */
 function runCost(data: Record<string, unknown>): string {
   const cost = number(data, "costUsd");
-  const used = number(data, "tokens");
-  const dollars = cost === undefined ? "n/a" : usd(cost);
-  return used ? `${dollars}, ${tokens(used)}` : dollars;
+  const dollars =
+    cost === undefined ? `${tokens(number(data, "tokens") ?? 0)}, no price` : usd(cost);
+  return data.costComplete === false ? `${dollars}, partial` : dollars;
 }
 
-function role(data: Record<string, unknown>): string {
-  return (text(data, "role") ?? "agent").replace(/_/g, " ");
+const ROLES: Record<string, string> = {
+  spec_check: "Spec check",
+  author: "Author run",
+  reviewer: "Review",
+};
+
+function run(data: Record<string, unknown>): string {
+  return ROLES[text(data, "role") ?? ""] ?? "Run";
+}
+
+/** How a run ended, after its name. */
+const ENDS: Record<string, string> = {
+  ready: "passed",
+  needs_input: "ended with questions",
+  done: "ended",
+  nothing_to_do: "found nothing to do",
+  flaky: "found a flaky CI",
+  failed: "failed",
+  approve: "ended",
+  request_changes: "ended",
+  needs_human: "ended",
+  budget_spent: "stopped, budget spent",
+  cancelled: "cancelled",
+  crashed: "crashed",
+  interrupted: "interrupted",
+};
+
+const VERDICTS: Record<string, string> = {
+  approve: "approved",
+  request_changes: "changes requested",
+  needs_human: "a person is needed",
+};
+
+const MOVES: Record<string, string> = {
+  ready: "Ready",
+  "spec-check": "Spec check next",
+  "waiting-user": "Waits for an answer",
+  blocked: "Blocked by its dependencies",
+  queued: "Waits for a slot",
+  running: "Handed to the author",
+  publishing: "Publishing the change",
+  ci: "Waits for CI",
+  review: "Ready for review",
+  merging: "Approved, merging",
+  "awaiting-merge": "Approved, waits for a person to merge",
+};
+
+function moved(to: string | undefined, trigger: string | undefined): string {
+  if (to === undefined) return trigger === "issue_closed" ? "Issue closed" : "Label removed";
+  if (to === "needs-human") {
+    const why = stoppedLabel(trigger);
+    return why ? `Stopped: ${why.charAt(0).toLowerCase()}${why.slice(1)}` : "Stopped";
+  }
+  if (trigger === "head_not_reviewed") return "New commits not reviewed, back to CI";
+  return MOVES[to] ?? `Moved to ${to}`;
+}
+
+function stuck(event: EventResponse): string {
+  const since = text(event.data, "blockedSince");
+  const lasted = since ? ` for ${duration(between(since, event.time))}` : "";
+  const by = tickets(event.data, "waitsOn");
+  return `Stuck: blocked${lasted}${by.length > 0 ? ` by ${by.join(", ")}` : ""}`;
 }
 
 export function eventName(type: string): string {
@@ -68,53 +127,35 @@ export function summarize(event: EventResponse): EventSummary {
   const pr = number(data, "pullRequest");
   const prLabel = pr === undefined ? "" : ` #${pr}`;
   switch (name) {
-    case "ticket.observed":
+    case "ticket.observed": {
+      const state = text(data, "state") ?? "unknown";
       return {
         name,
-        label: `Seen as ${text(data, "state") ?? "unknown"}`,
-        state: text(data, "state") ?? "",
+        label: state === "ready" ? "fournil::ready set" : `Found with fournil::${state}`,
       };
-    case "ticket.moved": {
-      const to = text(data, "to");
-      const trigger = text(data, "trigger")?.replace(/_/g, " ");
-      return to
-        ? { name, label: `Moved to ${to}${trigger ? `: ${trigger}` : ""}`, state: to }
-        : { name, label: "Left to people: its label was removed" };
     }
+    case "ticket.moved":
+      return { name, label: moved(text(data, "to"), text(data, "trigger")) };
     case "ticket.escalated":
-      return {
-        name,
-        label: "Handed to a person",
-        state: "needs-human",
-        quoted: [text(data, "reason") ?? ""],
-      };
+      return { name, label: "Handed to a person", quoted: [text(data, "reason") ?? ""] };
     case "ticket.stuck":
-      return {
-        name,
-        label: `Blocked for too long, waiting for ${tickets(data, "waitsOn").join(", ")}`,
-        state: "blocked",
-      };
+      return { name, label: stuck(event) };
     case "ticket_budget.exceeded":
-      return { name, label: `Budget spent: ${spent(data)}` };
+      return { name, label: `Ticket budget spent: ${spent(data)}` };
     case "run.started":
       return {
         name,
-        label: `${role(data)} run started${text(data, "resumedSession") ? ", resumed" : ""}`,
+        label: `${run(data)} started${text(data, "resumedSession") ? ", resumed" : ""}`,
       };
     case "run.ended": {
-      const outcome = text(data, "outcome") ?? text(data, "end")?.replace(/_/g, " ") ?? "ended";
-      const partial = data.costComplete === false ? " (partial)" : "";
-      return {
-        name,
-        label: `${role(data)} run ended: ${outcome}, estimated ${runCost(data)}${partial}`,
-      };
+      const end = text(data, "outcome") ?? text(data, "end") ?? "";
+      return { name, label: `${run(data)} ${ENDS[end] ?? "ended"}: ${runCost(data)}` };
     }
     case "questions.posted": {
       const questions = texts(data, "questions");
       return {
         name,
         label: `${plural(questions.length, "question")} posted`,
-        state: "waiting-user",
         quoted: questions,
       };
     }
@@ -133,12 +174,17 @@ export function summarize(event: EventResponse): EventSummary {
     case "verdict.posted":
       return {
         name,
-        label: `Review on${prLabel}: ${(text(data, "verdict") ?? "").replace(/_/g, " ")}`,
+        label: `Review on${prLabel}: ${VERDICTS[text(data, "verdict") ?? ""] ?? "ended"}`,
       };
     case "auto_merge.enabled":
       return { name, label: `Auto-merge on for${prLabel}` };
     case "ci.restarted":
       return { name, label: `CI restarted on${prLabel}` };
+    case "connection.expiring":
+      return {
+        name,
+        label: `Forge connection ${text(data, "connectionName") ?? ""} expires in ${plural(number(data, "days") ?? 0, "day")}`,
+      };
     case "daily_budget.exceeded":
       return {
         name,

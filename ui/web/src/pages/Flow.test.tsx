@@ -52,8 +52,10 @@ describe("Flow", () => {
         .map((link) => link.textContent),
     ).toEqual([
       "#140 Order history filters To merge",
+      "#152 Dark mode toggle Two profile labels",
       "#139 Move sessions to their own table Budget spent",
       "#145 Currency per customer 2\u00a0questions",
+      "1 more on the board",
     ]);
   });
 
@@ -66,7 +68,7 @@ describe("Flow", () => {
       ["In flight", "Slots busy", "Needs a person", "Merged"].map(
         (label) => screen.getByText(label, { selector: "dt" }).closest(".tile")?.textContent,
       ),
-    ).toEqual(["In flight7", "Slots busy2 / 7", "Needs a person3", "Merged2"]);
+    ).toEqual(["In flight10", "Slots busy2 / 7", "Needs a person5", "Merged2"]);
   });
 
   it("counts the merged tickets, latest first", async () => {

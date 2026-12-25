@@ -28,49 +28,109 @@ describe("Board", () => {
     expect(within(row).getByText("Running")).toBeInTheDocument();
   });
 
-  it("names the ticket a blocked one waits on by its issue number", async () => {
+  it("names the ticket a blocked one waits on, and for how long", async () => {
     renderAt("/w/acme");
 
     const row = await rowOf("Retry failed webhooks with backoff");
 
-    await waitFor(() => expect(row).toHaveTextContent("by #147"));
+    await waitFor(() => expect(row).toHaveTextContent("Blockedby worker #147, for 2 d"));
+  });
+
+  it("calls a ticket blocked for too long stuck, among those in progress", async () => {
+    renderAt("/w/acme");
+
+    const table = await screen.findByRole("table", { name: "In progress" });
+
+    const row = within(table).getByRole("link", { name: "Invoice PDF export" }).closest("tr");
+    await waitFor(() => expect(row).toHaveTextContent("StuckBlocked for 8 d by worker #147"));
+  });
+
+  it("lists the tickets that wait their turn apart, the oldest ready first", async () => {
+    renderAt("/w/acme");
+
+    const table = await screen.findByRole("table", { name: "Up next" });
+
+    expect(
+      within(table)
+        .getAllByRole("rowheader")
+        .map((header) => within(header).getByRole("link").textContent),
+    ).toEqual(["Retry failed webhooks with backoff", "Export orders as CSV"]);
+  });
+
+  it("says a ticket waits for a slot when its repository uses them all", async () => {
+    const data = sampleData();
+    for (const repository of data.repositories) repository.concurrency = 1;
+
+    renderAt("/w/acme", data);
+
+    const row = await rowOf("Export orders as CSV");
+    await waitFor(() => expect(row).toHaveTextContent("A slot in api"));
+  });
+
+  it("says a ticket waits for the next day once its budget's day is spent", async () => {
+    const data = sampleData();
+    for (const budget of Object.values(data.budgets).flat()) {
+      budget.spentToday = { usd: 80, tokens: 1, unpricedRuns: 0, complete: true };
+    }
+
+    renderAt("/w/acme", data);
+
+    const row = await rowOf("Export orders as CSV");
+    await waitFor(() => expect(row).toHaveTextContent("Budget standard, spent for today"));
+  });
+
+  it("shows neither profile nor attempts for a ticket with two profile labels", async () => {
+    renderAt("/w/acme");
+
+    const row = await rowOf("Dark mode toggle");
+
+    expect(within(row).getAllByText("—")).toHaveLength(2);
   });
 
   it("counts the tickets of each state", async () => {
     renderAt("/w/acme");
 
-    const person = await screen.findByRole("button", { name: "Needs a person 3" });
+    const person = await screen.findByRole("button", { name: "Needs a person 5" });
 
     expect(person).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByRole("button", { name: "All 10" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "All 13" })).toHaveAttribute("aria-pressed", "true");
   });
 
   it("keeps only the tickets of the state picked", async () => {
     const user = userEvent.setup();
     renderAt("/w/acme");
 
-    await user.click(await screen.findByRole("button", { name: "Build 2" }));
+    await user.click(await screen.findByRole("button", { name: "Build 3" }));
 
-    const table = screen.getByRole("region", { name: "Tickets" });
-    expect(within(table).getAllByRole("row")).toHaveLength(3);
-    expect(within(table).queryByText("Currency per customer")).not.toBeInTheDocument();
+    const table = screen.getByRole("table", { name: "In progress" });
+    expect(within(table).getAllByRole("row")).toHaveLength(4);
+    expect(screen.queryByRole("table", { name: "Up next" })).not.toBeInTheDocument();
   });
 
-  it("shows each ticket's profile and spend against its budget, as the Tickets page does", async () => {
+  it("shows a ticket's spend in tokens when it has no price", async () => {
     renderAt("/w/acme");
 
     const row = await rowOf("Paginate /orders");
 
     expect(row).toHaveTextContent("local");
-    expect(row).toHaveTextContent("n/a · 410K tokens");
+    expect(row).toHaveTextContent("410K tokenspartialno price");
+  });
+
+  it("says a ticket over its budget gets no other attempt", async () => {
+    renderAt("/w/acme");
+
+    const row = await rowOf("Bulk import of orders");
+
+    expect(row).toHaveTextContent("Over budget: no next attempt");
+    expect(row).toHaveTextContent("$3.60 of $3");
   });
 
   it("links to every ticket of the project", async () => {
     renderAt("/w/acme");
 
-    const link = await screen.findByRole("link", { name: "All tickets" });
+    const link = await screen.findByRole("link", { name: "All tickets, merged ones included" });
 
-    expect(link).toHaveAttribute("href", "/w/acme/tickets?project=shop");
+    expect(link).toHaveAttribute("href", "/w/acme/tickets?project=shop&state=all");
   });
 
   it("compares today's cost with no daily cap", async () => {
@@ -86,7 +146,9 @@ describe("Board", () => {
     data.runs = data.runs.map((run) => ({ ...run, startedAt: new Date().toISOString() }));
     renderAt("/w/acme", data);
 
-    await waitFor(() => expect(tile("Runs today")).toHaveTextContent("Runs today42 live"));
+    await waitFor(() =>
+      expect(tile("Runs today")).toHaveTextContent("Runs today42 live · 2 of 7 slots"),
+    );
   });
 
   it("says how long the oldest ticket has waited on a person", async () => {
@@ -94,15 +156,16 @@ describe("Board", () => {
 
     await screen.findByText("Cost today");
 
-    await waitFor(() => expect(tile("Needs a person")).toHaveTextContent("3oldest 17"));
+    await waitFor(() => expect(tile("Needs a person")).toHaveTextContent("5oldest 24"));
   });
 
-  it("shows each repository's slots in use", async () => {
+  it("counts the tickets merged in the last 7 days and links to them", async () => {
     renderAt("/w/acme");
 
-    const slots = await screen.findByRole("region", { name: /^Slots/ });
+    const link = await screen.findByRole("link", { name: "See them" });
 
-    await waitFor(() => expect(slots).toHaveTextContent("Slots 2 / 7api1/3web0/2"));
+    expect(tile("Merged, last 7 days")).toHaveTextContent("Merged, last 7 days2");
+    expect(link).toHaveAttribute("href", "/w/acme/tickets?project=shop&state=merged");
   });
 
   it("keeps only the picked repositories' tickets", async () => {

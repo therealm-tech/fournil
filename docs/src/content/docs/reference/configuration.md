@@ -321,7 +321,7 @@ gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `timing.poll_interval` | duration | `1m` | `standalone`, `ui` | How often Fournil reads the forges. The web UI reads them at the same pace, which adds to what the factory spends of their API quota. |
+| `timing.poll_interval` | duration | `1m` | `standalone` | How often Fournil reads the forges. The web UI shows what the last reading gave. |
 | `timing.ci_timeout` | duration | `1h` | `standalone` | How long CI may stay pending before the ticket goes to `needs-human`. |
 | `timing.reminder_interval` | duration | `24h` | `standalone`, `ui` | How often an unanswered question is recalled on the issue. |
 | `timing.close_unanswered_after` | duration | never | `standalone` | Closes an issue whose question stays unanswered this long. |

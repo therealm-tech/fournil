@@ -182,18 +182,19 @@ impl<T: Transport> Tickets for GitlabForge<T> {
             DependencyStatus::NotPlanned
         } else {
             let closing: Vec<MergeRequest> =
-                self.api.get_all(&format!("{path}/closed_by"), &[]).await?;
+                or_none(self.api.get_all(&format!("{path}/closed_by"), &[]).await)?;
             let merged = if closing.iter().any(|mr| mr.state == "merged") {
                 true
             } else {
                 let branch = target.branch();
-                let own: Vec<MergeRequest> = self
-                    .api
-                    .get(
-                        &format!("{}/merge_requests", self.project(&target.repo)?),
-                        &[("source_branch", &branch), ("state", "merged")],
-                    )
-                    .await?;
+                let own: Vec<MergeRequest> = or_none(
+                    self.api
+                        .get(
+                            &format!("{}/merge_requests", self.project(&target.repo)?),
+                            &[("source_branch", &branch), ("state", "merged")],
+                        )
+                        .await,
+                )?;
                 !own.is_empty()
             };
             if merged {
@@ -294,6 +295,15 @@ impl<T: Transport> Tickets for GitlabForge<T> {
         };
         info!(%ticket, "opened the issue");
         Ok(ticket)
+    }
+}
+
+/// No merge request where GitLab knows no such list, as in a project that turned them off: the
+/// issue itself was found.
+fn or_none(listed: PortResult<Vec<MergeRequest>>) -> PortResult<Vec<MergeRequest>> {
+    match listed {
+        Err(PortError::NotFound(_)) => Ok(Vec::new()),
+        listed => listed,
     }
 }
 
@@ -578,6 +588,28 @@ mod tests {
         let status = forge.dependency(&ticket(2)).await.unwrap();
 
         assert_eq!(status, DependencyStatus::Merged);
+    }
+
+    #[tokio::test]
+    async fn reports_a_closed_dependency_of_a_project_without_merge_requests_as_closed() {
+        let missing = json!({"message": "404 Not found"});
+        let forge = forge(vec![
+            route(&format!("GET {PROJECT}/issues/2"), closed(2)),
+            route(
+                &format!("GET {PROJECT}/issues/2/closed_by?per_page=100"),
+                missing.clone(),
+            )
+            .status(404),
+            route(
+                &format!("GET {PROJECT}/merge_requests?source_branch=fournil/2&state=merged"),
+                missing,
+            )
+            .status(404),
+        ]);
+
+        let status = forge.dependency(&ticket(2)).await.unwrap();
+
+        assert_eq!(status, DependencyStatus::Closed);
     }
 
     #[tokio::test]

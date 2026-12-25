@@ -117,7 +117,6 @@ pub async fn standalone(
     // the factory before its first tick.
     let web = serve_ui(
         config.clone(),
-        forges.clone(),
         artifacts.clone(),
         ui_database.accounts(),
         ui,
@@ -278,7 +277,8 @@ impl Started<'_> {
             },
             config.clone(),
         );
-        let mut puller = Puller::new(forges, events, config);
+        let observations = ports::Observations(database.observations());
+        let mut puller = Puller::new(forges, events, observations, config);
 
         info!(
             state_dir = %state_dir.display(),
@@ -293,8 +293,13 @@ impl Started<'_> {
             async || {
                 purger.purge(jiff::Timestamp::now()).await;
                 watch.watch(jiff::Timestamp::now()).await;
-                let snapshot = puller.pull(jiff::Timestamp::now()).await;
-                scheduler.tick(&snapshot).await;
+                let pass = puller.pull(jiff::Timestamp::now()).await;
+                scheduler.tick(&pass.snapshot).await;
+                tokio::select! {
+                    biased;
+                    () = shutdown.cancelled() => {}
+                    () = puller.keep(&pass) => {}
+                }
             },
         )
         .await;
@@ -311,7 +316,6 @@ type WebTask = JoinHandle<Result<(), ui::ServeError>>;
 /// leaves a factory nobody can see.
 fn serve_ui(
     config: OperatorConfig,
-    forges: Forges,
     artifacts: LocalArtifactStore,
     accounts: Accounts,
     args: ui::Args,
@@ -320,15 +324,7 @@ fn serve_ui(
     let stop = shutdown.clone();
     tokio::spawn(async move {
         let _stops_the_loop = stop.clone().drop_guard();
-        web::serve(
-            config,
-            forges,
-            artifacts,
-            accounts,
-            args,
-            stop.cancelled_owned(),
-        )
-        .await
+        web::serve(config, artifacts, accounts, args, stop.cancelled_owned()).await
     })
 }
 

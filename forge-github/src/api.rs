@@ -58,6 +58,10 @@ struct AccessToken {
 #[derive(Deserialize)]
 pub(crate) struct GraphQlError {
     pub(crate) message: String,
+    #[serde(rename = "type")]
+    pub(crate) kind: Option<String>,
+    /// Where in the query it happened: a field's name, or an index in a list.
+    pub(crate) path: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Deserialize)]

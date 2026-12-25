@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use domain::budget::{Budget, Unit};
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
+use domain::observation::Tracked;
 use domain::ports::forge::PullRequestState;
 use domain::repo::{ForgeDirectory, RepoRef};
-use domain::ticket::{DependencyStatus, Issue, IssueNumber, TicketId, TicketState};
+use domain::ticket::{DependencyStatus, TicketId, TicketState};
 use uuid::Uuid;
 
 use crate::forge::ForgeSnapshot;
@@ -41,12 +42,11 @@ impl Budgets {
     /// The profile whose budget `issue`'s runs count against: the one profile a maintainer's
     /// label names. `None` for the defaults, which labels the scheduler refuses fall back to too.
     #[must_use]
-    pub fn profile_of(&self, issue: &Issue) -> Option<&str> {
-        let mut counted = issue.profile_labels.iter().filter(|label| label.counts());
-        match (counted.next(), counted.next()) {
-            (Some(label), None) => self
+    pub fn profile_of(&self, issue: &Tracked) -> Option<&str> {
+        match issue.profiles.as_slice() {
+            [name] => self
                 .profiles
-                .get_key_value(&label.name)
+                .get_key_value(name)
                 .map(|(name, _)| name.as_str()),
             _ => None,
         }
@@ -109,6 +109,12 @@ impl Scope {
         self.stays
             .get(repo)
             .is_some_and(|stays| stays.iter().any(|s| s.until.is_none()))
+    }
+
+    /// Since when the workspace holds `repo`; `None` when it does not hold it now.
+    fn holds_since(&self, repo: &RepoRef) -> Option<jiff::Timestamp> {
+        let stays = self.stays.get(repo)?;
+        stays.iter().find(|s| s.until.is_none()).map(|s| s.from)
     }
 
     /// Whether the workspace held `repo` at `at`.
@@ -240,11 +246,7 @@ pub fn ticket_id(ticket: &TicketId) -> String {
 
 #[must_use]
 pub fn parse_ticket_id(id: &str) -> Option<TicketId> {
-    let (repo, issue) = id.rsplit_once('#')?;
-    Some(TicketId {
-        repo: parse_repository_id(repo)?,
-        issue: IssueNumber(issue.parse().ok()?),
-    })
+    id.parse().ok()
 }
 
 /// The values of a comma-separated filter, or `None` when it is unset.
@@ -314,18 +316,24 @@ impl<'a> View<'a> {
         }
     }
 
-    /// The forges' snapshot, for what they say of `repo` now: only while the workspace holds
-    /// it. Of a repository it no longer holds, it reads the log alone, inside its stays.
+    /// The forges' snapshot, for what they say of `ticket` now: only while the workspace holds
+    /// its repository, and once a pass read it since. Of a repository it no longer holds, it
+    /// reads the log alone, inside its stays.
     #[must_use]
-    pub fn live(&self, repo: &RepoRef) -> Option<&'a ForgeSnapshot> {
-        (self.config.repository(repo).is_some() && self.scope.holds(repo)).then_some(self.forge)
+    pub fn live(&self, ticket: &TicketId) -> Option<&'a ForgeSnapshot> {
+        self.config.repository(&ticket.repo)?;
+        let since = self.scope.holds_since(&ticket.repo)?;
+        self.forge
+            .observed_at(ticket)
+            .is_none_or(|at| at >= since)
+            .then_some(self.forge)
     }
 
     /// The open issues the forges track in the repositories the workspace holds.
-    pub fn tracked(&self) -> impl Iterator<Item = &'a Issue> {
+    pub fn tracked(&self) -> impl Iterator<Item = (&'a TicketId, &'a Tracked)> {
         self.forge
             .tracked()
-            .filter(|i| self.live(&i.ticket.repo).is_some())
+            .filter(|(ticket, _)| self.live(ticket).is_some())
     }
 
     /// The projects of the repositories the workspace holds or held.
@@ -369,7 +377,7 @@ impl<'a> View<'a> {
             .tickets()
             .map(|(t, _)| t)
             .filter(|t| self.logged_within(t));
-        let tracked = self.tracked().map(|i| &i.ticket);
+        let tracked = self.tracked().map(|(ticket, _)| ticket);
         logged.chain(tracked).collect()
     }
 
@@ -377,7 +385,7 @@ impl<'a> View<'a> {
     /// while it is tracked, its latest run's once it is not.
     #[must_use]
     pub fn profile_of(&self, ticket: &TicketId) -> Option<&'a str> {
-        match self.live(&ticket.repo).and_then(|f| f.issue(ticket)) {
+        match self.live(ticket).and_then(|f| f.issue(ticket)) {
             Some(issue) => self.budgets.profile_of(issue),
             None => self.runs_of(ticket).last()?.profile.as_deref(),
         }
@@ -395,11 +403,7 @@ impl<'a> View<'a> {
 
     #[must_use]
     pub fn shows_ticket(&self, ticket: &TicketId) -> bool {
-        self.logged_within(ticket)
-            || self
-                .live(&ticket.repo)
-                .and_then(|f| f.issue(ticket))
-                .is_some()
+        self.logged_within(ticket) || self.live(ticket).and_then(|f| f.issue(ticket)).is_some()
     }
 
     fn logged_within(&self, ticket: &TicketId) -> bool {
@@ -415,7 +419,7 @@ impl<'a> View<'a> {
     /// keeps it.
     #[must_use]
     pub fn title_of(&self, ticket: &TicketId) -> Option<Cow<'a, str>> {
-        if let Some(title) = self.live(&ticket.repo).and_then(|f| f.title(ticket)) {
+        if let Some(title) = self.live(ticket).and_then(|f| f.title(ticket)) {
             return Some(Cow::Borrowed(title));
         }
         match self.history(ticket)? {
@@ -434,11 +438,14 @@ impl<'a> View<'a> {
         )
     }
 
+    /// Where the ticket stands: as the forge last said, or as the scheduler moved it since, which
+    /// the next pass over the forges reads back.
     #[must_use]
     pub fn standing(&self, ticket: &TicketId) -> Standing {
-        if let Some(forge) = self.live(&ticket.repo) {
+        if let Some(forge) = self.live(ticket) {
             if let Some(issue) = forge.issue(ticket) {
-                return Standing::Tracked(issue.state);
+                let moved = self.moved_since(ticket, forge.observed_at(ticket));
+                return Standing::Tracked(moved.unwrap_or(issue.state));
             }
             match forge.status(ticket) {
                 Some(DependencyStatus::Merged) => return Standing::Merged,
@@ -464,6 +471,14 @@ impl<'a> View<'a> {
             },
             None => Standing::Untracked,
         }
+    }
+
+    /// The state the scheduler moved the ticket to at `at` or later: a pass and the moves it leads
+    /// to carry the same time.
+    fn moved_since(&self, ticket: &TicketId, at: Option<jiff::Timestamp>) -> Option<TicketState> {
+        let history = self.history(ticket)?;
+        let change = history.state.as_ref().filter(|c| Some(c.at) >= at)?;
+        change.to.as_deref()?.parse().ok()
     }
 
     /// When the ticket entered where it stands, as the log recorded it.
@@ -511,7 +526,7 @@ impl<'a> View<'a> {
     #[must_use]
     pub fn current_runs_of(&self, ticket: &TicketId) -> Vec<&'a Run> {
         let ready_at = self
-            .live(&ticket.repo)
+            .live(ticket)
             .and_then(|f| f.issue(ticket))
             .and_then(|i| i.ready_at);
         self.runs_of(ticket)

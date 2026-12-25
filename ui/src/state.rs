@@ -124,11 +124,12 @@ impl AppState {
         read(&view)
     }
 
-    #[must_use]
-    pub fn index_lock(&self) -> &RwLock<EventIndex> {
-        &self.0.index
+    /// Puts `snapshot` in place of what the forges said before.
+    pub fn observe(&self, snapshot: ForgeSnapshot) {
+        *self.0.forge.write().unwrap_or_else(PoisonError::into_inner) = snapshot;
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn forge_lock(&self) -> &RwLock<ForgeSnapshot> {
         &self.0.forge

@@ -30,7 +30,8 @@ use artifact_store_local::LocalArtifactStore;
 use axum::http::{HeaderName, HeaderValue, Method};
 use domain::config::OperatorConfig;
 use event_log_jsonl::JsonlEventLog;
-use store_postgres::accounts::Accounts;
+use store_postgres::accounts::{Accounts, StoreResult};
+use store_postgres::observations::Observations;
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -38,13 +39,16 @@ use crate::access::Gate;
 pub use crate::api::openapi;
 use crate::auth::{Auth, Settings, SiteError, password::Hasher};
 pub use crate::connections::HttpConnectionCheck;
-pub use crate::forge::ForgeReader;
+use crate::forge::ForgeSnapshot;
 use crate::index::LogFile;
 pub use crate::models::{CatalogueModel, ModelCatalogue};
 use crate::state::AppState;
 
 /// How often the UI looks for the lines the event log gained.
 const LOG_POLL: Duration = Duration::from_millis(500);
+
+/// How often the UI looks for a new pass over the forges in the database.
+const OBSERVATIONS_POLL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, clap::Args)]
 pub struct Args {
@@ -197,8 +201,8 @@ fn app(state: AppState, cors: Option<CorsLayer>) -> axum::Router {
 
 /// Serves the UI and its API until `shutdown` completes: writes the configuration's super
 /// admin to `accounts`, reads the Anthropic models of `catalogue` once, indexes the event log
-/// in the configuration's state directory, follows it, and polls `forges` for the tickets'
-/// state.
+/// in the configuration's state directory, follows it, and follows in the database what
+/// `fournil standalone` reads of the forges.
 ///
 /// # Errors
 ///
@@ -206,10 +210,9 @@ fn app(state: AppState, cors: Option<CorsLayer>) -> axum::Router {
 /// credentials key, a login provider's secret or the super admin's password it cannot read, a
 /// database that fails, an event log it cannot read, an address it cannot listen on, or a
 /// server failure.
-pub async fn serve<F: ForgeReader>(
+pub async fn serve(
     args: Args,
     config: OperatorConfig,
-    forges: F,
     catalogue: &impl ModelCatalogue,
     artifacts: LocalArtifactStore,
     accounts: Accounts,
@@ -230,6 +233,7 @@ pub async fn serve<F: ForgeReader>(
         client_ip_header: args.client_ip_header()?,
         https_only: true,
     };
+    let observations = accounts.observations();
     let auth = Arc::new(Auth::new(
         &settings,
         &config.auth,
@@ -275,9 +279,8 @@ pub async fn serve<F: ForgeReader>(
         events = state.index().events().len(),
         "serving the UI"
     );
-    let forges = Arc::new(forges);
     let following = tokio::spawn(follow_log(state.clone(), log));
-    let polling = tokio::spawn(poll_forges(state.clone(), forges));
+    let observing = tokio::spawn(follow_observations(state.clone(), observations));
     let stop = stopping.clone();
     let app = app(state.clone(), cors(&origins));
     let served = axum::serve(
@@ -292,7 +295,7 @@ pub async fn serve<F: ForgeReader>(
     })
     .await;
     stopping.cancel();
-    for task in [following, polling] {
+    for task in [following, observing] {
         if let Err(error) = task.await {
             tracing::warn!(%error, "a task of the UI did not stop cleanly");
         }
@@ -332,20 +335,37 @@ async fn follow_log(state: AppState, mut log: LogFile) {
     }
 }
 
-async fn poll_forges(state: AppState, forges: Arc<impl ForgeReader>) {
-    let interval = state.config().timing.poll_interval;
+async fn follow_observations(state: AppState, observations: Observations) {
+    let mut seen = None;
     loop {
-        let started = std::time::Instant::now();
-        tokio::select! {
-            () = state.stopping().cancelled() => return,
-            () = forge::poll(&*forges, state.config(), state.index_lock(), state.forge_lock()) => {}
+        match newer(&observations, seen).await {
+            Ok(Some((pass, snapshot))) => {
+                state.observe(snapshot);
+                seen = Some(pass);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, "cannot read what the forges said, showing the previous pass");
+            }
         }
-        tracing::debug!(took = ?started.elapsed(), "forges polled");
         tokio::select! {
             () = state.stopping().cancelled() => return,
-            () = tokio::time::sleep(interval) => {}
+            () = tokio::time::sleep(OBSERVATIONS_POLL) => {}
         }
     }
+}
+
+/// The last pass over the forges and what it left, unless it is `seen`.
+async fn newer(
+    observations: &Observations,
+    seen: Option<jiff::Timestamp>,
+) -> StoreResult<Option<(jiff::Timestamp, ForgeSnapshot)>> {
+    let Some(pass) = observations.last_pass().await?.filter(|p| Some(*p) != seen) else {
+        return Ok(None);
+    };
+    let snapshot: ForgeSnapshot = observations.all().await?.into_iter().collect();
+    tracing::debug!(%pass, "observations read");
+    Ok(Some((pass, snapshot)))
 }
 
 #[cfg(test)]

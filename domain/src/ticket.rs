@@ -36,6 +36,27 @@ impl fmt::Display for TicketId {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is no ticket: `<forge>:<path>#<issue>`")]
+pub struct InvalidTicketId(pub String);
+
+impl FromStr for TicketId {
+    type Err = InvalidTicketId;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let parse = || {
+            let (repo, issue) = s.rsplit_once('#')?;
+            let (forge, path) = repo.split_once(':')?;
+            let issue = IssueNumber(issue.parse().ok()?);
+            (!forge.is_empty() && !path.is_empty()).then(|| Self {
+                repo: RepoRef::new(forge, path),
+                issue,
+            })
+        };
+        parse().ok_or_else(|| InvalidTicketId(s.to_owned()))
+    }
+}
+
 /// The state of a ticket, carried by a single `fournil::<state>` label on its issue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

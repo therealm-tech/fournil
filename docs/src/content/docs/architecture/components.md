@@ -60,6 +60,16 @@ nothing in API quota. It never decides anything. A repository it cannot read is 
 unreachable, and an issue it cannot read unreadable: the scheduler leaves their tickets as they are
 rather than taking them for untracked. A forge that rate-limits it is skipped until the next tick.
 
+Once the scheduler has decided, it keeps in the database, for the [web UI](/architecture/web-ui/#what-the-forges-said),
+what the forges said of each ticket of a repository a workspace holds: the title, the state, who
+set it `ready`, its dependencies and its profile, and its pull request's number, state and CI,
+never the issue's body nor its comments. It then asks the forges what the scheduler has no use
+for: where an issue that is no longer tracked stands, and the pull request of a ticket that left
+the states which have one, until both are closed. These questions stop after 10 seconds, and the
+next pass starts with those left. A ticket its forge no longer has is removed, and so are, at each pass, those of a
+repository no workspace holds. When the database refuses the records, the UI shows the previous
+pass.
+
 ## Scheduler
 
 Owns the [ticket lifecycle](/workflow/ticket-lifecycle/). From the observations it computes the next
@@ -154,8 +164,8 @@ the scheduler's, which its purger shares, and the UI's; `fournil ui` holds the U
 forge connections and profiles, and requests the purges of a deleted workspace; the scheduler
 reads the workspaces, their models and budgets, seals a credential again to the current public
 key, records what a forge says of a connection's credential and the alerts it sent for stuck
-tickets, and marks a purge done. The other components reach the schema's version
-alone:
+tickets, marks a purge done, and keeps what the puller, which runs beside it, read of each ticket,
+for the UI to show. The other components reach the schema's version alone:
 
 | Table | `ui` | `scheduler` | `puller`, `publisher`, `runner`, `broker`, `gateway` |
 | --- | --- | --- | --- |
@@ -177,6 +187,8 @@ alone:
 | `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | |
 | `repository_purges` | INSERT | SELECT, UPDATE (done_at) | |
 | `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | |
+| `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | |
+| `observation_passes` | SELECT | SELECT, INSERT, UPDATE | |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the

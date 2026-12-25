@@ -8,7 +8,6 @@ use artifact_store_local::LocalArtifactStore;
 use domain::config::OperatorConfig;
 use store_postgres::accounts::Accounts;
 
-use crate::forges::Forges;
 use crate::{config, standalone};
 
 /// Serves the UI from what `fournil standalone` keeps in the state directory and the accounts
@@ -21,7 +20,6 @@ pub async fn serve_alone(
     let config = config::load(config_file)?;
     let database =
         store_postgres::Database::connect(&config.database, domain::config::Component::Ui).await?;
-    let forges = Forges::from_config(&config)?;
     let artifacts_dir = config.state_dir.join("artifacts");
     let artifacts = LocalArtifactStore::new(&artifacts_dir).map_err(|error| {
         format!(
@@ -29,15 +27,7 @@ pub async fn serve_alone(
             artifacts_dir.display()
         )
     })?;
-    serve(
-        config,
-        forges,
-        artifacts,
-        database.accounts(),
-        args,
-        shutdown,
-    )
-    .await?;
+    serve(config, artifacts, database.accounts(), args, shutdown).await?;
     Ok(())
 }
 
@@ -48,7 +38,6 @@ pub async fn serve_alone(
 /// What `ui::serve` refuses or fails on.
 pub async fn serve(
     config: OperatorConfig,
-    forges: Forges,
     artifacts: LocalArtifactStore,
     accounts: Accounts,
     args: ui::Args,
@@ -58,10 +47,7 @@ pub async fn serve(
         program: config.runner.local.pi.program.clone(),
         env: standalone::pricing_env(&config),
     };
-    ui::serve(
-        args, config, forges, &catalogue, artifacts, accounts, shutdown,
-    )
-    .await
+    ui::serve(args, config, &catalogue, artifacts, accounts, shutdown).await
 }
 
 /// pi's catalogue of Anthropic models, which the model provider pages offer.
@@ -118,7 +104,6 @@ mod tests {
         let Command::Ui(args) = cli.command else {
             panic!("not the ui subcommand: {:?}", cli.command);
         };
-        let forges = Forges::from_config(&config).unwrap();
         let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
 
@@ -138,7 +123,6 @@ mod tests {
         let (served, answer) = tokio::join!(
             serve(
                 config,
-                forges,
                 artifacts,
                 Accounts::new(as_component(&pool, Component::Ui).await),
                 args,

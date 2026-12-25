@@ -1,8 +1,10 @@
-//! The scheduler's own ports, served by the publisher, the reviewer and the database, and the runner it drives, which starts nothing while the instance lock is lost.
+//! The scheduler's own ports, served by the publisher, the reviewer and the database, the runner
+//! it drives, which starts nothing while the instance lock is lost, and the puller's observations.
 
 use std::sync::Arc;
 
 use domain::event::Cause;
+use domain::observation::TicketRecord;
 use domain::outcome::Verdict;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
@@ -19,6 +21,7 @@ use runner_local::HostRunner;
 use runner_local::host::Host;
 use scheduler::ports::{Changes, Publication, Update};
 use store_postgres::Lease;
+use store_postgres::accounts::StoreError;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the instance lock is lost: another instance may hold it")]
@@ -44,6 +47,28 @@ impl<R> Leased<R> {
             Err(PortError::Transient(Box::new(LockLost)))
         }
     }
+}
+
+/// The puller's observations, kept in the database.
+pub struct Observations(pub store_postgres::observations::Observations);
+
+impl puller::Observations for Observations {
+    async fn known(&self, tracked: &[TicketId]) -> PortResult<Vec<TicketRecord>> {
+        self.0.known(tracked).await.map_err(unavailable)
+    }
+
+    async fn record(
+        &self,
+        at: jiff::Timestamp,
+        records: &[TicketRecord],
+        gone: &[TicketId],
+    ) -> PortResult<()> {
+        self.0.record(at, records, gone).await.map_err(unavailable)
+    }
+}
+
+fn unavailable(error: StoreError) -> PortError {
+    PortError::Transient(Box::new(error))
 }
 
 impl<R: Runner> Runner for Leased<R> {
@@ -186,17 +211,14 @@ pub struct StuckAlerts(pub store_postgres::stuck_alerts::StuckAlerts);
 
 impl scheduler::ports::StuckAlerts for StuckAlerts {
     async fn last(&self, ticket: &TicketId) -> PortResult<Option<jiff::Timestamp>> {
-        self.0
-            .last(ticket)
-            .await
-            .map_err(|error| PortError::Transient(Box::new(error)))
+        self.0.last(ticket).await.map_err(unavailable)
     }
 
     async fn record(&self, ticket: &TicketId, blocked_since: jiff::Timestamp) -> PortResult<()> {
         self.0
             .record(ticket, blocked_since)
             .await
-            .map_err(|error| PortError::Transient(Box::new(error)))
+            .map_err(unavailable)
     }
 }
 

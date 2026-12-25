@@ -95,7 +95,6 @@ async fn refuses_a_session_key_shorter_than_32_bytes(pool: PgPool) {
     let served = serve(
         args,
         config(&dir),
-        forge::tests::forge_tracking(Vec::new()),
         &catalogue(),
         store(&dir),
         Accounts::new(pool),
@@ -126,7 +125,6 @@ async fn refuses_a_public_key_file_that_holds_a_private_key(pool: PgPool) {
     let served = serve(
         args("127.0.0.1:0", None),
         config,
-        forge::tests::forge_tracking(Vec::new()),
         &catalogue(),
         store(&dir),
         Accounts::new(pool),
@@ -156,7 +154,6 @@ async fn starts_with_the_public_key_alone(pool: PgPool) {
     let served = serve(
         args("127.0.0.1:0", None),
         config,
-        forge::tests::forge_tracking(Vec::new()),
         &catalogue(),
         store(&dir),
         Accounts::new(pool),
@@ -174,7 +171,6 @@ async fn refuses_to_start_without_a_super_admin(pool: PgPool) {
     let served = serve(
         args("127.0.0.1:0", None),
         testing::config(dir.path()),
-        forge::tests::forge_tracking(Vec::new()),
         &catalogue(),
         store(&dir),
         Accounts::new(pool),
@@ -198,7 +194,6 @@ async fn writes_the_super_admin_then_stops_once_shutdown_completes(pool: PgPool)
     let served = serve(
         args("127.0.0.1:0", None),
         config(&dir),
-        forge::tests::forge_tracking(Vec::new()),
         &catalogue(),
         store(&dir),
         accounts.clone(),
@@ -216,4 +211,21 @@ async fn writes_the_super_admin_then_stops_once_shutdown_completes(pool: PgPool)
         admin.instance_role,
         Some(store_postgres::accounts::InstanceRole::SuperAdmin)
     );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reads_a_pass_over_the_forges_once(pool: PgPool) {
+    let pass = "2026-12-13T10:00:00Z".parse().unwrap();
+    Observations::new(pool.clone())
+        .record(pass, &[], &[])
+        .await
+        .unwrap();
+    let ui = store_postgres::testing::as_component(&pool, domain::config::Component::Ui).await;
+    let observations = Observations::new(ui);
+
+    let first = newer(&observations, None).await.unwrap();
+    let second = newer(&observations, Some(pass)).await.unwrap();
+
+    assert_eq!(first.map(|(at, _)| at), Some(pass));
+    assert!(second.is_none());
 }

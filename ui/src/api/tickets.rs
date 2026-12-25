@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use domain::ports::forge::{CiStatus, PullRequest, PullRequestState};
+use domain::observation::{CiRecord, PullRequestRecord};
+use domain::ports::forge::PullRequestState;
 use domain::ticket::{TicketId, TicketState};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -195,9 +196,9 @@ impl From<Standing> for TicketStateResponse {
     }
 }
 
-fn pull_request(pr: &PullRequest) -> PullRequestResponse {
+fn pull_request(pr: &PullRequestRecord) -> PullRequestResponse {
     PullRequestResponse {
-        number: pr.id.number,
+        number: pr.number,
         url: pr.url.clone(),
         state: match pr.state {
             PullRequestState::Open => PullRequestStateResponse::Open,
@@ -205,10 +206,10 @@ fn pull_request(pr: &PullRequest) -> PullRequestResponse {
             PullRequestState::Closed => PullRequestStateResponse::Closed,
         },
         ci: match pr.ci {
-            CiStatus::None => CiResponse::None,
-            CiStatus::Pending { .. } => CiResponse::Pending,
-            CiStatus::Green => CiResponse::Green,
-            CiStatus::Red => CiResponse::Red,
+            CiRecord::None => CiResponse::None,
+            CiRecord::Pending => CiResponse::Pending,
+            CiRecord::Green => CiResponse::Green,
+            CiRecord::Red => CiResponse::Red,
         },
         auto_merge: pr.auto_merge,
     }
@@ -281,7 +282,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
     let standing = view.standing(ticket);
     let since = view.since(ticket, standing);
     let runs = view.current_runs_of(ticket);
-    let forge = view.live(&ticket.repo);
+    let forge = view.live(ticket);
     let issue = forge.and_then(|f| f.issue(ticket));
     let budget = view.budget_of(ticket);
     TicketSummaryResponse {
@@ -397,11 +398,11 @@ async fn get_ticket(
             if !view.shows_ticket(&ticket) {
                 return None;
             }
-            let issue = view.live(&ticket.repo).and_then(|f| f.issue(&ticket));
+            let issue = view.live(&ticket).and_then(|f| f.issue(&ticket));
             let blocks = view
                 .tracked()
-                .filter(|i| i.depends_on.contains(&ticket))
-                .map(|i| ticket_id(&i.ticket))
+                .filter(|(_, issue)| issue.depends_on.contains(&ticket))
+                .map(|(blocked, _)| ticket_id(blocked))
                 .collect();
             let history = view.history(&ticket);
             let history = history.as_deref();
@@ -415,9 +416,7 @@ async fn get_ticket(
                     .rev()
                     .find(|r| r.role == "author")
                     .and_then(|r| r.base.clone()),
-                ready_by: issue
-                    .and_then(|i| i.ready_by.as_ref())
-                    .map(|a| a.login.clone()),
+                ready_by: issue.and_then(|i| i.ready_by.clone()),
             })
         })
         .map(Json)

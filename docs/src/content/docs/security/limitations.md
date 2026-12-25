@@ -115,10 +115,11 @@ pages it concerns explain the design it follows from.
   leaves `review` for any state but `merging`. Auto-merge a person enables in another state stays
   on until Fournil next pushes to the pull request. So does Fournil's own on a ticket it stops
   working on in `merging`: its label changed or its issue closed by a person, its author no longer
-  allowed, or its repository out of the workspace.
-- **Fournil does not turn auto-merge back on**: it cannot tell its own turn-off from a person's. A
-  ticket in `merging` whose auto-merge went off, then whose change request was withdrawn, waits for
-  a person to merge it.
+  allowed, the account that set `ready` without triage access any more, its repository out of the
+  workspace, or a workspace without default models.
+- **Fournil does not turn auto-merge back on while a ticket stays in `merging`**: it cannot tell
+  its own turn-off from a person's. A ticket there whose auto-merge went off, then whose change
+  request was withdrawn, waits for a person to merge it.
 - **Fournil never takes a pull request out of GitHub's merge queue**: turning auto-merge off acts on
   one still waiting to enter it.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a

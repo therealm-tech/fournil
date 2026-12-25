@@ -1144,18 +1144,17 @@ where
         history: &History<'_>,
         back: Loop,
     ) -> Result<(), Error> {
+        // The ticket may wait here, for the next day's budget or a store that does not answer:
+        // the forge must not merge meanwhile.
+        if matches!(back.from, TicketState::Review | TicketState::Merging) {
+            self.turn_auto_merge_off(tick, ticket).await?;
+        }
         let allowance = history.allowance(tick.plan().per_ticket(), tick.plan().attempts);
         let trigger = (back.trigger)(allowance);
         match allowance {
             Allowance::Left => {
                 match self.allot(tick, history, Role::Author).await? {
-                    Err(NoRun::Capped) => {
-                        // The ticket waits for the next day: the forge must not merge meanwhile.
-                        if matches!(back.from, TicketState::Review | TicketState::Merging) {
-                            self.turn_auto_merge_off(tick, ticket).await?;
-                        }
-                        return Ok(());
-                    }
+                    Err(NoRun::Capped) => return Ok(()),
                     Err(NoRun::Model(trigger, reason)) => {
                         return self
                             .needs_human(tick, ticket, back.from, trigger, &reason, None)

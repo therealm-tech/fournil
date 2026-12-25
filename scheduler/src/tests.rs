@@ -131,6 +131,16 @@ impl Calls {
     }
 }
 
+/// What does not answer the scheduler.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Down {
+    AutoMergeTurnOff,
+    /// The remote the publisher reads the branch from.
+    Git,
+    /// The store of the workspaces' models.
+    Models,
+}
+
 /// The forges, the artifact store and the runner as one tick finds them.
 struct World {
     config: OperatorConfig,
@@ -147,10 +157,7 @@ struct World {
     updates: Vec<Update>,
     /// How many label changes the forge refuses before it takes one.
     refused_labels: usize,
-    /// The forge refuses to turn auto-merge off.
-    auto_merge_stuck_on: bool,
-    /// Git does not answer the publisher.
-    git_down: bool,
+    down: Option<Down>,
     changes: Changes,
     required_check: bool,
     ci_failures: Vec<CiFailure>,
@@ -563,7 +570,7 @@ fn publisher(world: &World, calls: &Arc<Mutex<Calls>>) -> MockPublisher {
         Box::pin(async move { Ok(update) })
     });
     let changes = world.changes.clone();
-    let git_down = world.git_down;
+    let git_down = world.down == Some(Down::Git);
     publisher.expect_changes().returning(move |_| {
         let changes = if git_down {
             Err(domain::ports::PortError::Transient("git is down".into()))
@@ -592,7 +599,7 @@ fn publisher(world: &World, calls: &Arc<Mutex<Calls>>) -> MockPublisher {
             Box::pin(async { Ok(()) })
         });
     let c = calls.clone();
-    let stuck_on = world.auto_merge_stuck_on;
+    let stuck_on = world.down == Some(Down::AutoMergeTurnOff);
     publisher
         .expect_disable_auto_merge()
         .returning(move |_, _, _| {
@@ -654,7 +661,15 @@ fn components(
     });
     let unavailable = world.unavailable.clone();
     let unpriced = world.unpriced.clone();
+    let models_down = world.down == Some(Down::Models);
     workspaces.expect_model().returning(move |_, choice| {
+        if models_down {
+            return Box::pin(async {
+                Err(domain::ports::PortError::Transient(
+                    "the database is down".into(),
+                ))
+            });
+        }
         let model = match unavailable.get(&choice.model) {
             Some(unavailable) => Err(unavailable.clone()),
             None => Ok(RunModel {
@@ -707,8 +722,7 @@ impl World {
             publication: Publication::Opened(pull_request(CiStatus::Pending { since: now() })),
             updates: vec![up_to_date("tip")],
             refused_labels: 0,
-            auto_merge_stuck_on: false,
-            git_down: false,
+            down: None,
             changes: Changes {
                 head: CommitId("tip".into()),
                 files: vec!["src/cart.rs".into()],
@@ -2113,7 +2127,7 @@ mod merging {
     async fn turns_auto_merge_off_on_a_moved_head_even_when_git_does_not_answer() {
         let mut world = merging();
         pull_request_of(&mut world).head = CommitId("pushed-since".into());
-        world.git_down = true;
+        world.down = Some(Down::Git);
 
         let calls = world.tick().await;
 
@@ -2126,7 +2140,7 @@ mod merging {
         let mut world = merging();
         world.changes.head = CommitId("pushed-since".into());
         world.updates = vec![up_to_date("pushed-since")];
-        world.auto_merge_stuck_on = true;
+        world.down = Some(Down::AutoMergeTurnOff);
 
         let calls = world.tick().await;
 
@@ -2140,8 +2154,20 @@ mod merging {
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.auto_merge_off.first(), Some(&0));
         assert_eq!(calls.label(), Some(TicketState::Running));
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off_on_a_change_request_even_when_no_model_can_be_read() {
+        let mut world = merging();
+        pull_request_of(&mut world).change_requests = vec![change_request(20, vec![])];
+        world.down = Some(Down::Models);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, []);
     }
 
     #[tokio::test]

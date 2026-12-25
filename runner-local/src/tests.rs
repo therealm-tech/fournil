@@ -7,10 +7,10 @@ use domain::budget::{Tokens, Usage};
 use domain::outcome::{AuthorOutcome, Outcome};
 use domain::ports::broker::{BrokerAccess, MockBroker};
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader, StopReason};
-use domain::ports::gateway::{GatewayAccess, MockModelGateway};
+use domain::ports::gateway::{GatewayAccess, Metered, MockModelGateway};
 use domain::repo::RepoRef;
 use domain::run::{
-    Charge, CommitId, GitRemote, MirrorSpec, Model, ModelAccess, RunInput, RunModel, TargetSpec,
+    Charge, CommitId, GitRemote, LeasedModel, MirrorSpec, Model, ModelApi, RunInput, TargetSpec,
     TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
@@ -98,36 +98,43 @@ fn read_fake_line(line: &str) -> PortResult<Option<EngineEvent>> {
     })
 }
 
-/// The workspace's model credential, which only the gateway holds.
-const MODEL_KEY: &str = "sk-run-secret";
 /// The token the gateway hands every run.
 const GATEWAY_TOKEN: &str = "fournil-gateway-token";
 
-fn model(id: &str) -> RunModel {
-    RunModel {
+fn model(id: &str) -> LeasedModel {
+    LeasedModel {
         id: Model(id.into()),
-        access: ModelAccess::AnthropicApiKey(Secret::new(MODEL_KEY)),
+        api: ModelApi::Anthropic,
         prices: Some(domain::run::Prices::flat(5.0, 25.0)),
+        gateway: GatewayAccess {
+            base_url: "http://127.0.0.1:4100/models/anthropic".into(),
+            token: Secret::new(GATEWAY_TOKEN),
+        },
     }
 }
 
-/// A gateway that lets every run in and says each used what `counted` holds, whatever its
-/// engine prints.
-fn gateway(counted: &watch::Sender<Usage>) -> MockModelGateway {
+/// A gateway that forgets any run.
+fn forgetting_gateway() -> MockModelGateway {
     let mut gateway = MockModelGateway::new();
-    gateway.expect_open().returning(|_, _, _| {
-        Box::pin(std::future::ready(Ok(GatewayAccess {
-            base_url: "http://127.0.0.1:4100/models/anthropic".into(),
-            token: Secret::new(GATEWAY_TOKEN),
-        })))
-    });
+    gateway
+        .expect_forget()
+        .returning(|_| Box::pin(std::future::ready(Ok(()))));
+    gateway
+}
+
+/// A gateway that says every run used what `counted` holds, whatever its engine prints.
+fn gateway(counted: &watch::Sender<Metered>) -> MockModelGateway {
+    let mut gateway = forgetting_gateway();
     let watched = counted.subscribe();
     gateway.expect_used().returning(move |_, known| {
         let mut watched = watched.clone();
         Box::pin(async move {
-            let changed = watched.wait_for(|usage| *usage != known).await.map(|u| *u);
+            let changed = watched
+                .wait_for(|metered| *metered != known)
+                .await
+                .map(|m| *m);
             match changed {
-                Ok(usage) => usage,
+                Ok(metered) => metered,
                 Err(_) => std::future::pending().await,
             }
         })
@@ -149,7 +156,7 @@ fn engine(script: &str) -> MockEngine {
         .returning(|path, session| path.starts_with(Path::new("sessions").join(&session.0)));
     engine
         .expect_invocation()
-        .returning(move |_, dirs, gateway, broker| Invocation {
+        .returning(move |spec, dirs, broker| Invocation {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.clone()],
             env: vec![
@@ -160,7 +167,7 @@ fn engine(script: &str) -> MockEngine {
                     broker.map_or_else(String::new, |b| b.url.clone()),
                 ),
             ],
-            secret_env: vec![("MODEL_API_KEY".into(), gateway.token.clone())],
+            secret_env: vec![("MODEL_API_KEY".into(), spec.model.gateway.token.clone())],
             stdin: Some("the ticket".into()),
             files: vec![("engine-file".into(), "from the engine".into())],
         });
@@ -178,7 +185,7 @@ struct Fixture {
     base: CommitId,
     artifacts: LocalArtifactStore,
     /// What the gateway counts for every run.
-    counted: watch::Sender<Usage>,
+    counted: watch::Sender<Metered>,
 }
 
 impl Fixture {
@@ -195,13 +202,18 @@ impl Fixture {
             target,
             artifacts,
             dir,
-            counted: watch::Sender::new(Usage::default()),
+            counted: watch::Sender::new(Metered::default()),
         }
     }
 
-    /// The gateway counts `usage` for every run from now on.
+    /// The gateway counts `usage` for every run from now on, which leaves it some to spend.
     fn counting(&self, usage: Usage) {
-        self.counted.send_replace(usage);
+        self.counted.send_replace(metered(usage));
+    }
+
+    /// The gateway counts `usage` for every run from now on, which leaves it nothing to spend.
+    fn counting_spent(&self, usage: Usage) {
+        self.counted.send_replace(spent(usage));
     }
 
     fn config(&self) -> LocalRunnerConfig {
@@ -461,15 +473,26 @@ fn tokens(count: u32) -> Usage {
     }
 }
 
+fn metered(usage: Usage) -> Metered {
+    Metered {
+        usage,
+        spent: false,
+    }
+}
+
+fn spent(usage: Usage) -> Metered {
+    Metered { usage, spent: true }
+}
+
 #[tokio::test]
-async fn stops_a_run_once_the_usage_the_gateway_counts_spends_its_budget() {
+async fn stops_a_run_once_the_gateway_counts_its_budget_spent() {
     let fx = Fixture::new();
     let runner = fx.runner(LONG);
     let mut spec = fx.spec("r1");
     spec.budget = Some(Usd(1.0));
     runner.start(spec).await.unwrap();
     wait_for_file(&fx.state("r1").await.join("started")).await;
-    fx.counting(tokens(1200));
+    fx.counting_spent(tokens(1200));
 
     wait_inactive(&runner, &RunId("r1".into())).await;
 
@@ -487,19 +510,13 @@ async fn stops_a_run_once_the_usage_the_gateway_counts_spends_its_budget() {
 #[tokio::test]
 async fn takes_a_run_its_gateway_refused_once_spent_for_one_that_spent_its_budget() {
     let fx = Fixture::new();
-    let mut gateway = MockModelGateway::new();
-    gateway.expect_open().returning(|_, _, _| {
-        Box::pin(std::future::ready(Ok(GatewayAccess {
-            base_url: "http://127.0.0.1:4100/models/anthropic".into(),
-            token: Secret::new(GATEWAY_TOKEN),
-        })))
-    });
+    let mut gateway = forgetting_gateway();
     gateway
         .expect_used()
         .returning(|_, _| Box::pin(std::future::pending()));
     gateway
         .expect_close()
-        .returning(|_| Box::pin(std::future::ready(Ok(tokens(1200)))));
+        .returning(|_| Box::pin(std::future::ready(Ok(spent(tokens(1200))))));
     let mut broker = MockBroker::new();
     broker.expect_close().return_const(());
     let runner = fx.runner_through(fx.config(), "echo session; exit 1", broker, gateway);
@@ -512,23 +529,9 @@ async fn takes_a_run_its_gateway_refused_once_spent_for_one_that_spent_its_budge
 }
 
 #[tokio::test]
-async fn opens_the_run_s_access_to_its_model_with_its_budget_and_closes_it_at_the_end() {
+async fn closes_the_run_s_access_to_its_model_at_the_end() {
     let fx = Fixture::new();
-    let mut gateway = MockModelGateway::new();
-    gateway
-        .expect_open()
-        .withf(|run, model, budget| {
-            *run == RunId("r1".into())
-                && model.id == Model("claude-opus-5-5".into())
-                && *budget == Some(Usd(5.0))
-        })
-        .times(1)
-        .returning(|_, _, _| {
-            Box::pin(std::future::ready(Ok(GatewayAccess {
-                base_url: "http://127.0.0.1:4100/models/anthropic".into(),
-                token: Secret::new(GATEWAY_TOKEN),
-            })))
-        });
+    let mut gateway = forgetting_gateway();
     gateway
         .expect_used()
         .returning(|_, _| Box::pin(std::future::pending()));
@@ -536,7 +539,7 @@ async fn opens_the_run_s_access_to_its_model_with_its_budget_and_closes_it_at_th
         .expect_close()
         .withf(|run| *run == RunId("r1".into()))
         .times(1)
-        .returning(|_| Box::pin(std::future::ready(Ok(Usage::default()))));
+        .returning(|_| Box::pin(std::future::ready(Ok(Metered::default()))));
     let mut broker = MockBroker::new();
     broker.expect_close().return_const(());
     let runner = fx.runner_through(
@@ -549,21 +552,19 @@ async fn opens_the_run_s_access_to_its_model_with_its_budget_and_closes_it_at_th
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 }
 
-/// A gateway that lets the run in and reports what `fx` counts, with no close expected yet.
+/// A gateway that reports what `fx` counts, with no close expected yet.
 fn gateway_without_close(fx: &Fixture) -> MockModelGateway {
-    let mut gateway = MockModelGateway::new();
-    gateway.expect_open().returning(|_, _, _| {
-        Box::pin(std::future::ready(Ok(GatewayAccess {
-            base_url: "http://127.0.0.1:4100/models/anthropic".into(),
-            token: Secret::new(GATEWAY_TOKEN),
-        })))
-    });
+    let mut gateway = forgetting_gateway();
     let watched = fx.counted.subscribe();
     gateway.expect_used().returning(move |_, known| {
         let mut watched = watched.clone();
         Box::pin(async move {
-            match watched.wait_for(|usage| *usage != known).await.map(|u| *u) {
-                Ok(usage) => usage,
+            match watched
+                .wait_for(|metered| *metered != known)
+                .await
+                .map(|m| *m)
+            {
+                Ok(metered) => metered,
                 Err(_) => std::future::pending().await,
             }
         })
@@ -602,13 +603,56 @@ async fn keeps_what_the_gateway_last_counted_when_it_cannot_close_the_run() {
 }
 
 #[tokio::test]
+async fn leaves_the_lease_of_a_run_that_used_its_model_but_did_not_start_to_the_scheduler() {
+    let fx = Fixture::new();
+    let mut gateway = MockModelGateway::new();
+    gateway.expect_close().times(1).returning(|_| {
+        let usage = Usage {
+            tokens: Tokens(1_500),
+            cost: None,
+        };
+        let spent = false;
+        Box::pin(std::future::ready(Ok(Metered { usage, spent })))
+    });
+    gateway.expect_forget().never();
+    let mut broker = MockBroker::new();
+    broker.expect_close().return_const(());
+    let runner = fx.runner_through(fx.config(), COMMIT, broker, gateway);
+    let mut spec = fx.spec("r1");
+    spec.workspace.target.checkout = "no-such-revision".into();
+
+    let result = runner.start(spec).await;
+
+    assert!(result.is_err());
+}
+
+#[tokio::test]
+async fn leaves_the_lease_it_cannot_close_to_the_scheduler() {
+    let fx = Fixture::new();
+    let mut gateway = MockModelGateway::new();
+    gateway
+        .expect_used()
+        .returning(|_, _| Box::pin(std::future::pending()));
+    gateway.expect_close().returning(|_| {
+        Box::pin(std::future::ready(Err(PortError::Other(
+            "the gateway is gone".into(),
+        ))))
+    });
+    gateway.expect_forget().never();
+
+    let manifest = fx.run_through(gateway).await;
+
+    assert!(matches!(manifest.end, Some(RunEnd::Finished { .. })));
+}
+
+#[tokio::test]
 async fn tries_closing_the_run_again_when_the_gateway_fails_for_a_while() {
     let fx = Fixture::new();
     let mut gateway = gateway_without_close(&fx);
     let failed = std::sync::atomic::AtomicBool::new(false);
     gateway.expect_close().times(2).returning(move |_| {
         let closed = if failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
-            Ok(tokens(900))
+            Ok(metered(tokens(900)))
         } else {
             Err(PortError::Transient("the gateway restarts".into()))
         };
@@ -624,7 +668,7 @@ async fn tries_closing_the_run_again_when_the_gateway_fails_for_a_while() {
 #[tokio::test]
 async fn stops_a_run_at_once_when_the_gateway_already_counts_its_budget_spent() {
     let fx = Fixture::new();
-    fx.counting(tokens(1200));
+    fx.counting_spent(tokens(1200));
     let runner = fx.runner("echo session; sleep 30 & wait");
     let mut spec = fx.spec("r1");
     spec.budget = Some(Usd(1.0));
@@ -636,21 +680,7 @@ async fn stops_a_run_at_once_when_the_gateway_already_counts_its_budget_spent() 
 }
 
 #[tokio::test]
-async fn stops_a_run_with_no_price_under_a_budget() {
-    let fx = Fixture::new();
-    fx.counting(Usage {
-        cost: None,
-        ..tokens(10)
-    });
-    let runner = fx.runner("echo session; sleep 30 & wait");
-
-    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
-
-    assert_eq!(manifest.end, Some(RunEnd::BudgetSpent));
-}
-
-#[tokio::test]
-async fn never_stops_a_run_without_a_budget_for_what_it_used() {
+async fn never_stops_a_run_the_gateway_lets_go_on_for_what_it_used() {
     let fx = Fixture::new();
     let used = Usage {
         cost: None,
@@ -867,7 +897,7 @@ async fn gives_the_engine_only_the_environment_it_needs() {
 }
 
 #[tokio::test]
-async fn hands_the_engine_its_gateway_token_and_the_workspace_key_nowhere() {
+async fn hands_the_engine_its_gateway_token_and_keeps_it_out_of_the_artifacts_and_the_logs() {
     let fx = Fixture::new();
     let runner = fx.runner(
         "[ \"$MODEL_API_KEY\" = fournil-gateway-token ] && touch \"$STATE/had-key\"; echo needs_input",
@@ -879,11 +909,11 @@ async fn hands_the_engine_its_gateway_token_and_the_workspace_key_nowhere() {
 
     assert!(fx.state("r1").await.join("had-key").exists());
     assert_eq!(
-        files_holding(&fx.dir.path().join("artifacts"), MODEL_KEY),
+        files_holding(&fx.dir.path().join("artifacts"), GATEWAY_TOKEN),
         Vec::<PathBuf>::new()
     );
     assert_ne!(logs.text(), "");
-    assert!(!logs.text().contains(MODEL_KEY));
+    assert!(!logs.text().contains(GATEWAY_TOKEN));
 }
 
 #[tokio::test]

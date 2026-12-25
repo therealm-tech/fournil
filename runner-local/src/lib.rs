@@ -15,16 +15,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use domain::budget::Usage;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::{Broker, BrokerAccess, Grant};
 use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
-use domain::ports::gateway::ModelGateway;
+use domain::ports::gateway::{Metered, ModelGateway};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Bundle, Manifest, MirrorHead, RunEnd, RunId, RunInput, RunSpec, SessionId, Usd};
+use domain::run::{Bundle, Manifest, MirrorHead, RunEnd, RunId, RunInput, RunSpec, SessionId};
 use domain::ticket::TicketId;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -527,13 +526,9 @@ where
             Some(mirrors),
             engine_state,
         );
-        let gateway = self
-            .gateway
-            .open(&spec.run, &spec.model, spec.budget)
-            .await?;
-        let invocation =
-            self.engine
-                .invocation(spec, &self.host.dirs(&layout), &gateway, broker.as_ref());
+        let invocation = self
+            .engine
+            .invocation(spec, &self.host.dirs(&layout), broker.as_ref());
         write_files(&layout.engine_state, &invocation.files).await?;
         let place = self
             .host
@@ -605,10 +600,13 @@ where
         }
     }
 
-    async fn save(&self, manifest: &Manifest) {
-        if let Err(error) = self.artifacts.save_manifest(manifest).await {
+    /// Saves the manifest, and says whether it could.
+    async fn save(&self, manifest: &Manifest) -> bool {
+        let saved = self.artifacts.save_manifest(manifest).await;
+        if let Err(error) = &saved {
             warn!(run = %manifest.run, %error, "cannot save the manifest");
         }
+        saved.is_ok()
     }
 
     /// Follows the engine until it ends or is stopped, then records how the run ended.
@@ -627,16 +625,19 @@ where
         } = launched;
         let mut ending = None;
         let mut unreadable = None;
+        let mut metered = Metered::default();
         let mut reader = self.engine.reader(spec.role);
         let stop = loop {
             tokio::select! {
                 biased;
                 () = stop.cancelled() => break Some(Stop::Cancelled),
-                usage = self.gateway.used(&spec.run, manifest.usage) => {
+                used = self.gateway.used(&spec.run, metered) => {
+                    metered = used;
+                    let usage = metered.usage;
                     debug!(run = %spec.run, tokens = usage.tokens.0, cost = ?usage.cost, "usage so far");
                     manifest.usage = usage;
                     self.save(&manifest).await;
-                    if ending.is_none() && usage.spends(spec.budget) {
+                    if ending.is_none() && metered.spent {
                         break Some(Stop::BudgetSpent);
                     }
                 }
@@ -706,8 +707,24 @@ where
         {
             manifest.session = Some(session);
         }
-        manifest.usage = self.close_gateway(&spec.run, manifest.usage).await;
-        let end = end.map(|end| charged(end, manifest.usage, spec.budget));
+        self.settle(&spec, manifest, metered, end).await;
+        remove_dir(run_dir).await;
+        self.unregister(&spec.run, &done);
+    }
+
+    /// Closes the run's access to its model, and records how it ended and all it used, `known`
+    /// when the gateway cannot say.
+    async fn settle(
+        &self,
+        spec: &RunSpec,
+        mut manifest: Manifest,
+        known: Metered,
+        end: Option<RunEnd>,
+    ) {
+        let closed = self.close_gateway(&spec.run).await;
+        let metered = closed.unwrap_or(known);
+        manifest.usage = metered.usage;
+        let end = end.map(|end| charged(end, metered));
         if let Some(end) = end {
             info!(run = %spec.run, ticket = %spec.ticket, ?end, tokens = manifest.usage.tokens.0, cost = ?manifest.usage.cost, "run ended");
             manifest.end = Some(end);
@@ -715,34 +732,40 @@ where
         } else {
             info!(run = %spec.run, "run stopped with fournil");
         }
-        self.save(&manifest).await;
-        remove_dir(run_dir).await;
-        self.unregister(&spec.run, &done);
+        // A lease left there tells the scheduler what the run used, for want of a manifest that
+        // does.
+        if self.save(&manifest).await && closed.is_some() {
+            self.forget_lease(&spec.run).await;
+        }
     }
 
-    /// Applies one engine event to the manifest; returns how the run ends once the engine
-    /// says so.
-    /// Closes the run's access to its model, and returns what the gateway counted, or `known`
-    /// when it cannot say.
-    /// What the gateway counted for `run` once it closed its access, or `known` when it cannot:
+    async fn forget_lease(&self, run: &RunId) {
+        if let Err(error) = self.gateway.forget(run).await {
+            warn!(%run, %error, "cannot delete the run's closed lease, left to the scheduler");
+        }
+    }
+
+    /// What the gateway counted for `run` once it closed its access, or `None` when it cannot:
     /// a transient failure is tried again, since the run's token stays good until it closes.
-    async fn close_gateway(&self, run: &RunId, known: Usage) -> Usage {
+    async fn close_gateway(&self, run: &RunId) -> Option<Metered> {
         let mut retries = CLOSE_RETRIES.iter();
         loop {
             match self.gateway.close(run).await {
-                Ok(usage) => return usage,
+                Ok(metered) => return Some(metered),
                 Err(PortError::Transient(error)) if let Some(delay) = retries.next() => {
                     warn!(%run, %error, "cannot close the run's access to its model yet, trying again");
                     tokio::time::sleep(*delay).await;
                 }
                 Err(error) => {
-                    warn!(%run, %error, "cannot close the run's access to its model, its token stays good");
-                    return known;
+                    warn!(%run, %error, "cannot close the run's access to its model, left to the scheduler");
+                    return None;
                 }
             }
         }
     }
 
+    /// Applies one engine event to the manifest; returns how the run ends once the engine
+    /// says so.
     async fn follow(&self, manifest: &mut Manifest, event: EngineEvent) -> Option<RunEnd> {
         match event {
             EngineEvent::SessionStarted { session } => {
@@ -854,7 +877,12 @@ where
             }
             Err(error) => {
                 warn!(run = %spec.run, %error, "run not started");
-                inner.close_gateway(&spec.run, Usage::default()).await;
+                // An engine that got to call its model leaves its lease to the scheduler, which
+                // records what it used.
+                let closed = inner.close_gateway(&spec.run).await;
+                if closed.is_some_and(|metered| metered.usage == domain::budget::Usage::default()) {
+                    inner.forget_lease(&spec.run).await;
+                }
                 remove_dir(run_dir).await;
                 inner.unregister(&spec.run, &done);
                 Err(error)
@@ -888,15 +916,15 @@ where
 /// Why the runner stopped an engine before it ended.
 enum Stop {
     Cancelled,
-    /// The usage the gateway counted spent the run's budget.
+    /// The gateway counts that nothing is left for the run to spend.
     BudgetSpent,
 }
 
-/// How a run that used `usage` ended: one the gateway refused once it spent its budget, which
-/// its engine reports as a failed call, spent its budget.
-fn charged(end: RunEnd, usage: Usage, budget: Option<Usd>) -> RunEnd {
+/// How a run that used `metered` ended: one the gateway refused once nothing was left for it to
+/// spend, which its engine reports as a failed call, spent its budget.
+fn charged(end: RunEnd, metered: Metered) -> RunEnd {
     match end {
-        RunEnd::Crashed { .. } if usage.spends(budget) => RunEnd::BudgetSpent,
+        RunEnd::Crashed { .. } if metered.spent => RunEnd::BudgetSpent,
         end => end,
     }
 }

@@ -17,12 +17,15 @@ flowchart TB
   subgraph db["PostgreSQL"]
     log[("event log")]
     tables[("workspaces, models, budgets,<br/>stuck tickets reported")]
+    leases[("runs' leases")]
   end
   scheduler -->|"append, history only"| log
   log -->|"index"| ui["web UI"]
   log -->|"events a person must act on"| notifier["notifier"]
   log <-->|"messages and who read them"| broker["broker"]
   tables <--> scheduler
+  scheduler -->|"open, close"| leases
+  gateway["model gateway"] -->|"what the runs in flight use"| leases
 ```
 
 ## Stores
@@ -32,7 +35,7 @@ flowchart TB
 | forges | each forge | issues, labels, dependencies, pull requests, CI | the state of every ticket |
 | event log | Fournil | a table of the database, one CloudEvents document per row, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
-| database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil standalone`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers and forge connections with their sealed credentials, defaults and profiles, the purges of deleted workspaces, the last `ticket.stuck` sent for each ticket, and what the forges last said of each ticket, for the UI alone | which instance is active, who signs in to the UI, which workspace holds each repository and what it runs with, which blocked ticket was reported |
+| database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil standalone`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers and forge connections with their sealed credentials, defaults and profiles, the purges of deleted workspaces, the last `ticket.stuck` sent for each ticket, what the forges last said of each ticket, for the UI alone, and the [leases](/architecture/model-gateway/#a-runs-lease) of the runs in flight, with what each used and reserved | which instance is active, who signs in to the UI, which workspace holds each repository and what it runs with, which blocked ticket was reported, what a run in flight may still spend |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, sensitive paths, engines, the model credentials key pair, the UI's super admin, login providers and email allowlist | what Fournil may do |
 | repository | the project | conventions, test commands, skills, `mise.toml` | how the work is done |
@@ -57,7 +60,7 @@ every agent run, with the ticket, the role, how the run ended (`finished` with t
 budget is reported with `spentUsd` and `limitUsd`, and a spent day with the workspace, the id and
 the name of its budget too. A run's cost is what
 the model gateway counted when the runner closed it, so `costComplete` is true for every run that
-ended; a run whose gateway cannot be closed, and an interrupted run, record what the gateway had
+ended; a run whose lease cannot be closed, and an interrupted run, record what the gateway had
 counted when the runner last read it.
 
 ## The event log

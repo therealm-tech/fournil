@@ -133,7 +133,7 @@ flowchart TD
   labels -->|"two, or an unknown name"| human1["needs-human:<br/>profile_labels_conflict or unknown_profile"]
   plan_d --> open{"open the model's credential;<br/>a budget needs a price"}
   plan_p --> open
-  open -->|"ok"| run["the run, opened at the model gateway:<br/>a token of its own, its budget if any"]
+  open -->|"ok"| run["the run, with a lease for the model gateway:<br/>a token of its own, its budget if any"]
   open -->|"no private key, or it does not open"| human2["needs-human: model_unavailable"]
   open -->|"no price"| human3["needs-human: model_unpriced"]
 ```
@@ -146,9 +146,11 @@ person once it runs under a budget, since its spend has no dollar value.
 
 A budget's day adds up the runs that recorded that budget and started since midnight UTC, whatever
 profile each ran under; no day spans the whole workspace. A run starts with what is left of its
-ticket's amount or of the day, whichever is less. Once the day is spent, the scheduler starts no run
-that counts in it and, at its next pass, stops those going, the ones started the day before
-included: runs that share a day can spend past it what they use between two passes. A ticket the day
+ticket's amount or of the day, whichever is less, and the
+[model gateway](/architecture/model-gateway/#swapping-the-token-for-the-key) holds the runs that
+share the day to it together, whichever starts first. Once the day is spent, the scheduler starts
+no run that counts in it and, at its next pass, stops those going, the ones started the day before
+included. A ticket the day
 stops stays where it is, keeps its slot, and goes on in the same attempt the next day, or once the
 budget is raised. A spec check or a review the day stops starts over instead, and goes to a person
 once as many in a row as the ticket has attempts were stopped or crashed.
@@ -163,8 +165,8 @@ a model that lost its price sends the ticket to a person with `model_unpriced`.
 ## Where the credential goes
 
 Fournil hands the credential to the [model gateway](/architecture/model-gateway/) and to nothing
-else: the gateway in its own memory for a run on its host, `fournil gateway` through its control
-API for a run pod. The run gets its gateway token in place of the credential, in the environment
+else: it seals it to the gateway's own public key, in the
+[run's lease](/architecture/model-gateway/#a-runs-lease), deleted when the run ends. The run gets its gateway token in place of the credential, in the environment
 of its engine process alone: as `ANTHROPIC_API_KEY` for an Anthropic API key, as
 `ANTHROPIC_OAUTH_TOKEN` for a subscription, as `FOURNIL_MODEL_API_KEY` for an endpoint, which the
 `models.json` the runner writes in the run's engine state names by variable rather than by value.

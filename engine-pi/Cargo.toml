@@ -16,6 +16,8 @@ tracing.workspace = true
 [dev-dependencies]
 axum.workspace = true
 gateway = { path = "../gateway" }
+sqlx.workspace = true
+store-postgres = { path = "../store-postgres" }
 tokio = { workspace = true, features = ["net"] }
 uuid.workspace = true
 

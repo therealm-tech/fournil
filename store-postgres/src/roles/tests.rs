@@ -29,11 +29,10 @@ fn forbidden(component: Component) -> &'static str {
     match component {
         Component::Ui => "SELECT id FROM repository_purges",
         Component::Scheduler => "UPDATE repository_purges SET workspace_id = id",
-        Component::Puller
-        | Component::Publisher
-        | Component::Runner
-        | Component::Broker
-        | Component::Gateway => "SELECT id FROM workspaces",
+        Component::Puller | Component::Publisher | Component::Runner | Component::Broker => {
+            "SELECT id FROM workspaces"
+        }
+        Component::Gateway => "UPDATE gateway_leases SET budget_usd = NULL",
     }
 }
 
@@ -99,7 +98,14 @@ async fn gives_the_broker_and_the_gateway_no_table_of_the_others(pool: PgPool) {
     let roles = Roles::new();
     migrate_with(&pool, &roles.config(&pool)).await.unwrap();
 
-    for component in [Component::Broker, Component::Gateway] {
+    let own = [
+        (Component::Broker, &[][..]),
+        (
+            Component::Gateway,
+            &["gateway_calls", "gateway_days", "gateway_leases"],
+        ),
+    ];
+    for (component, tables) in own {
         let reached: Vec<String> = sqlx::query_scalar(
             "SELECT c.relname::text FROM pg_class AS c \
              INNER JOIN pg_namespace AS n ON c.relnamespace = n.oid \
@@ -112,7 +118,7 @@ async fn gives_the_broker_and_the_gateway_no_table_of_the_others(pool: PgPool) {
         .await
         .unwrap();
 
-        assert_eq!(reached, Vec::<String>::new(), "{component}");
+        assert_eq!(reached, tables, "{component}");
     }
     roles.remove(&pool).await;
 }

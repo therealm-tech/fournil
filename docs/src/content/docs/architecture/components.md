@@ -165,43 +165,47 @@ one transaction, it:
 - takes back every privilege each role holds on the schema's tables and sequences, then grants it
   those its component needs, and nothing else.
 
-`fournil standalone` holds a pool for each of the two components it runs that read the database: the
-scheduler's, which its purger shares, and the UI's; `fournil ui` holds the UI's alone. The UI writes
-the accounts, the workspaces, their providers, forge connections and profiles, and requests the
-purges of a deleted workspace; the scheduler reads the workspaces, their models and budgets, seals a
-credential again to the current public key, records what a forge says of a connection's credential
-and the alerts it sent for stuck tickets, marks a purge done, and keeps what the puller, which runs
-beside it, read of each ticket, for the UI to show. In `fournil standalone`, the
+`fournil standalone` holds a pool for each component it runs that reads the database: the
+scheduler's, which its purger and its runner share, the UI's and, when its runs are processes or
+containers of its host, the model gateway's; `fournil ui` holds the UI's alone, and `fournil
+gateway` the gateway's. The UI writes the accounts, the workspaces, their providers, forge
+connections and profiles, and requests the purges of a deleted workspace; the scheduler reads the
+workspaces, their models and budgets, seals a credential again to the current public key, records
+what a forge says of a connection's credential and the alerts it sent for stuck tickets, marks a
+purge done, keeps what the puller, which runs beside it, read of each ticket, for the UI to show,
+and opens and closes the runs' leases, whose counts the gateway keeps. In `fournil standalone`, the
 puller, the publisher and the broker append to the event log as the scheduler's role, and the broker
-and the notifier read it as that role;
-the UI's role only reads it, and `fournil messages` and `fournil events` connect as the UI's. The
-other components' roles reach the schema's version alone:
+and the notifier read it as that role; the UI's role only reads it, and `fournil messages` and
+`fournil events` connect as the UI's. The other components' roles reach the schema's version alone:
 
-| Table | `ui` | `scheduler` | `puller`, `publisher`, `runner`, `broker`, `gateway` |
-| --- | --- | --- | --- |
-| `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
-| `users` | SELECT, INSERT, UPDATE | | |
-| `identities` | SELECT, INSERT, UPDATE, DELETE | | |
-| `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | |
-| `invitations` | SELECT, INSERT, UPDATE, DELETE | | |
-| `password_resets` | SELECT, INSERT, UPDATE, DELETE | | |
-| `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | |
-| `workspace_slugs` | SELECT, INSERT, UPDATE | | |
-| `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | |
-| `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | |
-| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | |
-| `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | |
-| `provider_models` | SELECT, INSERT, DELETE | SELECT | |
-| `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | |
-| `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | |
-| `profile_models` | SELECT, INSERT, DELETE | SELECT | |
-| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | |
-| `repository_purges` | INSERT | SELECT, UPDATE (done_at) | |
-| `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | |
-| `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | |
-| `observation_passes` | SELECT | SELECT, INSERT, UPDATE | |
-| `event_log` | SELECT | SELECT, INSERT (cloudevent) | |
-| `event_cursors` | | SELECT, INSERT, UPDATE (seq) | |
+| Table | `ui` | `scheduler` | `gateway` | `puller`, `publisher`, `runner`, `broker` |
+| --- | --- | --- | --- | --- |
+| `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
+| `users` | SELECT, INSERT, UPDATE | | | |
+| `identities` | SELECT, INSERT, UPDATE, DELETE | | | |
+| `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | | |
+| `invitations` | SELECT, INSERT, UPDATE, DELETE | | | |
+| `password_resets` | SELECT, INSERT, UPDATE, DELETE | | | |
+| `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | | |
+| `workspace_slugs` | SELECT, INSERT, UPDATE | | | |
+| `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | |
+| `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | |
+| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | | |
+| `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | |
+| `provider_models` | SELECT, INSERT, DELETE | SELECT | | |
+| `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | | |
+| `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | |
+| `profile_models` | SELECT, INSERT, DELETE | SELECT | | |
+| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | | |
+| `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | |
+| `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | |
+| `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | |
+| `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | |
+| `event_log` | SELECT | SELECT, INSERT (cloudevent) | | |
+| `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | |
+| `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | |
+| `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | |
+| `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the

@@ -12,8 +12,7 @@ use std::sync::Arc;
 use domain::outcome::Role;
 use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{Engine, Invocation};
-use domain::ports::gateway::GatewayAccess;
-use domain::run::{Model, ModelAccess, Prices, RunDirs, RunId, RunModel, RunSpec, SessionId};
+use domain::run::{LeasedModel, Model, ModelApi, Prices, RunDirs, RunId, RunSpec, SessionId};
 use domain::secret::Secret;
 
 pub use binary::BinaryError;
@@ -92,18 +91,18 @@ fn mcp_config(broker: Option<&BrokerAccess>) -> String {
 
 /// The run's provider, reached through the gateway: Anthropic's own, or the workspace's
 /// OpenAI-compatible endpoint, its token read from the environment.
-fn models_config(model: &RunModel, gateway: &GatewayAccess) -> String {
-    let provider = match &model.access {
+fn models_config(model: &LeasedModel) -> String {
+    let provider = match model.api {
         // pi turns Anthropic's message threads on for Anthropic's own URL only; the gateway
         // forwards the request as it is, threads included.
-        ModelAccess::AnthropicApiKey(_) | ModelAccess::ClaudeSubscription(_) => (
+        ModelApi::Anthropic | ModelApi::ClaudeSubscription => (
             ANTHROPIC,
             serde_json::json!({
-                "baseUrl": gateway.base_url,
+                "baseUrl": model.gateway.base_url,
                 "compat": {"supportsMessageThreads": true},
             }),
         ),
-        ModelAccess::OpenaiCompatible { .. } => {
+        ModelApi::Openai => {
             let mut entry = serde_json::json!({ "id": model.id.0 });
             if let Some(prices) = &model.prices {
                 entry["cost"] = serde_json::json!({
@@ -116,7 +115,7 @@ fn models_config(model: &RunModel, gateway: &GatewayAccess) -> String {
             (
                 ENDPOINT_PROVIDER,
                 serde_json::json!({
-                    "baseUrl": gateway.base_url,
+                    "baseUrl": model.gateway.base_url,
                     "api": "openai-completions",
                     "apiKey": format!("${{{ENDPOINT_KEY}}}"),
                     "models": [entry],
@@ -128,22 +127,22 @@ fn models_config(model: &RunModel, gateway: &GatewayAccess) -> String {
 }
 
 /// The model as pi names it, `provider/id`.
-fn pi_model(model: &RunModel) -> Model {
-    let provider = match model.access {
-        ModelAccess::AnthropicApiKey(_) | ModelAccess::ClaudeSubscription(_) => ANTHROPIC,
-        ModelAccess::OpenaiCompatible { .. } => ENDPOINT_PROVIDER,
+fn pi_model(model: &LeasedModel) -> Model {
+    let provider = match model.api {
+        ModelApi::Anthropic | ModelApi::ClaudeSubscription => ANTHROPIC,
+        ModelApi::Openai => ENDPOINT_PROVIDER,
     };
     Model(format!("{provider}/{}", model.id.0))
 }
 
 /// The variable that hands pi the run's gateway token, where it reads its provider's key.
-fn model_credential(model: &RunModel, gateway: &GatewayAccess) -> (String, Secret) {
-    let name = match &model.access {
-        ModelAccess::AnthropicApiKey(_) => ANTHROPIC_API_KEY,
-        ModelAccess::ClaudeSubscription(_) => ANTHROPIC_OAUTH_TOKEN,
-        ModelAccess::OpenaiCompatible { .. } => ENDPOINT_KEY,
+fn model_credential(model: &LeasedModel) -> (String, Secret) {
+    let name = match model.api {
+        ModelApi::Anthropic => ANTHROPIC_API_KEY,
+        ModelApi::ClaudeSubscription => ANTHROPIC_OAUTH_TOKEN,
+        ModelApi::Openai => ENDPOINT_KEY,
     };
-    (name.to_owned(), gateway.token.clone())
+    (name.to_owned(), model.gateway.token.clone())
 }
 
 #[derive(Debug, Clone)]
@@ -213,14 +212,10 @@ impl Pi {
     }
 
     /// The files of a run on `model`: its MCP servers and its models.
-    fn files(
-        model: &RunModel,
-        gateway: &GatewayAccess,
-        broker: Option<&BrokerAccess>,
-    ) -> Vec<(PathBuf, String)> {
+    fn files(model: &LeasedModel, broker: Option<&BrokerAccess>) -> Vec<(PathBuf, String)> {
         vec![
             (PathBuf::from(MCP_CONFIG), mcp_config(broker)),
-            (PathBuf::from(MODELS_CONFIG), models_config(model, gateway)),
+            (PathBuf::from(MODELS_CONFIG), models_config(model)),
         ]
     }
 
@@ -228,7 +223,7 @@ impl Pi {
     /// session, the role's tools, outcome and instructions, and what it may load.
     fn common_args(
         role: Role,
-        model: &RunModel,
+        model: &LeasedModel,
         engine_state: &Path,
         run: &RunId,
         system: String,
@@ -262,7 +257,6 @@ impl Engine for Pi {
         &self,
         spec: &RunSpec,
         dirs: &RunDirs,
-        gateway: &GatewayAccess,
         broker: Option<&BrokerAccess>,
     ) -> Invocation {
         let mut args = Self::common_args(
@@ -280,7 +274,7 @@ impl Engine for Pi {
                 args.extend(["--thinking".to_owned(), DEFAULT_THINKING.to_owned()]);
             }
         }
-        let mut secret_env = vec![model_credential(&spec.model, gateway)];
+        let mut secret_env = vec![model_credential(&spec.model)];
         if let Some(broker) = broker {
             secret_env.push((BROKER_TOKEN.to_owned(), broker.token.clone()));
         }
@@ -290,7 +284,7 @@ impl Engine for Pi {
             env: vec![(OFFLINE.to_owned(), "1".to_owned())],
             secret_env,
             stdin: Some(prompt::message(spec, &dirs.mirrors, broker)),
-            files: Self::files(&spec.model, gateway, broker),
+            files: Self::files(&spec.model, broker),
         }
     }
 

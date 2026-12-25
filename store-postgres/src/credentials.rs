@@ -4,6 +4,8 @@
 //! is bound to its row and to where it goes: the table, its workspace, its row, and the
 //! provider's kind and base URL or the forge's URL are the associated data, so that one copied
 //! to another row or another table, or left on a row whose kind or URL changed, does not open.
+//! A run's lease holds its provider's credential sealed the same way to the gateway's own
+//! public key, bound to the run and to its token.
 
 mod legacy;
 #[cfg(test)]
@@ -21,6 +23,7 @@ use zeroize::{Zeroize as _, Zeroizing};
 
 pub use legacy::{LegacyKey, LegacySealed, MIN_KEY_LEN};
 
+use crate::leases::TokenDigest;
 use crate::providers::ProviderKind;
 
 type Kem = hpke::kem::X25519HkdfSha256;
@@ -32,6 +35,7 @@ type EncappedKey = <Kem as hpke::Kem>::EncappedKey;
 
 const INFO: &[u8] = b"fournil model credentials v2";
 const AAD_PREFIX: &[u8] = b"fournil-provider";
+const LEASE_AAD_PREFIX: &[u8] = b"fournil-gateway-lease";
 const CONNECTION_AAD_PREFIX: &[u8] = b"fournil-forge-connection";
 
 const PRIVATE_KEY_TAG: &str = "PRIVATE KEY";
@@ -97,6 +101,16 @@ pub struct ConnectionBinding<'a> {
     /// The kind as the database names it.
     pub kind: &'a str,
     pub url: &'a str,
+}
+
+/// The lease a credential belongs to and where it goes, which its associated data names: a
+/// credential moved to another run, or to a run whose token or base URL changed, does not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LeaseBinding<'a> {
+    pub run: &'a str,
+    pub token: &'a TokenDigest,
+    pub kind: ProviderKind,
+    pub base_url: Option<&'a str>,
 }
 
 /// A credential sealed with HPKE, as the database keeps it.
@@ -182,6 +196,23 @@ impl SealingKey {
         credential: &Secret,
     ) -> Result<Sealed, CredentialError> {
         self.seal_for(&connection_associated_data(binding), credential)
+    }
+
+    /// Seals the `credential` of a run's lease for `binding`, under a fresh ephemeral key.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::Seal`] when HPKE fails, which it does not with a valid public key.
+    ///
+    /// # Panics
+    ///
+    /// The system's random generator failed.
+    pub fn seal_lease(
+        &self,
+        binding: LeaseBinding<'_>,
+        credential: &Secret,
+    ) -> Result<Sealed, CredentialError> {
+        self.seal_for(&lease_associated_data(binding), credential)
     }
 
     fn seal_for(&self, aad: &[u8], credential: &Secret) -> Result<Sealed, CredentialError> {
@@ -282,6 +313,20 @@ impl OpeningKey {
     /// [`CredentialError::Open`] for one sealed for another binding, or altered.
     pub fn open(&self, binding: Binding<'_>, sealed: &Sealed) -> Result<Secret, CredentialError> {
         self.open_for(&associated_data(binding), sealed)
+    }
+
+    /// Opens the credential of a run's lease sealed for `binding`.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::NoKey`] for one sealed to another public key,
+    /// [`CredentialError::Open`] for one sealed for another binding, or altered.
+    pub fn open_lease(
+        &self,
+        binding: LeaseBinding<'_>,
+        sealed: &Sealed,
+    ) -> Result<Secret, CredentialError> {
+        self.open_for(&lease_associated_data(binding), sealed)
     }
 
     fn open_for(&self, aad: &[u8], sealed: &Sealed) -> Result<Secret, CredentialError> {
@@ -467,6 +512,24 @@ fn connection_associated_data(binding: ConnectionBinding<'_>) -> Vec<u8> {
         &[kind_len],
         kind,
         binding.url.as_bytes(),
+    ]
+    .concat()
+}
+
+/// The digest has a fixed length, the run and the kind a length before them, and the base URL
+/// comes last, so that no two bindings make the same bytes.
+fn lease_associated_data(binding: LeaseBinding<'_>) -> Vec<u8> {
+    let run = binding.run.as_bytes();
+    let kind = binding.kind.as_str().as_bytes();
+    let kind_len = u8::try_from(kind.len()).expect("a provider kind is a short name");
+    [
+        LEASE_AAD_PREFIX,
+        binding.token,
+        &(run.len() as u64).to_be_bytes(),
+        run,
+        &[kind_len],
+        kind,
+        &base_url_bytes(binding.base_url),
     ]
     .concat()
 }

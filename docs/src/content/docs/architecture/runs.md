@@ -18,7 +18,8 @@ flowchart TB
     runner -->|"fetch before each run"| mirrors[("mirrors")]
     broker["broker"]
   end
-  gateway["model gateway<br/>holds the workspace's credential"]
+  gateway["model gateway<br/>opens the workspace's credential"]
+  leases[("PostgreSQL<br/>the runs' leases")]
   subgraph sandbox["sandbox: a process, a container or a pod, no forge credential"]
     engine["engine: pi"] -->|"tools"| workspace[("workspace<br/>ticket's repository at its base commit")]
     engine -->|"read-only"| copies[("mirror copies<br/>catalogue.json")]
@@ -28,7 +29,9 @@ flowchart TB
   engine -->|"outcome"| runner
   engine -->|"MCP over HTTP, run token<br/>author runs of a broker project"| broker
   engine -->|"model API, run token"| gateway
-  runner -->|"open, usage, close"| gateway
+  scheduler -->|"open a run's lease"| leases
+  runner -->|"usage, close"| leases
+  gateway -->|"check, reserve, charge"| leases
   gateway -->|"the workspace's credential"| model["model provider"]
   runner -->|"manifest, bundle, transcript"| artifacts[("artifact store")]
   artifacts -->|"result"| scheduler
@@ -52,15 +55,16 @@ state of the run that held it: the transcript, and nothing the engine loads as c
 code, which that run's agent could have written there for every later run of the ticket to load.
 A session the run kept no file of cannot be resumed, nor one a run charged to another workspace
 held. Before it starts the engine, the runner writes the files the engine asks for into the run's
-engine state, and opens the run at the [model gateway](/architecture/model-gateway/) with its
-model and budget, which gives the run a token of its own. While the run goes on, it follows what
-the gateway counts the run used, saves it in the manifest, and stops the run once it spends its
-budget, if it has one, since the engine does not stop by itself. Once the engine ends, it closes the run at the
-gateway, which refuses its token from then on, and records what the gateway counted, whatever
+engine state. The scheduler hands it the run's access to its model, a base URL of the
+[model gateway](/architecture/model-gateway/) and a token of the run's own, and no credential.
+While the run goes on, the runner follows what the gateway counts the run used, saves it in the
+manifest, and stops the run once it spends its budget or the day it shares, if it has one, since
+the engine does not stop by itself. Once the engine ends, it closes the run's lease, whose token
+the gateway refuses from then on, and records what the gateway counted, whatever
 the run printed; a run that crashed once the gateway refused it a call on its spent budget ends
-as having spent it. A close that fails for a while is tried twice again; when the gateway still
-cannot close it, the run keeps what it last counted, and its token stays good until the gateway
-restarts.
+as having spent it. A close that fails for a while is tried twice again; when the lease still
+cannot be closed, the run keeps what was last counted, and the scheduler closes the lease and
+corrects the manifest at its next pass over the tickets.
 
 ## Mirrors
 

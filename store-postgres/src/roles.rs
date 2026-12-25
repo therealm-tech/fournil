@@ -56,8 +56,8 @@ const UI: &[Grant] = &[
 
 /// The scheduler reads the workspaces before each tick, checks their forge connections again,
 /// records the alerts it sends for stuck tickets, its purger marks the purges done, the puller
-/// beside it keeps what the forges said, and every component beside it appends to the event log,
-/// which its notifier and its broker read.
+/// beside it keeps what the forges said, it opens and closes the runs' leases, and every component
+/// beside it appends to the event log, which its notifier and its broker read.
 const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
@@ -82,6 +82,21 @@ const SCHEDULER: &[Grant] = &[
     // Neither `seq` nor `id`: a writer can neither choose its place nor rewrite the past.
     grant("event_log", "SELECT, INSERT (cloudevent)"),
     grant("event_cursors", "SELECT, INSERT, UPDATE (seq)"),
+    grant("gateway_days", READ_WRITE),
+    grant("gateway_leases", READ_WRITE),
+    grant("gateway_calls", "SELECT, DELETE"),
+];
+
+/// The gateway counts on the leases the scheduler opens: it neither opens one, nor changes a
+/// budget, a token or where a credential goes.
+const GATEWAY: &[Grant] = &[
+    SCHEMA_VERSION,
+    grant("gateway_days", "SELECT, UPDATE (spent_usd, reserved_usd)"),
+    grant(
+        "gateway_leases",
+        "SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls)",
+    ),
+    grant("gateway_calls", READ_WRITE),
 ];
 
 const SCHEMA_VERSION_ONLY: &[Grant] = &[SCHEMA_VERSION];
@@ -92,11 +107,10 @@ pub fn grants(component: Component) -> &'static [Grant] {
     match component {
         Component::Ui => UI,
         Component::Scheduler => SCHEDULER,
-        Component::Puller
-        | Component::Publisher
-        | Component::Runner
-        | Component::Broker
-        | Component::Gateway => SCHEMA_VERSION_ONLY,
+        Component::Puller | Component::Publisher | Component::Runner | Component::Broker => {
+            SCHEMA_VERSION_ONLY
+        }
+        Component::Gateway => GATEWAY,
     }
 }
 

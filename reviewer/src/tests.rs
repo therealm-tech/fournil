@@ -1,9 +1,10 @@
 use domain::budget::{Tokens, Usage};
 use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
+use domain::ports::gateway::GatewayAccess;
 use domain::repo::RepoRef;
 use domain::run::{
-    Allotment, Charge, CommitId, GitRemote, Manifest, MirrorSpec, Model, ModelAccess, RunEnd,
-    RunId, RunInput, RunModel, SessionId, Usd,
+    Allotment, Charge, CommitId, GitRemote, LeasedModel, Manifest, MirrorSpec, Model, ModelApi,
+    RunEnd, RunId, RunInput, SessionId, Usd,
 };
 use domain::secret::Secret;
 use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
@@ -51,11 +52,15 @@ fn remote() -> GitRemote {
     }
 }
 
-fn model() -> RunModel {
-    RunModel {
+fn model() -> LeasedModel {
+    LeasedModel {
         id: Model("claude-opus-5-5".into()),
-        access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
+        api: ModelApi::Anthropic,
         prices: Some(domain::run::Prices::flat(5.0, 25.0)),
+        gateway: GatewayAccess {
+            base_url: "http://127.0.0.1:4100/models/anthropic".into(),
+            token: Secret::new("fournil-run-token"),
+        },
     }
 }
 

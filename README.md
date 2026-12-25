@@ -70,6 +70,9 @@ password_file = "/run/secrets/postgres-scheduler-password"
 [database.roles.ui]
 password_file = "/run/secrets/postgres-ui-password"
 
+[database.roles.gateway]
+password_file = "/run/secrets/postgres-gateway-password"
+
 [forges.github]
 kind = "github"
 app_id = 123456

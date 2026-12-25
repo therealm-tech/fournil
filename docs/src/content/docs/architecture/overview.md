@@ -28,9 +28,9 @@ flowchart TB
   engine -->|"bundle, manifest, transcript"| store[("state directory<br/>artifact store, mirrors")]
   run -->|"read, write"| store
   engine -->|"model API, run token"| gateway["model gateway"]
-  run -->|"open, usage, close"| gateway
   gateway -->|"workspace credential"| models["model providers"]
-  run -->|"instance lock, event log"| db[("PostgreSQL")]
+  run -->|"instance lock, event log,<br/>runs' leases"| db[("PostgreSQL")]
+  gateway -->|"check, reserve, charge"| db
   run -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
   browser["browser or API client"] -->|"HTTPS"| run
 ```

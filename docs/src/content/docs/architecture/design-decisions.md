@@ -152,15 +152,32 @@ to deploy for the run pods.
 
 ## The run pods' gateway is a process of its own
 
-`fournil gateway` takes the agents' traffic in a pod that holds no forge credential, no database
-and no model providers' key, only the credentials of the runs under way, and it lives in the cluster, where a
-NetworkPolicy admits the run pods to it, whether `fournil standalone` runs there or drives the cluster
-through a kubeconfig. `fournil standalone` drives it through a control API rather than sharing a store
-with it, so the gateway needs nothing of Fournil's configuration. Runs on Fournil's host reach a
-gateway inside `fournil standalone`: the local runner is no boundary, and a process more would guard
+`fournil gateway` takes the agents' traffic in a pod that holds no forge credential and no key that
+opens the workspaces' stored credentials, only a key of its own that opens those of the runs in
+flight, and it lives in the cluster, where a NetworkPolicy admits the run pods to it, whether
+`fournil standalone` runs there or starts the runs through a kubeconfig. Runs on Fournil's host
+reach a gateway inside `fournil standalone`: the local runner is no boundary, and a process more would guard
 nothing there. Run containers reach it there too, as they reach the broker: `fournil standalone` runs on
 their host, which their firewall keeps them from but for those two ports, and a process more
 would draw no boundary the firewall does not already draw.
+
+## The gateway's leases are in the database
+
+Every run depends on the gateway for each of its calls, so an operator runs several replicas of it
+and restarts any of them while runs go on. A lease in one replica's memory would tie a run to that
+replica, and lose the run and its count with it. PostgreSQL is already there, and one conditional
+`UPDATE` of a row is all a reservation takes, so the budget holds across replicas with no lock
+service and no cache to keep right. It costs a few short transactions for each call, next to a model that answers in
+seconds.
+
+The database is also the channel between Fournil and the gateway: Fournil opens and closes leases, the
+gateway counts in them, and neither calls the other. There is no control API to guard, no token of
+its own to share, and a gateway that restarts misses nothing.
+
+The credential is in the lease because any replica must be able to forward any call. It is sealed
+to the gateway's own key pair, not to the workspaces': a gateway taken over opens the credentials
+of the runs in flight, not every credential of the instance, and a copy of the database opens
+none.
 
 ## Fournil couples to pi's binary and nothing about how it was installed
 
@@ -297,9 +314,10 @@ nothing a team can compare. Every run records its tokens, and its dollars when i
 price, so the UI and the API show both side by side, with a budget or without. A budget refuses a
 model with no price, which it could not count.
 
-The gateway holds each run to the budget it starts with, and the scheduler holds the day, which no
-run sees whole: it checks it at each pass and stops the runs once it is spent. Sharing the day out
-between runs in advance would hold back tickets for money that nobody spends. The scheduler reads the
+The gateway holds each run to the budget it starts with, and the runs that share a day to that
+day, which each call reserves in as it comes. Sharing the day out between runs in advance would hold
+back tickets for money that nobody spends. The scheduler checks the day too, at each pass, before
+it starts a run, and stops those going once it is spent. The scheduler reads the
 workspaces' budgets again before each pass over the tickets, so a workspace raises or lowers a
 budget without a restart: a ticket's next attempt gets what the new budget leaves of what its
 runs already spent, and a ticket already past it stops. When a run of the ticket has no

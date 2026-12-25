@@ -32,12 +32,17 @@ pub struct Counted {
 
 impl Counted {
     fn total(&self) -> u64 {
-        self.input + self.output + self.cache_read + self.cache_write
+        self.input
+            .saturating_add(self.output)
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
     }
 
     /// Everything the request read, its cache included: what picks a price tier.
     fn read(&self) -> u64 {
-        self.input + self.cache_read + self.cache_write
+        self.input
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
     }
 
     fn max(self, other: Self) -> Self {

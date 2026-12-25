@@ -4,7 +4,7 @@
 state_dir = "/var/lib/fournil"
 
 # The owner, which only `fournil migrate` connects as, then the role of each component
-# Compose runs: `fournil standalone` connects as the scheduler and as the UI.
+# Compose runs: `fournil standalone` connects as the scheduler, the UI and the model gateway.
 [database]
 url = "postgres://fournil@localhost/fournil?host=/run/postgresql"
 password_file = "/run/secrets/postgres-password"
@@ -14,6 +14,9 @@ password_file = "/run/secrets/postgres-scheduler-password"
 
 [database.roles.ui]
 password_file = "/run/secrets/postgres-ui-password"
+
+[database.roles.gateway]
+password_file = "/run/secrets/postgres-gateway-password"
 
 [forges.github]
 kind = "github"

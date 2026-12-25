@@ -8,9 +8,8 @@ use std::time::Duration;
 use artifact_store_local::LocalArtifactStore;
 use broker::MessageBroker;
 use domain::config::{Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
-use domain::ports::gateway::ModelGateway;
 use engine_pi::{BinaryError, CatalogueError, Pi};
-use gateway::{CommandError, Gateway, GatewayError, RemoteGateway};
+use gateway::{Gateway, GatewayError, RunLeases};
 use notifier_webhook::WebhookNotifier;
 use puller::Puller;
 use runner_docker::{Containers, ContainersConfig, ContainersError};
@@ -19,7 +18,7 @@ use runner_local::host::Host;
 use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
 use scheduler::{Ports, Scheduler};
 use store_postgres::accounts::{Accounts, StoreError};
-use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey};
+use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey, SealingKey};
 use store_postgres::event_log::PgEventLog;
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
@@ -34,6 +33,10 @@ use crate::{ports, web, workspaces};
 
 #[derive(Debug, thiserror::Error)]
 pub enum StandaloneError {
+    #[error(
+        "`runner.kubernetes.gateway.public_key_file` holds the key of `[model_providers]`: the gateway would open every stored credential, give it a key pair of its own"
+    )]
+    SharedKey,
     #[error("cannot prepare the state directory {path}")]
     StateDir {
         path: PathBuf,
@@ -58,8 +61,6 @@ pub enum StandaloneError {
     Gateway(#[source] std::io::Error),
     #[error(transparent)]
     GatewayClient(#[from] GatewayError),
-    #[error(transparent)]
-    GatewayToken(#[from] CommandError),
     #[error("cannot serve the web UI")]
     Ui(#[source] ui::ServeError),
     #[error("the web UI's task failed")]
@@ -143,8 +144,9 @@ pub async fn standalone(
         let client = runner_kubernetes::client(kubernetes.kubeconfig.as_deref()).await?;
         let pods = Pods::connect(client, pods_config(kubernetes)).await?;
         info!(namespace = %kubernetes.namespace, "starting the runs in pods of their own");
-        let token = gateway::read_control_token(&kubernetes.gateway.token_file)?;
-        let models = RemoteGateway::new(&kubernetes.gateway.url, token)?;
+        let service = &kubernetes.gateway;
+        let key = gateway_key(&config, &service.public_key_file)?;
+        let leases = RunLeases::new(&database.leases(), key, &service.url);
         info!(
             url = kubernetes.gateway.url,
             "the run pods reach their model through fournil gateway"
@@ -155,29 +157,35 @@ pub async fn standalone(
             engine.launched_as(runner_container::paths::PI),
             started.artifacts.clone(),
             broker,
-            models,
+            leases.clone(),
         );
-        outcome = Box::pin(started.reconcile(runner)).await;
+        outcome = Box::pin(started.reconcile(runner, leases)).await;
     } else if let Some(docker) = &config.runner.docker {
         let client = runner_docker::client(&docker.socket)?;
         let containers = containers_config(docker, database.address());
         let containers = Containers::connect(client, containers).await?;
         info!(network = %docker.network, "starting the runs in containers of their own");
-        let (models, server) = start_gateway(Some(&docker.gateway)).await?;
+        let (leases, server) = start_gateway(&config, &database, Some(&docker.gateway)).await?;
         let runner = HostRunner::with_host(
             settings,
             containers,
             engine.launched_as(runner_container::paths::PI),
             started.artifacts.clone(),
             broker,
-            models,
+            leases.clone(),
         );
-        outcome = Box::pin(started.reconcile(runner)).await;
+        outcome = Box::pin(started.reconcile(runner, leases)).await;
         stop_server("model gateway", server).await;
     } else {
-        let (models, server) = start_gateway(None).await?;
-        let runner = LocalRunner::new(settings, engine, started.artifacts.clone(), broker, models);
-        outcome = Box::pin(started.reconcile(runner)).await;
+        let (leases, server) = start_gateway(&config, &database, None).await?;
+        let runner = LocalRunner::new(
+            settings,
+            engine,
+            started.artifacts.clone(),
+            broker,
+            leases.clone(),
+        );
+        outcome = Box::pin(started.reconcile(runner, leases)).await;
         stop_server("model gateway", server).await;
     }
     if let Some(server) = broker_server {
@@ -209,9 +217,10 @@ struct Started<'a> {
 impl Started<'_> {
     /// Reconciles with `runner` until the shutdown, then stops the runs still going. Before
     /// each tick, it purges what deleted workspaces left, and reads the workspaces again.
-    async fn reconcile<G: ModelGateway + 'static, H: Host>(
+    async fn reconcile<H: Host>(
         self,
-        runner: HostRunner<Pi, LocalArtifactStore, RunBroker, G, H>,
+        runner: HostRunner<Pi, LocalArtifactStore, RunBroker, RunLeases, H>,
+        leases: RunLeases,
     ) -> Result<(), StandaloneError> {
         let Self {
             config,
@@ -234,7 +243,7 @@ impl Started<'_> {
             connection_check,
             events.clone(),
         );
-        let leased = ports::Leased::new(runner.clone(), lock.lease());
+        let guarded = ports::Leased::new(runner.clone(), lock.lease());
         let publisher = Arc::new(publisher::Publisher::new(
             forges.clone(),
             artifacts.clone(),
@@ -244,7 +253,7 @@ impl Started<'_> {
         let purger = Purger::new(
             database.purges(),
             database.workspaces(),
-            leased.clone(),
+            guarded.clone(),
             artifacts.clone(),
             ports::Copies {
                 runner: runner.clone(),
@@ -254,13 +263,14 @@ impl Started<'_> {
         let mut scheduler = Scheduler::new(
             Ports {
                 forge: forges.clone(),
-                runner: leased.clone(),
+                runner: guarded.clone(),
                 artifacts,
                 events: events.clone(),
                 publisher: ports::Publisher(Arc::clone(&publisher)),
-                reviewer: ports::Reviewer(reviewer::Reviewer::new(publisher, leased)),
+                reviewer: ports::Reviewer(reviewer::Reviewer::new(publisher, guarded)),
                 workspaces: workspaces::Workspaces::new(database.clone(), keyring, engine),
                 stuck_alerts: ports::StuckAlerts(database.stuck_alerts()),
+                leases: ports::Leased::new(leases, lock.lease()),
             },
             config.clone(),
         );
@@ -416,9 +426,27 @@ async fn stop_server(name: &str, (stop, server): Server) {
     }
 }
 
-/// The model gateway of the runs fournil's host starts: where the runner's runs reach it, or on a
-/// free port of the loopback.
-async fn start_gateway(endpoint: Option<&Endpoint>) -> Result<(Gateway, Server), StandaloneError> {
+/// The public key of `fournil gateway`, at `path`. Sharing the one of the stored credentials
+/// would let the gateway open every one of them.
+fn gateway_key(config: &OperatorConfig, path: &Path) -> Result<SealingKey, StandaloneError> {
+    let key = SealingKey::read(path)?;
+    if let Some(stored) = &config.model_providers.public_key_file
+        && SealingKey::read(stored)?.to_bytes() == key.to_bytes()
+    {
+        return Err(StandaloneError::SharedKey);
+    }
+    Ok(key)
+}
+
+/// The model gateway of the runs fournil's host starts, where the runner's runs reach it, or on a
+/// free port of the loopback, and the leases it serves. Its key pair lives as long as this
+/// process, as do the runs whose credentials it seals.
+async fn start_gateway(
+    config: &OperatorConfig,
+    database: &Database,
+    endpoint: Option<&Endpoint>,
+) -> Result<(RunLeases, Server), StandaloneError> {
+    let gateway_database = Database::connect(&config.database, Component::Gateway).await?;
     let listener = match endpoint {
         Some(endpoint) => tokio::net::TcpListener::bind(endpoint.listen).await,
         None => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
@@ -429,15 +457,17 @@ async fn start_gateway(endpoint: Option<&Endpoint>) -> Result<(Gateway, Server),
         || format!("http://{address}"),
         |endpoint| endpoint.url.trim_end_matches('/').to_owned(),
     );
-    let models = Gateway::new(format!("{url}{}", gateway::PATH))?;
+    let key = OpeningKey::generate();
+    let leases = RunLeases::new(&database.leases(), key.sealing_key().clone(), &url);
+    let gateway = Gateway::new(&gateway_database.leases(), key)?;
     info!(%address, %url, "model gateway listening");
     let stop = CancellationToken::new();
     let server = tokio::spawn(gateway::serve_runs(
         listener,
-        models.clone(),
+        gateway,
         stop.clone().cancelled_owned(),
     ));
-    Ok((models, (stop, server)))
+    Ok((leases, (stop, server)))
 }
 
 /// Notifies what `log` gains, in a task of its own: a slow webhook holds back no append.
@@ -723,5 +753,25 @@ mod tests {
             matches!(stopped, Err(StandaloneError::Ui(_))),
             "{stopped:?}"
         );
+    }
+
+    #[test]
+    fn refuses_the_stored_credentials_key_as_the_gateway_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key.pub");
+        let key = OpeningKey::generate();
+        std::fs::write(&path, key.sealing_key().to_pem()).unwrap();
+        let config: OperatorConfig = serde_json::from_value(serde_json::json!({
+            "state_dir": dir.path(),
+            "database": {"url": "postgres://fournil@localhost/fournil"},
+            "forges": {},
+            "projects": [],
+            "model_providers": {"public_key_file": &path},
+        }))
+        .unwrap();
+
+        let read = gateway_key(&config, &path);
+
+        assert!(matches!(read, Err(StandaloneError::SharedKey)));
     }
 }

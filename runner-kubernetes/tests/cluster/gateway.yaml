@@ -1,5 +1,4 @@
-# Stands for the pod of `fournil gateway`, with its labels: it answers on the runs' port and on
-# the control port.
+# Stands for the pod of `fournil gateway`, with its labels: it answers on the runs' port.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -17,4 +16,4 @@ spec:
       command:
         - /opt/fournil/node/bin/node
         - --eval
-        - for (const port of [7080, 7081]) require('net').createServer((s) => s.end('ok\n')).listen(port)
+        - require('net').createServer((s) => s.end('ok\n')).listen(7080)

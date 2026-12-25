@@ -17,7 +17,7 @@ its credential or base URL waits, and the answer says how long. A new base URL t
 endpoint's key again. A provider's credential is sealed to the operator's public key, without
 which no provider can be added or changed; only `fournil standalone` holds the private key, without
 which no run on a provider with a credential can start: it opens the credential at the start of each
-run, and hands it to that run's model gateway alone.
+run, and seals it for that run's model gateway alone.
 
 The operator sets the key pair in [`model_providers`](/reference/configuration/#model_providers),
 and the hosts an OpenAI-compatible endpoint may be on in

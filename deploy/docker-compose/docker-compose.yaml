@@ -102,6 +102,7 @@ services:
       - postgres-password
       - postgres-scheduler-password
       - postgres-ui-password
+      - postgres-gateway-password
     depends_on:
       postgres:
         condition: service_healthy
@@ -124,10 +125,12 @@ services:
       - state:/var/lib/fournil
       - postgres-socket:/run/postgresql
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
-    # The two roles it connects as, the scheduler's and the UI's, and never the owner's password.
+    # The roles it connects as, the scheduler's, the UI's and the model gateway's, and never the
+    # owner's password.
     secrets:
       - postgres-scheduler-password
       - postgres-ui-password
+      - postgres-gateway-password
       - github-app.pem
       - model-credentials.pub
       - model-credentials.pem
@@ -165,6 +168,8 @@ secrets:
     file: secrets/postgres-scheduler-password
   postgres-ui-password:
     file: secrets/postgres-ui-password
+  postgres-gateway-password:
+    file: secrets/postgres-gateway-password
   github-app.pem:
     file: secrets/github-app.pem
   model-credentials.pub:

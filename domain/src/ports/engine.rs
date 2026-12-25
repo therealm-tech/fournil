@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use super::PortResult;
 use crate::outcome::{Outcome, Role};
 use crate::ports::broker::BrokerAccess;
-use crate::ports::gateway::GatewayAccess;
 use crate::run::{RunDirs, RunSpec, SessionId};
 use crate::secret::Secret;
 
@@ -79,15 +78,14 @@ pub trait StreamReader: Send {
 pub trait Engine: Send + Sync {
     type Reader: StreamReader;
 
-    /// The process to start for `spec`, reaching its model through `gateway`, and the broker
-    /// through `broker` when the run has access to it.
+    /// The process to start for `spec`, reaching the broker through `broker` when the run has
+    /// access to it.
     // mockall cannot mock a reference nested in an `Option` without a named lifetime.
     #[allow(clippy::needless_lifetimes)]
     fn invocation<'a>(
         &self,
         spec: &RunSpec,
         dirs: &RunDirs,
-        gateway: &GatewayAccess,
         broker: Option<&'a BrokerAccess>,
     ) -> Invocation;
 

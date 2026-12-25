@@ -71,6 +71,9 @@ password_file = "/run/secrets/postgres-scheduler-password"
 [database.roles.ui]
 password_file = "/run/secrets/postgres-ui-password"
 
+[database.roles.gateway]
+password_file = "/run/secrets/postgres-gateway-password"
+
 [forges.github]
 kind = "github"
 app_id = 123456
@@ -92,8 +95,8 @@ super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil
 ```
 
 `database.url` names the owner, which only `fournil migrate` connects as; `fournil standalone`
-connects as the scheduler's role and the UI's, and `fournil ui` as the UI's, each role with its own
-password file. The [configuration reference](/reference/configuration/) lists every other key:
+connects as the scheduler's role, the UI's and the model gateway's, and `fournil ui` as the UI's,
+each role with its own password file. The [configuration reference](/reference/configuration/) lists every other key:
 auto-merge, the runners, the timings, the chat webhooks and the login providers. A key pair seals
 the workspaces' model credentials: the web UI is given only its public key, which seals, and the
 loop of `fournil standalone` its private key, which alone opens them.
@@ -109,7 +112,7 @@ The roles' passwords are drawn at random too, one file each, readable only by th
 component runs as:
 
 ```sh
-for role in scheduler ui; do openssl rand -base64 -out "/run/secrets/postgres-$role-password" 24; done
+for role in scheduler ui gateway; do openssl rand -base64 -out "/run/secrets/postgres-$role-password" 24; done
 ```
 
 ### Rotating the credentials key pair

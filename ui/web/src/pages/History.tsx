@@ -1,29 +1,58 @@
 import { useEventPages } from "../api/queries";
 import type { EventResponse, EventsQuery } from "../api/types";
 import { useNow } from "../clock";
+import { Eyebrow } from "../components/Eyebrow";
 import { RepoPicker } from "../components/RepoPicker";
-import { IssueNumber, RunLink, TicketLink } from "../components/refs";
+import { RunLink } from "../components/refs";
 import { Empty, Failure, Loading } from "../components/states";
+import { TicketRef } from "../components/ticket-state";
 import { categoryTypes, EVENT_CATEGORIES, type EventCategory, summarize } from "../events";
 import { joinList, splitList, useFilters } from "../filters";
-import { shortId, when } from "../format";
+import { when } from "../format";
 import { useProject } from "../project";
+import { readsTranscripts } from "../roles";
+import { useWorkspace } from "../workspace";
 
 const ATTENTION = "attention";
 
 function isCategory(value: string | undefined): value is EventCategory {
-  return value !== undefined && value in EVENT_CATEGORIES;
+  return value !== undefined && Object.hasOwn(EVENT_CATEGORIES, value);
 }
 
-function Line({
-  event,
-  pickTicket,
-  pickRun,
+function KindFilter({
+  selected,
+  onSelect,
 }: {
-  event: EventResponse;
-  pickTicket: (id: string) => void;
-  pickRun: (id: string) => void;
+  selected: string | undefined;
+  onSelect: (kind: string | undefined) => void;
 }) {
+  const { role } = useWorkspace();
+  const kinds: { id: string | undefined; label: string }[] = [
+    { id: undefined, label: "All" },
+    { id: ATTENTION, label: "Needs a person" },
+    ...Object.entries(EVENT_CATEGORIES)
+      .filter(([id]) => id !== "messages" || readsTranscripts(role))
+      .map(([id, { label }]) => ({ id, label })),
+  ];
+  return (
+    <fieldset className="row choices">
+      <legend className="visually-hidden">Event</legend>
+      {kinds.map(({ id, label }) => (
+        <button
+          key={label}
+          type="button"
+          className="toggle"
+          aria-pressed={selected === id}
+          onClick={() => onSelect(id)}
+        >
+          {label}
+        </button>
+      ))}
+    </fieldset>
+  );
+}
+
+function Line({ event }: { event: EventResponse }) {
   const now = useNow(60_000);
   const summary = summarize(event);
   const quoted = summary.quoted?.filter(Boolean).join(" ");
@@ -32,47 +61,10 @@ function Line({
       <th scope="row" className="mono meta">
         {when(event.time, now)}
       </th>
-      <td className={`event-type ${event.needsAttention ? "attention" : ""}`}>{summary.name}</td>
-      <td>
-        {event.ticketId && (
-          <span className="row">
-            <TicketLink ticketId={event.ticketId} title />
-            <button
-              type="button"
-              className="link-button meta"
-              aria-label="Only this ticket"
-              onClick={() => event.ticketId && pickTicket(event.ticketId)}
-            >
-              only
-            </button>
-          </span>
-        )}
-      </td>
-      <td>
-        {event.runId && (
-          <span className="row">
-            <RunLink runId={event.runId} />
-            <button
-              type="button"
-              className="link-button meta"
-              aria-label="Only this run"
-              onClick={() => event.runId && pickRun(event.runId)}
-            >
-              only
-            </button>
-          </span>
-        )}
-      </td>
       <td>
         <div className="stack">
-          <span>
-            {summary.label}
-            {summary.link && (
-              <>
-                {" "}
-                <a href={summary.link.href}>{summary.link.label}</a>
-              </>
-            )}
+          <span className={event.needsAttention ? "alert-text" : undefined}>
+            {summary.link ? <a href={summary.link.href}>{summary.label}</a> : summary.label}
           </span>
           {quoted && (
             <span className="meta text" title={quoted}>
@@ -81,6 +73,8 @@ function Line({
           )}
         </div>
       </td>
+      <td>{event.ticketId && <TicketRef ticketId={event.ticketId} link />}</td>
+      <td>{event.runId && <RunLink runId={event.runId} />}</td>
     </tr>
   );
 }
@@ -89,16 +83,12 @@ export function History() {
   const { get, set } = useFilters();
   const { project, error } = useProject();
   const repositoryId = get("repositoryId");
-  const ticketId = get("ticketId");
-  const runId = get("runId");
-  const category = get("event");
+  const kind = get("event");
   const query: EventsQuery = {
     ...(project ? { projectName: project.name } : {}),
     ...(repositoryId ? { repositoryId } : {}),
-    ...(ticketId ? { ticketId } : {}),
-    ...(runId ? { runId } : {}),
-    ...(category === ATTENTION ? { needsAttention: true } : {}),
-    ...(isCategory(category) ? { type: categoryTypes(category) } : {}),
+    ...(kind === ATTENTION ? { needsAttention: true } : {}),
+    ...(isCategory(kind) ? { type: categoryTypes(kind) } : {}),
   };
   const pages = useEventPages(query);
   const events = pages.data?.pages.flatMap((page) => page.items) ?? [];
@@ -107,58 +97,20 @@ export function History() {
 
   return (
     <main className="page">
-      <h1>History</h1>
-      <div className="stack">
-        <div className="filters">
-          <div className="picker-slot">
-            <RepoPicker
-              projectName={project?.name}
-              selected={splitList(repositoryId)}
-              onChange={(ids) => set({ repositoryId: joinList(ids) })}
-            />
-          </div>
-          <div className="field">
-            <label htmlFor="history-event">Event</label>
-            <select
-              id="history-event"
-              value={category ?? ""}
-              onChange={(event) => set({ event: event.target.value })}
-            >
-              <option value="">All</option>
-              <option value={ATTENTION}>Needs a person</option>
-              {Object.entries(EVENT_CATEGORIES).map(([key, value]) => (
-                <option key={key} value={key}>
-                  {value.label}
-                </option>
-              ))}
-            </select>
-          </div>
+      <div className="page-head">
+        <div className="page-title">
+          <Eyebrow project={project} />
+          <h1>History</h1>
         </div>
-        {(ticketId || runId) && (
-          <div className="row">
-            {ticketId && (
-              <button
-                type="button"
-                className="filter-chip"
-                aria-label="Remove filter Ticket"
-                onClick={() => set({ ticketId: undefined })}
-              >
-                Ticket: <IssueNumber ticketId={ticketId} /> <span aria-hidden="true">×</span>
-              </button>
-            )}
-            {runId && (
-              <button
-                type="button"
-                className="filter-chip"
-                aria-label="Remove filter Run"
-                onClick={() => set({ runId: undefined })}
-              >
-                Run: {shortId(runId)} <span aria-hidden="true">×</span>
-              </button>
-            )}
-          </div>
-        )}
+        <div className="picker-slot">
+          <RepoPicker
+            projectName={project?.name}
+            selected={splitList(repositoryId)}
+            onChange={(ids) => set({ repositoryId: joinList(ids) })}
+          />
+        </div>
       </div>
+      <KindFilter selected={kind} onSelect={(event) => set({ event })} />
       {pages.error ? (
         <Failure error={pages.error} />
       ) : pages.isPending ? (
@@ -167,32 +119,24 @@ export function History() {
         <Empty>No event matches.</Empty>
       ) : (
         <div className="scroll">
-          <table className="table">
+          <table className="table" aria-label="Events">
             <thead>
               <tr>
-                <th scope="col" style={{ width: "11%" }}>
+                <th scope="col" style={{ width: "14%" }}>
                   Time
                 </th>
-                <th scope="col" style={{ width: "17%" }}>
-                  Event
-                </th>
-                <th scope="col" style={{ width: "26%" }}>
+                <th scope="col">Event</th>
+                <th scope="col" style={{ width: "18%" }}>
                   Ticket
                 </th>
-                <th scope="col" style={{ width: "12%" }}>
+                <th scope="col" style={{ width: "14%" }}>
                   Run
                 </th>
-                <th scope="col">Detail</th>
               </tr>
             </thead>
             <tbody>
               {events.map((event) => (
-                <Line
-                  key={event.id}
-                  event={event}
-                  pickTicket={(id) => set({ ticketId: id, runId: undefined })}
-                  pickRun={(id) => set({ runId: id, ticketId: undefined })}
-                />
+                <Line key={event.id} event={event} />
               ))}
             </tbody>
           </table>

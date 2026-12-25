@@ -13,7 +13,8 @@ export const zAttemptsResponse = z.object({
 export const zAttentionReason = z.union([
     z.literal('questions'),
     z.literal('stopped'),
-    z.literal('to_merge')
+    z.literal('to_merge'),
+    z.literal('stuck')
 ]);
 
 export const zBudgetPath = z.object({
@@ -509,15 +510,6 @@ export const zTicketStateResponse = z.union([
     z.literal('untracked')
 ]);
 
-export const zTicketsQuery = z.object({
-    attention: z.boolean().nullish(),
-    profileName: z.string().nullish(),
-    projectName: z.string().nullish(),
-    q: z.string().nullish(),
-    repositoryId: z.string().nullish(),
-    state: z.string().nullish()
-});
-
 /**
  * An instant, in RFC 3339 and UTC.
  */
@@ -528,7 +520,8 @@ export const zAttentionResponse = z.object({
     questions: z.array(z.string()),
     reason: zAttentionReason,
     reminderAt: zTime.nullish(),
-    since: zTime
+    since: zTime,
+    trigger: z.string().nullish()
 });
 
 export const zBudgetResponse = z.object({
@@ -830,12 +823,14 @@ export const zTicketResponse = z.object({
     issue: z.int().gte(0),
     profileName: z.string().nullish(),
     pullRequest: zPullRequestResponse.nullish(),
+    readyAt: zTime.nullish(),
     readyBy: z.string().nullish(),
     repositoryId: z.string(),
     since: zTime.nullish(),
     state: zTicketStateResponse,
     title: z.string().nullish(),
-    url: z.string()
+    url: z.string(),
+    waitsOn: z.array(z.string())
 });
 
 /**
@@ -855,11 +850,13 @@ export const zTicketSummaryResponse = z.object({
     issue: z.int().gte(0),
     profileName: z.string().nullish(),
     pullRequest: zPullRequestResponse.nullish(),
+    readyAt: zTime.nullish(),
     repositoryId: z.string(),
     since: zTime.nullish(),
     state: zTicketStateResponse,
     title: z.string().nullish(),
-    url: z.string()
+    url: z.string(),
+    waitsOn: z.array(z.string())
 });
 
 /**
@@ -870,6 +867,16 @@ export const zPage14 = z.object({
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     total: z.int().gte(0)
+});
+
+export const zTicketsQuery = z.object({
+    attention: z.boolean().nullish(),
+    profileName: z.string().nullish(),
+    projectName: z.string().nullish(),
+    q: z.string().nullish(),
+    repositoryId: z.string().nullish(),
+    since: zTime.nullish(),
+    state: z.string().nullish()
 });
 
 export const zTokenPath = z.object({
@@ -1745,6 +1752,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugTicketsQuery = z.object({
     projectName: z.string().optional(),
     q: z.string().optional(),
     repositoryId: z.string().optional(),
+    since: zTime.optional(),
     state: z.string().optional(),
     page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
     perPage: z.int().gte(1).lte(100).optional()

@@ -1,76 +1,69 @@
-import type { useRepositoryIndex } from "../api/queries";
-import type { TicketStateResponse, TicketSummaryResponse } from "../api/types";
-import { groupOf, stateDetail } from "../board";
+import type { TicketSummaryResponse } from "../api/types";
+import { repositoryName } from "../format";
 import { WorkspaceLink } from "../workspace";
-import { SpentOfBudget } from "./cost";
-import { IssueNumber, ticketPath } from "./refs";
-import { RepositoryName } from "./repository";
+import { Spent } from "./cost";
+import { ticketPath } from "./refs";
 import { Empty } from "./states";
+import { StateCell } from "./ticket-state";
 
-type RepositoryIndex = ReturnType<typeof useRepositoryIndex>;
-
-/** The states a ticket ends in, which no Board group holds. */
-const LEFT: Partial<Record<TicketStateResponse, string>> = {
-  closed: "Closed",
-  untracked: "Label removed",
-};
-
-/** The tickets a blocked one waits on, by issue number. */
-function BlockedBy({ ticketIds }: { ticketIds: string[] }) {
-  if (ticketIds.length === 0) return null;
+/** A ticket's title over its repository and issue number: the first cell of its row. */
+export function TicketCell({ ticket }: { ticket: TicketSummaryResponse }) {
   return (
-    <span className="meta">
-      by{" "}
-      {ticketIds.map((id, index) => (
-        <span key={id}>
-          {index > 0 && ", "}
-          <IssueNumber ticketId={id} />
+    <th scope="row">
+      <div className="stack">
+        <WorkspaceLink to={ticketPath(ticket.id)} className="row-title">
+          {ticket.title ?? `Issue #${ticket.issue}`}
+        </WorkspaceLink>
+        <span className="mono meta" title={ticket.id}>
+          {repositoryName(undefined, ticket.repositoryId)} #{ticket.issue}
         </span>
-      ))}
-    </span>
+      </div>
+    </th>
   );
 }
 
-function StateCell({ ticket }: { ticket: TicketSummaryResponse }) {
-  const group = groupOf(ticket.state);
-  const detail = stateDetail(ticket);
-  const blocked = ticket.state === "blocked";
+/** Whether no profile counts for the ticket: its labels name two. */
+function hasNoProfile(ticket: TicketSummaryResponse): boolean {
+  return ticket.attention?.trigger === "profile_labels_conflict";
+}
+
+export function ProfileCell({ ticket }: { ticket: TicketSummaryResponse }) {
   return (
-    <div className="stack state-cell">
-      <span className="pill" data-group={blocked ? "blocked" : group?.id}>
-        {blocked ? "Blocked" : (group?.chip ?? LEFT[ticket.state] ?? ticket.state)}
-      </span>
-      {blocked ? (
-        <BlockedBy ticketIds={ticket.dependsOn} />
-      ) : detail ? (
-        <span className="meta">{detail}</span>
-      ) : null}
-    </div>
+    <td className="mono">{hasNoProfile(ticket) ? "—" : (ticket.profileName ?? "defaults")}</td>
   );
 }
 
-/**
- * Tickets with their state, profile, spend against their budget and attempts.
- */
+function Attempts({ ticket }: { ticket: TicketSummaryResponse }) {
+  if (hasNoProfile(ticket)) return <>—</>;
+  const { used, limit } = ticket.attempts;
+  return (
+    <>
+      {used}
+      {limit ? <>&nbsp;/&nbsp;{limit}</> : null}
+    </>
+  );
+}
+
+/** Tickets with their state, profile, spend and attempts. */
 export function TicketTable({
   tickets,
-  repository,
+  label,
   empty,
 }: {
   tickets: TicketSummaryResponse[];
-  repository: RepositoryIndex;
+  label: string;
   empty: string;
 }) {
   if (tickets.length === 0) return <Empty>{empty}</Empty>;
   return (
     <div className="scroll">
-      <table className="table dense">
+      <table className="table dense ticket-table" aria-label={label}>
         <thead>
           <tr>
             <th scope="col">Ticket</th>
             <th scope="col">State</th>
             <th scope="col">Profile</th>
-            <th scope="col">Spent / budget</th>
+            <th scope="col">Spent</th>
             <th scope="col" className="right">
               Attempts
             </th>
@@ -79,30 +72,16 @@ export function TicketTable({
         <tbody>
           {tickets.map((ticket) => (
             <tr key={ticket.id}>
-              <th scope="row">
-                <div className="stack">
-                  <WorkspaceLink to={ticketPath(ticket.id)} className="row-title">
-                    {ticket.title ?? `Issue #${ticket.issue}`}
-                  </WorkspaceLink>
-                  <span className="meta row">
-                    <RepositoryName
-                      id={ticket.repositoryId}
-                      repository={repository(ticket.repositoryId)}
-                    />
-                    <span className="mono">#{ticket.issue}</span>
-                  </span>
-                </div>
-              </th>
+              <TicketCell ticket={ticket} />
               <td>
                 <StateCell ticket={ticket} />
               </td>
-              <td className="mono">{ticket.profileName ?? "defaults"}</td>
+              <ProfileCell ticket={ticket} />
               <td>
-                <SpentOfBudget cost={ticket.cost} limitUsd={ticket.budgetUsd} />
+                <Spent ticket={ticket} />
               </td>
               <td className="right num">
-                {ticket.attempts.used}
-                {ticket.attempts.limit ? <>&nbsp;/&nbsp;{ticket.attempts.limit}</> : null}
+                <Attempts ticket={ticket} />
               </td>
             </tr>
           ))}

@@ -1,4 +1,5 @@
 import type { RepositoryResponse, TicketStateResponse, TicketSummaryResponse } from "./api/types";
+import { isStuck } from "./board";
 
 /** The tickets of one repository in `running`, which its concurrency limit counts. */
 export interface Lane {
@@ -84,12 +85,12 @@ export function liveFlow({ tickets, recentlyMerged, merged, repositories, now }:
       return { repository, running: held, free: Math.max(0, repository.concurrency - held.length) };
     });
   return {
-    queue: inStates(tickets, QUEUE_ORDER),
+    queue: inStates(tickets, QUEUE_ORDER).filter((ticket) => !isStuck(ticket)),
     lanes,
     ci: inStates(tickets, ["publishing", "ci"]),
     review: inStates(tickets, ["review"]),
     merging: inStates(tickets, ["merging"]),
-    person: inStates(tickets, PERSON_STATES),
+    person: [...inStates(tickets, PERSON_STATES), ...tickets.filter(isStuck)],
     recentlyMerged,
     merged,
     mergedPerDay: perDay(recentlyMerged, now),

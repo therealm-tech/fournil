@@ -85,6 +85,13 @@ export function startOfToday(now: Date): string {
   return start.toISOString();
 }
 
+/** Midnight UTC, `days` days before today's. */
+export function startOfDaysAgo(days: number, now: Date): string {
+  const start = new Date(startOfToday(now));
+  start.setUTCDate(start.getUTCDate() - days);
+  return start.toISOString();
+}
+
 /** The first characters of an opaque id, enough to tell runs apart on a page. */
 export function shortId(id: string): string {
   return id.replace(/-/g, "").slice(-8);

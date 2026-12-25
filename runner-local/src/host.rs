@@ -10,6 +10,7 @@ use domain::ports::PortResult;
 use domain::ports::engine::Invocation;
 use domain::run::{CommitId, RunDirs, RunId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tracing::debug;
 
 use crate::env::Env;
 use crate::git::{Git, GitError};
@@ -156,11 +157,36 @@ pub trait Process: Send {
     fn next_line(&mut self) -> impl Future<Output = io::Result<Option<String>>> + Send;
 
     /// Asks the engine and whatever it started to stop, and kills them once `grace` has passed.
-    fn stop(self, grace: Duration) -> impl Future<Output = ()> + Send;
+    /// Returns the lines of its standard output not read yet, as [`drain`] reads them.
+    fn stop(self, grace: Duration) -> impl Future<Output = Vec<String>> + Send;
 
     /// Waits for the engine to exit, then stops what it left behind. Returns how it exited, or
     /// why that is unknown, and the end of its standard error.
     fn wait(self) -> impl Future<Output = (Result<String, String>, String)> + Send;
+}
+
+/// How long the output of a killed engine is read: a process that escaped it can hold it open.
+const DRAIN_WAIT: Duration = Duration::from_secs(1);
+/// The most such a process can make the runner keep, in whole lines and what holding each takes.
+const DRAIN_BYTES: usize = 8 * 1024 * 1024;
+
+/// Reads the lines left in the output of a killed engine: what it printed before it was
+/// stopped, the runner may not have read yet.
+pub async fn drain(process: &mut impl Process) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut read = 0;
+    let reading = async {
+        while read < DRAIN_BYTES
+            && let Ok(Some(line)) = process.next_line().await
+        {
+            read += line.len() + size_of::<String>();
+            lines.push(line);
+        }
+    };
+    if tokio::time::timeout(DRAIN_WAIT, reading).await.is_err() {
+        debug!("the stopped engine's output is still open, left unread");
+    }
+    lines
 }
 
 /// The most of each of the engine's outputs a run's state keeps: past it, the rest is read and

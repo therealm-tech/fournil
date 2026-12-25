@@ -241,38 +241,41 @@ impl<E, A, B, G, H> Clone for HostRunner<E, A, B, G, H> {
     }
 }
 
-/// The engine's output, each line copied into its state as it is read, up to `MAX_LOG_BYTES`.
+/// The engine, and the copy of its output in its state.
 struct Output<P> {
     process: P,
-    log: tokio::fs::File,
+    log: OutputLog,
+}
+
+/// The copy of the engine's output, up to `MAX_LOG_BYTES`.
+struct OutputLog {
+    file: tokio::fs::File,
     logged: u64,
+}
+
+impl OutputLog {
+    async fn keep(&mut self, line: &str) {
+        if self.logged >= host::MAX_LOG_BYTES {
+            return;
+        }
+        self.logged += line.len() as u64 + 1;
+        let written = async {
+            self.file.write_all(line.as_bytes()).await?;
+            self.file.write_all(b"\n").await
+        };
+        if let Err(error) = written.await {
+            warn!(%error, "cannot keep the engine's output");
+        }
+    }
 }
 
 impl<P: Process> Output<P> {
     async fn new(process: P, engine_state: &Path) -> std::io::Result<Self> {
-        let log = tokio::fs::File::create(engine_state.join(STDOUT_LOG)).await?;
+        let file = tokio::fs::File::create(engine_state.join(STDOUT_LOG)).await?;
         Ok(Self {
             process,
-            log,
-            logged: 0,
+            log: OutputLog { file, logged: 0 },
         })
-    }
-
-    async fn next_line(&mut self) -> std::io::Result<Option<String>> {
-        let line = self.process.next_line().await?;
-        if let Some(line) = &line
-            && self.logged < host::MAX_LOG_BYTES
-        {
-            self.logged += line.len() as u64 + 1;
-            let written = async {
-                self.log.write_all(line.as_bytes()).await?;
-                self.log.write_all(b"\n").await
-            };
-            if let Err(error) = written.await {
-                warn!(%error, "cannot keep the engine's output");
-            }
-        }
-        Ok(line)
     }
 }
 
@@ -282,6 +285,34 @@ struct Launched<P: Place> {
     place: P,
     manifest: Manifest,
     run_dir: PathBuf,
+}
+
+/// Stops the engine and keeps what is left of its output; returns the session named there. A
+/// stop can land before the runner read all the engine printed.
+async fn stop_engine(
+    process: impl Process,
+    grace: Duration,
+    log: &mut OutputLog,
+    reader: &mut impl StreamReader,
+) -> Option<SessionId> {
+    let mut session = None;
+    for line in process.stop(grace).await {
+        log.keep(&line).await;
+        // Not `follow`, which saves the manifest at each of these events: nothing would bound
+        // that, before the run's access to its model closes.
+        if let Ok(Some(
+            EngineEvent::SessionStarted { session: named }
+            | EngineEvent::Finished { session: named, .. }
+            | EngineEvent::Stopped {
+                session: Some(named),
+                ..
+            },
+        )) = reader.read_line(&line)
+        {
+            session = Some(named);
+        }
+    }
+    session
 }
 
 impl<E, A, B, G> LocalRunner<E, A, B, G>
@@ -444,6 +475,21 @@ where
         Ok(())
     }
 
+    /// Whether the engine's state of `run` holds a file of `session`. An engine stopped as it
+    /// started may have named one it never wrote, which no run could resume.
+    async fn keeps_session(&self, run: &RunId, session: &SessionId) -> bool {
+        let Ok(state) = self.artifacts.engine_state_dir(run).await else {
+            return false;
+        };
+        blocking(move || tree::files(&state))
+            .await
+            .is_ok_and(|files| {
+                files
+                    .iter()
+                    .any(|file| self.engine.holds_session(file, session))
+            })
+    }
+
     /// The run's access to its project's broker within its workspace, when its spec names one.
     async fn open_broker(&self, spec: &RunSpec) -> PortResult<Option<BrokerAccess>> {
         let Some(project) = &spec.broker_project else {
@@ -590,16 +636,21 @@ where
                         break Some(Stop::BudgetSpent);
                     }
                 }
-                line = output.next_line() => match line {
-                    Ok(Some(line)) => match reader.read_line(&line) {
-                        Ok(Some(event)) => {
-                            if let Some(end) = self.follow(&mut manifest, event).await {
-                                ending = Some(end);
+                // Only the read may be dropped by another branch: a line already read would be
+                // lost with anything awaited after it here.
+                line = output.process.next_line() => match line {
+                    Ok(Some(line)) => {
+                        output.log.keep(&line).await;
+                        match reader.read_line(&line) {
+                            Ok(Some(event)) => {
+                                if let Some(end) = self.follow(&mut manifest, event).await {
+                                    ending = Some(end);
+                                }
                             }
+                            Ok(None) => {}
+                            Err(error) => unreadable = Some(error.to_string()),
                         }
-                        Ok(None) => {}
-                        Err(error) => unreadable = Some(error.to_string()),
-                    },
+                    }
                     Ok(None) => break None,
                     Err(error) => {
                         unreadable = Some(format!("unreadable engine output: {error}"));
@@ -608,8 +659,10 @@ where
                 },
             }
         };
+        let mut left_session = None;
         let end = if let Some(stop) = stop {
-            output.process.stop(self.shared.config.stop_grace).await;
+            let grace = self.shared.config.stop_grace;
+            left_session = stop_engine(output.process, grace, &mut output.log, &mut reader).await;
             match stop {
                 Stop::BudgetSpent => {
                     info!(run = %spec.run, budget = ?spec.budget, "the run spent its budget, stopping it");
@@ -638,7 +691,17 @@ where
                     .await,
             )
         };
+        // tokio writes a file behind: without this, the run can end before its log is whole.
+        if let Err(error) = output.log.file.flush().await {
+            warn!(%error, "cannot keep the engine's output");
+        }
         place.close().await;
+        // Once closed: a container's state reaches the artifact store then.
+        if let Some(session) = left_session
+            && self.keeps_session(&spec.run, &session).await
+        {
+            manifest.session = Some(session);
+        }
         manifest.usage = self.close_gateway(&spec.run, manifest.usage).await;
         let end = end.map(|end| charged(end, manifest.usage, spec.budget));
         if let Some(end) = end {

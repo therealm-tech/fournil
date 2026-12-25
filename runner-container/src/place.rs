@@ -236,6 +236,7 @@ impl<E: Exec, C: Cleanup> Place for ContainerPlace<E, C> {
             shell,
             connection: attached.connection,
             stdout: BufReader::new(attached.stdout),
+            line: Vec::new(),
             exit: attached.exit,
             stderr: tokio::spawn(host::keep_stderr(attached.stderr, stderr_log)),
         })
@@ -269,6 +270,8 @@ pub struct ContainerProcess<E: Exec> {
     /// Holds the connection: dropping it ends the engine's streams.
     connection: E::Connection,
     stdout: BufReader<ReadHalf<SimplexStream>>,
+    /// The line being read, kept here so that dropping `next_line` halfway loses none of it.
+    line: Vec<u8>,
     exit: JoinHandle<Result<i32, String>>,
     stderr: JoinHandle<String>,
 }
@@ -318,20 +321,21 @@ impl<E: Exec> ContainerProcess<E> {
 
 impl<E: Exec> Process for ContainerProcess<E> {
     async fn next_line(&mut self) -> std::io::Result<Option<String>> {
-        let mut line = Vec::new();
-        let read = (&mut self.stdout)
-            .take(MAX_LINE + 1)
-            .read_until(b'\n', &mut line)
+        let room = (MAX_LINE + 1).saturating_sub(self.line.len() as u64);
+        (&mut self.stdout)
+            .take(room)
+            .read_until(b'\n', &mut self.line)
             .await?;
-        if read == 0 {
+        if self.line.is_empty() {
             return Ok(None);
         }
+        let mut line = std::mem::take(&mut self.line);
         if line.last() == Some(&b'\n') {
             line.pop();
             if line.last() == Some(&b'\r') {
                 line.pop();
             }
-        } else if read as u64 > MAX_LINE {
+        } else if line.len() as u64 > MAX_LINE {
             return Err(std::io::Error::other(format!(
                 "the engine printed a line longer than {MAX_LINE} bytes"
             )));
@@ -341,14 +345,20 @@ impl<E: Exec> Process for ContainerProcess<E> {
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
     }
 
-    async fn stop(mut self, grace: Duration) {
+    async fn stop(mut self, grace: Duration) -> Vec<String> {
         self.signal("TERM").await;
-        if tokio::time::timeout(grace, &mut self.exit).await.is_err() {
+        let exited = tokio::time::timeout(grace, &mut self.exit).await.is_ok();
+        if !exited {
             debug!(?grace, "the engine outlived its grace period");
         }
         self.signal("KILL").await;
-        let _ = tokio::time::timeout(KILLED_WAIT, &mut self.exit).await;
+        // A `JoinHandle` that has returned panics when polled again.
+        if !exited {
+            let _ = tokio::time::timeout(KILLED_WAIT, &mut self.exit).await;
+        }
+        let lines = host::drain(&mut self).await;
         self.finish().await;
+        lines
     }
 
     async fn wait(mut self) -> (Result<String, String>, String) {
@@ -401,6 +411,43 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn keeps_a_line_whose_read_was_dropped_halfway() {
+        let (stdout, mut engine) = pipe();
+        let mut process = process(stdout);
+        engine.write_all(b"ses").await.unwrap();
+        let dropped = tokio::time::timeout(Duration::from_millis(10), process.next_line()).await;
+        assert!(dropped.is_err());
+        engine.write_all(b"sion\n").await.unwrap();
+
+        let line = process.next_line().await.unwrap();
+
+        assert_eq!(line.as_deref(), Some("session"));
+    }
+
+    #[tokio::test]
+    async fn returns_the_unread_lines_of_an_engine_that_exits_within_its_grace_period() {
+        let (stdout, mut engine) = pipe();
+        let process = process(stdout);
+        engine.write_all(b"session\n").await.unwrap();
+        engine.shutdown().await.unwrap();
+
+        let lines = process.stop(Duration::from_secs(1)).await;
+
+        assert_eq!(lines, ["session"]);
+    }
+
+    fn process(stdout: ReadHalf<SimplexStream>) -> ContainerProcess<Silent> {
+        ContainerProcess {
+            shell: Shell::new(Silent),
+            connection: (),
+            stdout: BufReader::new(stdout),
+            line: Vec::new(),
+            exit: tokio::spawn(async { Ok(0) }),
+            stderr: tokio::spawn(async { String::new() }),
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn ends_when_the_engine_s_stderr_never_does() {
         let (stdout, _stdout_writer) = pipe();
@@ -409,6 +456,7 @@ mod tests {
             shell: Shell::new(Silent),
             connection: (),
             stdout: BufReader::new(stdout),
+            line: Vec::new(),
             exit: tokio::spawn(async { Ok(0) }),
             stderr: tokio::spawn(async move {
                 let mut kept = String::new();

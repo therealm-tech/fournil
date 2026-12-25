@@ -532,13 +532,16 @@ impl Leases {
     }
 
     /// Settles every run but `active`, as [`Leases::settle`] does, forgets the shared days that
-    /// are over, and returns what each run used. A run that cannot be settled is left for the
-    /// next time.
+    /// are over, and returns what each run used: `None` for one that cannot be settled, left for
+    /// the next time.
     ///
     /// # Errors
     ///
     /// The database's, when it cannot list the runs.
-    pub async fn settle_all_but(&self, active: &[String]) -> StoreResult<Vec<(String, Metered)>> {
+    pub async fn settle_all_but(
+        &self,
+        active: &[String],
+    ) -> StoreResult<Vec<(String, Option<Metered>)>> {
         let runs: Vec<String> = sqlx::query_scalar(include_str!("../queries/leases/others.sql"))
             .bind(active)
             .fetch_all(&self.pool)
@@ -546,9 +549,12 @@ impl Leases {
         let mut settled = Vec::with_capacity(runs.len());
         for run in runs {
             match self.settle(&run).await {
-                Ok(Some(metered)) => settled.push((run, metered)),
+                Ok(Some(metered)) => settled.push((run, Some(metered))),
                 Ok(None) => {}
-                Err(error) => tracing::warn!(run, %error, "cannot settle the run's lease"),
+                Err(error) => {
+                    tracing::warn!(run, %error, "cannot settle the run's lease");
+                    settled.push((run, None));
+                }
             }
         }
         let forgotten = sqlx::query(include_str!("../queries/leases/forget_days.sql"))

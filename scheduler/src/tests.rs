@@ -160,8 +160,9 @@ struct World {
     /// The alerts of the database, which outlive a scheduler.
     stuck_alerts: StuckRecords,
     /// The leases of runs no longer going, with what each used.
-    left_leases: Vec<(RunId, Metered)>,
+    left_leases: Vec<(RunId, Option<Metered>)>,
     leases_unreadable: bool,
+    manifests_unwritable: bool,
 }
 
 type StuckRecords = Arc<Mutex<BTreeMap<TicketId, jiff::Timestamp>>>;
@@ -454,9 +455,18 @@ fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRunner, MockArtifactSt
 
     let mut artifacts = MockArtifactStore::new();
     let c = calls.clone();
+    let unwritable = world.manifests_unwritable;
     artifacts.expect_save_manifest().returning(move |manifest| {
         c.lock().unwrap().saved.push(manifest.clone());
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if unwritable {
+                Err(domain::ports::PortError::Transient(
+                    "the disk is full".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        })
     });
     let manifests = world.manifests.clone();
     artifacts.expect_manifests().returning(move |ticket| {
@@ -734,6 +744,7 @@ impl World {
             stuck_alerts: StuckRecords::default(),
             left_leases: vec![],
             leases_unreadable: false,
+            manifests_unwritable: false,
         }
     }
 
@@ -1543,6 +1554,40 @@ mod queued {
     }
 
     #[tokio::test]
+    async fn holds_back_only_the_ticket_of_a_run_whose_lease_does_not_close() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Ready))
+            .with(observed(2, TicketState::Ready))
+            .runs([failed_run("left", 1)]);
+        world.left_leases = vec![(RunId("left".into()), None)];
+
+        let calls = world.tick().await;
+
+        let started: Vec<_> = calls.started.iter().map(|s| s.ticket.issue.0).collect();
+        assert_eq!(started, [2]);
+        assert_eq!(calls.forgotten_leases, []);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_lease_and_holds_back_the_ticket_of_a_run_whose_usage_is_not_saved() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Ready))
+            .runs([failed_run("left", 1)]);
+        let usage = Usage {
+            tokens: Tokens(9_000_000),
+            cost: Some(Usd(9.0)),
+        };
+        let spent = false;
+        world.left_leases = vec![(RunId("left".into()), Some(Metered { usage, spent }))];
+        world.manifests_unwritable = true;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.forgotten_leases, []);
+    }
+
+    #[tokio::test]
     async fn records_what_a_run_left_behind_used_before_forgetting_its_lease() {
         let used = Usage {
             tokens: Tokens(9_000_000),
@@ -1551,10 +1596,10 @@ mod queued {
         let mut world = World::new().runs([failed_run("left", 1)]);
         world.left_leases = vec![(
             RunId("left".into()),
-            Metered {
+            Some(Metered {
                 usage: used,
                 spent: true,
-            },
+            }),
         )];
 
         let calls = world.tick().await;

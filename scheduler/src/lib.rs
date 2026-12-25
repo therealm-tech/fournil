@@ -196,13 +196,16 @@ where
             running: BTreeMap::new(),
             projects: BTreeMap::new(),
         };
-        let settled = self.settle_leases(&tick).await;
+        let unsettled = self.settle_leases(&tick).await;
         self.cancel_untracked(&tick).await;
         self.cancel_capped(&mut tick).await;
-        if let Err(error) = settled {
-            warn!(%error, "cannot count what the runs no longer going used, taking no ticket further this tick");
-            return;
-        }
+        let unsettled = match unsettled {
+            Ok(unsettled) => unsettled,
+            Err(error) => {
+                warn!(%error, "cannot count what the runs no longer going used, taking no ticket further this tick");
+                return;
+            }
+        };
         self.report_idle(&directory, snapshot);
 
         let mut tickets: Vec<_> = snapshot
@@ -219,6 +222,10 @@ where
             }
         }
         for ticket in tickets {
+            if unsettled.contains(&ticket.issue.ticket) {
+                warn!(ticket = %ticket.issue.ticket, "cannot count all the ticket used, leaving it for the next tick");
+                continue;
+            }
             if let Err(error) = self.advance(&mut tick, ticket).await {
                 warn!(
                     ticket = %ticket.issue.ticket,
@@ -236,30 +243,43 @@ where
     /// tokens good, and records what those runs used before anything counts it: every other run is
     /// active until its lease is closed, and none starts meanwhile.
     ///
+    /// Returns the tickets of the runs whose usage could not be recorded, which would be given more
+    /// than they have left: they alone wait, so that one lease that never closes stops no other.
+    ///
     /// # Errors
     ///
-    /// The leases cannot be read, or a run's usage recorded: its ticket would then be given more
-    /// than it has left.
-    async fn settle_leases(&self, tick: &Tick<'_>) -> PortResult<()> {
+    /// The leases or a manifest cannot be read.
+    async fn settle_leases(&self, tick: &Tick<'_>) -> PortResult<BTreeSet<TicketId>> {
         let active: Vec<_> = tick.active.iter().cloned().collect();
+        let mut unsettled = BTreeSet::new();
         for (run, metered) in self.ports.leases.settle_all_but(&active).await? {
-            self.record_usage(&run, metered.usage).await?;
+            let manifest = self.ports.artifacts.manifest(&run).await?;
+            let Some(metered) = metered else {
+                unsettled.extend(manifest.map(|manifest| manifest.ticket));
+                continue;
+            };
+            if let Some(manifest) = manifest
+                && let ticket = manifest.ticket.clone()
+                && let Err(error) = self.record_usage(manifest, metered.usage).await
+            {
+                warn!(%run, %error, "cannot record what a run no longer going used");
+                unsettled.insert(ticket);
+                continue;
+            }
             if let Err(error) = self.ports.leases.forget(&run).await {
                 warn!(%run, %error, "cannot delete a closed lease, trying again at the next tick");
             }
         }
-        Ok(())
+        Ok(unsettled)
     }
 
-    async fn record_usage(&self, run: &RunId, usage: Usage) -> PortResult<()> {
-        if let Some(mut manifest) = self.ports.artifacts.manifest(run).await?
-            && manifest.usage.tokens < usage.tokens
-        {
-            info!(%run, tokens = usage.tokens.0, cost = ?usage.cost, "recording what a run left behind used");
-            manifest.usage = usage;
-            self.ports.artifacts.save_manifest(&manifest).await?;
+    async fn record_usage(&self, mut manifest: Manifest, usage: Usage) -> PortResult<()> {
+        if manifest.usage.tokens >= usage.tokens {
+            return Ok(());
         }
-        Ok(())
+        info!(run = %manifest.run, tokens = usage.tokens.0, cost = ?usage.cost, "recording what a run left behind used");
+        manifest.usage = usage;
+        self.ports.artifacts.save_manifest(&manifest).await
     }
 
     /// Reports once each observed repository no workspace can work in: none holds it, or the

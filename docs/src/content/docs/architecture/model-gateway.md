@@ -47,9 +47,9 @@ The lease is deleted once the run is closed and what it used is in its manifest,
 credential with it: the database holds the credentials of the runs in flight for the gateway, and
 no other. Before each pass over the tickets, the scheduler does the same for every run that is not
 going, which a Fournil that died left, a run that did not start, or a close that failed: it closes
-the lease, records in the run's manifest what it used, then deletes it, and takes no ticket further
-until it could. No crash between two of
-those steps loses what a run spent.
+the lease, records in the run's manifest what it used, then deletes it. The ticket of a run
+whose usage it cannot record waits for a later pass, and every ticket waits while it cannot read the
+leases or the run's manifest. No crash between two of those steps loses what a run spent.
 
 ## The run token
 

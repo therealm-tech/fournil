@@ -61,7 +61,8 @@ pub trait ModelLeases: Send + Sync {
     /// The run already has a lease, or the lease cannot be sealed or written.
     fn open(&self, opening: &Opening) -> impl Future<Output = PortResult<GatewayAccess>> + Send;
 
-    /// Closes at once the lease of every run but those `active`, and returns what each used: a
+    /// Closes at once the lease of every run but those `active`, and returns what each used, or
+    /// `None` for one whose lease cannot be closed, which the next call tries again: a
     /// run that did not start left it, a fournil that died, or a close that failed. Each lease
     /// stays, its token refused, until [`ModelLeases::forget`], so that what the run used is
     /// recorded first.
@@ -72,7 +73,7 @@ pub trait ModelLeases: Send + Sync {
     fn settle_all_but(
         &self,
         active: &[RunId],
-    ) -> impl Future<Output = PortResult<Vec<(RunId, Metered)>>> + Send;
+    ) -> impl Future<Output = PortResult<Vec<(RunId, Option<Metered>)>>> + Send;
 
     /// Deletes the lease of a closed run, its credential with it.
     ///

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use domain::budget::{Tokens, Usage};
 use domain::config::Component;
 use sqlx::PgPool;
@@ -293,9 +295,32 @@ async fn settles_the_runs_that_are_not_active_alone(pool: PgPool) {
     let used: Vec<_> = settled
         .unwrap()
         .into_iter()
-        .map(|(run, metered)| (run, metered.usage))
+        .map(|(run, metered)| (run, metered.unwrap().usage))
         .collect();
     assert_eq!(used, [("left".to_owned(), dollars(100, 0.5))]);
+}
+
+#[sqlx::test]
+async fn names_the_run_it_cannot_settle_beside_those_it_does(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    roles.scheduler.open(lease("held", &TOKEN)).await.unwrap();
+    let free = lease("free", &[2; 32]);
+    roles.scheduler.open(free).await.unwrap();
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM gateway_leases WHERE run_id = 'held' FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let store = roles.scheduler.apart(1, Duration::from_secs(3));
+
+    let settled = store.settle_all_but(&[]).await.unwrap();
+
+    let settled: BTreeMap<_, _> = settled
+        .into_iter()
+        .map(|(run, metered)| (run, metered.is_some()))
+        .collect();
+    let expected = [("free".to_owned(), true), ("held".to_owned(), false)];
+    assert_eq!(settled, BTreeMap::from(expected));
 }
 
 #[sqlx::test]

@@ -269,7 +269,7 @@ impl ModelLeases for RunLeases {
         })
     }
 
-    async fn settle_all_but(&self, active: &[RunId]) -> PortResult<Vec<(RunId, Metered)>> {
+    async fn settle_all_but(&self, active: &[RunId]) -> PortResult<Vec<(RunId, Option<Metered>)>> {
         let active: Vec<String> = active.iter().map(|run| run.0.clone()).collect();
         let settled = self.inner.store.settle_all_but(&active).await;
         Ok(settled

@@ -56,7 +56,7 @@ impl<L: ModelLeases> ModelLeases for Leased<L> {
         self.guarded.open(opening).await
     }
 
-    async fn settle_all_but(&self, active: &[RunId]) -> PortResult<Vec<(RunId, Metered)>> {
+    async fn settle_all_but(&self, active: &[RunId]) -> PortResult<Vec<(RunId, Option<Metered>)>> {
         self.check()?;
         self.guarded.settle_all_but(active).await
     }

@@ -113,6 +113,9 @@ pages it concerns explain the design it follows from.
 - **An agent can delay the first call of another run**: it can flood the gateway with made-up
   tokens, and a token a replica has not served waits behind them to be looked up, until a 503 that
   pi retries. The calls of the runs a replica already serves do not wait.
+- **A ticket can pass its cap by what one run's last calls used**: when the database is away as a run
+  ends and back within the same pass over the tickets, the ticket's next run is given a budget
+  before the scheduler corrects what the first one used.
 - **A call whose replica died is charged its reservation**, which can be more or less than what the
   provider bills for it.
 - **A run's reservation counts its input by its bytes**: images, documents and a thread's

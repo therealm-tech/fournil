@@ -12,7 +12,7 @@ use crate::access::Seat;
 use crate::auth::Auth;
 use crate::error::ApiError;
 use crate::forge::ForgeSnapshot;
-use crate::index::{EventIndex, Gained};
+use crate::index::{EventIndex, LoggedEvent};
 use crate::models::Models;
 use crate::view::View;
 
@@ -136,16 +136,13 @@ impl AppState {
     }
 
     /// Adds what the log gained to the index, and wakes the update streams.
-    pub fn ingest(&self, gained: Gained, at: jiff::Timestamp) {
+    pub fn ingest(&self, gained: Vec<LoggedEvent>, at: jiff::Timestamp) {
         let count = {
             let mut index = self.0.index.write().unwrap_or_else(PoisonError::into_inner);
-            if gained.restarted {
-                *index = EventIndex::default();
-            }
-            if gained.events.is_empty() {
+            if gained.is_empty() {
                 index.touch(at);
             } else {
-                index.extend(gained.events, at);
+                index.extend(gained, at);
             }
             index.events().len()
         };

@@ -17,8 +17,9 @@ hpke = { version = "=0.15.3", default-features = false, features = ["aes", "allo
 jiff.workspace = true
 pem = "=4.0.1"
 postgres-protocol = "=0.6.13"
+serde_json.workspace = true
 sha2 = "=0.11.3"
-sqlx = { workspace = true, features = ["time", "uuid"] }
+sqlx = { workspace = true, features = ["json", "time", "uuid"] }
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

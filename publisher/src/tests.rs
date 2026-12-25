@@ -445,3 +445,32 @@ async fn reruns_the_ci_and_records_it() {
         })]
     );
 }
+
+#[tokio::test]
+async fn reports_a_rebased_branch_when_the_log_cannot_take_the_event() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "cart.txt", "cart\n");
+    origin.commit("main", "LICENSE", "Apache-2.0\n");
+    let mut log = MockEventLog::new();
+    log.expect_append().returning(|_| {
+        Box::pin(std::future::ready(Err(PortError::Transient(
+            "database gone".into(),
+        ))))
+    });
+    let publisher = Publisher::new(
+        origin.forge(),
+        MockArtifactStore::new(),
+        log,
+        &origin.state_dir(),
+    );
+
+    let update = publisher
+        .update(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open),
+            &cause(),
+        )
+        .await;
+
+    assert!(matches!(update, Ok(Update::Rebased)), "{update:?}");
+}

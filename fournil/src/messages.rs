@@ -2,28 +2,29 @@
 //! event log alone.
 
 use std::fmt::Write as _;
-use std::path::PathBuf;
 
 use domain::event::{Event, EventKind, MessagePosted, MessageRead, Payload};
-use event_log_jsonl::{EventFilter, JsonlEventLog, read_events};
+use domain::ports::event_log::Position;
+use store_postgres::accounts::StoreResult;
+use store_postgres::event_log::{PgEventLog, StoredEvent};
+
+use crate::events::printable;
 
 const POSTED: &str = "tech.therealm.fournil.message.posted";
 const READ: &str = "tech.therealm.fournil.message.read";
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum Format {
     /// One block per message, its text escaped, then who read it
+    #[default]
     Text,
     /// The matching `message.posted` events and the `message.read` events that delivered
     /// them, as CloudEvents, one per line
     Json,
 }
 
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub struct Args {
-    /// fournil's state directory, which holds the event log
-    #[arg(long, env = "FOURNIL_STATE_DIR")]
-    state_dir: PathBuf,
     /// Only the messages of this project
     #[arg(long, env = "FOURNIL_MESSAGES_PROJECT")]
     project: Option<String>,
@@ -44,26 +45,26 @@ pub struct Args {
 }
 
 impl Args {
-    fn filter(&self) -> EventFilter {
-        EventFilter {
-            types: vec![POSTED.to_owned()],
-            project: self.project.clone(),
-            forge: self.forge.clone(),
-            repository: self.repository.clone(),
-            issue: self.issue,
-            run: self.run.clone(),
-        }
+    fn selects(&self, message: &MessagePosted) -> bool {
+        let is =
+            |wanted: &Option<String>, value: &str| wanted.as_deref().is_none_or(|w| w == value);
+        is(&self.project, &message.project)
+            && is(&self.forge, &message.ticket.forge)
+            && is(&self.repository, &message.ticket.repository)
+            && is(&self.run, &message.run_id)
+            && self.issue.is_none_or(|issue| issue == message.ticket.issue)
     }
 }
 
-/// Reads the log and renders the messages `args` selects.
+/// Reads `log` and renders the messages `args` selects.
 ///
 /// # Errors
 ///
 /// The event log cannot be read.
-pub fn run(args: &Args) -> std::io::Result<String> {
-    let events = read_events(&args.state_dir.join(JsonlEventLog::FILE_NAME))?;
-    Ok(render(&events, &args.filter(), args.format))
+pub async fn run(log: &PgEventLog, args: &Args) -> StoreResult<String> {
+    let stored = log.of_types(Position::default(), &[POSTED, READ]).await?;
+    let events: Vec<Event> = stored.iter().filter_map(StoredEvent::event).collect();
+    Ok(render(&events, args))
 }
 
 fn posted(event: &Event) -> Option<&MessagePosted> {
@@ -84,14 +85,16 @@ fn read(event: &Event) -> Option<&MessageRead> {
 fn readings<'a>(events: &'a [Event], message: &'a Event) -> impl Iterator<Item = &'a Event> {
     events
         .iter()
-        .filter(|e| e.type_name() == READ)
         .filter(|e| read(e).is_some_and(|r| r.message_ids.contains(&message.id)))
 }
 
-fn render(events: &[Event], filter: &EventFilter, format: Format) -> String {
-    let messages: Vec<&Event> = events.iter().filter(|e| filter.matches(e)).collect();
+fn render(events: &[Event], args: &Args) -> String {
+    let messages: Vec<&Event> = events
+        .iter()
+        .filter(|e| posted(e).is_some_and(|message| args.selects(message)))
+        .collect();
     let mut out = String::new();
-    match format {
+    match args.format {
         Format::Json => {
             let mut lines: Vec<&Event> = messages
                 .iter()
@@ -101,7 +104,7 @@ fn render(events: &[Event], filter: &EventFilter, format: Format) -> String {
             lines.dedup_by_key(|e| e.id);
             for event in lines {
                 if let Ok(line) = serde_json::to_string(event) {
-                    out.push_str(&line);
+                    out.push_str(&printable(&line));
                     out.push('\n');
                 }
             }
@@ -142,6 +145,7 @@ fn render(events: &[Event], filter: &EventFilter, format: Format) -> String {
 #[cfg(test)]
 mod tests {
     use domain::event::{Cause, EventId, NewEvent, Source, Ticket};
+    use domain::ports::event_log::EventLog as _;
 
     use super::*;
 
@@ -194,10 +198,11 @@ mod tests {
     const SECOND: &str = "0193c1f0-0000-7000-8000-000000000002";
     const THIRD: &str = "0193c1f0-0000-7000-8000-000000000003";
 
-    fn filter() -> EventFilter {
-        EventFilter {
-            types: vec![POSTED.to_owned()],
-            ..EventFilter::default()
+    fn of_shop(format: Format) -> Args {
+        Args {
+            repository: Some("acme/shop".into()),
+            format,
+            ..Args::default()
         }
     }
 
@@ -206,7 +211,7 @@ mod tests {
         let message = posted_by(FIRST, "acme/shop", "currency is required");
         let events = [message.clone(), read_by(SECOND, &message)];
 
-        let text = render(&events, &filter(), Format::Text);
+        let text = render(&events, &Args::default());
 
         assert_eq!(
             text,
@@ -221,7 +226,7 @@ mod tests {
     fn escapes_a_text_that_would_drive_the_terminal() {
         let events = [posted_by(FIRST, "acme/shop", "\u{1b}[2Jgone\nnext")];
 
-        let text = render(&events, &filter(), Format::Text);
+        let text = render(&events, &Args::default());
 
         assert!(text.contains(r#""\u{1b}[2Jgone\nnext""#), "{text}");
     }
@@ -232,12 +237,8 @@ mod tests {
             posted_by(FIRST, "acme/shop", "kept"),
             posted_by(SECOND, "acme/billing", "left out"),
         ];
-        let filter = EventFilter {
-            repository: Some("acme/shop".into()),
-            ..filter()
-        };
 
-        let text = render(&events, &filter, Format::Text);
+        let text = render(&events, &of_shop(Format::Text));
 
         assert!(
             text.contains("kept") && !text.contains("left out"),
@@ -246,16 +247,84 @@ mod tests {
     }
 
     #[test]
+    fn keeps_a_message_every_filter_selects_only() {
+        let events = [posted_by(FIRST, "acme/shop", "currency is required")];
+        let some = |value: &str| Some(value.to_owned());
+        let matching = Args {
+            project: some("shop"),
+            forge: some("github"),
+            repository: some("acme/shop"),
+            issue: Some(1),
+            run: some("r1"),
+            format: Format::Text,
+        };
+        let cases = [
+            (
+                Args {
+                    project: some("blog"),
+                    ..Args::default()
+                },
+                false,
+            ),
+            (
+                Args {
+                    forge: some("gitlab"),
+                    ..Args::default()
+                },
+                false,
+            ),
+            (
+                Args {
+                    issue: Some(2),
+                    ..Args::default()
+                },
+                false,
+            ),
+            (
+                Args {
+                    run: some("r2"),
+                    ..Args::default()
+                },
+                false,
+            ),
+            (matching, true),
+        ];
+
+        for (args, expected) in cases {
+            let text = render(&events, &args);
+
+            assert_eq!(!text.is_empty(), expected, "{args:?}");
+        }
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn reads_the_messages_of_the_log(pool: sqlx::PgPool) {
+        let log = PgEventLog::new(pool);
+        let kind = match posted_by(FIRST, "acme/shop", "currency is required").payload {
+            Payload::Known(kind) => kind,
+            unknown @ Payload::Unknown { .. } => panic!("{unknown:?}"),
+        };
+        let event = NewEvent::new(
+            Source::Broker,
+            jiff::Timestamp::now(),
+            &Cause::start(),
+            kind,
+        );
+        log.append(&event).await.unwrap();
+        log.append(&crate::testing::escalated(1)).await.unwrap();
+
+        let text = run(&log, &Args::default()).await.unwrap();
+
+        assert!(text.contains("currency is required"), "{text}");
+    }
+
+    #[test]
     fn writes_the_messages_and_their_readings_as_cloudevents_lines() {
         let message = posted_by(FIRST, "acme/shop", "currency is required");
         let other = posted_by(THIRD, "acme/billing", "left out");
         let events = [message.clone(), read_by(SECOND, &message), other];
-        let filter = EventFilter {
-            repository: Some("acme/shop".into()),
-            ..filter()
-        };
 
-        let json = render(&events, &filter, Format::Json);
+        let json = render(&events, &of_shop(Format::Json));
 
         let types: Vec<String> = json
             .lines()

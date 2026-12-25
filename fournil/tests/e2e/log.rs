@@ -1,5 +1,5 @@
-//! What a `fournil standalone` recorded in its state directory: the event log and the manifests of its
-//! runs. The waits and the checks of every scenario read them through here.
+//! What a `fournil standalone` recorded: the event log in its database, and the manifests of its
+//! runs in its state directory. The waits and the checks of every scenario read them through here.
 
 use std::path::Path;
 
@@ -7,7 +7,9 @@ use domain::event::{
     Event, EventKind, Payload, QuestionsPosted, ReplyReceived, Ticket, TicketEscalated,
     TicketMoved, VerdictPosted,
 };
+use domain::ports::event_log::{EventHistory as _, Position};
 use domain::run::{Manifest, RunEnd};
+use store_postgres::event_log::PgEventLog;
 
 pub struct Log {
     events: Vec<Event>,
@@ -15,13 +17,12 @@ pub struct Log {
 }
 
 impl Log {
-    /// What fournil has written so far. A line or a manifest it is still writing is left out.
-    pub fn read(state_dir: &Path) -> Self {
-        let events = std::fs::read_to_string(state_dir.join("events.jsonl"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|l| serde_json::from_str(l).ok())
-            .collect();
+    /// What fournil has written so far. A manifest it is still writing is left out.
+    pub async fn read(log: &PgEventLog, state_dir: &Path) -> Self {
+        let (events, _) = log
+            .since(Position::default(), EventKind::TYPES)
+            .await
+            .unwrap();
         let runs = std::fs::read_dir(state_dir.join("artifacts/runs"))
             .into_iter()
             .flatten()
@@ -108,7 +109,7 @@ mod tests {
         }
     }
 
-    fn moved(ticket: Ticket, from: &str, to: &str) -> String {
+    fn moved(ticket: Ticket, from: &str, to: &str) -> Event {
         let moved = TicketMoved {
             ticket,
             run_id: None,
@@ -123,21 +124,22 @@ mod tests {
             &Cause::start(),
             moved,
         );
-        serde_json::to_string(&event.stored(EventId::generate())).unwrap()
+        event.stored(EventId::generate())
     }
 
     #[test]
     fn tells_apart_the_tickets_of_two_forges_with_the_same_number() {
-        let dir = tempfile::tempdir().unwrap();
-        let lines = [
-            moved(ticket("github", 7), "ready", "spec-check"),
-            moved(ticket("gitlab", 7), "spec-check", "blocked"),
-        ];
-        std::fs::write(dir.path().join("events.jsonl"), lines.join("\n")).unwrap();
+        let log = Log {
+            events: vec![
+                moved(ticket("github", 7), "ready", "spec-check"),
+                moved(ticket("gitlab", 7), "spec-check", "blocked"),
+            ],
+            runs: Vec::new(),
+        };
 
-        let log = Log::read(dir.path());
+        let blocked =
+            ["gitlab", "github"].map(|forge| log.moved(&ticket(forge, 7), "spec-check", "blocked"));
 
-        assert!(log.moved(&ticket("gitlab", 7), "spec-check", "blocked"));
-        assert!(!log.moved(&ticket("github", 7), "spec-check", "blocked"));
+        assert_eq!(blocked, [true, false]);
     }
 }

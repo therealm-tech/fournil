@@ -11,9 +11,9 @@ a person, the runs with their transcripts and costs, the messages agents shared,
 Its API is public: the reference is at `/docs` on the UI's own address, and [Call the API from a
 script](/use/api/) says how to reach it with a token. `fournil standalone` serves it with the same
 options as `fournil ui`; alone, `fournil ui` reads the same configuration file, on the same machine
-as the `fournil standalone` that writes the event log and artifact store it follows. It never reads
-the credentials `[forges]` names, whose files its account needs no access to: what the forges say of
-the tickets comes from the database, where `fournil standalone` keeps it every
+as the `fournil standalone` that writes the artifact store it reads. It never reads the credentials
+`[forges]` names, whose files its account needs no access to: what the forges say of the tickets
+comes from the database, where `fournil standalone` keeps it every
 [`timing.poll_interval`](/reference/configuration/#timing).
 
 A login lasts eight hours. Draw a session key so that a restart keeps people logged in:

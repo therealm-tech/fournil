@@ -8,11 +8,8 @@ use std::time::Duration;
 use artifact_store_local::LocalArtifactStore;
 use broker::MessageBroker;
 use domain::config::{Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
-use domain::event::Event;
-use domain::ports::event_log::EventLog;
 use domain::ports::gateway::ModelGateway;
 use engine_pi::{BinaryError, CatalogueError, Pi};
-use event_log_jsonl::{JsonlEventLog, read_events};
 use gateway::{CommandError, Gateway, GatewayError, RemoteGateway};
 use notifier_webhook::WebhookNotifier;
 use puller::Puller;
@@ -21,16 +18,17 @@ use runner_kubernetes::{Pods, PodsConfig, PodsError};
 use runner_local::host::Host;
 use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
 use scheduler::{Ports, Scheduler};
-use store_postgres::accounts::Accounts;
+use store_postgres::accounts::{Accounts, StoreError};
 use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey};
+use store_postgres::event_log::PgEventLog;
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::connections::ConnectionWatch;
-use crate::events::Events;
 use crate::forges::{Forges, ForgesError};
+use crate::notifications::Notifications;
 use crate::purge::Purger;
 use crate::{ports, web, workspaces};
 
@@ -48,8 +46,8 @@ pub enum StandaloneError {
     Lock(#[from] LockError),
     #[error(transparent)]
     Forges(#[from] ForgesError),
-    #[error("cannot open or read the event log")]
-    EventLog(#[source] std::io::Error),
+    #[error("cannot follow the event log")]
+    EventLog(#[source] StoreError),
     #[error(transparent)]
     Webhooks(#[from] notifier_webhook::LoadError),
     #[error("the runs' home template `{}` is not a directory", .0.display())]
@@ -122,15 +120,9 @@ pub async fn standalone(
         ui,
         &shutdown,
     );
-    let log = Events::new(
-        JsonlEventLog::in_state_dir(state_dir)
-            .await
-            .map_err(StandaloneError::EventLog)?,
-        WebhookNotifier::load(&config.webhooks, config.forge_directory())?,
-    );
-    let history = read_events(&state_dir.join(JsonlEventLog::FILE_NAME))
-        .map_err(StandaloneError::EventLog)?;
-    let (events, broker_server) = start_broker(&config, log, history).await?;
+    let events = database.event_log();
+    let notifier = start_notifier(&config, events.clone()).await?;
+    let (broker, broker_server) = start_broker(&config, events.clone()).await?;
     let settings = runner_config(&config)?;
     let started = Started {
         config: &config,
@@ -162,7 +154,7 @@ pub async fn standalone(
             pods,
             engine.launched_as(runner_container::paths::PI),
             started.artifacts.clone(),
-            started.events.clone(),
+            broker,
             models,
         );
         outcome = Box::pin(started.reconcile(runner)).await;
@@ -177,31 +169,26 @@ pub async fn standalone(
             containers,
             engine.launched_as(runner_container::paths::PI),
             started.artifacts.clone(),
-            started.events.clone(),
+            broker,
             models,
         );
         outcome = Box::pin(started.reconcile(runner)).await;
         stop_server("model gateway", server).await;
     } else {
         let (models, server) = start_gateway(None).await?;
-        let runner = LocalRunner::new(
-            settings,
-            engine,
-            started.artifacts.clone(),
-            started.events.clone(),
-            models,
-        );
+        let runner = LocalRunner::new(settings, engine, started.artifacts.clone(), broker, models);
         outcome = Box::pin(started.reconcile(runner)).await;
         stop_server("model gateway", server).await;
     }
     if let Some(server) = broker_server {
         stop_server("broker", server).await;
     }
+    stop_server("notifier", notifier).await;
     lock.release().await;
     outcome
 }
 
-type RunEvents = MessageBroker<Events<WebhookNotifier>>;
+type RunBroker = MessageBroker<PgEventLog>;
 
 /// What every runner reconciles with, once built.
 struct Started<'a> {
@@ -216,7 +203,7 @@ struct Started<'a> {
     engine: Pi,
     forges: Forges,
     artifacts: LocalArtifactStore,
-    events: RunEvents,
+    events: PgEventLog,
 }
 
 impl Started<'_> {
@@ -224,7 +211,7 @@ impl Started<'_> {
     /// each tick, it purges what deleted workspaces left, and reads the workspaces again.
     async fn reconcile<G: ModelGateway + 'static, H: Host>(
         self,
-        runner: HostRunner<Pi, LocalArtifactStore, RunEvents, G, H>,
+        runner: HostRunner<Pi, LocalArtifactStore, RunBroker, G, H>,
     ) -> Result<(), StandaloneError> {
         let Self {
             config,
@@ -418,9 +405,9 @@ fn runner_config(config: &OperatorConfig) -> Result<LocalRunnerConfig, Standalon
     })
 }
 
-type BrokerServer = (CancellationToken, JoinHandle<std::io::Result<()>>);
+type Server = (CancellationToken, JoinHandle<std::io::Result<()>>);
 
-async fn stop_server(name: &str, (stop, server): BrokerServer) {
+async fn stop_server(name: &str, (stop, server): Server) {
     stop.cancel();
     match server.await {
         Ok(Ok(())) => {}
@@ -431,9 +418,7 @@ async fn stop_server(name: &str, (stop, server): BrokerServer) {
 
 /// The model gateway of the runs fournil's host starts: where the runner's runs reach it, or on a
 /// free port of the loopback.
-async fn start_gateway(
-    endpoint: Option<&Endpoint>,
-) -> Result<(Gateway, BrokerServer), StandaloneError> {
+async fn start_gateway(endpoint: Option<&Endpoint>) -> Result<(Gateway, Server), StandaloneError> {
     let listener = match endpoint {
         Some(endpoint) => tokio::net::TcpListener::bind(endpoint.listen).await,
         None => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await,
@@ -455,15 +440,32 @@ async fn start_gateway(
     Ok((models, (stop, server)))
 }
 
-/// The broker every component appends through, so that it sees a ticket let go, and its
-/// server when a project turns it on: on the loopback, or where the runner's runs reach it.
-async fn start_broker<L: EventLog + 'static>(
+/// Notifies what `log` gains, in a task of its own: a slow webhook holds back no append.
+async fn start_notifier(
     config: &OperatorConfig,
-    log: L,
-    history: Vec<Event>,
-) -> Result<(MessageBroker<L>, Option<BrokerServer>), StandaloneError> {
+    log: PgEventLog,
+) -> Result<Server, StandaloneError> {
+    let notifier = WebhookNotifier::load(&config.webhooks, config.forge_directory())?;
+    let notifications = Notifications::new(log, notifier)
+        .await
+        .map_err(StandaloneError::EventLog)?;
+    let stop = CancellationToken::new();
+    let running = notifications.run(stop.clone());
+    let task = tokio::spawn(async {
+        running.await;
+        Ok(())
+    });
+    Ok((stop, task))
+}
+
+/// The broker, and its server when a project turns it on: on the loopback, or where the
+/// runner's runs reach it.
+async fn start_broker(
+    config: &OperatorConfig,
+    log: PgEventLog,
+) -> Result<(RunBroker, Option<Server>), StandaloneError> {
     if !config.projects.iter().any(|p| p.broker) {
-        return Ok((MessageBroker::new(log, "", history), None));
+        return Ok((MessageBroker::new(log, ""), None));
     }
     let (listener, url) = match config.runner.broker() {
         Some(endpoint) => broker::bind(endpoint.listen, &endpoint.url).await,
@@ -471,7 +473,7 @@ async fn start_broker<L: EventLog + 'static>(
     }
     .map_err(StandaloneError::Broker)?;
     info!(url, "broker listening");
-    let broker = MessageBroker::new(log, url, history);
+    let broker = MessageBroker::new(log, url);
     let stop = CancellationToken::new();
     let server = tokio::spawn(broker::serve(listener, broker.clone(), stop.clone()));
     Ok((broker, Some((stop, server))))

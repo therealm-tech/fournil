@@ -33,9 +33,16 @@ pages it concerns explain the design it follows from.
   the lock over from another machine does not see the runs the other left going, and resumes
   their sessions beside them.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
-  workspace, and reads the titles of all their tickets; the scheduler's reads every workspace's
-  sealed model credentials: what keeps one workspace from another's rows is the code of the
-  component, not the database.
+  workspace, and reads the titles of all their tickets and the event log, their agents' messages and
+  questions included; the scheduler's reads every workspace's sealed model credentials: what keeps
+  one workspace from another's rows is the code of the component, not the database.
+- **Any role of the database can stop the factory.** PostgreSQL puts no privilege on advisory
+  locks: a component taken over, the web UI's included, can keep the event log's lock while its
+  connection lasts. Each append then fails after a few seconds instead of hanging, so the tickets
+  still advance, slowly and with no history, while the broker refuses its messages, starts no run
+  that has some to read, and no alert goes out. It can also wake the readers for nothing; it can
+  neither read nor change an event its grants leave out. The queue of notifications is the
+  server's: any role of any of its databases that fills it makes the appends fail alike.
 - **A closed ticket's title stays in the database** while a workspace holds its repository, with
   the rest of what the forge last said of it, unless the forge no longer has the issue.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
@@ -80,8 +87,9 @@ pages it concerns explain the design it follows from.
 - **No dependency outside the project.** A ticket that depends on one goes to a person.
 - **A wide context costs fetches and disk**: every repository it matches is mirrored and fetched
   before each run.
-- **A purge leaves the event log.** The event log is history, shared by every workspace, and
-  keeps the deleted workspace's events.
+- **A purge leaves the event log.** The event log is history, shared by every workspace, and keeps
+  the deleted workspace's events: `event_log` grows with the work, and Fournil deletes none of its
+  rows.
 - **Costs are the model gateway's estimates** and can differ from the provider's bill: it
   prices the tokens the provider reports with the prices of pi's catalogue of the pinned version,
   or those an endpoint declares, and counts an answer that reports no usage from its size.

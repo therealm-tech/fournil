@@ -1,8 +1,7 @@
 //! The event log, indexed in memory: every event once, and per run, ticket and message what
-//! the API answers from. Built at start-up, then fed the lines the log gains.
+//! the API answers from. Built at start-up, then fed the events the log gains.
 
 mod event;
-mod follow;
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -11,7 +10,6 @@ use domain::ticket::TicketId;
 use serde_json::Value;
 
 pub use event::LoggedEvent;
-pub use follow::{Gained, LogFile};
 
 const TICKET_OBSERVED: &str = "tech.therealm.fournil.ticket.observed";
 const TICKET_MOVED: &str = "tech.therealm.fournil.ticket.moved";

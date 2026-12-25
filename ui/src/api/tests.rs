@@ -13,7 +13,7 @@ use super::router;
 use crate::access::Gate;
 use crate::forge::ForgeSnapshot;
 use crate::forge::tests::{issue, pull_request, ticket};
-use crate::index::{Gained, LoggedEvent};
+use crate::index::LoggedEvent;
 use crate::state::AppState;
 use crate::testing::{about, caller, config, event, run_ended, run_started, unpriced_run_ended};
 
@@ -53,13 +53,7 @@ impl Fixture {
     }
 
     fn append(&self, events: Vec<LoggedEvent>) {
-        self.state.ingest(
-            Gained {
-                restarted: false,
-                events,
-            },
-            NOW.parse().unwrap(),
-        );
+        self.state.ingest(events, NOW.parse().unwrap());
     }
 
     async fn get(&self, uri: &str) -> (StatusCode, Option<String>, Value) {

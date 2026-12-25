@@ -14,11 +14,15 @@ flowchart TB
   forges[("forges<br/>labels, pull requests, CI")] -->|"the state of every ticket"| scheduler["scheduler"]
   artifacts[("artifact store<br/>manifests, bundles, transcripts")] -->|"what each run produced and spent"| scheduler
   runner["runner"] -->|"the runs alive"| scheduler
-  scheduler -->|"append, history only"| log[("event log<br/>events.jsonl")]
+  subgraph db["PostgreSQL"]
+    log[("event log")]
+    tables[("workspaces, models, budgets,<br/>stuck tickets reported")]
+  end
+  scheduler -->|"append, history only"| log
   log -->|"index"| ui["web UI"]
-  log -->|"broker messages, read back at start"| broker["broker"]
-  db[("PostgreSQL")] -->|"workspaces, their models and budgets"| scheduler
-  scheduler -->|"stuck tickets reported"| db
+  log -->|"events a person must act on"| notifier["notifier"]
+  log <-->|"messages and who read them"| broker["broker"]
+  tables <--> scheduler
 ```
 
 ## Stores
@@ -26,7 +30,7 @@ flowchart TB
 | Store | Owner | Holds | Truth for |
 | --- | --- | --- | --- |
 | forges | each forge | issues, labels, dependencies, pull requests, CI | the state of every ticket |
-| event log | Fournil | `events.jsonl` in the state directory, one CloudEvents document per line, appended only | the history, the broker's messages and who read them included |
+| event log | Fournil | a table of the database, one CloudEvents document per row, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner, publisher | per run: bundle, manifest, transcript | what an agent produced |
 | database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil standalone`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers and forge connections with their sealed credentials, defaults and profiles, the purges of deleted workspaces, the last `ticket.stuck` sent for each ticket, and what the forges last said of each ticket, for the UI alone | which instance is active, who signs in to the UI, which workspace holds each repository and what it runs with, which blocked ticket was reported |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
@@ -58,10 +62,11 @@ counted when the runner last read it.
 
 ## The event log
 
-Each line of the log is one event in the [CloudEvents](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md)
-envelope, in structured JSON mode:
+Each row of the log is one event in the
+[CloudEvents](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md) envelope, in
+structured JSON mode:
 
-- `id` is a UUIDv7 the log mints when it stores the event.
+- `id` is a UUIDv7 minted when the event is stored.
 - `type` is `tech.therealm.fournil.<entity>.<verb>`, a fact in the past tense. Each type is one
   variant of the closed type in [domain/src/event/catalogue.rs](https://github.com/therealm-tech/fournil/blob/main/domain/src/event/catalogue.rs),
   which is the catalogue of events.
@@ -83,17 +88,57 @@ envelope, in structured JSON mode:
   tick. A later state always has a higher version, with no counter kept anywhere.
 
 An event is appended once the forge has confirmed what it records, and only as history: the next
-tick reads the state back from the forge, so no outbox is needed. A line a crash left unfinished
-is ended before the next event is appended, so it never corrupts the lines after it. The log is
-never replayed to rebuild state: a person editing a label on the forge changes the state, and
-Fournil follows. The broker's messages are history, not the state of a ticket: the broker reads
-them back from the log, which is their only record.
+tick reads the state back from the forge, so no outbox is needed. The log is never replayed to
+rebuild state: a person editing a label on the forge changes the state, and Fournil follows. The
+broker's messages are history, not the state of a ticket: the broker reads them back from the log,
+which is their only record. A NUL in what an agent wrote, which `jsonb` refuses, is stored as
+U+FFFD. An append whose connection fails is tried once more under the same id, so an event the
+database stored before the connection dropped is not stored twice.
 
 An event type changes only by addition. A reader ignores the attributes and the fields it does
 not know, and reads a type it does not know as unknown, which a consumer skips. Renaming or
 removing a field, or changing its type or its meaning, makes a new type suffixed `.v2`. Each type
 has a sample in [domain/fixtures/events](https://github.com/therealm-tech/fournil/tree/main/domain/fixtures/events) that a test reads with the
 current code. The events stay within this repository, so no JSON Schema is published for them.
+
+### Appending and reading
+
+```mermaid
+sequenceDiagram
+  participant W as writer
+  participant L as event_log
+  participant R as reader
+
+  R->>L: LISTEN
+  R->>L: read after its position, until nothing is left
+  W->>L: INSERT the document
+  Note over L: triggers: one append at a time, then NOTIFY
+  L-->>R: something was appended
+  R->>L: read after its position
+```
+
+Any number of processes append at once. The `event_log` table gives each event a `seq`, its place in
+the log, and a trigger holds an advisory lock from before the `seq` is drawn until the append
+commits. The order of the log is thus the order of the commits: a reader that remembers the last
+`seq` it read finds every later event after it, and never skips one that a slower writer was still
+appending. No role of a component may change or delete a row, nor choose its `seq` ([Database
+roles](/architecture/components/#database-roles)).
+
+A second trigger notifies the channel `fournil_event_log`, with nothing in the notification: it
+only tells the readers to look at the table. A reader also looks every five seconds, ten while it
+reconnects, so one whose connection dropped misses nothing, and skips a document it cannot read.
+
+Each reader keeps its own place:
+
+| Reader | Its place | After a restart |
+| --- | --- | --- |
+| web UI | in memory | reads the whole log again into its [index](/architecture/web-ui/#the-event-log-index) |
+| broker | in memory | reads the messages, their readings and the tickets' moves again, at the first run it answers |
+| notifier | in the database, `event_cursors` | [goes on](/architecture/components/#notifier) after the last event it took |
+| `fournil messages`, `fournil events` | none | read the log once, whole |
+
+`fournil events` [exports the log](/reference/command-line/#fournil-events) as JSONL, one document
+per line.
 
 ## What the operator holds
 

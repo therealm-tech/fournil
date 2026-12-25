@@ -60,9 +60,7 @@ run of backticks it holds when it goes into the prompt.
 
 Each message is a `message.posted` event, and each delivery a `message.read` event naming the
 messages it handed over, so who read what is a filter on the log. The broker learns everything from
-the log: it reads it back when Fournil starts, and the other components append through it, which is
-how it sees a ticket let go. [`fournil messages`](/use/agent-messages/) prints the messages of the
-log, filtered by project, repository, issue or run, with who read each, the text escaped so that it
-cannot drive the terminal; the filter is that of the
-[event-log-jsonl](https://github.com/therealm-tech/fournil/blob/main/event-log-jsonl/src/read.rs)
-crate, for any tool reading the log.
+the log: before it answers a run, it reads what was appended since its last answer, by any
+component, which is how it sees a ticket let go. When it cannot read the log, it refuses the call.
+[`fournil messages`](/use/agent-messages/) prints the messages of the log, filtered by project,
+repository, issue or run, with who read each, the text escaped so that it cannot drive the terminal.

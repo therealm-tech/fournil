@@ -32,7 +32,7 @@ pub struct OperatorConfig {
     /// instance. Empty, none.
     #[serde(default)]
     pub allowed_hosts: AllowedHosts,
-    /// Holds the artifact store, the event log and the workspaces.
+    /// Holds the artifact store and the workspaces.
     pub state_dir: PathBuf,
     pub database: DatabaseConfig,
 }

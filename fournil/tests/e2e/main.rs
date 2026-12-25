@@ -44,7 +44,7 @@ impl<S: Sandbox> Ticket<S> {
             issue.state(),
             Some("waiting-user"),
             "the ticket asks: {:?}",
-            self.fournil.log().questions(&self.id)
+            self.fournil.log().await.questions(&self.id)
         );
         issue
     }
@@ -65,7 +65,7 @@ impl<S: Sandbox> Ticket<S> {
     /// Fails the scenario when fournil died or its runs keep crashing.
     async fn alive(&self) -> Log {
         self.fournil.assert_running().await;
-        let log = self.fournil.log();
+        let log = self.fournil.log().await;
         let crashes = log.crashes();
         assert!(crashes.len() < 2, "the runs keep crashing: {crashes:#?}");
         log
@@ -74,7 +74,11 @@ impl<S: Sandbox> Ticket<S> {
     async fn wait_until_moved(&self, from: &str, to: &str, what: &str, limit: Duration) {
         wait_until(what, limit, || async move {
             self.watch().await;
-            self.fournil.log().moved(&self.id, from, to).then_some(())
+            self.fournil
+                .log()
+                .await
+                .moved(&self.id, from, to)
+                .then_some(())
         })
         .await;
     }
@@ -115,7 +119,7 @@ async fn scenario<S, Fut>(
         vec![repository.on(&forge)],
     );
     workspace::seed(&config, &forge, &suffix).await;
-    let fournil = Arc::new(Fournil::start(dir.path(), &config));
+    let fournil = Arc::new(Fournil::start(dir.path(), &config).await);
     let ticket = Ticket {
         sandbox: Arc::clone(&sandbox),
         fournil: Arc::clone(&fournil),
@@ -172,7 +176,7 @@ async fn merges_a_ticket<S: Sandbox>(ticket: Ticket<S>) {
         },
     )
     .await;
-    let log = ticket.fournil.log();
+    let log = ticket.fournil.log().await;
     let verdicts = log.verdicts(&ticket.id);
     assert!(
         verdicts.iter().any(|v| v.pull_request == pull.number),
@@ -217,7 +221,7 @@ async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
     // The label moves before the questions are logged and commented, within the same tick.
     wait_until("the questions", STEP_DEADLINE, || async move {
         let asked = ticket.observe().await.state() == Some("waiting-user")
-            && !ticket.fournil.log().questions(&ticket.id).is_empty()
+            && !ticket.fournil.log().await.questions(&ticket.id).is_empty()
             && !ticket.sandbox.comments(ticket.issue).await.is_empty();
         asked.then_some(())
     })
@@ -230,7 +234,7 @@ async fn resumes_a_question_with_the_reply<S: Sandbox>(ticket: Ticket<S>) {
 
     wait_until("the reply to be taken", STEP_DEADLINE, || async move {
         ticket.observe().await;
-        (!ticket.fournil.log().replies(&ticket.id).is_empty()).then_some(())
+        (!ticket.fournil.log().await.replies(&ticket.id).is_empty()).then_some(())
     })
     .await;
     ticket.sandbox.remove_labels(ticket.issue).await;

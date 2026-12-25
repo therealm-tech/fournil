@@ -11,7 +11,7 @@ use sqlx::PgPool;
 use super::{SHOP, attach, detach, workspace};
 use crate::auth::tests::{Browser, Instance};
 use crate::forge::ForgeSnapshot;
-use crate::index::{Gained, LoggedEvent};
+use crate::index::LoggedEvent;
 use crate::testing::{about, event};
 
 const BLOG: &str = "github%3Aacme%2Fblog";
@@ -21,13 +21,7 @@ fn shop() -> RepoRef {
 }
 
 fn ingest(ui: &Instance, events: Vec<LoggedEvent>) {
-    ui.state().ingest(
-        Gained {
-            restarted: false,
-            events,
-        },
-        Timestamp::now(),
-    );
+    ui.state().ingest(events, Timestamp::now());
 }
 
 fn forge(ui: &Instance, change: impl FnOnce(&mut ForgeSnapshot)) {

@@ -3,7 +3,7 @@ use domain::ticket::{IssueNumber, TicketId};
 use serde::Deserialize;
 use serde_json::Value;
 
-/// One line of the log as the UI keeps it: the CloudEvents attributes, the data as written,
+/// One event of the log as the UI keeps it: the CloudEvents attributes, the data as written,
 /// and the ids the API filters on, read once.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoggedEvent {
@@ -37,22 +37,21 @@ struct Envelope {
 }
 
 impl LoggedEvent {
-    /// Reads one line of the log. A type this version of fournil does not know reads like any
+    /// Reads one document of the log. A type this version of fournil does not know reads like any
     /// other, its data kept as it is.
     ///
     /// # Errors
     ///
-    /// A line that is not a JSON object with the attributes every event carries.
-    pub fn parse(line: &[u8]) -> serde_json::Result<Self> {
-        let value: Value = serde_json::from_slice(line)?;
-        let needs_attention = match domain::event::Event::deserialize(&value) {
+    /// A document without the attributes every event carries.
+    pub fn parse(document: Value) -> serde_json::Result<Self> {
+        let needs_attention = match domain::event::Event::deserialize(&document) {
             Ok(event) => match event.payload {
                 domain::event::Payload::Known(kind) => kind.needs_attention(),
                 domain::event::Payload::Unknown { .. } => false,
             },
             Err(_) => false,
         };
-        let envelope = Envelope::deserialize(value)?;
+        let envelope = Envelope::deserialize(document)?;
         let text = |field: &str| envelope.data.get(field).and_then(Value::as_str);
         let repository = text("forge")
             .zip(text("repository"))
@@ -100,11 +99,15 @@ mod tests {
 
     const RUN_ENDED: &str = r#"{"specversion":"1.0","id":"0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a71","source":"/fournil/scheduler","type":"tech.therealm.fournil.run.ended","subject":"ticket/github:acme/shop#42","time":"2026-12-13T10:30:00Z","correlationid":"c1","causationid":"c1","datacontenttype":"application/json","data":{"forge":"github","repository":"acme/shop","issue":42,"runId":"r1","role":"author","end":"finished","costUsd":1.375,"costComplete":true,"startedAt":"2026-12-13T10:00:00Z"}}"#;
 
+    fn document(text: &str) -> Value {
+        serde_json::from_str(text).unwrap()
+    }
+
     #[test]
     fn keeps_a_type_it_does_not_know_with_its_data() {
-        let line = RUN_ENDED.replace("run.ended", "run.paused");
+        let document = document(&RUN_ENDED.replace("run.ended", "run.paused"));
 
-        let event = LoggedEvent::parse(line.as_bytes()).unwrap();
+        let event = LoggedEvent::parse(document).unwrap();
 
         assert_eq!(event.kind, "tech.therealm.fournil.run.paused");
         assert_eq!(event.data["costUsd"], 1.375);
@@ -112,9 +115,9 @@ mod tests {
 
     #[test]
     fn reads_the_ticket_and_run_the_data_names() {
-        let line = RUN_ENDED.as_bytes();
+        let document = document(RUN_ENDED);
 
-        let event = LoggedEvent::parse(line).unwrap();
+        let event = LoggedEvent::parse(document).unwrap();
 
         assert_eq!(
             event.ticket().map(|t| t.to_string()),
@@ -125,18 +128,20 @@ mod tests {
 
     #[test]
     fn says_a_known_type_needs_a_person_as_the_catalogue_does() {
-        let line = br#"{"specversion":"1.0","id":"0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a72","source":"/fournil/scheduler","type":"tech.therealm.fournil.ticket.escalated","subject":"ticket/github:acme/shop#1","time":"2026-12-13T10:00:00Z","correlationid":"c","causationid":"c","data":{"forge":"github","repository":"acme/shop","issue":1,"runId":null,"reason":"attempts spent"}}"#;
+        let document = document(
+            r#"{"specversion":"1.0","id":"0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a72","source":"/fournil/scheduler","type":"tech.therealm.fournil.ticket.escalated","subject":"ticket/github:acme/shop#1","time":"2026-12-13T10:00:00Z","correlationid":"c","causationid":"c","data":{"forge":"github","repository":"acme/shop","issue":1,"runId":null,"reason":"attempts spent"}}"#,
+        );
 
-        let event = LoggedEvent::parse(line).unwrap();
+        let event = LoggedEvent::parse(document).unwrap();
 
         assert!(event.needs_attention);
     }
 
     #[test]
-    fn refuses_a_line_a_crash_cut_short() {
-        let line = br#"{"specversion":"1.0","id"#;
+    fn refuses_a_document_without_the_attributes_of_an_event() {
+        let document = serde_json::json!({"specversion": "1.0", "id": "e1"});
 
-        let event = LoggedEvent::parse(line);
+        let event = LoggedEvent::parse(document);
 
         assert!(event.is_err());
     }

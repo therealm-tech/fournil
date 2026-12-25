@@ -349,6 +349,12 @@ impl Accounts {
         crate::workspaces::Workspaces::new(self.pool.clone())
     }
 
+    /// The event log, on the same database.
+    #[must_use]
+    pub fn event_log(&self) -> crate::event_log::PgEventLog {
+        crate::event_log::PgEventLog::new(self.pool.clone())
+    }
+
     /// What the forges last said of the tickets, on the same database.
     #[must_use]
     pub fn observations(&self) -> crate::observations::Observations {

@@ -79,6 +79,22 @@ Labels are visible to the people
 working on the issues and survive any crash of Fournil. Event sourcing would give Fournil a second
 truth to reconcile with the forge each time a person changes a label by hand.
 
+## The event log is a table
+
+A component can move to a process of its own, on a machine that shares no volume with the others,
+only if the log it appends to and reads is not a file. So the log lives in PostgreSQL, which Fournil
+needs anyway, rather than in a message broker to operate beside it. `LISTEN/NOTIFY` only wakes the
+readers: a notification is lost with the connection that listens, so what a reader has read rests on
+its place in the table alone.
+
+A sequence orders rows by when their number was drawn, not by when they commit: a reader could pass
+a number still being committed and never come back to it. Appending one event at a time makes the
+two orders the same, and costs a wait of one insert to writers that append a few events per tick. A
+trigger does it, so no writer can leave it out.
+
+The notifier takes an event before it posts it. The other way round, a database that can be read and
+not written, such as a replica after a failover, would have it post the same alert again and again.
+
 ## One port per forge, shaped by Fournil's verbs
 
 GitHub and GitLab differ on scoped labels, checks versus pipelines, and dependency links. A port

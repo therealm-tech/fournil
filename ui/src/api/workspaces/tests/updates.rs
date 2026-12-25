@@ -10,7 +10,7 @@ use tokio_stream::StreamExt as _;
 
 use super::{SHOP, attach, detach, team};
 use crate::auth::tests::Instance;
-use crate::index::{Gained, LoggedEvent};
+use crate::index::LoggedEvent;
 use crate::testing::{about, event};
 
 const BLOG: &str = "github%3Aacme%2Fblog";
@@ -51,13 +51,7 @@ async fn following(ui: &Instance, browser: &crate::auth::tests::Browser) -> Stre
 }
 
 fn ingest(ui: &Instance, events: Vec<LoggedEvent>) {
-    ui.state().ingest(
-        Gained {
-            restarted: false,
-            events,
-        },
-        Timestamp::now(),
-    );
+    ui.state().ingest(events, Timestamp::now());
 }
 
 fn questions(id: &str, repository: &str) -> LoggedEvent {

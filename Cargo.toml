@@ -5,7 +5,6 @@ members = [
   "broker",
   "domain",
   "engine-pi",
-  "event-log-jsonl",
   "forge-github",
   "forge-gitlab",
   "gateway",

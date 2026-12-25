@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 use crate::access::Caller;
 use crate::index::LoggedEvent;
 
-/// One line of the log, as the writer appends it.
-pub fn line(id: &str, kind: &str, time: &str, data: &Value) -> String {
+/// One document of the log, as the writer appends it.
+pub fn document(id: &str, kind: &str, time: &str, data: &Value) -> Value {
     json!({
         "specversion": "1.0",
         "id": id,
@@ -21,11 +21,10 @@ pub fn line(id: &str, kind: &str, time: &str, data: &Value) -> String {
         "datacontenttype": "application/json",
         "data": data,
     })
-    .to_string()
 }
 
 pub fn event(id: &str, kind: &str, time: &str, data: &Value) -> LoggedEvent {
-    LoggedEvent::parse(line(id, kind, time, data).as_bytes()).unwrap()
+    LoggedEvent::parse(document(id, kind, time, data)).unwrap()
 }
 
 /// The `data` of an event about issue `issue` of `repository` on the `github` forge, with

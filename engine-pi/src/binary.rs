@@ -82,14 +82,25 @@ pub(crate) fn check(program: &Path) -> Result<(), BinaryError> {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use super::*;
 
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by a child process: a descriptor open for writing here would be inherited by
+        // a `fork` on another test thread, and running the script fails with `ETXTBSY` until
+        // that fork reaches its `exec`. Renaming the file into place keeps its inode, so the
+        // failure too.
+        let written = Command::new("sh")
+            .args([
+                "-c",
+                r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#,
+                "sh",
+            ])
+            .arg(&path)
+            .arg(body)
+            .status()
+            .unwrap();
+        assert!(written.success(), "{written}");
         path
     }
 
@@ -104,7 +115,7 @@ mod tests {
     fn resolves_a_name_that_is_nowhere_on_the_path_to_an_error() {
         let error = resolve(Path::new("pi-that-nobody-installed")).unwrap_err();
 
-        assert!(matches!(error, BinaryError::NotFound(_)));
+        assert!(matches!(error, BinaryError::NotFound(_)), "{error:?}");
         assert!(error.to_string().contains("runner.local.pi.program"));
     }
 
@@ -113,7 +124,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pi = script(dir.path(), "pi", "echo 1.0.0");
 
-        assert!(check(&pi).is_ok());
+        check(&pi).unwrap();
     }
 
     #[test]
@@ -127,7 +138,7 @@ mod tests {
 
         let error = check(&pi).unwrap_err();
 
-        assert!(matches!(error, BinaryError::Fails { .. }));
+        assert!(matches!(error, BinaryError::Fails { .. }), "{error:?}");
         assert!(error.to_string().contains("no launcher config"));
     }
 
@@ -139,6 +150,6 @@ mod tests {
 
         let error = check(&path).unwrap_err();
 
-        assert!(matches!(error, BinaryError::Run { .. }));
+        assert!(matches!(error, BinaryError::Run { .. }), "{error:?}");
     }
 }

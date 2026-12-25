@@ -51,6 +51,14 @@ the lease, records in the run's manifest what it used, then deletes it. The tick
 whose usage it cannot record waits for a later pass, and every ticket waits while it cannot read the
 leases or the run's manifest. No crash between two of those steps loses what a run spent.
 
+A run can also end during a pass, too late for its lease to be settled at the start of it, and its
+manifest then holds only what the runner last read if the database was away. So a ticket one of
+whose runs ended or was stopped since the pass began waits for the next pass, which settles that
+lease first, and no run starts while another of its ticket goes on: the ticket's next run gets what
+is left of its amount once everything the last one spent is counted. Waiting costs one pass, or as
+many as the lease takes to settle. Reserving against the lease instead would count a run's spend in a second
+place, beside its manifest, and could only guess at the calls whose end is not written yet.
+
 ## The run token
 
 The token holds 256 bits from a generator the operating system seeds, and is prefixed so that pi

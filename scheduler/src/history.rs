@@ -69,6 +69,14 @@ impl<'a> History<'a> {
         status(run, self.active)
     }
 
+    /// Whether a run of the ticket is still going, whichever role.
+    #[must_use]
+    pub fn is_going(&self) -> bool {
+        self.runs
+            .iter()
+            .any(|run| self.status(run) == RunStatus::Active)
+    }
+
     #[must_use]
     pub fn last(&self) -> Option<&'a Manifest> {
         self.runs.last().copied()

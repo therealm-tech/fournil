@@ -124,8 +124,8 @@ enum NoRun {
     /// The budget's amount per ticket is spent, or a run of the ticket has no price to count in
     /// it: the ticket needs a human.
     Ticket,
-    /// The budget's day is spent: the ticket waits.
-    Capped,
+    /// Another run of the ticket is going, or the budget's day is spent: the ticket waits.
+    Wait,
     /// The workspace cannot give the run its model: the ticket needs a human, told why.
     Model(Trigger, String),
 }
@@ -467,6 +467,10 @@ where
         history: &History<'_>,
         role: Role,
     ) -> PortResult<Result<Grant, NoRun>> {
+        // What that run will have spent by its end is not known: both would get what it has left.
+        if history.is_going() {
+            return Ok(Err(NoRun::Wait));
+        }
         let plan = tick.plan();
         let mut left = None;
         let mut shared = None;
@@ -479,7 +483,7 @@ where
         }
         if let Some(budget) = plan.budget {
             let Some(day) = self.left_today(tick, plan.workspace.id, budget).await? else {
-                return Ok(Err(NoRun::Capped));
+                return Ok(Err(NoRun::Wait));
             };
             shared = day;
             left = match (left, day.map(|day| day.limit - day.spent)) {

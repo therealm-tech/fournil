@@ -82,7 +82,8 @@ The person stays in control through the labels:
   opened, or a budget on a model that has no price.
 
 A person's change request on the pull request sends the ticket back to `running` from `ci`,
-`review`, `merging` or `awaiting-merge`, like the reviewer's. Every return to `running` after a
+`review`, `merging` or `awaiting-merge`, like the reviewer's, once the review under way has ended:
+a ticket has one run at a time. Every return to `running` after a
 `failed`, a red CI, a change request or a conflict is a new attempt: with no attempt or budget
 left, the ticket goes to `needs-human` instead.
 

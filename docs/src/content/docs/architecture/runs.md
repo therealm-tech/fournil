@@ -64,7 +64,8 @@ the gateway refuses from then on, and records what the gateway counted, whatever
 the run printed; a run that crashed once the gateway refused it a call on its spent budget ends
 as having spent it. A close that fails for a while is tried twice again; when the lease still
 cannot be closed, the run keeps what was last counted, and the scheduler closes the lease and
-corrects the manifest at its next pass over the tickets.
+corrects the manifest at its next pass over the tickets, before the ticket's
+[next run](/architecture/model-gateway/#a-runs-lease) starts.
 
 ## Mirrors
 

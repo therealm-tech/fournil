@@ -8,5 +8,5 @@
   "correlationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
   "causationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
   "datacontenttype": "application/json",
-  "data": {"forge": "github", "repository": "acme/shop", "issue": 42, "unit": "tokens", "spent": 2400000, "limit": 2000000}
+  "data": {"forge": "github", "repository": "acme/shop", "issue": 42, "spentUsd": 10.5, "limitUsd": 10.0}
 }

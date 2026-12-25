@@ -8,7 +8,7 @@ import { ticketPath } from "../components/refs";
 import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
 import { joinList, splitList, useFilters } from "../filters";
-import { ago, inFuture, outOf, when } from "../format";
+import { ago, inFuture, outOf, outOfUsd, when } from "../format";
 import { useProject } from "../project";
 import { WorkspaceLink } from "../workspace";
 
@@ -49,7 +49,7 @@ function What({ ticket }: { ticket: TicketSummaryResponse }) {
           <span className="meta">
             {ticket.attempts.used}
             {outOf(ticket.attempts.limit)} attempts · estimated <Cost cost={ticket.cost} />
-            {outOf(ticket.budget)}
+            {outOfUsd(ticket.budgetUsd)}
           </span>
         </div>
       );

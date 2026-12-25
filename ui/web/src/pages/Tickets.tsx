@@ -1,5 +1,4 @@
-import { useBudgets } from "../api/models";
-import { useRepositoryIndex, useTicketPages } from "../api/queries";
+import { useCosts, useRepositoryIndex, useTicketPages } from "../api/queries";
 import type { TicketsQuery } from "../api/types";
 import { OPEN_STATES } from "../board";
 import { RepoPicker } from "../components/RepoPicker";
@@ -65,7 +64,7 @@ function ProfileFilter({
   value: string | undefined;
   onChange: (profile: string) => void;
 }) {
-  const budgets = useBudgets();
+  const profiles = useCosts({ groupBy: "profile" });
   return (
     <div className="field">
       <label htmlFor="tickets-profile">Profile</label>
@@ -75,9 +74,9 @@ function ProfileFilter({
         onChange={(event) => onChange(event.target.value)}
       >
         <option value="">All</option>
-        {budgets.data?.map(({ profileName }) => (
-          <option key={profileName ?? ""} value={profileName ?? "defaults"}>
-            {profileName ?? "defaults"}
+        {profiles.data?.items.map(({ key }) => (
+          <option key={key} value={key}>
+            {key}
           </option>
         ))}
       </select>

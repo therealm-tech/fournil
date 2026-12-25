@@ -66,13 +66,13 @@ describe("Tickets", () => {
     expect(screen.getByRole("link", { name: "Refund button on the order page" })).toBeVisible();
   });
 
-  it("shows a ticket's profile and its spend in tokens against its budget", async () => {
+  it("shows a ticket's profile and its spend in tokens when it has no price", async () => {
     renderAt("/w/acme/tickets");
 
     const row = await rowOf("Paginate /orders");
 
     expect(row).toHaveTextContent("local");
-    expect(row).toHaveTextContent("410K tokens / 2M tokens");
+    expect(row).toHaveTextContent("n/a · 410K tokens");
   });
 
   it("counts the runs with no price apart from the dollars", async () => {

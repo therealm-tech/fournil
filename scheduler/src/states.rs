@@ -84,6 +84,12 @@ struct Loop {
     what: &'static str,
 }
 
+/// Whether the ticket spent its budget's amount per ticket. A run that ended with its budget
+/// spent when the ticket did not is one the day stopped: its ticket goes on once the day allows.
+fn ticket_spent(tick: &Tick<'_>, history: &History<'_>) -> bool {
+    history.usage().spends(tick.plan().per_ticket())
+}
+
 impl<F, R, A, L, P, V, W, S> Scheduler<F, R, A, L, P, V, W, S>
 where
     F: Tickets + ChangeRequests + Repositories,
@@ -213,21 +219,28 @@ where
         };
         match history.status(run) {
             RunStatus::Active => Ok(()),
-            RunStatus::Interrupted | RunStatus::Ended(RunEnd::Cancelled) => {
-                let request = Request::fresh(Role::SpecCheck, ticket);
-                self.start_spec_check(tick, ticket, history, request).await
-            }
-            RunStatus::Ended(RunEnd::Crashed { reason }) => {
-                if history.crashes_in_a_row(Role::SpecCheck) >= tick.plan().budget.attempts.get() {
-                    warn!(ticket = %ticket.issue.ticket, %reason, "the spec check keeps crashing, set ready again to retry");
-                    return Ok(());
-                }
-                let request = Request::fresh(Role::SpecCheck, ticket);
-                self.start_spec_check(tick, ticket, history, request).await
-            }
-            RunStatus::Ended(RunEnd::BudgetSpent) => {
+            RunStatus::Ended(RunEnd::BudgetSpent) if ticket_spent(tick, history) => {
                 self.budget_spent(tick, ticket, history, TicketState::SpecCheck)
                     .await
+            }
+            RunStatus::Ended(
+                end @ (RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent),
+            ) if history.failures_in_a_row(Role::SpecCheck) >= tick.plan().attempts.get() => {
+                warn!(ticket = %ticket.issue.ticket, run = %run.run, ?end, "the spec check keeps ending without an outcome");
+                self.needs_human(
+                    tick,
+                    ticket,
+                    TicketState::SpecCheck,
+                    Trigger::SpecCheckFailed,
+                    "the spec check keeps ending without an outcome",
+                    Some(&run.run),
+                )
+                .await
+            }
+            RunStatus::Interrupted
+            | RunStatus::Ended(RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent) => {
+                let request = Request::fresh(Role::SpecCheck, ticket);
+                self.start_spec_check(tick, ticket, history, request).await
             }
             RunStatus::Ended(RunEnd::Finished {
                 outcome: Outcome::SpecCheck(SpecCheckOutcome::Ready),
@@ -563,17 +576,17 @@ where
         };
         match history.status(run) {
             RunStatus::Active => Ok(()),
-            RunStatus::Interrupted | RunStatus::Ended(RunEnd::Cancelled) => {
-                info!(ticket = %ticket.issue.ticket, run = %run.run, "resuming a run that stopped with fournil");
+            RunStatus::Ended(RunEnd::BudgetSpent) if ticket_spent(tick, history) => {
+                self.budget_spent(tick, ticket, history, TicketState::Running)
+                    .await
+            }
+            RunStatus::Interrupted | RunStatus::Ended(RunEnd::Cancelled | RunEnd::BudgetSpent) => {
+                info!(ticket = %ticket.issue.ticket, run = %run.run, "resuming a run stopped before its end");
                 let feedback = Feedback::Retry {
                     reason: "the previous run was interrupted".into(),
                 };
                 let request = Request::resume(Role::Author, ticket, history, feedback);
                 self.start_author(tick, ticket, history, request).await
-            }
-            RunStatus::Ended(RunEnd::BudgetSpent) => {
-                self.budget_spent(tick, ticket, history, TicketState::Running)
-                    .await
             }
             RunStatus::Ended(RunEnd::Crashed { reason }) => {
                 self.retry(tick, ticket, history, reason.clone()).await
@@ -767,11 +780,7 @@ where
         };
         match history.status(run) {
             RunStatus::Active => Ok(()),
-            RunStatus::Interrupted
-            | RunStatus::Ended(RunEnd::Crashed { .. } | RunEnd::Cancelled) => {
-                self.start_review(tick, ticket, history, pull_request).await
-            }
-            RunStatus::Ended(RunEnd::BudgetSpent) => {
+            RunStatus::Ended(RunEnd::BudgetSpent) if ticket_spent(tick, history) => {
                 let reason = "the ticket's budget ran out during the review";
                 self.needs_human(
                     tick,
@@ -782,6 +791,24 @@ where
                     Some(&run.run),
                 )
                 .await
+            }
+            RunStatus::Ended(
+                end @ (RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent),
+            ) if history.failures_in_a_row(Role::Reviewer) >= tick.plan().attempts.get() => {
+                warn!(ticket = %ticket.issue.ticket, run = %run.run, ?end, "the review keeps ending without a verdict");
+                self.needs_human(
+                    tick,
+                    ticket,
+                    TicketState::Review,
+                    Trigger::ReviewerNeedsHuman,
+                    "the review keeps ending without a verdict",
+                    Some(&run.run),
+                )
+                .await
+            }
+            RunStatus::Interrupted
+            | RunStatus::Ended(RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent) => {
+                self.start_review(tick, ticket, history, pull_request).await
             }
             RunStatus::Ended(RunEnd::Finished {
                 outcome: Outcome::Reviewer(verdict),
@@ -813,7 +840,7 @@ where
             }
             Err(NoRun::Ticket) => {
                 self.report_ticket_budget(tick, ticket, history).await;
-                let reason = format!("{}, before its review", Self::no_budget(tick, history));
+                let reason = format!("{}, before its review", Self::no_budget(history));
                 return self
                     .needs_human(
                         tick,
@@ -842,8 +869,7 @@ where
                 &mirrors,
             )
             .await?;
-        Self::reserve(tick, &charge, budget);
-        info!(ticket = %ticket.issue.ticket, %run, %budget, "review started");
+        info!(ticket = %ticket.issue.ticket, %run, ?budget, "review started");
         let started = RunStarted {
             ticket: (&ticket.issue.ticket).into(),
             workspace_id: Some(charge.workspace),
@@ -853,6 +879,7 @@ where
             base: target.head.0,
             resumed_session: None,
             profile: charge.profile,
+            budget_id: charge.budget,
             title: Some(ticket.issue.title.clone()),
         };
         self.log(tick, started).await;
@@ -931,7 +958,7 @@ where
             required_check,
             pull_request,
             changes: &changes,
-            budget_spent: history.usage().spends(tick.plan().budget.per_ticket),
+            budget_spent: ticket_spent(tick, history),
         });
         let auto_merge = failing.is_empty();
         if auto_merge {
@@ -1072,7 +1099,7 @@ where
         history: &History<'_>,
         back: Loop,
     ) -> Result<(), Error> {
-        let allowance = history.allowance(tick.plan().budget);
+        let allowance = history.allowance(tick.plan().per_ticket(), tick.plan().attempts);
         let trigger = (back.trigger)(allowance);
         match allowance {
             Allowance::Left => {
@@ -1100,7 +1127,7 @@ where
             }
             Allowance::BudgetSpent => {
                 self.report_ticket_budget(tick, ticket, history).await;
-                let reason = format!("{}, and {}", back.what, Self::no_budget(tick, history));
+                let reason = format!("{}, and {}", back.what, Self::no_budget(history));
                 self.needs_human(tick, ticket, back.from, trigger, &reason, None)
                     .await
             }
@@ -1181,35 +1208,38 @@ where
         from: TicketState,
     ) -> Result<(), Error> {
         self.report_ticket_budget(tick, ticket, history).await;
-        let reason = Self::no_budget(tick, history);
+        let reason = Self::no_budget(history);
         self.needs_human(tick, ticket, from, Trigger::BudgetSpent, reason, None)
             .await
     }
 
-    /// Why the ticket's budget leaves nothing: it is spent, or it counts dollars now and the
-    /// ticket ran a model with no price, a spend no dollar amount can stand for.
-    fn no_budget(tick: &Tick<'_>, history: &History<'_>) -> &'static str {
-        if history.remaining(tick.plan().budget).is_some() {
+    /// Why the ticket's budget leaves nothing: it is spent, or the ticket ran a model with no
+    /// price, a spend no amount can stand for.
+    fn no_budget(history: &History<'_>) -> &'static str {
+        if history.usage().cost.is_some() {
             "the ticket's budget is spent"
         } else {
-            "the ticket's budget now counts dollars, and some of its runs have no price"
+            "the ticket's budget cannot count its runs with no price"
         }
     }
 
-    /// Records the spent budget, when its unit can count what the ticket spent.
+    /// Records the spent budget, when every run of the ticket has a price.
     async fn report_ticket_budget(
         &mut self,
         tick: &Tick<'_>,
         ticket: &TicketObservation,
         history: &History<'_>,
     ) {
-        let limit = tick.plan().budget.per_ticket;
-        let Some(spent) = history.usage().in_unit(limit.unit()) else {
+        let Some((spent_usd, limit_usd)) = history.usage().cost.zip(tick.plan().per_ticket())
+        else {
             return;
         };
         let exceeded = TicketBudgetExceeded {
             ticket: (&ticket.issue.ticket).into(),
-            spending: Spending::new(spent, limit),
+            spending: Spending {
+                spent_usd,
+                limit_usd,
+            },
         };
         self.log(tick, exceeded).await;
     }
@@ -1264,8 +1294,7 @@ where
             broker_project: self.broker_project(id, request.role),
         };
         self.ports.runner.start(spec).await?;
-        Self::reserve(tick, &charge, budget);
-        info!(ticket = %id, %run, role = ?request.role, %budget, resumed = request.resume.is_some(), "run started");
+        info!(ticket = %id, %run, role = ?request.role, ?budget, resumed = request.resume.is_some(), "run started");
         let started = RunStarted {
             ticket: id.into(),
             workspace_id: Some(charge.workspace),
@@ -1275,6 +1304,7 @@ where
             base: base.0,
             resumed_session: request.resume.map(|s| s.0),
             profile: charge.profile,
+            budget_id: charge.budget,
             title: Some(ticket.issue.title.clone()),
         };
         self.log(tick, started).await;

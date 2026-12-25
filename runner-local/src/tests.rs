@@ -3,7 +3,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use artifact_store_local::LocalArtifactStore;
-use domain::budget::{Amount, Tokens, Usage};
+use domain::budget::{Tokens, Usage};
 use domain::outcome::{AuthorOutcome, Outcome};
 use domain::ports::broker::{BrokerAccess, MockBroker};
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader, StopReason};
@@ -264,10 +264,11 @@ impl Fixture {
             },
             role: Role::Author,
             model: model("claude-opus-5-5"),
-            budget: Amount::Usd(Usd(5.0)),
+            budget: Some(Usd(5.0)),
             charge: Charge {
                 workspace: uuid::Uuid::from_u128(1),
                 profile: Some("fast".into()),
+                budget: None,
             },
             resume: None,
             workspace: WorkspaceSpec {
@@ -417,10 +418,11 @@ async fn records_a_spent_budget() {
     assert_eq!(manifest.usage, usage(1.0));
 }
 
-fn tokens(count: u64) -> Usage {
+/// `count` tokens, at a dollar the thousand.
+fn tokens(count: u32) -> Usage {
     Usage {
-        tokens: Tokens(count),
-        cost: None,
+        tokens: Tokens(count.into()),
+        cost: Some(Usd(f64::from(count) / 1000.0)),
     }
 }
 
@@ -429,7 +431,7 @@ async fn stops_a_run_once_the_usage_the_gateway_counts_spends_its_budget() {
     let fx = Fixture::new();
     let runner = fx.runner(LONG);
     let mut spec = fx.spec("r1");
-    spec.budget = Amount::Tokens(Tokens(1000));
+    spec.budget = Some(Usd(1.0));
     runner.start(spec).await.unwrap();
     wait_for_file(&fx.state("r1").await.join("started")).await;
     fx.counting(tokens(1200));
@@ -467,7 +469,7 @@ async fn takes_a_run_its_gateway_refused_once_spent_for_one_that_spent_its_budge
     broker.expect_close().return_const(());
     let runner = fx.runner_through(fx.config(), "echo session; exit 1", broker, gateway);
     let mut spec = fx.spec("r1");
-    spec.budget = Amount::Tokens(Tokens(1000));
+    spec.budget = Some(Usd(1.0));
 
     let manifest = run_to_end(&runner, &fx.artifacts, spec).await;
 
@@ -483,7 +485,7 @@ async fn opens_the_run_s_access_to_its_model_with_its_budget_and_closes_it_at_th
         .withf(|run, model, budget| {
             *run == RunId("r1".into())
                 && model.id == Model("claude-opus-5-5".into())
-                && *budget == Amount::Usd(Usd(5.0))
+                && *budget == Some(Usd(5.0))
         })
         .times(1)
         .returning(|_, _, _| {
@@ -590,7 +592,7 @@ async fn stops_a_run_at_once_when_the_gateway_already_counts_its_budget_spent() 
     fx.counting(tokens(1200));
     let runner = fx.runner("echo session; sleep 30 & wait");
     let mut spec = fx.spec("r1");
-    spec.budget = Amount::Tokens(Tokens(1000));
+    spec.budget = Some(Usd(1.0));
 
     let manifest = run_to_end(&runner, &fx.artifacts, spec).await;
 
@@ -599,9 +601,12 @@ async fn stops_a_run_at_once_when_the_gateway_already_counts_its_budget_spent() 
 }
 
 #[tokio::test]
-async fn stops_a_run_with_no_price_under_a_dollar_budget() {
+async fn stops_a_run_with_no_price_under_a_budget() {
     let fx = Fixture::new();
-    fx.counting(tokens(10));
+    fx.counting(Usage {
+        cost: None,
+        ..tokens(10)
+    });
     let runner = fx.runner("echo session; sleep 30 & wait");
 
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
@@ -610,12 +615,30 @@ async fn stops_a_run_with_no_price_under_a_dollar_budget() {
 }
 
 #[tokio::test]
+async fn never_stops_a_run_without_a_budget_for_what_it_used() {
+    let fx = Fixture::new();
+    let used = Usage {
+        cost: None,
+        ..tokens(9_000_000)
+    };
+    fx.counting(used);
+    let runner = fx.runner("echo session; sleep 0.3; echo needs_input");
+    let mut spec = fx.spec("r1");
+    spec.budget = None;
+
+    let manifest = run_to_end(&runner, &fx.artifacts, spec).await;
+
+    assert!(matches!(manifest.end, Some(RunEnd::Finished { .. })));
+    assert_eq!(manifest.usage, used);
+}
+
+#[tokio::test]
 async fn keeps_what_the_gateway_counted_for_a_cancelled_run() {
     let fx = Fixture::new();
     fx.counting(tokens(600));
     let runner = fx.runner("echo session; touch \"$STATE/used\"; sleep 30 & wait");
     let mut spec = fx.spec("r1");
-    spec.budget = Amount::Tokens(Tokens(1000));
+    spec.budget = Some(Usd(1.0));
     runner.start(spec).await.unwrap();
     wait_for_file(&fx.state("r1").await.join("used")).await;
 
@@ -869,7 +892,7 @@ async fn copies_none_of_what_the_repository_s_refs_no_longer_reach() {
 }
 
 #[tokio::test]
-async fn records_the_budget_the_run_counts_against() {
+async fn records_what_the_run_counts_against() {
     let fx = Fixture::new();
     let runner = fx.runner("echo needs_input");
 

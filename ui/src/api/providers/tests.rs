@@ -236,7 +236,7 @@ async fn refuses_to_delete_a_provider_the_defaults_use(pool: PgPool) {
     let mut owner = ui.root().await;
     workspace(&ui, &mut owner, "acme").await;
     let id = provider(&ui, &mut owner, api_key()).await;
-    crate::api::profiles::tests::defaults(&ui, &mut owner, &id, "claude-opus-5-5", "usd").await;
+    crate::api::profiles::tests::defaults(&ui, &mut owner, &id, "claude-opus-5-5", None).await;
 
     let answer = owner
         .send(&ui, Method::DELETE, &format!("{PROVIDERS}/{id}"), None)

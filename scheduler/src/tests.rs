@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use std::collections::BTreeMap;
 
-use domain::budget::{Amount, Budget, Tokens, Unit, Usage};
+use domain::budget::{Budget, Tokens, Usage};
 use domain::config::OperatorConfig;
 use domain::event::{
     Cause, DailyBudgetExceeded, EventId, EventKind, QuestionsPosted, ReplyReceived, RunEnded,
@@ -87,7 +87,7 @@ struct Calls {
     comments: Vec<(TicketId, String)>,
     closed: Vec<TicketId>,
     started: Vec<RunSpec>,
-    reviews: Vec<(RunId, Amount, usize)>,
+    reviews: Vec<(RunId, Option<Usd>, usize)>,
     /// The model and profile of each review started.
     reviewed_with: Vec<(Model, Charge)>,
     cancelled: Vec<RunId>,
@@ -166,19 +166,34 @@ fn choice(model: &str) -> ModelChoice {
     }
 }
 
+fn budget_id(per_ticket: f64) -> Uuid {
+    Uuid::from_u128(per_ticket.to_bits().into())
+}
+
+/// A budget of `per_ticket`, whose id that amount gives.
 fn dollars(per_ticket: f64) -> Budget {
     Budget {
-        unit: Unit::Usd,
-        per_ticket: Amount::Usd(Usd(per_ticket)),
-        attempts: 3.try_into().unwrap(),
+        id: budget_id(per_ticket),
+        name: format!("budget-{per_ticket}"),
+        per_ticket: Some(Usd(per_ticket)),
         daily: None,
     }
 }
 
-fn charge(profile: Option<&str>) -> Charge {
+/// The budget of the world's defaults, with a day of `daily`.
+fn a_day_of(daily: f64) -> Budget {
+    Budget {
+        daily: Some(Usd(daily)),
+        ..dollars(10.0)
+    }
+}
+
+/// What a run of `profile` counts against, in the budget `dollars(per_ticket)`.
+fn charge(profile: Option<&str>, per_ticket: f64) -> Charge {
     Charge {
         workspace: workspace_id(),
         profile: profile.map(str::to_owned),
+        budget: Some(budget_id(per_ticket)),
     }
 }
 
@@ -199,7 +214,8 @@ fn directory() -> Directory {
             (Role::Reviewer, choice("sonnet")),
         ]
         .into(),
-        budget: dollars(10.0),
+        attempts: 3.try_into().unwrap(),
+        budget: Some(dollars(10.0)),
     };
     let workspace = Workspace {
         id: workspace_id(),
@@ -301,7 +317,7 @@ fn run(id: &str, role: Role, minute: i64, end: impl Into<Option<RunEnd>>) -> Man
         run: RunId(id.into()),
         ticket: ticket(1),
         role,
-        charge: Some(charge(None)),
+        charge: Some(charge(None, 10.0)),
         model: Model("m".into()),
         base: CommitId(format!("{id}-base")),
         mirrors: vec![],
@@ -692,8 +708,8 @@ impl World {
     }
 
     /// Ticks once the workspace's defaults changed to `budget`.
-    async fn tick_under(mut self, budget: Budget) -> Calls {
-        *self.budget() = budget;
+    async fn tick_under(mut self, budget: impl Into<Option<Budget>>) -> Calls {
+        self.defaults().budget = budget.into();
         self.tick().await
     }
 
@@ -707,29 +723,25 @@ impl World {
 
     /// The budget of the workspace's defaults.
     fn budget(&mut self) -> &mut Budget {
-        &mut self.defaults().budget
+        self.defaults().budget.as_mut().unwrap()
     }
 
-    fn profile(mut self, name: &str, models: &[(Role, &str)], budget: Budget) -> Self {
+    fn profile(
+        mut self,
+        name: &str,
+        models: &[(Role, &str)],
+        budget: impl Into<Option<Budget>>,
+    ) -> Self {
         let profile = Profile {
             models: models
                 .iter()
                 .map(|(role, model)| (*role, choice(model)))
                 .collect(),
-            budget,
+            attempts: 3.try_into().unwrap(),
+            budget: budget.into(),
         };
         self.workspace().profiles.insert(name.into(), profile);
         self
-    }
-}
-
-/// A token budget of `per_ticket`, the rest as the world's.
-fn tokens(per_ticket: u64) -> Budget {
-    Budget {
-        unit: Unit::Tokens,
-        per_ticket: Amount::Tokens(Tokens(per_ticket)),
-        attempts: 3.try_into().unwrap(),
-        daily: None,
     }
 }
 
@@ -822,6 +834,7 @@ mod ready {
                     base: "main-head".into(),
                     resumed_session: None,
                     profile: None,
+                    budget_id: Some(budget_id(10.0)),
                     title: Some("Add a cart".into()),
                 }),
             ]
@@ -913,10 +926,12 @@ mod spec_check {
     }
 
     #[tokio::test]
-    async fn needs_a_human_when_the_spec_check_spends_the_budget() {
+    async fn needs_a_human_when_the_spec_check_spends_the_amount_per_ticket() {
+        let mut spent = run("spec", Role::SpecCheck, 1, RunEnd::BudgetSpent);
+        spent.usage.cost = Some(Usd(10.0));
         let world = World::new()
             .with(observed(1, TicketState::SpecCheck))
-            .runs([run("spec", Role::SpecCheck, 1, RunEnd::BudgetSpent)]);
+            .runs([spent]);
 
         let calls = world.tick().await;
 
@@ -1313,7 +1328,7 @@ mod queued {
         let spec = calls.started_one();
         assert_eq!(spec.role, Role::Author);
         assert_eq!(spec.model.id, Model("opus".into()));
-        assert_eq!(spec.budget, Amount::Usd(Usd(10.0)));
+        assert_eq!(spec.budget, Some(Usd(10.0)));
         assert!(matches!(spec.input, RunInput::Ticket(_)));
     }
 
@@ -1361,7 +1376,7 @@ mod queued {
             .with(observed(2, TicketState::Queued))
             .with(observed(3, TicketState::Queued))
             .runs([failed_run("today", 1)]);
-        world.budget().daily = Some(Amount::Usd(Usd(1.0)));
+        world.budget().daily = Some(Usd(1.0));
         world.config.projects[0].repositories[0].concurrency = 2.try_into().unwrap();
 
         let calls = world.tick().await;
@@ -1380,24 +1395,11 @@ mod queued {
     #[tokio::test]
     async fn gives_a_run_no_more_than_the_caps_leave() {
         let mut world = World::new().with(observed(2, TicketState::Queued));
-        world.budget().daily = Some(Amount::Usd(Usd(4.0)));
+        world.budget().daily = Some(Usd(4.0));
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.started_one().budget, Amount::Usd(Usd(4.0)));
-    }
-
-    #[tokio::test]
-    async fn starts_nothing_once_the_daily_cap_in_tokens_is_spent() {
-        let mut world = World::new()
-            .with(observed(2, TicketState::Queued))
-            .runs([failed_run("today", 1)]);
-        *world.budget() = tokens(5000);
-        world.budget().daily = Some(Amount::Tokens(Tokens(1000)));
-
-        let calls = world.tick().await;
-
-        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.started_one().budget, Some(Usd(4.0)));
     }
 }
 
@@ -1441,6 +1443,7 @@ mod running {
             charge: Some(Charge {
                 workspace: Uuid::from_u128(0xbe),
                 profile: None,
+                budget: None,
             }),
             ..run
         }
@@ -1499,7 +1502,7 @@ mod running {
                 reason: "tests fail".into()
             })
         );
-        assert_eq!(spec.budget, Amount::Usd(Usd(9.0)));
+        assert_eq!(spec.budget, Some(Usd(9.0)));
     }
 
     #[tokio::test]
@@ -1537,39 +1540,10 @@ mod running {
     }
 
     #[tokio::test]
-    async fn retries_with_what_is_left_of_a_token_budget() {
-        let mut world = running().runs([unpriced(failed_run("a1", 1))]);
-        *world.budget() = tokens(5000);
-
-        let calls = world.tick().await;
-
-        assert_eq!(calls.started_one().budget, Amount::Tokens(Tokens(4000)));
-    }
-
-    #[tokio::test]
-    async fn needs_a_human_once_the_runs_spent_a_token_budget() {
-        let mut world = running().runs([
-            unpriced(run("spec", Role::SpecCheck, 0, None)),
-            unpriced(failed_run("a1", 1)),
-        ]);
-        *world.budget() = tokens(2000);
-
-        let calls = world.tick().await;
-
-        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
-        assert_eq!(calls.started.len(), 0);
-        assert!(calls.events.iter().any(|e| matches!(
-            e,
-            EventKind::TicketBudgetExceeded(TicketBudgetExceeded { spending, .. })
-                if spending.unit == Unit::Tokens && spending.spent == 2000.into()
-        )));
-    }
-
-    #[tokio::test]
     async fn stops_the_ticket_before_its_next_attempt_once_its_budget_drops_below_its_spend() {
         let mut world = running().runs([failed_run("a1", 1), failed_run("a2", 10)]);
         let mut lowered = world.budget().clone();
-        lowered.per_ticket = Amount::Usd(Usd(1.5));
+        lowered.per_ticket = Some(Usd(1.5));
 
         let calls = world.tick_under(lowered).await;
 
@@ -1581,37 +1555,66 @@ mod running {
     async fn gives_the_next_attempt_what_a_raised_budget_leaves() {
         let mut world = running().runs([failed_run("a1", 1)]);
         let mut raised = world.budget().clone();
-        raised.per_ticket = Amount::Usd(Usd(20.0));
+        raised.per_ticket = Some(Usd(20.0));
 
         let calls = world.tick_under(raised).await;
 
-        assert_eq!(calls.started_one().budget, Amount::Usd(Usd(19.0)));
+        assert_eq!(calls.started_one().budget, Some(Usd(19.0)));
     }
 
     #[tokio::test]
-    async fn counts_in_tokens_what_the_ticket_spent_in_dollars_once_the_budget_counts_tokens() {
-        let world = running().runs([failed_run("a1", 1)]);
+    async fn needs_a_human_when_a_run_spends_the_amount_per_ticket_before_its_end() {
+        let mut spent = run("a1", Role::Author, 1, Some(RunEnd::BudgetSpent));
+        spent.usage.cost = Some(Usd(10.0));
+        let world = running().runs([spent]);
 
-        let calls = world.tick_under(tokens(5000)).await;
+        let calls = world.tick().await;
 
-        assert_eq!(calls.started_one().budget, Amount::Tokens(Tokens(4000)));
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
     }
 
     #[tokio::test]
-    async fn needs_a_human_once_the_budget_counts_dollars_over_runs_with_no_price() {
-        let mut world = running().runs([unpriced(failed_run("a1", 1))]);
-        *world.budget() = tokens(5000);
-        let dollars = World::new().budget().clone();
+    async fn resumes_an_author_the_budget_s_day_stopped_once_the_day_has_some_left() {
+        let world = running().runs([run("a1", Role::Author, 1, Some(RunEnd::BudgetSpent))]);
 
-        let calls = world.tick_under(dollars).await;
+        let calls = world.tick_under(a_day_of(5.0)).await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.resume, Some(SessionId("a1-session".into())));
+        assert_eq!(spec.budget, Some(Usd(4.0)));
+    }
+
+    #[tokio::test]
+    async fn waits_in_place_while_the_budget_s_day_is_spent() {
+        let world = running().runs([run("a1", Role::Author, 1, Some(RunEnd::BudgetSpent))]);
+
+        let calls = world.tick_under(a_day_of(1.0)).await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
+    async fn retries_with_no_limit_without_a_budget_whatever_the_ticket_spent() {
+        let mut expensive = failed_run("a1", 1);
+        expensive.usage.cost = Some(Usd(1_000_000.0));
+        let world = running().runs([expensive, unpriced(failed_run("a2", 10))]);
+
+        let calls = world.tick_under(None).await;
+
+        assert_eq!(calls.started_one().budget, None);
+    }
+
+    #[tokio::test]
+    async fn needs_a_human_once_a_budget_is_picked_over_runs_with_no_price() {
+        let world = running().runs([unpriced(failed_run("a1", 1))]);
+
+        let calls = world.tick().await;
 
         assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
         assert_eq!(
             calls.needs_human(),
-            Some(
-                "the author failed, and the ticket's budget now counts dollars, and some of \
-                 its runs have no price"
-            )
+            Some("the author failed, and the ticket's budget cannot count its runs with no price")
         );
         assert!(
             !calls
@@ -1619,15 +1622,6 @@ mod running {
                 .iter()
                 .any(|e| matches!(e, EventKind::TicketBudgetExceeded(_)))
         );
-    }
-
-    #[tokio::test]
-    async fn needs_a_human_when_a_run_spends_the_budget_before_its_end() {
-        let world = running().runs([run("a1", Role::Author, 1, Some(RunEnd::BudgetSpent))]);
-
-        let calls = world.tick().await;
-
-        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
     }
 
     #[tokio::test]
@@ -1870,19 +1864,8 @@ mod review {
 
         assert_eq!(calls.reviews.len(), 1);
         let (_, budget, mirrors) = &calls.reviews[0];
-        assert_eq!(*budget, Amount::Usd(Usd(9.0)));
+        assert_eq!(*budget, Some(Usd(9.0)));
         assert_eq!(*mirrors, 1);
-    }
-
-    #[tokio::test]
-    async fn starts_a_review_with_what_is_left_of_a_token_budget() {
-        let mut world = in_review();
-        *world.budget() = tokens(5000);
-
-        let calls = world.tick().await;
-
-        let (_, budget, _) = &calls.reviews[0];
-        assert_eq!(*budget, Amount::Tokens(Tokens(4000)));
     }
 
     #[tokio::test]
@@ -2336,8 +2319,8 @@ mod workspaces {
 
         let spec = calls.started_one();
         assert_eq!(spec.model.id, Model("opus".into()));
-        assert_eq!(spec.budget, Amount::Usd(Usd(10.0)));
-        assert_eq!(spec.charge, charge(None));
+        assert_eq!(spec.budget, Some(Usd(10.0)));
+        assert_eq!(spec.charge, charge(None, 10.0));
     }
 
     #[tokio::test]
@@ -2348,8 +2331,8 @@ mod workspaces {
 
         let spec = calls.started_one();
         assert_eq!(spec.model.id, Model("fast-opus".into()));
-        assert_eq!(spec.budget, Amount::Usd(Usd(3.0)));
-        assert_eq!(spec.charge, charge(Some("fast")));
+        assert_eq!(spec.budget, Some(Usd(3.0)));
+        assert_eq!(spec.charge, charge(Some("fast"), 3.0));
     }
 
     #[tokio::test]
@@ -2380,7 +2363,7 @@ mod workspaces {
 
         let spec = calls.started_one();
         assert_eq!(spec.model.id, Model("haiku".into()));
-        assert_eq!(spec.budget, Amount::Usd(Usd(3.0)));
+        assert_eq!(spec.budget, Some(Usd(3.0)));
     }
 
     #[tokio::test]
@@ -2400,7 +2383,7 @@ mod workspaces {
 
         assert_eq!(
             calls.reviewed_with,
-            [(Model("opus-max".into()), charge(Some("careful")))]
+            [(Model("opus-max".into()), charge(Some("careful"), 20.0))]
         );
     }
 
@@ -2459,7 +2442,7 @@ mod workspaces {
 
         let spec = calls.started_one();
         assert_eq!(spec.model.id, Model("fast-opus".into()));
-        assert_eq!(spec.budget, Amount::Usd(Usd(2.0)));
+        assert_eq!(spec.budget, Some(Usd(2.0)));
     }
 
     #[tokio::test]
@@ -2484,10 +2467,91 @@ mod workspaces {
         assert_eq!(calls.labels, []);
     }
 
+    /// `run`, counted against `profile` in the budget of `shared_day_of`.
+    fn sharing_run(profile: &str, run: Manifest) -> Manifest {
+        Manifest {
+            charge: Some(charge(Some(profile), 5.0)),
+            ..run
+        }
+    }
+
+    /// A budget the defaults do not pick, with a day of `daily`.
+    fn shared_day_of(daily: f64) -> Budget {
+        Budget {
+            daily: Some(Usd(daily)),
+            ..dollars(5.0)
+        }
+    }
+
+    /// Two profiles that picked one budget, with a day of a dollar.
+    fn sharing() -> World {
+        World::new()
+            .profile("fast", &[], shared_day_of(1.0))
+            .profile("careful", &[], shared_day_of(1.0))
+    }
+
     #[tokio::test]
-    async fn counts_against_a_profiles_daily_cap_only_the_runs_of_its_tickets() {
-        let mut fast = dollars(3.0);
-        fast.daily = Some(Amount::Usd(Usd(1.5)));
+    async fn starts_no_ticket_of_a_profile_once_another_spent_the_day_of_their_budget() {
+        let world = sharing()
+            .with(labelled(queued(), &[label("fast", Access::Write)]))
+            .runs([sharing_run("careful", failed_run("theirs", 1))]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
+    async fn stops_every_run_of_the_profiles_sharing_a_budget_once_its_day_is_spent() {
+        let world = sharing()
+            .runs([
+                sharing_run("fast", run("f1", Role::Author, 1, None)),
+                sharing_run("careful", run("c1", Role::Author, 2, None)),
+                run("unshared", Role::Author, 3, None),
+            ])
+            .with(observed(1, TicketState::Running))
+            .alive("f1")
+            .alive("c1")
+            .alive("unshared");
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, [RunId("c1".into()), RunId("f1".into())]);
+    }
+
+    #[tokio::test]
+    async fn stops_a_run_started_the_day_before_once_the_day_of_its_budget_is_spent() {
+        let yesterday = sharing_run("fast", run("f1", Role::Author, -24 * 60, None));
+        let world = sharing()
+            .runs([yesterday, sharing_run("careful", failed_run("c1", 1))])
+            .with(observed(1, TicketState::Running))
+            .alive("f1");
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, [RunId("f1".into())]);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_run_going_while_the_day_of_its_budget_has_some_left() {
+        let world = World::new()
+            .profile("fast", &[], shared_day_of(1.5))
+            .runs([sharing_run("fast", run("f1", Role::Author, 1, None))])
+            .with(observed(1, TicketState::Running))
+            .alive("f1");
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, []);
+    }
+
+    #[tokio::test]
+    async fn counts_in_a_budget_s_day_only_the_runs_charged_to_it() {
+        let fast = Budget {
+            daily: Some(Usd(1.5)),
+            ..dollars(3.0)
+        };
         let world = World::new()
             .profile("fast", &[], fast)
             .with(labelled(queued(), &[label("fast", Access::Write)]))
@@ -2495,7 +2559,20 @@ mod workspaces {
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.started_one().budget, Amount::Usd(Usd(1.5)));
+        assert_eq!(calls.started_one().budget, Some(Usd(1.5)));
+    }
+
+    #[tokio::test]
+    async fn runs_a_model_with_no_price_without_a_budget() {
+        let mut world = World::new().with(queued());
+        world.unpriced.push("opus".into());
+
+        let calls = world.tick_under(None).await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.model.prices, None);
+        assert_eq!(spec.budget, None);
+        assert_eq!(spec.charge.budget, None);
     }
 
     #[tokio::test]
@@ -2513,7 +2590,7 @@ mod workspaces {
     }
 
     #[tokio::test]
-    async fn sends_a_ticket_whose_model_lost_its_price_under_a_dollar_budget_to_a_person() {
+    async fn sends_a_ticket_whose_model_has_no_price_under_a_budget_to_a_person() {
         let mut world = World::new().with(queued());
         world.unpriced.push("opus".into());
 
@@ -2521,5 +2598,71 @@ mod workspaces {
 
         assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
         assert_eq!(moved_on(&calls), ["model_unpriced"]);
+    }
+}
+
+mod runs_with_no_outcome {
+    use super::*;
+
+    /// `count` runs of `role` in a row that `end` ended, on a ticket in `state`.
+    fn ended(state: TicketState, role: Role, count: i64, end: &RunEnd) -> World {
+        let runs = (0..count).map(|n| run(&format!("r{n}"), role, 10 + n, end.clone()));
+        World::new()
+            .with(with_pull_request(
+                observed(1, state),
+                pull_request(CiStatus::Green),
+            ))
+            .runs([done_run("a1", 1)])
+            .runs(runs)
+    }
+
+    fn crashed() -> RunEnd {
+        RunEnd::Crashed {
+            reason: "no valid outcome".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn hands_over_a_review_that_crashed_as_often_as_attempts_allow_without_a_budget() {
+        let world = ended(TicketState::Review, Role::Reviewer, 3, &crashed());
+
+        let calls = world.tick_under(None).await;
+
+        assert_eq!(calls.reviews.len(), 0);
+        assert_eq!(calls.labels, [(ticket(1), TicketState::NeedsHuman)]);
+    }
+
+    #[tokio::test]
+    async fn starts_again_a_review_that_crashed_less_often_than_attempts_allow() {
+        let world = ended(TicketState::Review, Role::Reviewer, 2, &crashed());
+
+        let calls = world.tick_under(None).await;
+
+        assert_eq!(calls.reviews.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn hands_over_a_spec_check_that_keeps_crashing() {
+        let world = ended(TicketState::SpecCheck, Role::SpecCheck, 3, &crashed());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.labels, [(ticket(1), TicketState::NeedsHuman)]);
+    }
+
+    #[tokio::test]
+    async fn hands_over_a_spec_check_the_day_stopped_as_often_as_attempts_allow() {
+        let world = ended(
+            TicketState::SpecCheck,
+            Role::SpecCheck,
+            3,
+            &RunEnd::Cancelled,
+        );
+
+        let calls = world.tick_under(a_day_of(50.0)).await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.labels, [(ticket(1), TicketState::NeedsHuman)]);
     }
 }

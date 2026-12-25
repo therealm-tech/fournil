@@ -13,13 +13,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
 
-use super::shared::{AmountResponse, AttemptsResponse, CostResponse, Page, PageQuery, Time};
+use super::shared::{AttemptsResponse, CostResponse, Page, PageQuery, Time};
 use super::{TAG_TICKETS, read};
 use crate::access::Seat;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::view::{
-    Spent, Standing, View, attempts, list, parse_ticket_id, repository_id, ticket_id,
+    Spent, Standing, Terms, View, attempts, list, parse_ticket_id, repository_id, ticket_id,
 };
 
 /// A ticket: one issue of one repository, and its pull request. Its state comes from the
@@ -42,14 +42,13 @@ pub struct TicketSummaryResponse {
     pub pull_request: Option<PullRequestResponse>,
     pub attempts: AttemptsResponse,
     pub cost: CostResponse,
-    /// The profile whose budget the ticket counts against: the one its
+    /// The profile the ticket counts against: the one its
     /// `fournil::profile::<name>` label names while it is tracked, the one its latest run
     /// counted against once it is not; `null` for the workspace defaults.
     pub profile_name: Option<String>,
-    /// The ticket's budget, which `cost` counts against in the budget's unit: its profile's,
-    /// or the defaults'; `null` while the workspace has no defaults, or once it deleted the
-    /// profile a ticket no longer tracked ran under.
-    pub budget: Option<AmountResponse>,
+    /// The dollars the ticket may spend, which `cost` counts against: those its profile's budget,
+    /// or the defaults', gives a ticket; `null` for no limit.
+    pub budget_usd: Option<f64>,
     pub active_run_id: Option<String>,
     /// The tickets it waits on, from `Depends-on:` and the forge's own links.
     pub depends_on: Vec<String>,
@@ -284,7 +283,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
     let runs = view.current_runs_of(ticket);
     let forge = view.live(ticket);
     let issue = forge.and_then(|f| f.issue(ticket));
-    let budget = view.budget_of(ticket);
+    let terms = view.terms_of(ticket);
     TicketSummaryResponse {
         id: ticket_id(ticket),
         repository_id: repository_id(&ticket.repo),
@@ -296,11 +295,11 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
         pull_request: forge.and_then(|f| f.pull_request(ticket)).map(pull_request),
         attempts: AttemptsResponse {
             used: attempts(&runs),
-            limit: budget.map(|b| b.attempts.get()),
+            limit: terms.map(|t| t.attempts.get()),
         },
         cost: Spent::of(runs.iter().copied()).into(),
         profile_name: view.profile_of(ticket).map(str::to_owned),
-        budget: budget.map(|b| b.per_ticket.into()),
+        budget_usd: terms.and_then(Terms::per_ticket_usd),
         active_run_id: view
             .runs_of(ticket)
             .into_iter()

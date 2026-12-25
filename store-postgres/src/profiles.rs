@@ -1,6 +1,6 @@
-//! A workspace's defaults and its profiles: the model each role runs on, by provider, and a
-//! budget. The defaults give every role a model; a profile sets some roles' models, and a budget
-//! of its own. Whether a model exists and has a price is the caller's to check: the store keeps
+//! A workspace's defaults and its profiles: the model each role runs on, by provider, the
+//! attempts a ticket gets, and the budget it counts in, if any. The defaults give every role a
+//! model; a profile sets some roles' models. Whether a model exists and has a price is the caller's to check: the store keeps
 //! the shape.
 
 #[cfg(test)]
@@ -9,15 +9,14 @@ mod tests;
 use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 
-pub use domain::budget::Budget;
-use domain::budget::{Amount, Tokens, Unit};
-use domain::run::Usd;
+use domain::budget::Budget;
 use jiff::Timestamp;
 use sqlx::types::time::OffsetDateTime;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::accounts::{Page, StoreError, StoreResult, Window, timestamp, violates};
+use crate::budgets::amount;
 use crate::providers::references;
 
 /// The roles a model is chosen for.
@@ -52,10 +51,12 @@ pub struct ModelChoice {
     pub model: String,
 }
 
-/// The models and the budget of the defaults or of a profile.
+/// The models, the attempts and the budget of the defaults or of a profile.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProfileSettings {
-    pub budget: Budget,
+    pub attempts: NonZeroU32,
+    /// `None` for no limit.
+    pub budget_id: Option<Uuid>,
     pub models: BTreeMap<ModelRole, ModelChoice>,
 }
 
@@ -65,6 +66,8 @@ pub struct Profile {
     /// `None` for the defaults.
     pub name: Option<String>,
     pub settings: ProfileSettings,
+    /// The budget `settings` picks.
+    pub budget: Option<Budget>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -75,6 +78,8 @@ pub enum ProfileError {
     NameTaken,
     #[error("a model's provider is not one of the workspace's")]
     UnknownProvider,
+    #[error("the budget is not one of the workspace's")]
+    UnknownBudget,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -85,6 +90,8 @@ impl From<sqlx::Error> for ProfileError {
             Self::NameTaken
         } else if references(&error, "profile_models_provider") {
             Self::UnknownProvider
+        } else if references(&error, "profiles_budget") {
+            Self::UnknownBudget
         } else {
             Self::Store(StoreError(error))
         }
@@ -96,10 +103,10 @@ struct ProfileRow {
     id: Uuid,
     #[sqlx(rename = "profile_name")]
     name: Option<String>,
-    #[sqlx(rename = "budget_unit")]
-    unit: String,
-    per_ticket: String,
     attempts: i32,
+    budget_id: Option<Uuid>,
+    budget_name: Option<String>,
+    per_ticket: Option<String>,
     daily: Option<String>,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
@@ -116,37 +123,8 @@ struct ModelRow {
     model: String,
 }
 
-fn unit_str(unit: Unit) -> &'static str {
-    match unit {
-        Unit::Usd => "usd",
-        Unit::Tokens => "tokens",
-    }
-}
-
-/// An amount as `numeric` reads it.
-fn numeric(amount: Amount) -> String {
-    match amount {
-        Amount::Usd(usd) => usd.0.to_string(),
-        Amount::Tokens(tokens) => tokens.0.to_string(),
-    }
-}
-
 fn decode(what: &str) -> sqlx::Error {
     sqlx::Error::Decode(format!("a profile's {what} does not read").into())
-}
-
-/// An amount `numeric` wrote, in `unit`.
-fn amount(unit: Unit, text: &str) -> Result<Amount, sqlx::Error> {
-    match unit {
-        Unit::Usd => text
-            .parse()
-            .map(|usd| Amount::Usd(Usd(usd)))
-            .map_err(|_| decode("amount")),
-        Unit::Tokens => text
-            .parse()
-            .map(|tokens| Amount::Tokens(Tokens(tokens)))
-            .map_err(|_| decode("amount")),
-    }
 }
 
 impl ProfileRow {
@@ -154,26 +132,28 @@ impl ProfileRow {
         self,
         models: BTreeMap<ModelRole, ModelChoice>,
     ) -> Result<(Profile, i64), sqlx::Error> {
-        let unit = match self.unit.as_str() {
-            "tokens" => Unit::Tokens,
-            _ => Unit::Usd,
-        };
         let attempts = u32::try_from(self.attempts)
             .ok()
             .and_then(NonZeroU32::new)
             .ok_or_else(|| decode("attempts"))?;
+        let budget = match self.budget_id.zip(self.budget_name) {
+            Some((id, name)) => Some(Budget {
+                id,
+                name,
+                per_ticket: amount(self.per_ticket)?,
+                daily: amount(self.daily)?,
+            }),
+            None => None,
+        };
         let profile = Profile {
             id: self.id,
             name: self.name,
             settings: ProfileSettings {
-                budget: Budget {
-                    unit,
-                    per_ticket: amount(unit, &self.per_ticket)?,
-                    attempts,
-                    daily: self.daily.map(|d| amount(unit, &d)).transpose()?,
-                },
+                attempts,
+                budget_id: self.budget_id,
                 models,
             },
+            budget,
             created_at: timestamp(self.created_at),
             updated_at: timestamp(self.updated_at),
         };
@@ -210,21 +190,18 @@ impl Profiles {
     ///
     /// # Errors
     ///
-    /// [`ProfileError::UnknownProvider`], or the database's.
+    /// [`ProfileError::UnknownProvider`], [`ProfileError::UnknownBudget`], or the database's.
     pub async fn set_defaults(
         &self,
         workspace: Uuid,
         settings: &ProfileSettings,
     ) -> Result<Profile, ProfileError> {
-        let budget = &settings.budget;
         let mut tx = self.pool.begin().await.map_err(StoreError)?;
         let id: Uuid = sqlx::query_scalar(include_str!("../queries/profiles/upsert_defaults.sql"))
             .bind(Uuid::now_v7())
             .bind(workspace)
-            .bind(unit_str(budget.unit))
-            .bind(numeric(budget.per_ticket))
-            .bind(attempts(budget.attempts))
-            .bind(budget.daily.map(numeric))
+            .bind(attempts(settings.attempts))
+            .bind(settings.budget_id)
             .fetch_one(&mut *tx)
             .await?;
         replace_models(&mut tx, workspace, id, &settings.models).await?;
@@ -267,23 +244,21 @@ impl Profiles {
     ///
     /// # Errors
     ///
-    /// [`ProfileError::NameTaken`], [`ProfileError::UnknownProvider`], or the database's.
+    /// [`ProfileError::NameTaken`], [`ProfileError::UnknownProvider`],
+    /// [`ProfileError::UnknownBudget`], or the database's.
     pub async fn create(
         &self,
         workspace: Uuid,
         name: &str,
         settings: &ProfileSettings,
     ) -> Result<Profile, ProfileError> {
-        let budget = &settings.budget;
         let mut tx = self.pool.begin().await.map_err(StoreError)?;
         let id: Uuid = sqlx::query_scalar(include_str!("../queries/profiles/insert_profile.sql"))
             .bind(Uuid::now_v7())
             .bind(workspace)
             .bind(name)
-            .bind(unit_str(budget.unit))
-            .bind(numeric(budget.per_ticket))
-            .bind(attempts(budget.attempts))
-            .bind(budget.daily.map(numeric))
+            .bind(attempts(settings.attempts))
+            .bind(settings.budget_id)
             .fetch_one(&mut *tx)
             .await?;
         replace_models(&mut tx, workspace, id, &settings.models).await?;
@@ -293,28 +268,25 @@ impl Profiles {
             .ok_or(ProfileError::Store(StoreError(sqlx::Error::RowNotFound)))
     }
 
-    /// Replaces the models and the budget of the profile `name`; `None` for a profile the
+    /// Replaces the models, the attempts and the budget of the profile `name`; `None` for a profile the
     /// workspace does not have.
     ///
     /// # Errors
     ///
-    /// [`ProfileError::UnknownProvider`], or the database's.
+    /// [`ProfileError::UnknownProvider`], [`ProfileError::UnknownBudget`], or the database's.
     pub async fn replace(
         &self,
         workspace: Uuid,
         name: &str,
         settings: &ProfileSettings,
     ) -> Result<Option<Profile>, ProfileError> {
-        let budget = &settings.budget;
         let mut tx = self.pool.begin().await.map_err(StoreError)?;
         let id: Option<Uuid> =
             sqlx::query_scalar(include_str!("../queries/profiles/update_profile.sql"))
                 .bind(workspace)
                 .bind(name)
-                .bind(unit_str(budget.unit))
-                .bind(numeric(budget.per_ticket))
-                .bind(attempts(budget.attempts))
-                .bind(budget.daily.map(numeric))
+                .bind(attempts(settings.attempts))
+                .bind(settings.budget_id)
                 .fetch_optional(&mut *tx)
                 .await?;
         let Some(id) = id else {

@@ -8,5 +8,5 @@
   "correlationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
   "causationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
   "datacontenttype": "application/json",
-  "data": {"day": "2026-12-13", "unit": "usd", "spent": 50.0, "limit": 50.0}
+  "data": {"day": "2026-12-13", "workspaceId": "0193c1e0-0000-7000-8000-00000000a0a0", "budgetId": "0193c1e0-0000-7000-8000-00000000b0b0", "budgetName": "small", "spentUsd": 50.0, "limitUsd": 50.0}
 }

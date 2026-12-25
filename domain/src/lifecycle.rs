@@ -62,6 +62,8 @@ pub enum Trigger {
     },
     /// The run spent the ticket's budget before it ended.
     BudgetSpent,
+    /// The spec check keeps ending without an outcome.
+    SpecCheckFailed,
 
     PullRequestOpened,
     RebaseConflict {
@@ -96,7 +98,7 @@ pub enum Trigger {
     UnknownProfile,
     /// The credential of the run's provider cannot be opened, or the provider is gone.
     ModelUnavailable,
-    /// The run's model has no price, and its budget counts dollars.
+    /// The run's model has no price, and it runs under a budget.
     ModelUnpriced,
 }
 
@@ -173,6 +175,7 @@ pub fn next(state: TicketState, trigger: Trigger) -> Result<Next, InvalidTransit
         (S::Blocked, T::PrerequisitesMet) => Next::To(S::Queued),
         (S::SpecCheck | S::Blocked | S::Queued, T::DependencyUnsatisfiable)
         | (S::SpecCheck | S::Running, T::BudgetSpent)
+        | (S::SpecCheck, T::SpecCheckFailed)
         | (S::Running, T::NothingToDo)
         | (S::Ci, T::CiTimedOut)
         | (S::Review, T::ReviewerNeedsHuman)
@@ -224,7 +227,7 @@ mod tests {
     use TicketState as S;
     use Trigger as T;
 
-    const ALL_TRIGGERS: [Trigger; 35] = [
+    const ALL_TRIGGERS: [Trigger; 36] = [
         T::MarkedReady,
         T::Unlabelled,
         T::IssueClosed,
@@ -249,6 +252,7 @@ mod tests {
         T::AuthorFlaky,
         T::AuthorFailed { allowance: Left },
         T::BudgetSpent,
+        T::SpecCheckFailed,
         T::PullRequestOpened,
         T::RebaseConflict { allowance: Left },
         T::CiGreen,
@@ -276,7 +280,7 @@ mod tests {
 
     /// Every arrow of the state diagram in `docs/…/workflow/ticket-lifecycle.md`, with an
     /// allowance left.
-    const ARROWS: [(TicketState, Trigger, TicketState); 34] = [
+    const ARROWS: [(TicketState, Trigger, TicketState); 35] = [
         (S::Ready, T::SpecCheckStarted, S::SpecCheck),
         (S::SpecCheck, T::SpecQuestions, S::WaitingUser),
         (
@@ -308,6 +312,7 @@ mod tests {
         (S::Blocked, T::PrerequisitesMet, S::Queued),
         (S::SpecCheck, T::DependencyUnsatisfiable, S::NeedsHuman),
         (S::SpecCheck, T::BudgetSpent, S::NeedsHuman),
+        (S::SpecCheck, T::SpecCheckFailed, S::NeedsHuman),
         (S::Blocked, T::DependencyUnsatisfiable, S::NeedsHuman),
         (S::Queued, T::DependencyUnsatisfiable, S::NeedsHuman),
         (S::Queued, T::SlotFree, S::Running),

@@ -248,6 +248,7 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/workspaces",
             "/api/v1/workspaces/{workspaceSlug}",
             "/api/v1/workspaces/{workspaceSlug}/budgets",
+            "/api/v1/workspaces/{workspaceSlug}/budgets/{budgetId}",
             "/api/v1/workspaces/{workspaceSlug}/costs",
             "/api/v1/workspaces/{workspaceSlug}/defaults",
             "/api/v1/workspaces/{workspaceSlug}/events",
@@ -345,7 +346,7 @@ async fn lists_the_projects_with_the_defaults_budgets() {
     assert_eq!(page["items"][0]["repositories"], 2);
     assert_eq!(
         page["items"][0]["budgets"],
-        json!({"unit": "usd", "perTicket": {"usd": 10.0}, "attempts": 3, "daily": null})
+        json!({"attempts": 3, "perTicketUsd": 10.0, "perDayUsd": null})
     );
 }
 
@@ -383,7 +384,7 @@ async fn gives_a_ticket_the_budget_of_the_profile_a_maintainer_labelled_it_with(
         .body("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%231")
         .await;
 
-    assert_eq!(ticket["budget"], json!({"usd": 2.0}));
+    assert_eq!(ticket["budgetUsd"], 2.0);
     assert_eq!(ticket["attempts"]["limit"], 1);
 }
 
@@ -403,7 +404,7 @@ async fn keeps_the_defaults_budget_for_a_profile_label_below_triage() {
         .body("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%231")
         .await;
 
-    assert_eq!(ticket["budget"], json!({"usd": 10.0}));
+    assert_eq!(ticket["budgetUsd"], 10.0);
 }
 
 #[tokio::test]
@@ -422,7 +423,7 @@ async fn adds_up_the_dollars_of_the_priced_runs_and_the_tokens_of_all_apart() {
         ticket["cost"],
         json!({"usd": 1.0, "tokens": 42_000, "unpricedRuns": 1, "complete": true})
     );
-    assert_eq!(ticket["budget"], json!({"usd": 10.0}));
+    assert_eq!(ticket["budgetUsd"], 10.0);
 }
 
 #[tokio::test]
@@ -628,7 +629,7 @@ async fn gives_a_closed_ticket_the_profile_and_budget_its_latest_run_counted_aga
     let page = ui.body("/api/v1/workspaces/acme/tickets").await;
 
     assert_eq!(page["items"][0]["profileName"], "fast");
-    assert_eq!(page["items"][0]["budget"], json!({"usd": 2.0}));
+    assert_eq!(page["items"][0]["budgetUsd"], 2.0);
 }
 
 #[tokio::test]
@@ -866,6 +867,38 @@ async fn sums_costs_per_ticket_most_expensive_first() {
         ids(&page, "key"),
         ["github:acme/shop#2", "github:acme/shop#1"]
     );
+}
+
+#[tokio::test]
+async fn sums_costs_per_profile_with_the_defaults_and_ranks_those_with_no_price_by_tokens() {
+    let ui = Fixture::new(vec![
+        run_started_under("e1", "r1", 1, "fast"),
+        run_ended("e2", "r1", 1, "finished", 1.0, "2026-12-13T10:10:00Z"),
+        run_started("e3", "r2", 2, "author", "2026-12-13T10:00:00Z"),
+        unpriced_run_ended("e4", "r2", 2, 42_000, "2026-12-13T10:20:00Z"),
+        run_started_under("e5", "r3", 3, "local"),
+        unpriced_run_ended("e6", "r3", 3, 50_000, "2026-12-13T10:20:00Z"),
+    ]);
+
+    let page = ui
+        .body("/api/v1/workspaces/acme/costs?groupBy=profile")
+        .await;
+
+    assert_eq!(ids(&page, "key"), ["fast", "local", "defaults"]);
+    assert_eq!(page["items"][1]["cost"]["usd"], Value::Null);
+    assert_eq!(page["items"][1]["cost"]["tokens"], 50_000);
+}
+
+#[tokio::test]
+async fn lists_the_profiles_that_spent_nothing_with_the_costs_per_profile() {
+    let ui = Fixture::new(Vec::new());
+
+    let page = ui
+        .body("/api/v1/workspaces/acme/costs?groupBy=profile")
+        .await;
+
+    assert_eq!(ids(&page, "key"), ["defaults", "fast"]);
+    assert_eq!(page["items"][0]["runs"], 0);
 }
 
 #[tokio::test]

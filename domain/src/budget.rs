@@ -1,9 +1,10 @@
-//! What a run uses, and the unit a budget counts it in: dollars or tokens.
+//! What a run uses, and the named budgets that bound it, in dollars.
 
-use std::fmt;
+use std::cmp::Ordering;
 use std::num::NonZeroU32;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::run::Usd;
 
@@ -67,149 +68,30 @@ impl std::iter::Sum for Usage {
 }
 
 impl Usage {
-    /// The usage counted in `unit`: `None` in dollars when its cost is `n/a`.
+    /// Whether it used all of `budget`: never without one, always when its cost is `n/a`.
     #[must_use]
-    pub fn in_unit(&self, unit: Unit) -> Option<Amount> {
-        match unit {
-            Unit::Usd => self.cost.map(Amount::Usd),
-            Unit::Tokens => Some(Amount::Tokens(self.tokens)),
-        }
-    }
-
-    /// Whether it used all of `budget`, or cannot be counted in its unit.
-    #[must_use]
-    pub fn spends(&self, budget: Amount) -> bool {
-        self.in_unit(budget.unit())
-            .is_none_or(|used| budget.minus(used).is_spent())
-    }
-}
-
-/// What a budget counts in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Unit {
-    #[default]
-    Usd,
-    Tokens,
-}
-
-impl fmt::Display for Unit {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Usd => "dollars",
-            Self::Tokens => "tokens",
+    pub fn spends(&self, budget: Option<Usd>) -> bool {
+        budget.is_some_and(|budget| {
+            self.cost
+                .is_none_or(|used| used.partial_cmp(&budget) != Some(Ordering::Less))
         })
     }
 }
 
-/// An amount of a budget, in its unit. The amounts of one budget all share its unit, so two
-/// amounts are only ever combined in the same unit.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Amount {
-    Usd(Usd),
-    Tokens(Tokens),
-}
+/// How many attempts a ticket gets, unless its workspace's defaults or its profile say
+/// otherwise.
+pub const DEFAULT_ATTEMPTS: NonZeroU32 = NonZeroU32::new(4).unwrap();
 
-impl Amount {
-    #[must_use]
-    pub fn unit(self) -> Unit {
-        match self {
-            Self::Usd(_) => Unit::Usd,
-            Self::Tokens(_) => Unit::Tokens,
-        }
-    }
-
-    /// Nothing, in `unit`.
-    #[must_use]
-    pub fn zero(unit: Unit) -> Self {
-        match unit {
-            Unit::Usd => Self::Usd(Usd::default()),
-            Unit::Tokens => Self::Tokens(Tokens::default()),
-        }
-    }
-
-    /// # Panics
-    ///
-    /// When the two amounts are in different units.
-    #[must_use]
-    pub fn plus(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Usd(a), Self::Usd(b)) => Self::Usd(a + b),
-            (Self::Tokens(a), Self::Tokens(b)) => Self::Tokens(a + b),
-            _ => panic!("{self} and {other} are in different units"),
-        }
-    }
-
-    /// What is left of `self` once `other` is taken out: down to zero tokens, below zero
-    /// dollars.
-    ///
-    /// # Panics
-    ///
-    /// When the two amounts are in different units.
-    #[must_use]
-    pub fn minus(self, other: Self) -> Self {
-        match (self, other) {
-            (Self::Usd(a), Self::Usd(b)) => Self::Usd(a - b),
-            (Self::Tokens(a), Self::Tokens(b)) => Self::Tokens(Tokens(a.0.saturating_sub(b.0))),
-            _ => panic!("{self} and {other} are in different units"),
-        }
-    }
-
-    /// The smaller of the two.
-    ///
-    /// # Panics
-    ///
-    /// When the two amounts are in different units.
-    #[must_use]
-    pub fn min(self, other: Self) -> Self {
-        if self.minus(other).is_spent() {
-            self
-        } else {
-            other
-        }
-    }
-
-    /// Whether nothing is left.
-    #[must_use]
-    pub fn is_spent(self) -> bool {
-        match self {
-            Self::Usd(usd) => usd.0 <= 0.0,
-            Self::Tokens(tokens) => tokens.0 == 0,
-        }
-    }
-
-    /// The amount as a JSON number: dollars with a fraction, tokens whole.
-    #[must_use]
-    pub fn number(self) -> serde_json::Number {
-        match self {
-            Self::Usd(usd) => {
-                serde_json::Number::from_f64(usd.0).unwrap_or_else(|| serde_json::Number::from(0))
-            }
-            Self::Tokens(tokens) => serde_json::Number::from(tokens.0),
-        }
-    }
-}
-
-impl fmt::Display for Amount {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Usd(usd) => write!(f, "${:.2}", usd.0),
-            Self::Tokens(tokens) => write!(f, "{} tokens", tokens.0),
-        }
-    }
-}
-
-/// What a ticket may spend, its amounts all in `unit`: every run of the ticket counts in it,
-/// whichever role it is.
+/// A named budget of a workspace, in dollars, which its defaults and its profiles pick: those
+/// that pick the same one share its day.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Budget {
-    pub unit: Unit,
-    /// Covers every attempt at a ticket.
-    pub per_ticket: Amount,
-    pub attempts: NonZeroU32,
-    /// What the tickets counted against this budget spend together in a day, UTC.
-    pub daily: Option<Amount>,
+    pub id: Uuid,
+    pub name: String,
+    /// Covers every run of a ticket, whichever role it is.
+    pub per_ticket: Option<Usd>,
+    /// What every ticket counted against this budget spends together in a day, UTC.
+    pub daily: Option<Usd>,
 }
 
 #[cfg(test)]
@@ -249,44 +131,38 @@ mod tests {
     }
 
     #[test]
-    fn counts_an_unpriced_usage_in_tokens() {
-        let usage = unpriced(150);
-
-        let amounts = [Unit::Tokens, Unit::Usd].map(|unit| usage.in_unit(unit));
-
-        assert_eq!(amounts, [Some(Amount::Tokens(Tokens(150))), None]);
-    }
-
-    #[test]
     fn spends_a_budget_once_it_reaches_it() {
-        let budget = Amount::Tokens(Tokens(1000));
+        let budget = Some(Usd(1.0));
 
-        let spent = [999, 1000, 1001].map(|tokens| unpriced(tokens).spends(budget));
+        let spent = [0.99, 1.0, 1.01].map(|usd| priced(1, usd).spends(budget));
 
         assert_eq!(spent, [false, true, true]);
     }
 
     #[test]
-    fn spends_a_dollar_budget_when_it_has_no_price() {
+    fn spends_a_budget_when_it_has_no_price() {
         let usage = unpriced(1);
 
-        let spent = usage.spends(Amount::Usd(Usd(10.0)));
+        let spent = usage.spends(Some(Usd(10.0)));
 
         assert!(spent);
     }
 
     #[test]
-    fn leaves_no_tokens_below_zero() {
-        let left = Amount::Tokens(Tokens(100)).minus(Amount::Tokens(Tokens(150)));
+    fn spends_a_budget_it_cannot_be_compared_with() {
+        let usage = priced(1, 0.5);
 
-        assert_eq!(left, Amount::Tokens(Tokens(0)));
+        let spent = usage.spends(Some(Usd(f64::NAN)));
+
+        assert!(spent);
     }
 
     #[test]
-    fn writes_tokens_as_a_whole_number_and_dollars_with_a_fraction() {
-        let numbers = [Amount::Tokens(Tokens(2_000_000)), Amount::Usd(Usd(10.0))]
-            .map(|a| serde_json::to_string(&a.number()).unwrap());
+    fn never_spends_an_absent_budget() {
+        let usages = [priced(1_000_000, 1000.0), unpriced(1_000_000)];
 
-        assert_eq!(numbers, ["2000000", "10.0"]);
+        let spent = usages.map(|usage| usage.spends(None));
+
+        assert_eq!(spent, [false, false]);
     }
 }

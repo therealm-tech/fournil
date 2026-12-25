@@ -4,13 +4,13 @@
 
 use std::collections::BTreeMap;
 
-use domain::budget::{Amount, Unit};
 use domain::config::{Component, OperatorConfig};
 use domain::run::Usd;
 use domain::secret::Secret;
 use store_postgres::Database;
+use store_postgres::budgets::BudgetSettings;
 use store_postgres::credentials::OpeningKey;
-use store_postgres::profiles::{Budget, ModelChoice, ModelRole, ProfileSettings};
+use store_postgres::profiles::{ModelChoice, ModelRole, ProfileSettings};
 use store_postgres::providers::{NewProvider, ProviderKind};
 
 use crate::sandbox::{ForgeSection, setting_or};
@@ -77,9 +77,21 @@ pub async fn seed(config: &OperatorConfig, forge: &ForgeSection, suffix: &str) {
         .await
         .unwrap()
         .id;
+    let budget = BudgetSettings {
+        name: "e2e",
+        per_ticket: Some(per_ticket()),
+        daily: Some(Usd(5.0)),
+    };
+    let budget = database
+        .budgets()
+        .create(workspace, budget)
+        .await
+        .unwrap()
+        .budget
+        .id;
     database
         .profiles()
-        .set_defaults(workspace, &defaults(provider))
+        .set_defaults(workspace, &defaults(provider, budget))
         .await
         .unwrap();
 }
@@ -95,23 +107,23 @@ fn credential() -> (ProviderKind, Secret) {
     (ProviderKind::ClaudeSubscription, Secret::new(token))
 }
 
-fn defaults(provider: uuid::Uuid) -> ProfileSettings {
+fn per_ticket() -> Usd {
+    let budget = setting_or("FOURNIL_E2E_TICKET_BUDGET", "1.0");
+    let amount = budget
+        .parse()
+        .unwrap_or_else(|_| panic!("FOURNIL_E2E_TICKET_BUDGET is not a number: {budget}"));
+    Usd(amount)
+}
+
+fn defaults(provider: uuid::Uuid, budget: uuid::Uuid) -> ProfileSettings {
     let model = setting_or("FOURNIL_E2E_MODEL", "claude-haiku-5-5");
     let model = model
         .strip_prefix("anthropic/")
         .unwrap_or(&model)
         .to_owned();
-    let budget = setting_or("FOURNIL_E2E_TICKET_BUDGET", "1.0");
-    let budget = Amount::Usd(Usd(budget.parse().unwrap_or_else(|_| {
-        panic!("FOURNIL_E2E_TICKET_BUDGET is not a number: {budget}")
-    })));
     ProfileSettings {
-        budget: Budget {
-            unit: Unit::Usd,
-            per_ticket: budget,
-            attempts: 2.try_into().unwrap(),
-            daily: Some(Amount::Usd(Usd(5.0))),
-        },
+        attempts: 2.try_into().unwrap(),
+        budget_id: Some(budget),
         models: ModelRole::ALL
             .into_iter()
             .map(|role| {

@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::sync::LazyLock;
 
-use domain::budget::{Amount, Unit};
-use domain::run::Usd;
 use sqlx::PgPool;
 
 use super::*;
@@ -11,7 +9,7 @@ use crate::MIGRATOR;
 use crate::accounts::Accounts;
 use crate::credentials::OpeningKey;
 use crate::credentials::tests::legacy_vectors::{self, Vector};
-use crate::profiles::{Budget, ModelChoice, ModelRole, ProfileSettings, Profiles};
+use crate::profiles::{ModelChoice, ModelRole, ProfileSettings, Profiles};
 use crate::workspaces::Workspaces;
 
 const HASH: &str =
@@ -73,12 +71,8 @@ pub(crate) async fn anthropic(
 /// The defaults' settings, every role on `provider`'s Opus.
 pub(crate) fn settings(provider: Uuid) -> ProfileSettings {
     ProfileSettings {
-        budget: Budget {
-            unit: Unit::Usd,
-            per_ticket: Amount::Usd(Usd(10.0)),
-            attempts: NonZeroU32::new(4).unwrap(),
-            daily: Some(Amount::Usd(Usd(80.0))),
-        },
+        attempts: NonZeroU32::new(4).unwrap(),
+        budget_id: None,
         models: ModelRole::ALL
             .into_iter()
             .map(|role| {

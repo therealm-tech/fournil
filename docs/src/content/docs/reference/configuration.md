@@ -17,7 +17,8 @@ is each workspace's, set in the UI (see [Models and budgets](/use/models-and-bud
   page: models and budgets belong to each workspace. A file that still has them moves them to a
   workspace before `fournil standalone` starts again: in the web UI, create a workspace, attach the
   repositories to it under *Admin* as an instance admin, add a model provider under *Model
-  providers*, and set the default models and budget under *Profiles*. Then remove the two
+  providers*, create a budget under *Budget*, and
+  set the default models and pick the budget under *Profiles*. Then remove the two
   sections from the file.
 - **Durations** are written as `30s`, `10m`, `1h`, `7d`, or combined, `1h 30m`.
 

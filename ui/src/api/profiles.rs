@@ -1,6 +1,5 @@
 //! The workspace's defaults, its profiles, and the rules both follow: every model is one its
-//! provider offers, and a dollar budget covers only models with a price, its own or those it
-//! follows.
+//! provider offers, and a budget covers only models with a price, its own or those it follows.
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -14,13 +13,11 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use domain::budget::{Amount, Tokens, Unit};
-use domain::run::Usd;
+use domain::budget::{Budget, DEFAULT_ATTEMPTS};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use serde_json::Number;
 use store_postgres::accounts::Window;
-use store_postgres::profiles::{Budget, ModelChoice, ModelRole, Profile, ProfileSettings};
+use store_postgres::profiles::{ModelChoice, ModelRole, Profile, ProfileSettings};
 use store_postgres::providers::{Provider, ProviderKind};
 use store_postgres::workspaces::WorkspaceRole;
 use uuid::Uuid;
@@ -128,7 +125,7 @@ impl Offer {
                 ));
             }
         }
-        if settings.budget.unit != Unit::Usd {
+        if settings.budget_id.is_none() {
             return Ok(());
         }
         for role in &ModelRole::ALL {
@@ -140,9 +137,10 @@ impl Offer {
                 && self.model(choice).is_some_and(|m| !m.priced())
             {
                 return Err((
-                    "budget",
+                    "budgetId",
                     format!(
-                        "counts dollars, and the {} model `{}` has no price: count it in tokens",
+                        "the {} model `{}` has no price: add its price, or leave the budget \
+                         unlimited",
                         role_name(*role),
                         choice.model
                     ),
@@ -150,34 +148,6 @@ impl Offer {
             }
         }
         Ok(())
-    }
-
-    /// The models without a price that `settings` runs with, its own or those it follows in
-    /// `defaults`, each once.
-    fn unpriced(
-        &self,
-        settings: &ProfileSettings,
-        defaults: Option<&ProfileSettings>,
-    ) -> Vec<UnpricedModelResponse> {
-        let mut unpriced: Vec<UnpricedModelResponse> = Vec::new();
-        for role in &ModelRole::ALL {
-            let choice = settings
-                .models
-                .get(role)
-                .or_else(|| defaults.and_then(|d| d.models.get(role)));
-            if let Some(choice) = choice
-                && self.model(choice).is_some_and(|m| !m.priced())
-            {
-                let model = UnpricedModelResponse {
-                    provider_name: self.provider_name(choice.provider_id).map(str::to_owned),
-                    model: choice.model.clone(),
-                };
-                if !unpriced.contains(&model) {
-                    unpriced.push(model);
-                }
-            }
-        }
-        unpriced
     }
 
     /// The names of what this offer breaks: `defaults` when they break, then each profile
@@ -218,32 +188,6 @@ pub(super) async fn all_profiles(
         .profiles(workspace, EVERYTHING)
         .await?
         .items)
-}
-
-/// What a budget counts in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub enum BudgetUnitResponse {
-    Usd,
-    Tokens,
-}
-
-impl From<Unit> for BudgetUnitResponse {
-    fn from(unit: Unit) -> Self {
-        match unit {
-            Unit::Usd => Self::Usd,
-            Unit::Tokens => Self::Tokens,
-        }
-    }
-}
-
-impl From<BudgetUnitResponse> for Unit {
-    fn from(unit: BudgetUnitResponse) -> Self {
-        match unit {
-            BudgetUnitResponse::Usd => Self::Usd,
-            BudgetUnitResponse::Tokens => Self::Tokens,
-        }
-    }
 }
 
 /// A model of one of the workspace's providers.
@@ -314,85 +258,58 @@ pub struct ProfileModelsResponse {
     pub reviewer: Option<ModelChoiceResponse>,
 }
 
-/// A profile's budget: its amounts are numbers in its unit, dollars or whole tokens.
-#[derive(Debug, Deserialize, JsonSchema, Validate)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BudgetRequest {
-    pub unit: BudgetUnitResponse,
-    /// Covers every attempt at a ticket.
-    pub per_ticket: Number,
-    #[validate(range(min = 1, max = 100))]
-    pub attempts: u32,
-    /// Across every ticket, per day.
-    pub per_day: Option<Number>,
+/// The attempts of a request that says nothing of them.
+fn default_attempts() -> u32 {
+    DEFAULT_ATTEMPTS.get()
 }
 
+fn attempts(attempts: u32) -> Result<NonZeroU32, ApiError> {
+    NonZeroU32::new(attempts).ok_or_else(|| ApiError::field("attempts", "one attempt at least"))
+}
+
+/// The budget the defaults or a profile pick.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct BudgetResponse {
-    pub unit: BudgetUnitResponse,
-    pub per_ticket: Number,
-    pub attempts: u32,
-    pub per_day: Option<Number>,
+pub struct PickedBudgetResponse {
+    pub id: String,
+    pub name: String,
+    /// `null` for no limit.
+    pub per_ticket_usd: Option<f64>,
+    /// `null` for no limit.
+    pub per_day_usd: Option<f64>,
 }
 
-impl From<&Budget> for BudgetResponse {
+impl From<&Budget> for PickedBudgetResponse {
     fn from(budget: &Budget) -> Self {
         Self {
-            unit: budget.unit.into(),
-            per_ticket: budget.per_ticket.number(),
-            attempts: budget.attempts.get(),
-            per_day: budget.daily.map(Amount::number),
+            id: budget.id.to_string(),
+            name: budget.name.clone(),
+            per_ticket_usd: budget.per_ticket.map(|usd| usd.0),
+            per_day_usd: budget.daily.map(|usd| usd.0),
         }
     }
 }
 
-/// `number` as an amount in `unit`: 422 on `budget` for a negative one, or a fraction of a
-/// token.
-fn amount(unit: Unit, number: &Number) -> Result<Amount, ApiError> {
-    let refused = |message: &str| ApiError::field("budget", message);
-    match unit {
-        Unit::Usd => number
-            .as_f64()
-            .filter(|usd| usd.is_finite() && *usd >= 0.0)
-            .map(|usd| Amount::Usd(Usd(usd)))
-            .ok_or_else(|| refused("amounts in dollars are zero or more")),
-        Unit::Tokens => number
-            .as_u64()
-            .map(|tokens| Amount::Tokens(Tokens(tokens)))
-            .ok_or_else(|| refused("amounts in tokens are whole numbers, zero or more")),
-    }
-}
-
-impl BudgetRequest {
-    fn budget(&self) -> Result<Budget, ApiError> {
-        let unit = Unit::from(self.unit);
-        let daily = self.per_day.as_ref();
-        Ok(Budget {
-            unit,
-            per_ticket: amount(unit, &self.per_ticket)?,
-            attempts: NonZeroU32::new(self.attempts)
-                .ok_or_else(|| ApiError::field("budget", "one attempt at least"))?,
-            daily: daily.map(|n| amount(unit, n)).transpose()?,
-        })
-    }
-}
-
-/// The default models and budget of the workspace, both replaced.
+/// The default models, attempts and budget of the workspace, all replaced.
 #[derive(Debug, Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateDefaultsRequest {
     #[validate(nested)]
     pub models: DefaultModelsRequest,
-    #[validate(nested)]
-    pub budget: BudgetRequest,
+    /// 4 when absent.
+    #[serde(default = "default_attempts")]
+    #[validate(range(min = 1, max = 100))]
+    pub attempts: u32,
+    /// One of the workspace's budgets; absent or `null`, its tickets spend without a limit.
+    pub budget_id: Option<Uuid>,
 }
 
 impl UpdateDefaultsRequest {
     fn settings(self) -> Result<ProfileSettings, ApiError> {
         let m = self.models;
         Ok(ProfileSettings {
-            budget: self.budget.budget()?,
+            attempts: attempts(self.attempts)?,
+            budget_id: self.budget_id,
             models: BTreeMap::from([
                 (ModelRole::SpecCheck, m.spec_check.into()),
                 (ModelRole::Author, m.author.into()),
@@ -432,20 +349,27 @@ pub struct CreateProfileRequest {
     #[serde(default)]
     #[validate(nested)]
     pub models: ProfileModelsRequest,
-    /// The defaults' budget when absent.
-    #[validate(nested)]
-    pub budget: Option<BudgetRequest>,
+    /// 4 when absent.
+    #[serde(default = "default_attempts")]
+    #[validate(range(min = 1, max = 100))]
+    pub attempts: u32,
+    /// One of the workspace's budgets; absent or `null`, its tickets spend without a limit.
+    pub budget_id: Option<Uuid>,
 }
 
-/// A profile's models and budget, both replaced. Its name stays.
+/// A profile's models, attempts and budget, all replaced. Its name stays.
 #[derive(Debug, Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateProfileRequest {
     #[serde(default)]
     #[validate(nested)]
     pub models: ProfileModelsRequest,
-    #[validate(nested)]
-    pub budget: BudgetRequest,
+    /// 4 when absent.
+    #[serde(default = "default_attempts")]
+    #[validate(range(min = 1, max = 100))]
+    pub attempts: u32,
+    /// One of the workspace's budgets; absent or `null`, its tickets spend without a limit.
+    pub budget_id: Option<Uuid>,
 }
 
 fn profile_models(models: ProfileModelsRequest) -> BTreeMap<ModelRole, ModelChoice> {
@@ -464,28 +388,10 @@ fn profile_models(models: ProfileModelsRequest) -> BTreeMap<ModelRole, ModelChoi
 pub struct DefaultsResponse {
     pub models: DefaultModelsResponse,
     /// `null` until the defaults are first set.
-    pub budget: Option<BudgetResponse>,
+    pub attempts: Option<u32>,
+    /// `null` when tickets without a profile spend without a limit.
+    pub budget: Option<PickedBudgetResponse>,
     pub updated_at: Option<Time>,
-}
-
-/// A model with no price, as a budget in tokens shows why it counts tokens.
-#[derive(Debug, PartialEq, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct UnpricedModelResponse {
-    pub provider_name: Option<String>,
-    pub model: String,
-}
-
-/// The budget of the defaults or of a profile.
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ProfileBudgetResponse {
-    /// `null` for the defaults, which tickets without a profile label use.
-    pub profile_name: Option<String>,
-    pub budget: BudgetResponse,
-    /// The models without a price it runs with, its own or those it follows: it cannot count
-    /// in dollars while they stay.
-    pub unpriced: Vec<UnpricedModelResponse>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -495,7 +401,9 @@ pub struct ProfileResponse {
     /// The label that gives a ticket this profile.
     pub label: String,
     pub models: ProfileModelsResponse,
-    pub budget: BudgetResponse,
+    pub attempts: u32,
+    /// `null` when its tickets spend without a limit.
+    pub budget: Option<PickedBudgetResponse>,
     pub created_at: Time,
     pub updated_at: Time,
 }
@@ -521,7 +429,8 @@ fn defaults_response(offer: &Offer, defaults: Option<&Profile>) -> DefaultsRespo
             author: model(ModelRole::Author),
             reviewer: model(ModelRole::Reviewer),
         },
-        budget: settings.map(|s| BudgetResponse::from(&s.budget)),
+        attempts: settings.map(|s| s.attempts.get()),
+        budget: defaults.and_then(|d| d.budget.as_ref()).map(Into::into),
         updated_at: defaults.map(|d| Time(d.updated_at)),
     }
 }
@@ -537,7 +446,8 @@ fn profile_response(offer: &Offer, profile: Profile) -> ProfileResponse {
             author: choice(offer, settings, ModelRole::Author),
             reviewer: choice(offer, settings, ModelRole::Reviewer),
         },
-        budget: (&settings.budget).into(),
+        attempts: settings.attempts.get(),
+        budget: profile.budget.as_ref().map(Into::into),
         created_at: Time(profile.created_at),
         updated_at: Time(profile.updated_at),
     }
@@ -562,44 +472,6 @@ async fn get_defaults(
         .await?;
     let offer = Offer::load(&state, seat.workspace.id).await?;
     Ok(Json(defaults_response(&offer, defaults.as_ref())))
-}
-
-async fn list_budgets(
-    State(state): State<AppState>,
-    seat: Seat,
-    Query(page): Query<PageQuery>,
-) -> Result<Json<Page<ProfileBudgetResponse>>, ApiError> {
-    seat.require(WorkspaceRole::Viewer)?;
-    page.validate()?;
-    let defaults = state
-        .auth()?
-        .accounts()
-        .profiles()
-        .defaults(seat.workspace.id)
-        .await?;
-    let profiles = all_profiles(&state, seat.workspace.id).await?;
-    let offer = Offer::load(&state, seat.workspace.id).await?;
-    let followed = defaults.as_ref().map(|d| &d.settings);
-    let mut rows: Vec<ProfileBudgetResponse> = defaults
-        .iter()
-        .map(|d| ProfileBudgetResponse {
-            profile_name: None,
-            budget: (&d.settings.budget).into(),
-            unpriced: offer.unpriced(&d.settings, None),
-        })
-        .collect();
-    rows.extend(profiles.into_iter().map(|p| {
-        let empty = ProfileSettings {
-            models: BTreeMap::new(),
-            ..p.settings.clone()
-        };
-        ProfileBudgetResponse {
-            unpriced: offer.unpriced(&p.settings, followed.or(Some(&empty))),
-            budget: (&p.settings.budget).into(),
-            profile_name: p.name,
-        }
-    }));
-    Ok(Json(page.page(rows, |row| row)))
 }
 
 async fn update_defaults(
@@ -632,7 +504,8 @@ async fn update_defaults(
     tracing::info!(
         user = %seat.caller.user.id,
         workspace = %seat.workspace.id,
-        "set the default models and budget"
+        budget = ?settings.budget_id,
+        "set the defaults"
     );
     Ok(Json(defaults_response(&offer, Some(&defaults))))
 }
@@ -704,22 +577,9 @@ async fn create_profile(
     seat.may_change(WorkspaceRole::Admin)?;
     let auth = from_ui(&state, &headers)?;
     let request = body(request)?;
-    let budget = match &request.budget {
-        Some(budget) => budget.budget()?,
-        None => {
-            auth.accounts()
-                .profiles()
-                .defaults(seat.workspace.id)
-                .await?
-                .ok_or_else(|| {
-                    ApiError::field("budget", "the workspace has no default budget to copy")
-                })?
-                .settings
-                .budget
-        }
-    };
     let settings = ProfileSettings {
-        budget,
+        attempts: attempts(request.attempts)?,
+        budget_id: request.budget_id,
         models: profile_models(request.models),
     };
     let offer = checked(&state, &seat, &settings).await?;
@@ -732,6 +592,7 @@ async fn create_profile(
         user = %seat.caller.user.id,
         workspace = %seat.workspace.id,
         profile = request.name,
+        budget = ?settings.budget_id,
         "created a profile"
     );
     Ok((StatusCode::CREATED, Json(profile_response(&offer, profile))))
@@ -748,7 +609,8 @@ async fn update_profile(
     let auth = from_ui(&state, &headers)?;
     let request = body(request)?;
     let settings = ProfileSettings {
-        budget: request.budget.budget()?,
+        attempts: attempts(request.attempts)?,
+        budget_id: request.budget_id,
         models: profile_models(request.models),
     };
     let offer = checked(&state, &seat, &settings).await?;
@@ -762,6 +624,7 @@ async fn update_profile(
         user = %seat.caller.user.id,
         workspace = %seat.workspace.id,
         profile = path.profile_name,
+        budget = ?settings.budget_id,
         "changed a profile"
     );
     Ok(Json(profile_response(&offer, profile)))
@@ -796,6 +659,9 @@ impl From<store_postgres::profiles::ProfileError> for ApiError {
             ProfileError::UnknownProvider => {
                 Self::field("models", "a provider is not one of the workspace's")
             }
+            ProfileError::UnknownBudget => {
+                Self::field("budgetId", "the budget is not one of the workspace's")
+            }
             ProfileError::Store(error) => error.into(),
         }
     }
@@ -803,8 +669,8 @@ impl From<store_postgres::profiles::ProfileError> for ApiError {
 
 const CHANGE: &str = "`forbidden` for a member or a viewer, `session-required` for an API \
                       token, `cross-site` for any page but the UI's own.";
-const RULES: &str = "`invalid`: a model its provider does not offer, or a dollar budget on a \
-                     model with no price, its own or one it follows.";
+const RULES: &str = "`invalid`: a model its provider does not offer, a budget the workspace \
+                     does not have, or one on a model with no price, its own or one it follows.";
 
 pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new()
@@ -812,8 +678,8 @@ pub fn routes() -> ApiRouter<AppState> {
             "/workspaces/{workspaceSlug}/defaults",
             get_with(get_defaults, |op| {
                 read(op.tag(TAG_PROFILES).summary("Read the defaults").description(
-                    "Owners and admins. The model of each role, and the budget of tickets with no \
-                     profile.",
+                    "Owners and admins. The model of each role, the attempts and the budget of \
+                     tickets with no profile.",
                 ))
             })
             .put_with(update_defaults, |op| {
@@ -823,25 +689,16 @@ pub fn routes() -> ApiRouter<AppState> {
                             op.tag(TAG_PROFILES)
                                 .summary("Replace the defaults")
                                 .description(
-                                    "Owners and admins. Every role's model, and the budget.",
+                                    "Owners and admins. Every role's model, the attempts and the budget.",
                                 )
                                 .security_requirement(SCHEME_SESSION),
                             CHANGE,
                         ),
                         RULES,
                     ),
-                    "`unpriced-profiles`: dollar profiles would follow a model with no price; \
+                    "`unpriced-profiles`: profiles with a budget would follow a model with no price; \
                      `detail` names them.",
                 )
-            }),
-        )
-        .api_route(
-            "/workspaces/{workspaceSlug}/budgets",
-            get_with(list_budgets, |op| {
-                read(op.tag(TAG_PROFILES).summary("List the budgets").description(
-                    "Every member and viewer. The defaults' budget first, then each profile's \
-                     by name, with the models without a price each runs with.",
-                ))
             }),
         )
         .api_route(
@@ -860,8 +717,7 @@ pub fn routes() -> ApiRouter<AppState> {
                             op.tag(TAG_PROFILES)
                                 .summary("Create a profile")
                                 .description(
-                                    "Owners and admins. Its name is fixed once created. Without \
-                                     a budget, it copies the defaults'.",
+                                    "Owners and admins. Its name is fixed once created.",
                                 )
                                 .security_requirement(SCHEME_SESSION)
                                 .response::<201, Json<ProfileResponse>>(),
@@ -886,7 +742,7 @@ pub fn routes() -> ApiRouter<AppState> {
                 problem::<422>(
                     problem::<403>(
                         op.tag(TAG_PROFILES)
-                            .summary("Replace a profile's models and budget")
+                            .summary("Replace a profile's models, attempts and budget")
                             .description("Owners and admins. Its name stays.")
                             .security_requirement(SCHEME_SESSION),
                         CHANGE,

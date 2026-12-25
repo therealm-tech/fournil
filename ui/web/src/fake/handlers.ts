@@ -1,6 +1,8 @@
 import { HttpResponse, http } from "msw";
 import type {
+  BudgetResponse,
   CostGroupResponse,
+  CreateBudgetRequest,
   CreatedTokenResponse,
   CreateForgeConnectionRequest,
   CreateModelProviderRequest,
@@ -22,7 +24,6 @@ import type {
   ModelResponse,
   Page,
   ProblemResponse,
-  ProfileBudgetResponse,
   ProfileResponse,
   ProjectResponse,
   RepositoryResponse,
@@ -33,6 +34,7 @@ import type {
   TicketSummaryResponse,
   TokenResponse,
   TranscriptEntryResponse,
+  UpdateBudgetRequest,
   UpdateDefaultsRequest,
   UpdateForgeConnectionRequest,
   UpdateModelProviderRequest,
@@ -43,7 +45,7 @@ import type {
   WorkspaceRole,
 } from "../api/types";
 import { managesMember, managesWorkspace } from "../roles";
-import { sumCosts } from "../spend";
+import { NO_COST, sumCosts } from "../spend";
 import type { FakeData } from "./data";
 
 const W = "/api/v1/workspaces/:slug";
@@ -160,6 +162,22 @@ export function createHandlers(data: FakeData) {
 
   const providersOf = (id: string) => data.modelProviders[id] ?? [];
   const connectionsOf = (id: string) => data.forgeConnections[id] ?? [];
+  const budgetsOf = (id: string): BudgetResponse[] =>
+    (data.budgets[id] ?? []).map((budget) => ({
+      ...budget,
+      usedByDefaults: data.defaults[id]?.budget?.id === budget.id,
+      profileNames: (data.profiles[id] ?? [])
+        .filter((profile) => profile.budget?.id === budget.id)
+        .map(({ name }) => name),
+    }));
+
+  const picked = (id: string, budgetId: string | null | undefined) => {
+    const budget = data.budgets[id]?.find((candidate) => candidate.id === budgetId);
+    if (budget === undefined) return null;
+    const { name, perTicketUsd, perDayUsd } = budget;
+    return { id: budget.id, name, perTicketUsd, perDayUsd };
+  };
+
   const profilesOf = (id: string) => data.profiles[id] ?? [];
 
   const offered = (provider: ModelProviderResponse): ModelResponse[] =>
@@ -490,45 +508,68 @@ export function createHandlers(data: FakeData) {
     http.get(`${W}/budgets`, ({ params, request }) => {
       const found = workspace(params);
       if (found === undefined) return notFound("workspace");
-      const defaults = data.defaults[found.id];
-      const unpricedOnce = (choices: (ModelChoiceResponse | null | undefined)[]) =>
-        choices.flatMap((choice) => {
-          const provider = providersOf(found.id).find((p) => p.id === choice?.providerId);
-          const model = provider && offered(provider).find((m) => m.id === choice?.model);
-          return provider &&
-            model &&
-            (model.inputUsdPerMtok == null || model.outputUsdPerMtok == null)
-            ? [{ providerName: provider.name, model: model.id }]
-            : [];
-        });
-      const unpriced = (choices: (ModelChoiceResponse | null | undefined)[]) =>
-        unpricedOnce(choices).filter(
-          (found, index, all) =>
-            all.findIndex(
-              (other) => other.providerName === found.providerName && other.model === found.model,
-            ) === index,
-        );
-      const rows: ProfileBudgetResponse[] = [
-        ...(defaults?.budget
-          ? [
-              {
-                profileName: null,
-                budget: defaults.budget,
-                unpriced: unpriced(Object.values(defaults.models)),
-              },
-            ]
-          : []),
-        ...profilesOf(found.id).map((profile) => ({
-          profileName: profile.name,
-          budget: profile.budget,
-          unpriced: unpriced(
-            (["specCheck", "author", "reviewer"] as const).map(
-              (role) => profile.models[role] ?? defaults?.models[role],
-            ),
-          ),
-        })),
+      return HttpResponse.json<Page<BudgetResponse>>(
+        paginate(budgetsOf(found.id), new URL(request.url)),
+      );
+    }),
+
+    http.post(`${W}/budgets`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const body = (await request.json()) as CreateBudgetRequest;
+      if (budgetsOf(found.id).some((budget) => budget.name === body.name)) {
+        return problem(409, "name-taken");
+      }
+      const now = new Date().toISOString();
+      const created: BudgetResponse = {
+        id: crypto.randomUUID(),
+        name: body.name,
+        perTicketUsd: body.perTicketUsd ?? null,
+        perDayUsd: body.perDayUsd ?? null,
+        spentToday: NO_COST,
+        usedByDefaults: false,
+        profileNames: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+      data.budgets[found.id] = [...budgetsOf(found.id), created];
+      return HttpResponse.json(created, { status: 201 });
+    }),
+
+    http.put(`${W}/budgets/:budgetId`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const body = (await request.json()) as UpdateBudgetRequest;
+      const id = String(params.budgetId);
+      data.budgets[found.id] = budgetsOf(found.id).map((budget) =>
+        budget.id === id
+          ? {
+              ...budget,
+              name: body.name,
+              perTicketUsd: body.perTicketUsd ?? null,
+              perDayUsd: body.perDayUsd ?? null,
+              updatedAt: new Date().toISOString(),
+            }
+          : budget,
+      );
+      const changed = budgetsOf(found.id).find((budget) => budget.id === id);
+      return changed ? HttpResponse.json(changed) : notFound("budget");
+    }),
+
+    http.delete(`${W}/budgets/:budgetId`, ({ params }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const budget = budgetsOf(found.id).find(({ id }) => id === String(params.budgetId));
+      const holders = [
+        ...(budget?.usedByDefaults ? ["defaults"] : []),
+        ...(budget?.profileNames ?? []),
       ];
-      return HttpResponse.json<Page<ProfileBudgetResponse>>(paginate(rows, new URL(request.url)));
+      if (holders.length > 0) return problem(409, "budget-in-use", holders.join(", "));
+      data.budgets[found.id] = budgetsOf(found.id).filter((other) => other !== budget);
+      return noContent();
     }),
 
     http.get(`${W}/defaults`, ({ params }) => {
@@ -538,6 +579,7 @@ export function createHandlers(data: FakeData) {
       return HttpResponse.json<DefaultsResponse>(
         data.defaults[found.id] ?? {
           models: { specCheck: null, author: null, reviewer: null },
+          attempts: null,
           budget: null,
           updatedAt: null,
         },
@@ -555,12 +597,8 @@ export function createHandlers(data: FakeData) {
           author: chosen(found, body.models.author),
           reviewer: chosen(found, body.models.reviewer),
         },
-        budget: {
-          unit: body.budget.unit,
-          perTicket: body.budget.perTicket,
-          attempts: body.budget.attempts,
-          perDay: body.budget.perDay ?? null,
-        },
+        attempts: body.attempts ?? 4,
+        budget: picked(found.id, body.budgetId),
         updatedAt: new Date().toISOString(),
       };
       data.defaults[found.id] = saved;
@@ -584,14 +622,13 @@ export function createHandlers(data: FakeData) {
       if (profilesOf(found.id).some((profile) => profile.name === body.name)) {
         return problem(409, "name-taken");
       }
-      const budget = body.budget ?? data.defaults[found.id]?.budget;
-      if (!budget) return problem(422, "invalid", "budget: the workspace has no default budget");
       const now = new Date().toISOString();
       const created: ProfileResponse = {
         name: body.name,
         label: `fournil::profile::${body.name}`,
         models: profileModels(found, body.models),
-        budget,
+        attempts: body.attempts ?? 4,
+        budget: picked(found.id, body.budgetId),
         createdAt: now,
         updatedAt: now,
       };
@@ -607,7 +644,8 @@ export function createHandlers(data: FakeData) {
       if (profile === undefined) return notFound("profile");
       const body = (await request.json()) as UpdateProfileRequest;
       profile.models = profileModels(found, body.models);
-      profile.budget = body.budget;
+      profile.attempts = body.attempts ?? 4;
+      profile.budget = picked(found.id, body.budgetId);
       profile.updatedAt = new Date().toISOString();
       return HttpResponse.json(profile);
     }),
@@ -838,8 +876,13 @@ export function createHandlers(data: FakeData) {
       return HttpResponse.json<Page<EventResponse>>(paginate(events, url));
     }),
 
-    http.get(`${W}/costs`, ({ request }) => {
+    http.get(`${W}/costs`, ({ params, request }) => {
       const url = new URL(request.url);
+      if (url.searchParams.get("groupBy") === "profile") {
+        const profiles = profilesOf(workspace(params)?.id ?? "").map(({ name }) => name);
+        const none = ["defaults", ...profiles].map((key) => ({ key, cost: NO_COST, runs: 0 }));
+        return HttpResponse.json<Page<CostGroupResponse>>(paginate(none, url));
+      }
       const since = url.searchParams.get("since");
       const runs = data.runs.filter((r) => since === null || r.startedAt >= since);
       const keyOf = (run: RunResponse) =>

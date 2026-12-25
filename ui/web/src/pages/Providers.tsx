@@ -78,7 +78,7 @@ function DeclaredModels({
   return (
     <fieldset className="stack-l">
       <legend>Models</legend>
-      <p className="meta">Prices in $ per million tokens, optional. A dollar budget needs them.</p>
+      <p className="meta">Prices in $ per million tokens, optional. A budget needs them.</p>
       {models.map((model, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: rows have no identity until typed
         <div key={index} className="filters">

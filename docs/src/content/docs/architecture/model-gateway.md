@@ -45,7 +45,7 @@ under the provider's own paths: `/models/anthropic/v1/messages` for the Anthropi
 
 The token reaches the run's model alone, through the gateway alone, until the run ends or spends
 its budget. The agent can still read it, like anything in its environment, and leak it: another
-run that gets it spends the first one's budget while it lasts.
+run that gets it spends the first one's budget while it lasts, or without a limit when it has none.
 
 ## Checking a call
 
@@ -76,6 +76,9 @@ output its limit allows. It is let in only while what the run used and what its 
 reserved leave its budget unspent: a run that its other calls hold back gets a 429, which pi
 retries, as it does past 8 calls under way. A run thus spends one call's reservation past its
 budget, plus what the input estimate misses.
+
+A run without a budget reserves and counts the same way, its calls under way capped at 8 too, and
+is never refused for what it spent.
 
 The gateway then swaps the token for the workspace's credential, an `x-api-key` or a bearer, and
 makes the call in a task of its own, following no redirect, which streams the answer back and
@@ -134,7 +137,7 @@ port and `fournil standalone` alone on its control port.
 
 | Call | What it does |
 | --- | --- |
-| `PUT /runs/{run}` | lets a run in, with its model, its credential and its budget |
+| `PUT /runs/{run}` | lets a run in, with its model, its credential and its budget, or the word that it has none: a call that says neither is refused |
 | `GET /runs/{run}/usage` | answers once the run's usage differs from what the caller knows, or with a 204 after 25 seconds, and a 404 once the run is closed |
 | `DELETE /runs/{run}` | closes the run and returns what it used, or a 404 for a run the gateway does not know |
 

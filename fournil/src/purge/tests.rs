@@ -35,6 +35,7 @@ fn run(id: &str, workspace: Option<Uuid>, hour: i64) -> Manifest {
         charge: workspace.map(|workspace| Charge {
             workspace,
             profile: None,
+            budget: None,
         }),
         model: Model("m".into()),
         base: CommitId("base".into()),

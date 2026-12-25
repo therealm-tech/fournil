@@ -69,7 +69,7 @@ impl From<ModelProviderKindResponse> for ProviderKind {
 }
 
 /// A model and its prices in US dollars per million tokens; `null` for a price nobody gave.
-/// A dollar budget takes only a model with both.
+/// A budget takes only a model with both.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelResponse {
@@ -410,7 +410,7 @@ async fn get_provider(
 }
 
 /// The defaults and profiles that `change` would leave on a model the provider no longer
-/// offers, or on one with no price under a dollar budget.
+/// offers, or on one with no price under a budget.
 async fn broken_by(
     state: &AppState,
     seat: &Seat,

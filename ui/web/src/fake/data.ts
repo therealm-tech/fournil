@@ -1,4 +1,5 @@
 import type {
+  BudgetResponse,
   DefaultsResponse,
   EventResponse,
   ForgeConnectionResponse,
@@ -58,12 +59,15 @@ export interface FakeData {
   anthropicModels: ModelResponse[];
   /** By workspace id; absent until they are set. */
   defaults: Record<string, DefaultsResponse>;
+  /** By workspace id; what picks each is read from the defaults and the profiles. */
+  budgets: Record<string, BudgetResponse[]>;
   /** By workspace id. */
   profiles: Record<string, ProfileResponse[]>;
 }
 
 export const ANTHROPIC_PROVIDER = "0193c4e2-0000-7000-8000-0000000000e1";
 export const LOCAL_PROVIDER = "0193c4e2-0000-7000-8000-0000000000e2";
+export const STANDARD_BUDGET = "0193c4e2-0000-7000-8000-0000000000b1";
 
 const PROJECT = "shop";
 
@@ -150,7 +154,7 @@ export function makeTicket(
     attempts: { used: 0, limit: 4 },
     cost: { usd: 0, tokens: 0, unpricedRuns: 0, complete: true },
     profileName: null,
-    budget: { usd: 10 },
+    budgetUsd: 10,
     activeRunId: null,
     dependsOn: [],
     attention: null,
@@ -249,7 +253,7 @@ export function sampleData(): FakeData {
       attempts: { used: 1, limit: 4 },
       cost: { usd: null, tokens: 410000, unpricedRuns: 1, complete: false },
       profileName: "local",
-      budget: { tokens: 2_000_000 },
+      budgetUsd: null,
       activeRunId: runId("2c9e41"),
     }),
     makeTicket("api", 141, "Rate-limit login attempts", {
@@ -538,9 +542,25 @@ export function sampleData(): FakeData {
           author: anthropic("claude-opus-5-5"),
           reviewer: anthropic("claude-opus-5-5"),
         },
-        budget: { unit: "usd", perTicket: 10, attempts: 4, perDay: 80 },
+        attempts: 4,
+        budget: { id: STANDARD_BUDGET, name: "standard", perTicketUsd: 10, perDayUsd: 80 },
         updatedAt: minutesAgo(5 * 24 * 60),
       },
+    },
+    budgets: {
+      [ACME]: [
+        {
+          id: STANDARD_BUDGET,
+          name: "standard",
+          perTicketUsd: 10,
+          perDayUsd: 80,
+          spentToday: { usd: 12.5, tokens: 900_000, unpricedRuns: 0, complete: true },
+          usedByDefaults: true,
+          profileNames: [],
+          createdAt: minutesAgo(9 * 24 * 60),
+          updatedAt: minutesAgo(9 * 24 * 60),
+        },
+      ],
     },
     profiles: {
       [ACME]: [
@@ -559,7 +579,8 @@ export function sampleData(): FakeData {
               model: "qwen3-coder-30b",
             },
           },
-          budget: { unit: "tokens", perTicket: 2_000_000, attempts: 4, perDay: 5_000_000 },
+          attempts: 4,
+          budget: null,
           createdAt: minutesAgo(9 * 24 * 60),
           updatedAt: minutesAgo(9 * 24 * 60),
         },
@@ -673,10 +694,9 @@ export function sampleData(): FakeData {
         repositories: 3,
         defaultModels: true,
         budgets: {
-          unit: "usd",
-          perTicket: { usd: 10 },
           attempts: 4,
-          daily: { usd: 50 },
+          perTicketUsd: 10,
+          perDayUsd: 50,
         },
       },
     ],

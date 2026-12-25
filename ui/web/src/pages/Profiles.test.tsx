@@ -4,7 +4,7 @@ import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
 import { server } from "../../test/setup";
-import { ANTHROPIC_PROVIDER, LOCAL_PROVIDER, sampleData } from "../fake/data";
+import { ANTHROPIC_PROVIDER, LOCAL_PROVIDER, STANDARD_BUDGET, sampleData } from "../fake/data";
 
 const PROFILES = "/w/acme/profiles";
 
@@ -25,7 +25,7 @@ describe("Profiles", () => {
     expect(local.getAllByRole("cell")[2]).toHaveTextContent("default claude-opus-5-5");
   });
 
-  it("creates a profile with the default budget filled in", async () => {
+  it("creates a profile with four attempts and the budget it picks", async () => {
     let sent: unknown;
     server.use(
       http.post("/api/v1/workspaces/:slug/profiles", async ({ request }) => {
@@ -42,6 +42,10 @@ describe("Profiles", () => {
       form.getByLabelText("Author"),
       `${ANTHROPIC_PROVIDER}/claude-haiku-5-5`,
     );
+    await user.selectOptions(
+      await form.findByLabelText("Budget"),
+      await form.findByRole("option", { name: "standard · $10.00 per ticket, $80.00 per day" }),
+    );
 
     await user.click(form.getByRole("button", { name: "Create profile" }));
 
@@ -49,7 +53,8 @@ describe("Profiles", () => {
       expect(sent).toEqual({
         name: "fast",
         models: { author: { providerId: ANTHROPIC_PROVIDER, model: "claude-haiku-5-5" } },
-        budget: { unit: "usd", perTicket: 10, attempts: 4, perDay: 80 },
+        attempts: 4,
+        budgetId: STANDARD_BUDGET,
       }),
     );
   });
@@ -111,7 +116,7 @@ function defaults() {
 }
 
 describe("Workspace defaults", () => {
-  it("saves the model of each role and the budget", async () => {
+  it("saves the model of each role, the attempts and no budget", async () => {
     const captured = capturePut();
     const user = userEvent.setup();
     renderAt(PROFILES);
@@ -120,21 +125,22 @@ describe("Workspace defaults", () => {
       defaults().getByLabelText("Author"),
       `${LOCAL_PROVIDER}/qwen3-coder-30b`,
     );
-    await user.click(defaults().getByRole("radio", { name: "Tokens" }));
-    await user.clear(defaults().getByLabelText("Per ticket"));
-    await user.type(defaults().getByLabelText("Per ticket"), "2000000");
+    await user.clear(defaults().getByLabelText("Attempts"));
+    await user.type(defaults().getByLabelText("Attempts"), "2");
+    await user.selectOptions(defaults().getByLabelText("Budget"), "Unlimited");
 
     await user.click(defaults().getByRole("button", { name: "Save" }));
 
     await waitFor(() =>
       expect(captured.sent).toMatchObject({
         models: { author: { providerId: LOCAL_PROVIDER, model: "qwen3-coder-30b" } },
-        budget: { unit: "tokens", perTicket: 2_000_000, attempts: 4, perDay: 80 },
+        attempts: 2,
+        budgetId: null,
       }),
     );
   });
 
-  it("suggests haiku and opus, and $10 a ticket, for defaults never set", async () => {
+  it("suggests haiku, opus and four attempts for defaults never set", async () => {
     const data = sampleData();
     data.defaults = {};
     const user = userEvent.setup();
@@ -152,12 +158,8 @@ describe("Workspace defaults", () => {
           author: anthropic("claude-opus-5-5"),
           reviewer: anthropic("claude-opus-5-5"),
         },
-        budget: {
-          unit: "usd",
-          perTicket: 10,
-          attempts: 4,
-          perDay: 80,
-        },
+        attempts: 4,
+        budgetId: null,
       }),
     );
   });
@@ -175,7 +177,7 @@ describe("Workspace defaults", () => {
     );
   });
 
-  it("names the dollar profiles a model with no price would break", async () => {
+  it("names the profiles with a budget a model with no price would break", async () => {
     server.use(
       http.put("/api/v1/workspaces/:slug/defaults", () =>
         HttpResponse.json(

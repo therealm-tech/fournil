@@ -1,14 +1,13 @@
 import { useId } from "react";
 import { ApiError } from "../api/client";
-import { useModelProviders, useProviderModels } from "../api/models";
+import { useBudgets, useModelProviders, useProviderModels } from "../api/models";
 import type {
-  BudgetUnit,
   ModelChoiceRequest,
   ModelChoiceResponse,
   ModelProviderResponse,
   ModelResponse,
 } from "../api/types";
-import { type BudgetDraft, priced } from "../models";
+import { describeBudget, priced, type TermsDraft } from "../models";
 import { minutes } from "./Login";
 import { Failure } from "./states";
 
@@ -96,88 +95,50 @@ export function ModelSelect({
   );
 }
 
-const UNITS: readonly { unit: BudgetUnit; label: string }[] = [
-  { unit: "usd", label: "Dollars" },
-  { unit: "tokens", label: "Tokens" },
-];
-
-function Amount({
-  label,
-  value,
-  unit,
-  required,
-  onChange,
-}: {
-  label: string;
-  value: string;
-  /** `undefined` for a count of attempts. */
-  unit: BudgetUnit | undefined;
-  required?: boolean;
-  onChange: (value: string) => void;
-}) {
-  const id = useId();
-  return (
-    <div className="field fit">
-      <label htmlFor={id}>{label}</label>
-      <input
-        id={id}
-        type="number"
-        inputMode={unit === "usd" ? "decimal" : "numeric"}
-        min={unit === undefined ? 1 : 0}
-        max={unit === undefined ? 100 : undefined}
-        step={unit === "usd" ? "0.01" : "1"}
-        required={required}
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      />
-    </div>
-  );
-}
-
-/** A budget's unit and amounts. */
-export function BudgetFields({
+/** The attempts of a ticket, and the budget it counts in. */
+export function TermsFields({
   draft,
   onChange,
 }: {
-  draft: BudgetDraft;
-  onChange: (draft: BudgetDraft) => void;
+  draft: TermsDraft;
+  onChange: (draft: TermsDraft) => void;
 }) {
-  const set = (field: keyof BudgetDraft) => (value: string) =>
-    onChange({ ...draft, [field]: value });
+  const budgets = useBudgets();
+  const attemptsId = useId();
+  const budgetId = useId();
   return (
-    <fieldset className="stack-l">
-      <legend>Budget</legend>
-      <div className="row" role="radiogroup" aria-label="Unit">
-        {UNITS.map(({ unit, label }) => (
-          <label key={unit} className="row">
-            <input
-              type="radio"
-              name="unit"
-              checked={draft.unit === unit}
-              onChange={() => onChange({ ...draft, unit })}
-            />
-            {label}
-          </label>
-        ))}
-      </div>
-      <div className="filters">
-        <Amount
-          label="Per ticket"
-          value={draft.perTicket}
-          unit={draft.unit}
+    <div className="filters">
+      <div className="field fit">
+        <label htmlFor={attemptsId}>Attempts</label>
+        <input
+          id={attemptsId}
+          type="number"
+          inputMode="numeric"
+          min={1}
+          max={100}
           required
-          onChange={set("perTicket")}
-        />
-        <Amount
-          label="Attempts"
           value={draft.attempts}
-          unit={undefined}
-          required
-          onChange={set("attempts")}
+          onChange={(event) => onChange({ ...draft, attempts: event.target.value })}
         />
-        <Amount label="Per day" value={draft.perDay} unit={draft.unit} onChange={set("perDay")} />
       </div>
-    </fieldset>
+      <div className="field">
+        <label htmlFor={budgetId}>Budget</label>
+        <select
+          id={budgetId}
+          disabled={budgets.data === undefined}
+          value={draft.budgetId}
+          onChange={(event) => onChange({ ...draft, budgetId: event.target.value })}
+        >
+          <option value="">Unlimited</option>
+          {budgets.data?.map((budget) => (
+            <option key={budget.id} value={budget.id}>
+              {describeBudget(budget)}
+            </option>
+          ))}
+        </select>
+      </div>
+      {budgets.error ? <Failure error={budgets.error} /> : null}
+    </div>
   );
 }
 
@@ -187,7 +148,9 @@ const FIELDS: Record<string, string> = {
   url: "URL",
   manifestCode: "GitHub",
   models: "Models",
-  budget: "Budget",
+  budgetId: "Budget",
+  perTicketUsd: "Per ticket",
+  perDayUsd: "Per day",
   name: "Name",
 };
 
@@ -209,8 +172,10 @@ export function ModelFailure({ error }: { error: unknown }) {
           return "This name is taken. Choose another.";
         case "provider-in-use":
           return `In use by ${error.detail ?? "the defaults or a profile"}. Move them to another model first.`;
+        case "budget-in-use":
+          return `In use by ${error.detail ?? "the defaults or a profile"}. Give them another budget first.`;
         case "unpriced-profiles":
-          return `Dollar profiles would follow a model with no price: ${error.detail ?? ""}.`;
+          return `Profiles with a budget would follow a model with no price: ${error.detail ?? ""}.`;
         case "credential-unreadable":
           return "The stored credential no longer opens with the operator's key. Enter it again.";
         case "provider-unavailable":

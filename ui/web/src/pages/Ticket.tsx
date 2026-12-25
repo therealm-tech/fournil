@@ -11,7 +11,7 @@ import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { summarize } from "../events";
 import { href } from "../filters";
-import { budget, outOf, ROLE_LABELS, when } from "../format";
+import { outOf, outOfUsd, ROLE_LABELS, when } from "../format";
 
 function HistoryLine({ event }: { event: EventResponse }) {
   const now = useNow(60_000);
@@ -124,10 +124,10 @@ function Aside({ ticket }: { ticket: TicketResponse }) {
         <h2>Budget</h2>
         <div className="stack">
           <span className="stat-value num">
-            <Cost cost={ticket.cost} />{" "}
-            {ticket.budget && <span className="meta-l">of {budget(ticket.budget)}</span>}
+            <Cost cost={ticket.cost} />
+            <span className="meta-l">{outOfUsd(ticket.budgetUsd)}</span>
           </span>
-          <BudgetBar cost={ticket.cost} limit={ticket.budget} />
+          <BudgetBar cost={ticket.cost} limitUsd={ticket.budgetUsd} />
           <span className="meta">Estimated cost</span>
         </div>
         <dl className="kv">

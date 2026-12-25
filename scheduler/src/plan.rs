@@ -3,11 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::num::NonZeroU32;
 
 use domain::budget::Budget;
 use domain::lifecycle::Trigger;
 use domain::outcome::Role;
-use domain::run::Charge;
+use domain::run::{Charge, Usd};
 use domain::ticket::Issue;
 use domain::workspace::{Defaults, ModelChoice, Workspace};
 
@@ -19,7 +20,9 @@ pub struct Plan<'w> {
     /// `None` for the defaults.
     pub profile: Option<&'w str>,
     profile_models: Option<&'w BTreeMap<Role, ModelChoice>>,
-    pub budget: &'w Budget,
+    pub attempts: NonZeroU32,
+    /// `None` for no limit.
+    pub budget: Option<&'w Budget>,
 }
 
 impl<'w> Plan<'w> {
@@ -30,12 +33,19 @@ impl<'w> Plan<'w> {
         own.or_else(|| self.defaults.models.get(&role))
     }
 
-    /// The budget every run of the ticket counts against, whichever role it is.
+    /// The most every run of the ticket may spend together, whichever role it is.
+    #[must_use]
+    pub fn per_ticket(&self) -> Option<Usd> {
+        self.budget.and_then(|budget| budget.per_ticket)
+    }
+
+    /// What every run of the ticket counts against, whichever role it is.
     #[must_use]
     pub fn charge(&self) -> Charge {
         Charge {
             workspace: self.workspace.id,
             profile: self.profile.map(str::to_owned),
+            budget: self.budget.map(|budget| budget.id),
         }
     }
 }
@@ -97,7 +107,8 @@ pub fn resolve<'w>(
                 defaults,
                 profile: None,
                 profile_models: None,
-                budget: &defaults.budget,
+                attempts: defaults.attempts,
+                budget: defaults.budget.as_ref(),
             });
         }
         (Some(name), None) => *name,
@@ -116,6 +127,7 @@ pub fn resolve<'w>(
         defaults,
         profile: Some(name),
         profile_models: Some(&profile.models),
-        budget: &profile.budget,
+        attempts: profile.attempts,
+        budget: profile.budget.as_ref(),
     })
 }

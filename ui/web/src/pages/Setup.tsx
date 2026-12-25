@@ -1,16 +1,12 @@
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Navigate, useNavigate } from "react-router";
-import { useDefaults, useModelProviders, useSaveDefaults } from "../api/models";
+import { useBudgets, useDefaults, useModelProviders, useSaveDefaults } from "../api/models";
 import { useRepositoryCount, useSession } from "../api/queries";
-import type { DefaultsResponse } from "../api/types";
+import type { BudgetResponse, DefaultsResponse } from "../api/types";
 import { AttachRepository } from "../components/AttachRepository";
-import {
-  budgetDraft,
-  DefaultModelFields,
-  defaultsRequest,
-  initialModels,
-} from "../components/Defaults";
-import { BudgetFields, type Choice, ModelFailure, useChoices } from "../components/models";
+import { BudgetForm, draftOf } from "../components/budgets";
+import { areSet, DefaultModelFields, defaultsRequest, initialModels } from "../components/Defaults";
+import { type Choice, ModelFailure, useChoices } from "../components/models";
 import { FORGE_KIND_LABELS } from "../components/repository";
 import {
   isSetupStep,
@@ -21,6 +17,7 @@ import {
 } from "../components/SetupSteps";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { useFilters } from "../filters";
+import { SUGGESTED_BUDGET, termsDraft } from "../models";
 import { useWorkspace, workspaceHome } from "../workspace";
 import { AddProvider } from "./Providers";
 
@@ -142,7 +139,7 @@ function ProviderStep({ onNext }: StepProps) {
   );
 }
 
-/** Saves the models with the budget the defaults have, or the proposed one: the next step edits it. */
+/** Saves the models, and leaves the budget as it is: the next step sets it. */
 function ModelsForm({
   current,
   choices,
@@ -154,7 +151,7 @@ function ModelsForm({
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    const request = defaultsRequest(models, budgetDraft(current.budget));
+    const request = defaultsRequest(models, termsDraft(current));
     if (request) save.mutate(request, { onSuccess: onNext });
   };
 
@@ -194,38 +191,48 @@ function ModelsStep(props: StepProps) {
   );
 }
 
-function BudgetForm({ current, onFinish }: StepProps & { current: DefaultsResponse }) {
+/** Gives the defaults a budget of their own, or changes the one they have. */
+function DefaultBudgetForm({ current, onFinish }: StepProps & { current: DefaultsResponse }) {
   const save = useSaveDefaults();
-  const [budget, setBudget] = useState(() => budgetDraft(current.budget));
+  const budgets = useBudgets();
+  const [created, setCreated] = useState<BudgetResponse>();
+  const budget = created ?? budgets.data?.find(({ id }) => id === current.budget?.id);
+  if (budgets.data === undefined) return <Loading />;
 
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    const request = defaultsRequest(initialModels(current, []), budget);
+  const pick = (saved: BudgetResponse) => {
+    setCreated(saved);
+    const terms = { ...termsDraft(current), budgetId: saved.id };
+    const request = defaultsRequest(initialModels(current, []), terms);
     if (request) save.mutate(request, { onSuccess: onFinish });
   };
 
   return (
-    <form className="stack-l" onSubmit={submit}>
-      <BudgetFields draft={budget} onChange={setBudget} />
-      <div className="row">
-        <button type="submit" className="button primary" disabled={save.isPending}>
-          Save and finish
-        </button>
-        <SkipButton onClick={onFinish} />
-      </div>
+    <div className="stack-l">
+      <p className="meta">Without one, tickets spend without a limit.</p>
+      <BudgetForm
+        {...(budget ? { budget } : {})}
+        initial={budget ? draftOf(budget) : SUGGESTED_BUDGET}
+        submitLabel="Save and finish"
+        actions={<SkipButton onClick={onFinish} />}
+        onSaved={pick}
+      />
       {save.error ? <ModelFailure error={save.error} /> : null}
-    </form>
+    </div>
   );
 }
 
 function BudgetStep(props: StepProps) {
   const defaults = useDefaults();
-  const set = defaults.data?.budget !== null && defaults.data?.budget !== undefined;
+  const set = defaults.data !== undefined && areSet(defaults.data);
   return (
     <Step step="budget" actions={set ? null : <SkipButton onClick={props.onFinish} />}>
       <Loaded query={defaults}>
         {(current) =>
-          set ? <BudgetForm current={current} {...props} /> : <Empty>No default models.</Empty>
+          set ? (
+            <DefaultBudgetForm current={current} {...props} />
+          ) : (
+            <Empty>No default models.</Empty>
+          )
         }
       </Loaded>
     </Step>
@@ -252,7 +259,7 @@ function useFirstMissing(enabled: boolean): SetupStep | "done" | undefined {
   if (held.data === undefined || !providers.data || !defaults.data) return undefined;
   if (held.data === 0) return "repository";
   if (providers.data.length === 0) return "provider";
-  if (!defaults.data.budget) return "models";
+  if (!areSet(defaults.data)) return "models";
   return "done";
 }
 

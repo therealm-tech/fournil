@@ -93,7 +93,7 @@ when it left, a new holder nothing of what came before. A project shows with the
 the workspace holds or held, and no other; `View` in
 [ui/src/view.rs](https://github.com/therealm-tech/fournil/blob/main/ui/src/view.rs) is the one place
 handlers read the index and the forges' snapshot through, and it applies these bounds. An event
-about no repository, such as the operator's daily spend, belongs to no workspace. For a viewer, the
+about no repository, such as a budget's spent day, belongs to no workspace. For a viewer, the
 API itself withholds a ticket's questions and escalation reason, the free-text fields of events,
 broker messages and transcripts (403), and keeps the codes.
 

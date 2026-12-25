@@ -1,6 +1,5 @@
 use std::fmt::Write;
 
-use domain::budget::Unit;
 use domain::config::ChatKind;
 use domain::event::{
     ConnectionExpiring, DailyBudgetExceeded, EventKind, QuestionsPosted, Spending, Ticket,
@@ -68,12 +67,11 @@ impl Message {
                 link: issue(ticket, "Open the issue"),
             },
             EventKind::DailyBudgetExceeded(DailyBudgetExceeded {
-                profile, spending, ..
+                budget_name,
+                spending,
+                ..
             }) => Self {
-                headline: match profile {
-                    Some(profile) => format!("The daily budget of profile {profile} is spent"),
-                    None => "The daily budget is spent".to_owned(),
-                },
+                headline: format!("Budget {budget_name} is spent for the day"),
                 details: vec![spent(spending)],
                 link: None,
             },
@@ -205,37 +203,7 @@ fn name(ticket: &Ticket) -> String {
 }
 
 fn spent(spending: &Spending) -> String {
-    match spending.unit {
-        Unit::Usd => {
-            let dollars = |n: &serde_json::Number| n.as_f64().unwrap_or_default();
-            format!(
-                "${:.2} spent of ${:.2}",
-                dollars(&spending.spent),
-                dollars(&spending.limit)
-            )
-        }
-        Unit::Tokens => {
-            let tokens = |n: &serde_json::Number| grouped(n.as_u64().unwrap_or_default());
-            format!(
-                "{} tokens spent of {}",
-                tokens(&spending.spent),
-                tokens(&spending.limit)
-            )
-        }
-    }
-}
-
-/// `2400000` as `2,400,000`.
-fn grouped(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, digit) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(digit);
-    }
-    out
+    format!("{} spent of {}", spending.spent_usd, spending.limit_usd)
 }
 
 fn truncate(text: &str, max: usize) -> String {
@@ -269,7 +237,6 @@ fn discord_escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use domain::budget::{Amount, Tokens};
     use domain::event::AutoMergeEnabled;
     use domain::repo::{ForgeId, ForgeKind};
     use domain::run::Usd;
@@ -347,22 +314,10 @@ mod tests {
     }
 
     fn dollars() -> Spending {
-        Spending::new(Amount::Usd(Usd(10.5)), Amount::Usd(Usd(10.0)))
-    }
-
-    #[test]
-    fn says_how_many_tokens_a_budget_in_tokens_spent() {
-        let kind = TicketBudgetExceeded {
-            ticket: ticket(),
-            spending: Spending::new(
-                Amount::Tokens(Tokens(2_400_000)),
-                Amount::Tokens(Tokens(2_000_000)),
-            ),
-        };
-
-        let message = message(kind);
-
-        assert_eq!(message.details, ["2,400,000 tokens spent of 2,000,000"]);
+        Spending {
+            spent_usd: Usd(10.5),
+            limit_usd: Usd(10.0),
+        }
     }
 
     #[test]
@@ -379,11 +334,13 @@ mod tests {
             (
                 DailyBudgetExceeded {
                     day: "2026-12-13".parse().unwrap(),
-                    profile: None,
+                    workspace_id: uuid::Uuid::nil(),
+                    budget_id: uuid::Uuid::nil(),
+                    budget_name: "small".into(),
                     spending: dollars(),
                 }
                 .into(),
-                "The daily budget is spent",
+                "Budget small is spent for the day",
             ),
         ];
 

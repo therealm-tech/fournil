@@ -51,8 +51,8 @@ A session the run kept no file of cannot be resumed, nor one a run charged to an
 held. Before it starts the engine, the runner writes the files the engine asks for into the run's
 engine state, and opens the run at the [model gateway](/architecture/model-gateway/) with its
 model and budget, which gives the run a token of its own. While the run goes on, it follows what
-the gateway counts the run used, saves it in the manifest, and stops the run once it spends the
-budget, since the engine does not stop by itself. Once the engine ends, it closes the run at the
+the gateway counts the run used, saves it in the manifest, and stops the run once it spends its
+budget, if it has one, since the engine does not stop by itself. Once the engine ends, it closes the run at the
 gateway, which refuses its token from then on, and records what the gateway counted, whatever
 the run printed; a run that crashed once the gateway refused it a call on its spent budget ends
 as having spent it. A close that fails for a while is tried twice again; when the gateway still

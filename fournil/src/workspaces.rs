@@ -6,6 +6,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
+use domain::budget::Budget;
 use domain::outcome::Role;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
@@ -87,10 +88,10 @@ impl Workspaces {
         let profiles = store.profiles(id, EVERYTHING).await.map_err(port)?.items;
         Ok(Workspace {
             id,
-            defaults: defaults.and_then(|d| defaults_of(d.settings)),
+            defaults: defaults.and_then(|d| defaults_of(&d.settings, d.budget)),
             profiles: profiles
                 .into_iter()
-                .filter_map(|p| Some((p.name?, profile_of(p.settings))))
+                .filter_map(|p| Some((p.name?, profile_of(&p.settings, p.budget))))
                 .collect(),
         })
     }
@@ -212,35 +213,37 @@ fn models(settings: &ProfileSettings) -> BTreeMap<Role, ModelChoice> {
 }
 
 /// The defaults work can start under: a model for every role.
-fn defaults_of(settings: ProfileSettings) -> Option<Defaults> {
-    let models = models(&settings);
+fn defaults_of(settings: &ProfileSettings, budget: Option<Budget>) -> Option<Defaults> {
+    let models = models(settings);
     if models.len() < Role::ALL.len() {
         return None;
     }
     Some(Defaults {
         models,
-        budget: settings.budget,
+        attempts: settings.attempts,
+        budget,
     })
 }
 
-fn profile_of(settings: ProfileSettings) -> Profile {
+fn profile_of(settings: &ProfileSettings, budget: Option<Budget>) -> Profile {
     Profile {
-        models: models(&settings),
-        budget: settings.budget,
+        models: models(settings),
+        attempts: settings.attempts,
+        budget,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use domain::budget::{Amount, Unit};
     use domain::run::Usd;
     use std::sync::LazyLock;
 
     use domain::secret::Secret;
     use scheduler::ports::Workspaces as _;
     use sqlx::PgPool;
+    use store_postgres::budgets::BudgetSettings;
     use store_postgres::credentials::{OpeningKey, SealingKey};
-    use store_postgres::profiles::{Budget, ModelChoice as StoredChoice};
+    use store_postgres::profiles::ModelChoice as StoredChoice;
     use store_postgres::providers::{DeclaredModel, NewProvider};
 
     use domain::config::Component;
@@ -307,12 +310,8 @@ mod tests {
 
     fn settings(provider: Uuid, roles: &[ModelRole]) -> ProfileSettings {
         ProfileSettings {
-            budget: Budget {
-                unit: Unit::Usd,
-                per_ticket: Amount::Usd(Usd(10.0)),
-                attempts: 3.try_into().unwrap(),
-                daily: None,
-            },
+            attempts: 3.try_into().unwrap(),
+            budget_id: None,
             models: roles
                 .iter()
                 .map(|r| {
@@ -350,6 +349,33 @@ mod tests {
             .unwrap();
         assert_eq!(workspace.id, acme);
         assert_eq!(workspace.defaults.as_ref().unwrap().models.len(), 3);
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn reads_the_budget_two_profiles_share_as_one(pool: PgPool) {
+        let (database, acme, provider, _) = acme(&pool).await;
+        let small = BudgetSettings {
+            name: "small",
+            per_ticket: None,
+            daily: Some(Usd(20.0)),
+        };
+        let small = database.budgets().create(acme, small).await.unwrap().budget;
+        let sharing = ProfileSettings {
+            budget_id: Some(small.id),
+            ..settings(provider, &[])
+        };
+        for name in ["fast", "careful"] {
+            let created = database.profiles().create(acme, name, &sharing).await;
+            created.unwrap();
+        }
+
+        let directory = workspaces(database, None).await.directory().await.unwrap();
+
+        let budgets = directory.workspaces[&acme]
+            .profiles
+            .values()
+            .map(|p| p.budget.clone());
+        assert!(budgets.eq([Some(small.clone()), Some(small)]));
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

@@ -10,8 +10,8 @@ sidebar:
 Someone signed in who belongs to no workspace, and anyone who picks *Create a workspace* in the
 switcher, follows a guide: the workspace, the forges the instance is connected to, its
 repositories, which an instance admin attaches there and anyone else asks one for, a first model
-provider, the default models and the default budget, both proposed and
-editable. Every step but the workspace can be skipped, and the guide creates no profile; opened
+provider, the default models and the default budget, $10 a ticket and $80 a day,
+both proposed and editable; without that budget, tickets spend without a limit. Every step but the workspace can be skipped, and the guide creates no profile; opened
 again at `/w/<slug>/setup`, it resumes at the first of these the workspace lacks. Someone who
 joins through a member invitation lands in that workspace, without the guide.
 

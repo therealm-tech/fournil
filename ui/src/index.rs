@@ -56,8 +56,10 @@ pub struct Run {
     pub workspace: Option<uuid::Uuid>,
     pub started_at: jiff::Timestamp,
     pub ended: Option<RunEnded>,
-    /// The profile whose budget it counts against, `None` for the workspace defaults.
+    /// The profile it counts against, `None` for the workspace defaults.
     pub profile: Option<String>,
+    /// The budget whose day it counts in, `None` when it runs without one.
+    pub budget: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -263,6 +265,7 @@ impl EventIndex {
             started_at: event.time,
             ended: None,
             profile: None,
+            budget: None,
         });
         run.role = text("role").unwrap_or_default();
         run.model = text("model");
@@ -270,6 +273,7 @@ impl EventIndex {
         run.resumed_session = text("resumedSession");
         run.workspace = event.workspace.or(run.workspace);
         run.profile = text("profile");
+        run.budget = event.text("budgetId").and_then(|id| id.parse().ok());
         run.started_at = event.time;
     }
 
@@ -305,6 +309,7 @@ impl EventIndex {
             started_at: event.timestamp("startedAt").unwrap_or(event.time),
             ended: None,
             profile: None,
+            budget: None,
         });
         run.ended = Some(ended);
     }

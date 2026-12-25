@@ -18,7 +18,7 @@ import { ticketPath } from "../components/refs";
 import { RepositoryName } from "../components/repository";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { href } from "../filters";
-import { between, duration, outOf, shortId, when } from "../format";
+import { between, duration, outOf, outOfUsd, shortId, when } from "../format";
 import { readsTranscripts } from "../roles";
 import { useWorkspace, WorkspaceLink } from "../workspace";
 
@@ -116,12 +116,12 @@ function Aside({ run }: { run: RunResponse }) {
               <dt>Ticket</dt>
               <dd>
                 <Cost cost={ticket.cost} />
-                {outOf(ticket.budget)}
+                {outOfUsd(ticket.budgetUsd)}
               </dd>
             </>
           )}
         </dl>
-        {ticket && <BudgetBar cost={ticket.cost} limit={ticket.budget} />}
+        {ticket && <BudgetBar cost={ticket.cost} limitUsd={ticket.budgetUsd} />}
       </section>
       {messages ? (
         <section className="box" aria-label="Messages">

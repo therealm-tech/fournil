@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use domain::budget::{Amount, Tokens, Usage};
+use domain::budget::{Tokens, Usage};
 use domain::ports::gateway::{GatewayAccess, ModelGateway};
 use domain::ports::{PortError, PortResult};
 use domain::run::{ModelAccess, Prices, RunId, RunModel, Usd};
@@ -89,7 +89,8 @@ pub(crate) struct Lease {
     /// The model as its provider names it, without a thinking level.
     pub(crate) model: String,
     pub(crate) prices: Option<Prices>,
-    budget: Amount,
+    /// `None` for no limit: the usage is reserved and counted all the same.
+    budget: Option<Usd>,
     usage: watch::Sender<Usage>,
     /// What the calls under way may still use, beyond what they were charged: each reserves
     /// its whole input and output before it is forwarded.
@@ -338,7 +339,7 @@ impl Gateway {
         &self,
         run: &RunId,
         model: &RunModel,
-        budget: Amount,
+        budget: Option<Usd>,
     ) -> Result<GatewayAccess, AlreadyOpen> {
         let token = self.open_lease(run, model, budget)?;
         let path = match model.access {
@@ -347,7 +348,7 @@ impl Gateway {
             }
             ModelAccess::OpenaiCompatible { .. } => server::OPENAI_PATH,
         };
-        tracing::debug!(%run, model = %model.id.0, %budget, "the run reaches its model");
+        tracing::debug!(%run, model = %model.id.0, ?budget, "the run reaches its model");
         Ok(GatewayAccess {
             base_url: format!("{}{path}", self.inner.base_url),
             token,
@@ -388,7 +389,7 @@ impl Gateway {
         &self,
         run: &RunId,
         model: &RunModel,
-        budget: Amount,
+        budget: Option<Usd>,
     ) -> Result<Secret, AlreadyOpen> {
         let mut runs = lock(&self.inner.runs);
         if runs.contains_key(run) {
@@ -445,7 +446,7 @@ impl ModelGateway for Gateway {
         &self,
         run: &RunId,
         model: &RunModel,
-        budget: Amount,
+        budget: Option<Usd>,
     ) -> impl Future<Output = PortResult<GatewayAccess>> + Send {
         std::future::ready(
             self.admit(run, model, budget)

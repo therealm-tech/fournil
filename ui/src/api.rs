@@ -1,3 +1,4 @@
+mod budgets;
 mod connections;
 mod costs;
 pub(crate) mod events;
@@ -50,6 +51,7 @@ const TAG_MEMBERS: &str = "Members";
 const TAG_FORGE_CONNECTIONS: &str = "Forge connections";
 const TAG_MODEL_PROVIDERS: &str = "Model providers";
 const TAG_PROFILES: &str = "Profiles";
+const TAG_BUDGETS: &str = "Budgets";
 
 const SCHEME_SESSION: &str = "session";
 const SCHEME_BEARER: &str = "bearer";
@@ -124,6 +126,7 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
         .merge(connections::routes())
         .merge(providers::routes())
         .merge(profiles::routes())
+        .merge(budgets::routes())
         .nest(
             "/workspaces/{workspaceSlug}",
             ApiRouter::new()
@@ -235,8 +238,13 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
         ),
         tag(
             TAG_PROFILES,
-            "The model of each role and the budgets: the defaults, and the profiles a ticket \
-             can take instead.",
+            "The model of each role, the attempts and the budget: the defaults, and the profiles \
+             a ticket can take instead.",
+        ),
+        tag(
+            TAG_BUDGETS,
+            "What tickets may spend, in dollars, per ticket and per day, shared by the profiles \
+             that pick one budget.",
         ),
         tag(TAG_PROJECTS, "The repositories fournil manages together."),
         tag(

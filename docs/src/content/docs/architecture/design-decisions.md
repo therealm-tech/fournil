@@ -268,18 +268,26 @@ reset it and Fournil keeps no clock of its own. What the forge cannot hold is th
 out: a comment would notify everyone following the issue, so the database records it. It is written
 after the event, so a crash between the two sends the alert twice rather than never.
 
-## A budget counts in one unit
+## A budget is an object of its own, in dollars
 
-Dollars measure what a run costs, tokens what a model with no
-price, a local one for instance, consumes: a budget in either says what it caps, while a sum of
-both would mean nothing. Every run records its tokens, and its dollars when its model has a price,
-so the UI and the API show both side by side and a budget in tokens counts every run. A budget in
-dollars refuses a model with no price, which it could not count. The scheduler reads the
+What a team caps is money, and often one amount for several profiles: a budget each profile owned
+could not say that two of them share a day. A budget is therefore named, and picked by the defaults
+and by any number of profiles. Picking none means no limit rather than a default amount: a model on
+the team's own hardware costs nothing to cap, and a ceiling nobody chose would stop tickets for a
+reason nobody set. Attempts are no part of it, since they bound a ticket whatever it costs.
+
+Dollars are the only unit. Tokens of two models are not worth the same, so a budget in tokens caps
+nothing a team can compare. Every run records its tokens, and its dollars when its model has a
+price, so the UI and the API show both side by side, with a budget or without. A budget refuses a
+model with no price, which it could not count.
+
+The gateway holds each run to the budget it starts with, and the scheduler holds the day, which no
+run sees whole: it checks it at each pass and stops the runs once it is spent. Sharing the day out
+between runs in advance would hold back tickets for money that nobody spends. The scheduler reads the
 workspaces' budgets again before each pass over the tickets, so a workspace raises or lowers a
 budget without a restart: a ticket's next attempt gets what the new budget leaves of what its
-runs already spent, and a ticket already past it stops. A change of unit counts that spend in the
-new unit, tokens always being known; when a run of the ticket has no price, its spend has no
-dollar value, and the ticket goes to a person.
+runs already spent, and a ticket already past it stops. When a run of the ticket has no
+price, its spend has no dollar value: put under a budget, the ticket goes to a person.
 
 ## Models and budgets belong to the workspace, not to the operator's file
 

@@ -3,11 +3,12 @@
 //! how many attempts they made, and which session the next run may resume.
 
 use std::collections::BTreeSet;
+use std::num::NonZeroU32;
 
-use domain::budget::{Amount, Budget, Usage};
+use domain::budget::Usage;
 use domain::lifecycle::Allowance;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
-use domain::run::{Manifest, RunEnd, RunId, SessionId};
+use domain::run::{Manifest, RunEnd, RunId, SessionId, Usd};
 use domain::workspace::Stay;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,18 +89,24 @@ impl<'a> History<'a> {
             .copied()
     }
 
-    /// How many runs of `role` in a row, the latest included, the engine ended with no
-    /// outcome.
+    /// How many of the latest runs, all of `role`, ended with no outcome: crashed, or stopped by
+    /// their budget. A run that died with an earlier fournil neither counts nor ends the row.
     #[must_use]
-    pub fn crashes_in_a_row(&self, role: Role) -> u32 {
-        let crashes = self
+    pub fn failures_in_a_row(&self, role: Role) -> u32 {
+        let failures = self
             .own
             .iter()
             .rev()
-            .filter(|m| m.role == role)
-            .take_while(|m| matches!(m.end, Some(RunEnd::Crashed { .. })))
+            .take_while(|m| m.role == role)
+            .filter_map(|m| m.end.as_ref())
+            .take_while(|end| {
+                matches!(
+                    end,
+                    RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent
+                )
+            })
             .count();
-        u32::try_from(crashes).unwrap_or(u32::MAX)
+        u32::try_from(failures).unwrap_or(u32::MAX)
     }
 
     /// What every run of the ticket in its workspace used, whichever role.
@@ -124,26 +131,17 @@ impl<'a> History<'a> {
         attempts
     }
 
-    /// What is left for one more attempt. A spend the budget's unit cannot count leaves
-    /// nothing.
+    /// What is left for one more attempt. Under an amount per ticket, a spend with no price
+    /// leaves nothing.
     #[must_use]
-    pub fn allowance(&self, budget: &Budget) -> Allowance {
-        if self.usage().spends(budget.per_ticket) {
+    pub fn allowance(&self, per_ticket: Option<Usd>, attempts: NonZeroU32) -> Allowance {
+        if self.usage().spends(per_ticket) {
             Allowance::BudgetSpent
-        } else if self.attempts() >= budget.attempts.get() {
+        } else if self.attempts() >= attempts.get() {
             Allowance::AttemptsSpent
         } else {
             Allowance::Left
         }
-    }
-
-    /// What is left of the ticket's budget, `None` when its unit cannot count what the ticket
-    /// spent: tokens before, dollars now, and a run with no price among them.
-    #[must_use]
-    pub fn remaining(&self, budget: &Budget) -> Option<Amount> {
-        self.usage()
-            .in_unit(budget.unit)
-            .map(|spent| budget.per_ticket.minus(spent))
     }
 }
 
@@ -173,12 +171,10 @@ fn ends_an_attempt(end: Option<&RunEnd>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroU32;
-
-    use domain::budget::{Tokens, Unit};
+    use domain::budget::Tokens;
     use domain::outcome::Outcome;
     use domain::repo::RepoRef;
-    use domain::run::{Charge, CommitId, Model, Usd};
+    use domain::run::{Charge, CommitId, Model};
     use domain::ticket::{IssueNumber, TicketId};
 
     use uuid::Uuid;
@@ -194,19 +190,6 @@ mod tests {
     }
 
     fn run(id: &str, role: Role, hour: i8, end: Option<RunEnd>, cost: f64) -> Manifest {
-        priced(
-            id,
-            role,
-            hour,
-            end,
-            Usage {
-                tokens: Tokens(0),
-                cost: Some(Usd(cost)),
-            },
-        )
-    }
-
-    fn priced(id: &str, role: Role, hour: i8, end: Option<RunEnd>, usage: Usage) -> Manifest {
         Manifest {
             run: RunId(id.into()),
             ticket: TicketId {
@@ -219,7 +202,10 @@ mod tests {
             base: CommitId("base".into()),
             mirrors: vec![],
             session: None,
-            usage,
+            usage: Usage {
+                tokens: Tokens(0),
+                cost: Some(Usd(cost)),
+            },
             started_at: at(hour),
             ended_at: None,
             end,
@@ -245,6 +231,7 @@ mod tests {
             charge: Some(Charge {
                 workspace: Uuid::from_u128(workspace),
                 profile: None,
+                budget: None,
             }),
             ..run
         }
@@ -270,34 +257,8 @@ mod tests {
         author(AuthorOutcome::NeedsInput { questions: vec![] })
     }
 
-    fn budgets(per_ticket: f64, attempts: u32) -> Budget {
-        Budget {
-            unit: Unit::Usd,
-            per_ticket: Amount::Usd(Usd(per_ticket)),
-            attempts: NonZeroU32::new(attempts).unwrap(),
-            daily: None,
-        }
-    }
-
-    fn tokens(per_ticket: u64) -> Budget {
-        Budget {
-            unit: Unit::Tokens,
-            per_ticket: Amount::Tokens(Tokens(per_ticket)),
-            ..budgets(0.0, 3)
-        }
-    }
-
-    fn unpriced(id: &str, hour: i8, tokens: u64) -> Manifest {
-        priced(
-            id,
-            Role::Author,
-            hour,
-            Some(failed()),
-            Usage {
-                tokens: Tokens(tokens),
-                cost: None,
-            },
-        )
+    fn attempts(count: u32) -> NonZeroU32 {
+        NonZeroU32::new(count).unwrap()
     }
 
     #[test]
@@ -365,7 +326,7 @@ mod tests {
         let active = BTreeSet::new();
         let history = History::new(&manifests, None, ever(), &active);
 
-        let allowances = [budgets(10.0, 3), budgets(10.0, 2)].map(|b| history.allowance(&b));
+        let allowances = [3, 2].map(|n| history.allowance(Some(Usd(10.0)), attempts(n)));
 
         assert_eq!(allowances, [Allowance::Left, Allowance::AttemptsSpent]);
     }
@@ -380,69 +341,42 @@ mod tests {
         let active = BTreeSet::new();
         let history = History::new(&manifests, None, ever(), &active);
 
-        let allowance = history.allowance(&budgets(10.0, 3));
+        let allowance = history.allowance(Some(Usd(10.0)), attempts(3));
 
         assert_eq!(allowance, Allowance::BudgetSpent);
     }
 
     #[test]
-    fn has_nothing_left_once_the_runs_spent_a_token_budget() {
-        let manifests = [unpriced("a1", 9, 600), unpriced("a2", 10, 400)];
+    fn has_nothing_left_of_an_amount_per_ticket_once_a_run_has_no_price() {
+        let mut unpriced = run("a1", Role::Author, 9, Some(failed()), 0.0);
+        unpriced.usage.cost = None;
+        let manifests = [unpriced];
         let active = BTreeSet::new();
         let history = History::new(&manifests, None, ever(), &active);
 
-        let allowance = history.allowance(&tokens(1000));
+        let allowances =
+            [Some(Usd(10.0)), None].map(|amount| history.allowance(amount, attempts(3)));
 
-        assert_eq!(allowance, Allowance::BudgetSpent);
+        assert_eq!(allowances, [Allowance::BudgetSpent, Allowance::Left]);
     }
 
     #[test]
-    fn counts_runs_paid_in_dollars_in_tokens_once_the_budget_counts_tokens() {
-        let manifests = [priced(
-            "a1",
-            Role::Author,
-            9,
-            Some(failed()),
-            Usage {
-                tokens: Tokens(400),
-                cost: Some(Usd(3.0)),
-            },
-        )];
-        let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
-
-        let remaining = history.remaining(&tokens(1000));
-
-        assert_eq!(remaining, Some(Amount::Tokens(Tokens(600))));
-    }
-
-    #[test]
-    fn cannot_count_in_dollars_a_run_with_no_price() {
-        let manifests = [unpriced("a1", 9, 400)];
-        let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
-
-        let remaining = history.remaining(&budgets(10.0, 3));
-
-        assert_eq!(remaining, None);
-    }
-
-    #[test]
-    fn counts_the_crashes_of_a_role_since_its_last_outcome() {
+    fn counts_the_latest_runs_with_no_outcome_past_those_that_died_with_fournil() {
         let engine_died = || Some(RunEnd::Crashed { reason: "x".into() });
         let manifests = [
-            run("s1", Role::SpecCheck, 8, engine_died(), 0.0),
-            run("s2", Role::SpecCheck, 9, None, 0.0),
-            run("s3", Role::SpecCheck, 10, engine_died(), 0.0),
-            run("a1", Role::Author, 11, Some(failed()), 0.0),
-            run("s4", Role::SpecCheck, 12, engine_died(), 0.0),
+            run("r1", Role::Reviewer, 8, engine_died(), 0.0),
+            run("a1", Role::Author, 9, Some(done()), 0.0),
+            run("r2", Role::Reviewer, 10, engine_died(), 0.0),
+            run("r3", Role::Reviewer, 11, None, 0.0),
+            run("r4", Role::Reviewer, 12, Some(RunEnd::Cancelled), 0.0),
+            run("r5", Role::Reviewer, 13, Some(RunEnd::BudgetSpent), 0.0),
         ];
         let active = BTreeSet::new();
         let history = History::new(&manifests, None, ever(), &active);
 
-        let crashes = history.crashes_in_a_row(Role::SpecCheck);
+        let failures = history.failures_in_a_row(Role::Reviewer);
 
-        assert_eq!(crashes, 2);
+        assert_eq!(failures, 3);
     }
 
     #[test]

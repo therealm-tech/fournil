@@ -1,9 +1,9 @@
 use std::time::Duration;
 
-use domain::budget::{Amount, Usage};
+use domain::budget::Usage;
 use domain::ports::gateway::{GatewayAccess, ModelGateway};
 use domain::ports::{PortError, PortResult};
-use domain::run::{RunId, RunModel};
+use domain::run::{RunId, RunModel, Usd};
 use domain::secret::Secret;
 use reqwest::{StatusCode, Url};
 
@@ -104,7 +104,7 @@ impl ModelGateway for RemoteGateway {
         &self,
         run: &RunId,
         model: &RunModel,
-        budget: Amount,
+        budget: Option<Usd>,
     ) -> PortResult<GatewayAccess> {
         let response = self
             .client

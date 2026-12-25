@@ -39,10 +39,10 @@ pages it concerns explain the design it follows from.
 - **Any role of the database can stop the factory.** PostgreSQL puts no privilege on advisory
   locks: a component taken over, the web UI's included, can keep the event log's lock while its
   connection lasts. Each append then fails after a few seconds instead of hanging, so the tickets
-  still advance, slowly and with no history, while the broker refuses its messages. It can also wake
-  the readers for nothing; it can neither read nor change an event its grants leave out. The queue of
-  notifications is the server's: any role of any of its databases that fills it makes the appends
-  fail alike.
+  still advance, slowly and with no history, while the broker refuses its messages, starts no run
+  that has some to read, and no alert goes out. It can also wake the readers for nothing; it can
+  neither read nor change an event its grants leave out. The queue of notifications is the
+  server's: any role of any of its databases that fills it makes the appends fail alike.
 - **A closed ticket's title stays in the database** while a workspace holds its repository, with
   the rest of what the forge last said of it, unless the forge no longer has the issue.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a

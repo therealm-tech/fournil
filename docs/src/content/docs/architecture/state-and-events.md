@@ -92,9 +92,8 @@ tick reads the state back from the forge, so no outbox is needed. The log is nev
 rebuild state: a person editing a label on the forge changes the state, and Fournil follows. The
 broker's messages are history, not the state of a ticket: the broker reads them back from the log,
 which is their only record. A NUL in what an agent wrote, which `jsonb` refuses, is stored as
-U+FFFD. An append that fails is tried once more
-under the same id, so an event the database stored before the connection dropped is not stored
-twice.
+U+FFFD. An append whose connection fails is tried once more under the same id, so an event the
+database stored before the connection dropped is not stored twice.
 
 An event type changes only by addition. A reader ignores the attributes and the fields it does
 not know, and reads a type it does not know as unknown, which a consumer skips. Renaming or
@@ -125,9 +124,9 @@ commits. The order of the log is thus the order of the commits: a reader that re
 appending. No role of a component may change or delete a row, nor choose its `seq` ([Database
 roles](/architecture/components/#database-roles)).
 
-A second trigger notifies the channel `fournil_event_log`, with nothing in the notification: it only
-tells the readers to look at the table. A reader also looks every five seconds, so one whose
-connection dropped misses nothing, and skips a document it cannot read.
+A second trigger notifies the channel `fournil_event_log`, with nothing in the notification: it
+only tells the readers to look at the table. A reader also looks every five seconds, ten while it
+reconnects, so one whose connection dropped misses nothing, and skips a document it cannot read.
 
 Each reader keeps its own place:
 

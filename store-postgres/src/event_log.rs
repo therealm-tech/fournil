@@ -155,6 +155,14 @@ impl PgEventLog {
     }
 }
 
+/// Whether the server itself answered that it stored nothing.
+fn refused(error: &BoxError) -> bool {
+    matches!(
+        error.downcast_ref::<sqlx::Error>(),
+        Some(sqlx::Error::Database(_))
+    )
+}
+
 fn stored(rows: Vec<(i64, String)>) -> Vec<StoredEvent> {
     rows.into_iter()
         .map(|(seq, document)| StoredEvent {
@@ -186,7 +194,7 @@ impl EventLog for PgEventLog {
         // Again under the same id: a connection lost once the server committed says nothing of
         // the event it stored.
         let appended = match self.insert(&document).await {
-            Err(error) => {
+            Err(error) if !refused(&error) => {
                 tracing::debug!(event_id = %event.id, %error, "appending the event again");
                 self.insert(&document).await
             }

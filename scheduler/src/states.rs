@@ -1007,26 +1007,18 @@ where
         ticket: &TicketObservation,
         history: &History<'_>,
     ) -> Result<(), Error> {
-        let open = ticket
-            .pull_request
-            .as_ref()
-            .is_some_and(|p| p.state == PullRequestState::Open);
-        let changes = if open {
-            let changes = self.ports.publisher.changes(&ticket.issue.ticket).await?;
-            // Before any other step: one of them may leave the ticket here until the day's
-            // budget allows a run, while the forge merges a head no review approved.
-            if history.approved_head() != Some(&changes.head) {
-                self.turn_auto_merge_off(tick, ticket).await?;
-            }
-            Some(changes)
-        } else {
-            None
-        };
-        let (Some(pull_request), Some(changes)) =
-            (self.pull_request(tick, ticket, history).await?, changes)
-        else {
+        // On the head the forge showed, before any step that can fail or wait: the publisher
+        // reads the branch through git, and the forge can merge while git does not answer.
+        if let Some(observed) = &ticket.pull_request
+            && observed.state == PullRequestState::Open
+            && history.approved_head() != Some(&observed.head)
+        {
+            self.turn_auto_merge_off(tick, ticket).await?;
+        }
+        let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
             return Ok(());
         };
+        let changes = self.ports.publisher.changes(&ticket.issue.ticket).await?;
         let repository = self.repository(&ticket.issue.ticket.repo);
         let sensitive = repository
             .sensitive_files(&changes.files)
@@ -1051,7 +1043,12 @@ where
             .update(&ticket.issue.ticket, pull_request, &tick.snapshot.cause)
             .await?
         {
-            Update::UpToDate { head } if history.approved_head() == Some(&head) => Ok(()),
+            Update::UpToDate { head } if history.approved_head() == Some(&head) => {
+                if !pull_request.auto_merge {
+                    warn!(ticket = %ticket.issue.ticket, url = %pull_request.url, "approved and up to date, but auto-merge is off: a person merges");
+                }
+                Ok(())
+            }
             Update::UpToDate { head } => {
                 info!(ticket = %ticket.issue.ticket, %head, approved = ?history.approved_head(), "the head is not the one approved, running CI again");
                 self.transition(
@@ -1152,7 +1149,13 @@ where
         match allowance {
             Allowance::Left => {
                 match self.allot(tick, history, Role::Author).await? {
-                    Err(NoRun::Capped) => return Ok(()),
+                    Err(NoRun::Capped) => {
+                        // The ticket waits for the next day: the forge must not merge meanwhile.
+                        if matches!(back.from, TicketState::Review | TicketState::Merging) {
+                            self.turn_auto_merge_off(tick, ticket).await?;
+                        }
+                        return Ok(());
+                    }
                     Err(NoRun::Model(trigger, reason)) => {
                         return self
                             .needs_human(tick, ticket, back.from, trigger, &reason, None)
@@ -1482,10 +1485,7 @@ where
         // Before the label: once it has moved, nothing looks at auto-merge again. `review`
         // counts too, a move to `merging` that failed having left auto-merge on.
         if matches!(from, TicketState::Review | TicketState::Merging)
-            && matches!(
-                next,
-                Next::To(to) if !matches!(to, TicketState::Merging | TicketState::AwaitingMerge)
-            )
+            && matches!(next, Next::To(to) if to != TicketState::Merging)
         {
             self.turn_auto_merge_off(tick, ticket).await?;
         }

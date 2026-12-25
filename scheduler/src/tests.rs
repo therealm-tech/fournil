@@ -149,6 +149,8 @@ struct World {
     refused_labels: usize,
     /// The forge refuses to turn auto-merge off.
     auto_merge_stuck_on: bool,
+    /// Git does not answer the publisher.
+    git_down: bool,
     changes: Changes,
     required_check: bool,
     ci_failures: Vec<CiFailure>,
@@ -561,9 +563,14 @@ fn publisher(world: &World, calls: &Arc<Mutex<Calls>>) -> MockPublisher {
         Box::pin(async move { Ok(update) })
     });
     let changes = world.changes.clone();
+    let git_down = world.git_down;
     publisher.expect_changes().returning(move |_| {
-        let changes = changes.clone();
-        Box::pin(async move { Ok(changes) })
+        let changes = if git_down {
+            Err(domain::ports::PortError::Transient("git is down".into()))
+        } else {
+            Ok(changes.clone())
+        };
+        Box::pin(async move { changes })
     });
     let c = calls.clone();
     publisher
@@ -701,6 +708,7 @@ impl World {
             updates: vec![up_to_date("tip")],
             refused_labels: 0,
             auto_merge_stuck_on: false,
+            git_down: false,
             changes: Changes {
                 head: CommitId("tip".into()),
                 files: vec!["src/cart.rs".into()],
@@ -1951,6 +1959,7 @@ mod review {
         let calls = world.tick().await;
 
         assert_eq!(calls.auto_merged, []);
+        assert_eq!(calls.auto_merge_off, [0]);
         assert_eq!(calls.label(), Some(TicketState::AwaitingMerge));
     }
 
@@ -2052,6 +2061,13 @@ mod merging {
             .runs([done_run("a1", 1), reviewed("r1", 10, Verdict::Approve)])
     }
 
+    fn pull_request_of(world: &mut World) -> &mut PullRequest {
+        world.snapshot.repositories[0].tickets[0]
+            .pull_request
+            .as_mut()
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn waits_for_the_forge_to_merge_an_up_to_date_branch() {
         let world = merging();
@@ -2094,15 +2110,15 @@ mod merging {
     }
 
     #[tokio::test]
-    async fn turns_auto_merge_off_as_soon_as_the_head_moved() {
+    async fn turns_auto_merge_off_on_a_moved_head_even_when_git_does_not_answer() {
         let mut world = merging();
-        world.changes.head = CommitId("pushed-since".into());
-        world.updates = vec![up_to_date("pushed-since")];
+        pull_request_of(&mut world).head = CommitId("pushed-since".into());
+        world.git_down = true;
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.auto_merge_off.first(), Some(&0));
-        assert_eq!(calls.label(), Some(TicketState::Ci));
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, []);
     }
 
     #[tokio::test]
@@ -2120,16 +2136,24 @@ mod merging {
     #[tokio::test]
     async fn turns_auto_merge_off_when_a_person_requests_changes() {
         let mut world = merging();
-        world.snapshot.repositories[0].tickets[0]
-            .pull_request
-            .as_mut()
-            .unwrap()
-            .change_requests = vec![change_request(20, vec![])];
+        pull_request_of(&mut world).change_requests = vec![change_request(20, vec![])];
 
         let calls = world.tick().await;
 
         assert_eq!(calls.auto_merge_off, [0]);
         assert_eq!(calls.label(), Some(TicketState::Running));
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off_while_a_change_request_waits_for_the_days_budget() {
+        let mut world = merging();
+        pull_request_of(&mut world).change_requests = vec![change_request(20, vec![])];
+        world.budget().daily = Some(Usd(1.0));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, []);
     }
 
     #[tokio::test]

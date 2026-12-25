@@ -111,9 +111,14 @@ pages it concerns explain the design it follows from.
   meets the repository's rules before that pass, or while `fournil standalone` is stopped, GitHub
   merges it without a review. A rule requiring a person's approval, dismissed by new commits, is
   what holds the merge. GitLab cancels auto-merge itself on a push.
-- **Fournil watches auto-merge only on a ticket in `review` or `merging`**: a person who takes the
-  ticket out of `merging` by its label, or enables auto-merge in another state, leaves it on, until
-  Fournil next pushes to the pull request.
+- **Fournil watches auto-merge only on a ticket in `merging`**, and turns it off when a ticket
+  leaves `review` for any state but `merging`. Auto-merge a person enables in another state stays
+  on until Fournil next pushes to the pull request. So does Fournil's own on a ticket it stops
+  working on in `merging`: its label changed or its issue closed by a person, its author no longer
+  allowed, or its repository out of the workspace.
+- **Fournil does not turn auto-merge back on**: it cannot tell its own turn-off from a person's. A
+  ticket in `merging` whose auto-merge went off, then whose change request was withdrawn, waits for
+  a person to merge it.
 - **Fournil never takes a pull request out of GitHub's merge queue**: turning auto-merge off acts on
   one still waiting to enter it.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a

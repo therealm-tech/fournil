@@ -11,7 +11,7 @@ use domain::ports::broker::Broker;
 use domain::ports::engine::Engine;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequest, PullRequestId, Repositories};
-use domain::ports::gateway::ModelGateway;
+use domain::ports::gateway::{GatewayAccess, Metered, ModelGateway, ModelLeases, Opening};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
@@ -28,16 +28,17 @@ use store_postgres::accounts::StoreError;
 struct LockLost;
 
 /// The runner, refusing to start a run while the instance lock is lost: another instance may
-/// have taken it, and would start the same run.
+/// have taken it, and would start the same run. The runs' leases too, whose close would then cut
+/// the runs of that instance.
 #[derive(Debug, Clone)]
 pub struct Leased<R> {
-    runner: R,
+    guarded: R,
     lease: Lease,
 }
 
 impl<R> Leased<R> {
-    pub fn new(runner: R, lease: Lease) -> Self {
-        Self { runner, lease }
+    pub fn new(guarded: R, lease: Lease) -> Self {
+        Self { guarded, lease }
     }
 
     fn check(&self) -> PortResult<()> {
@@ -46,6 +47,22 @@ impl<R> Leased<R> {
         } else {
             Err(PortError::Transient(Box::new(LockLost)))
         }
+    }
+}
+
+impl<L: ModelLeases> ModelLeases for Leased<L> {
+    async fn open(&self, opening: &Opening) -> PortResult<GatewayAccess> {
+        self.check()?;
+        self.guarded.open(opening).await
+    }
+
+    async fn settle_all_but(&self, active: &[RunId]) -> PortResult<Vec<(RunId, Metered)>> {
+        self.check()?;
+        self.guarded.settle_all_but(active).await
+    }
+
+    async fn forget(&self, run: &RunId) -> PortResult<()> {
+        self.guarded.forget(run).await
     }
 }
 
@@ -74,15 +91,15 @@ fn unavailable(error: StoreError) -> PortError {
 impl<R: Runner> Runner for Leased<R> {
     async fn start(&self, spec: RunSpec) -> PortResult<()> {
         self.check()?;
-        self.runner.start(spec).await
+        self.guarded.start(spec).await
     }
 
     async fn list_active(&self) -> PortResult<Vec<RunId>> {
-        self.runner.list_active().await
+        self.guarded.list_active().await
     }
 
     async fn cancel(&self, run: &RunId) -> PortResult<()> {
-        self.runner.cancel(run).await
+        self.guarded.cancel(run).await
     }
 }
 
@@ -228,9 +245,10 @@ mod tests {
     use std::time::Duration;
 
     use domain::outcome::Role;
+    use domain::ports::gateway::GatewayAccess;
     use domain::ports::runner::MockRunner;
     use domain::run::{
-        CommitId, GitRemote, Model, ModelAccess, RunInput, RunModel, TargetSpec, TicketText, Usd,
+        CommitId, GitRemote, LeasedModel, Model, ModelApi, RunInput, TargetSpec, TicketText, Usd,
         WorkspaceSpec,
     };
     use domain::secret::Secret;
@@ -247,11 +265,15 @@ mod tests {
         timeout: Duration::from_secs(5),
     };
 
-    fn model() -> RunModel {
-        RunModel {
+    fn model() -> LeasedModel {
+        LeasedModel {
             id: Model("claude-opus-5-5".into()),
-            access: ModelAccess::AnthropicApiKey(Secret::new("sk-ant-test")),
+            api: ModelApi::Anthropic,
             prices: Some(domain::run::Prices::flat(5.0, 25.0)),
+            gateway: GatewayAccess {
+                base_url: "http://127.0.0.1:4100/models/anthropic".into(),
+                token: Secret::new("fournil-run-token"),
+            },
         }
     }
 

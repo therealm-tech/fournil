@@ -3,13 +3,14 @@
 //! single `fournil standalone` active, the accounts of the people who sign in to `fournil ui`, their
 //! workspaces, each workspace's model providers, defaults and profiles, its forge connections,
 //! the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the forges last
-//! said of each ticket, and the event log.
+//! said of each ticket, the event log, and the leases of the runs in flight at the model gateway.
 
 pub mod accounts;
 pub mod budgets;
 pub mod connections;
 pub mod credentials;
 pub mod event_log;
+pub mod leases;
 mod lock;
 pub mod observations;
 pub mod profiles;
@@ -181,6 +182,11 @@ impl Database {
     #[must_use]
     pub fn stuck_alerts(&self) -> stuck_alerts::StuckAlerts {
         stuck_alerts::StuckAlerts::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn leases(&self) -> leases::Leases {
+        leases::Leases::new(self.pool.clone())
     }
 
     /// Takes the instance lock on a connection of its own, kept apart from the pool.

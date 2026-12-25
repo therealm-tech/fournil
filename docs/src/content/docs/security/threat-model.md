@@ -17,7 +17,8 @@ flowchart TB
   subgraph sandbox["run sandbox: the run's gateway token and broker token alone"]
     agent["agent"]
   end
-  gateway["model gateway: the workspaces' credentials of the runs under way"]
+  gateway["model gateway: the key to the credentials of the runs in flight"]
+  db[("PostgreSQL: the runs' leases, credentials sealed")]
   subgraph outside["outside"]
     browser["browsers and API clients"]
     forges["forges: issues anyone may write"]
@@ -29,7 +30,8 @@ flowchart TB
   agent -->|"whatever the run reaches"| internet
   agent -->|"MCP with a run token"| run
   agent -->|"model API with its gateway token, within its budget"| gateway
-  run -->|"open, usage, close"| gateway
+  run -->|"open, usage, close"| db
+  gateway -->|"check, reserve, charge"| db
   gateway -->|"the workspace's credential"| providers["model providers"]
 ```
 
@@ -96,16 +98,21 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | model credentials key | the private key leaked | it opens every credential of a database copy: a [rotation](/operate/deploy/#rotating-the-credentials-key-pair) and a new credential for every provider are the remedy |
 | model credentials | an agent of any workspace under the local runner | none: it reads the private key and the database credentials as Fournil's account does, so every stored credential of the instance ([Limitations](/security/limitations/)); the Kubernetes and Docker runners give a run neither |
 | model credentials | a run of another workspace, under the Kubernetes or Docker runner | no run gets a credential: each gets a gateway token of its own, in a pod and a Secret of its own or a container of its own, which reaches its own model within its own budget, if it has one; under the local runner, a run reads the environment of every other run going on |
-| model credentials | the logs, events, errors and files Fournil writes | the credential lives in the model gateway's memory, and reaches `fournil gateway` only through its control API; the run's token lives in the engine process's environment alone, reaches a run pod only through the run's own Secret, and a run container only through its own configuration, each deleted with the run, and the `models.json` of a run names its variable, not its value |
+| model credentials | the logs, events, errors and files Fournil writes | the credential reaches the model gateway in the run's lease alone, sealed to the gateway's key, and the lease holds the SHA-256 of the run's token, never the token; the run's token lives in the engine process's environment alone, reaches a run pod only through the run's own Secret, and a run container only through its own configuration, each deleted with the run, and the `models.json` of a run names its variable, not its value |
 | model credentials | the run's own agent, or a prompt injected into it | under the Kubernetes or Docker runner, the credential never reaches the run: its gateway token does, which the agent can leak, and which spends about one call's reservation beyond the run's budget, or without a limit when the run has none, and nothing once the run is closed; under the Kubernetes runner it works from run pods alone |
-| model credentials | a pod other than a run pod or `fournil standalone` | the gateway's port admits run pods alone and its control port `fournil standalone` alone, and every control call carries the control token |
+| model credentials | a pod other than a run pod | the gateway's port admits run pods alone, and every call carries a run's token |
+| model credentials | a copy of the database with leases in it | each credential is sealed to the gateway's key, and each token is there by its SHA-256 alone |
+| model credentials | someone who writes to the database pointing a lease at a server of theirs | the credential's associated data names the run, its token, the provider's kind and its base URL: changed, it does not open, and nothing is sent |
+| model credentials | the gateway's key or its pod taken over | it opens the credentials of the runs in flight, not the workspaces' stored ones, whose key only `fournil standalone` holds; its database role reads no other table |
 | budgets | a run's agent reporting less than it used, or nothing | under the Kubernetes or Docker runner, the gateway counts from the provider's answers, never from the run's output, reserves each call's output before forwarding it, meters a call to its end whatever its client does, charges a call that failed at the provider all it reserved, and forwards only the fields, betas and tools pi uses, which the provider bills as tokens; under the local runner, the agent can rewrite what Fournil records, as it reads and writes what Fournil's account does ([Limitations](/security/limitations/)) |
 | repositories | a run reading the managed repositories another workspace holds in the same project | a run's mirrors are the managed repositories its own workspace holds and the project's context; under the Kubernetes or Docker runner its pod or container gets nothing else, while under the local runner the agent can read the runner's other mirrors on disk |
 | repositories | two repositories whose names differ by an extension | each has a mirror of its own, named after its whole path, and a run's copy holds only what that mirror's branches and tags reach |
 | broker messages | a run of another workspace sharing the project | a grant names the workspace the run is charged to, and a message reaches only the runs of the workspace that posted it; under the local runner, a run can read another run's token from its environment |
 | conversations and budgets | a ticket whose repository moves to another workspace | its next run starts a session of its own: neither the scheduler nor the runner resumes a session a run of another workspace held, and the new workspace counts only its own runs' attempts and spending |
 | workspace content | a run started while its repository changes workspace | a run, its end and its broker messages show to the workspace they were charged to alone; the stays decide only for events that name no workspace |
-| budgets | a run opened at the gateway with its budget lost or unreadable on the way | the gateway refuses to open it: a run without a budget says so, and nothing else reads as one |
+| budgets | a run whose budget is lost or unreadable on its way to the gateway | the budget is a column of the lease that takes an amount or nothing, neither infinite nor `NaN`, and the gateway's role cannot write it |
+| budgets | a run making calls at once through several replicas, or several runs sharing a day | each call reserves in the lease's row, and in the day's, in one transaction whose statements check what is left: they pass each limit by one call's reservation together |
+| budgets | a replica killed in the middle of a call | another replica charges the run all the call reserved, within 35 seconds |
 | budgets | an outsider labelling an issue with a costly profile, or an unlimited one | a profile label counts only when someone with triage access or more applied it last |
 | a deleted workspace's data | another workspace attaching the repository | the purge erases the deleted workspace's runs, and keeps what the other makes |
 | database | a component's role password leaked, or the component taken over | the role reaches its component's tables alone, never the schema; only `fournil migrate` holds the owner's password, and no long-running process does: in the Docker Compose mode, each service mounts its own secrets alone |

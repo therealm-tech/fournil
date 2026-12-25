@@ -81,14 +81,15 @@ nor another run.
 
 Fournil starts each run in a pod of its own, in a namespace whose NetworkPolicies limit what the
 pods reach. `fournil standalone` runs in the cluster, or beside it with a kubeconfig; the model gateway
-is `fournil gateway`, a pod of its own that `fournil standalone` drives with a control token.
+is `fournil gateway`, one replica or several in pods of their own, which share the runs' leases
+with `fournil standalone` through PostgreSQL.
 
 ```mermaid
 flowchart TB
   run["fournil standalone<br/>broker, web UI"]
   subgraph cluster["Kubernetes cluster"]
     api["API server"]
-    gateway["fournil gateway<br/>namespace fournil"]
+    gateway["fournil gateway, one replica or more<br/>namespace fournil"]
     subgraph runs["namespace fournil-runs"]
       pods["run pods, one per run<br/>a Secret of their own"]
     end
@@ -96,10 +97,10 @@ flowchart TB
   run -->|"create, exec, Kubernetes API"| api
   api -->|"schedule"| pods
   pods -->|"model API, run token"| gateway
-  run -->|"control API, token"| gateway
   pods -->|"broker, through a Service"| run
   gateway -->|"model API"| providers["model providers"]
   run -->|"SQL"| db[("PostgreSQL")]
+  gateway -->|"SQL: the runs' leases"| db
 ```
 
 A run pod has no service account token and no Secret but its own, and reaches DNS, the model

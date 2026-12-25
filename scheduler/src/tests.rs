@@ -20,6 +20,7 @@ use domain::ports::forge::{
     ChangeRequest, ChangeRequests, CiFailure, CiStatus, PullRequest, PullRequestDraft,
     PullRequestId, PullRequestState, Repositories, RepositoryInfo, Tickets,
 };
+use domain::ports::gateway::{GatewayAccess, Metered, MockModelLeases, Opening, SharedDay};
 use domain::ports::runner::MockRunner;
 use domain::repo::{ForgeId, RepoRef};
 use domain::run::{
@@ -78,6 +79,7 @@ type TestScheduler = Scheduler<
     MockReviewer,
     MockWorkspaces,
     MockStuckAlerts,
+    MockModelLeases,
 >;
 
 /// Everything the scheduler did in one tick, as its ports saw it.
@@ -98,6 +100,13 @@ struct Calls {
     verdicts: Vec<(RunId, Verdict)>,
     auto_merged: Vec<PullRequestId>,
     reruns: Vec<PullRequestId>,
+    /// The leases opened.
+    opened: Vec<Opening>,
+    /// The active runs each time the other leases were closed.
+    kept_leases: Vec<Vec<RunId>>,
+    forgotten_leases: Vec<RunId>,
+    /// The manifests saved.
+    saved: Vec<Manifest>,
 }
 
 impl Calls {
@@ -150,6 +159,9 @@ struct World {
     open_pull_request: Option<PullRequest>,
     /// The alerts of the database, which outlive a scheduler.
     stuck_alerts: StuckRecords,
+    /// The leases of runs no longer going, with what each used.
+    left_leases: Vec<(RunId, Metered)>,
+    leases_unreadable: bool,
 }
 
 type StuckRecords = Arc<Mutex<BTreeMap<TicketId, jiff::Timestamp>>>;
@@ -441,6 +453,11 @@ fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRunner, MockArtifactSt
     });
 
     let mut artifacts = MockArtifactStore::new();
+    let c = calls.clone();
+    artifacts.expect_save_manifest().returning(move |manifest| {
+        c.lock().unwrap().saved.push(manifest.clone());
+        Box::pin(async { Ok(()) })
+    });
     let manifests = world.manifests.clone();
     artifacts.expect_manifests().returning(move |ticket| {
         let found: Vec<_> = manifests
@@ -631,6 +648,43 @@ fn components(
     (events, publisher, reviewer, workspaces)
 }
 
+/// Leases that open for every run, and land in the shared calls.
+fn leases(world: &World, calls: &Arc<Mutex<Calls>>) -> MockModelLeases {
+    let mut leases = MockModelLeases::new();
+    let c = calls.clone();
+    leases.expect_open().returning(move |opening| {
+        c.lock().unwrap().opened.push(opening.clone());
+        Box::pin(async {
+            Ok(GatewayAccess {
+                base_url: "http://gateway.example/models/anthropic".into(),
+                token: Secret::new("fournil-run-token"),
+            })
+        })
+    });
+    let c = calls.clone();
+    let left = world.left_leases.clone();
+    let unreadable = world.leases_unreadable;
+    leases.expect_settle_all_but().returning(move |active| {
+        c.lock().unwrap().kept_leases.push(active.to_vec());
+        let left = left.clone();
+        Box::pin(async move {
+            if unreadable {
+                Err(domain::ports::PortError::Transient(
+                    "the database is away".into(),
+                ))
+            } else {
+                Ok(left)
+            }
+        })
+    });
+    let c = calls.clone();
+    leases.expect_forget().returning(move |run| {
+        c.lock().unwrap().forgotten_leases.push(run.clone());
+        Box::pin(async { Ok(()) })
+    });
+    leases
+}
+
 fn stuck_alerts(records: &StuckRecords) -> MockStuckAlerts {
     let mut alerts = MockStuckAlerts::new();
     let r = records.clone();
@@ -678,6 +732,8 @@ impl World {
             ci_failures: vec![],
             open_pull_request: None,
             stuck_alerts: StuckRecords::default(),
+            left_leases: vec![],
+            leases_unreadable: false,
         }
     }
 
@@ -716,6 +772,7 @@ impl World {
             reviewer,
             workspaces,
             stuck_alerts: stuck_alerts(&self.stuck_alerts),
+            leases: leases(&self, &calls),
         };
         (Scheduler::new(ports, self.config), calls)
     }
@@ -1428,6 +1485,83 @@ mod queued {
         let calls = world.tick().await;
 
         assert_eq!(calls.started_one().budget, Some(Usd(4.0)));
+    }
+
+    #[tokio::test]
+    async fn opens_a_run_s_lease_on_the_day_its_budget_shares() {
+        let mut world = World::new()
+            .with(observed(2, TicketState::Queued))
+            .runs([failed_run("today", 1)]);
+        world.budget().daily = Some(Usd(4.0));
+
+        let calls = world.tick().await;
+
+        let [Opening { run, day, .. }] = &calls.opened[..] else {
+            panic!("not one lease: {:?}", calls.opened);
+        };
+        assert_eq!(*run, calls.started_one().run);
+        assert_eq!(
+            *day,
+            Some(SharedDay {
+                budget: budget_id(10.0),
+                day: jiff::civil::date(2026, 12, 13),
+                limit: Usd(4.0),
+                spent: Usd(1.0),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn opens_a_run_s_lease_with_no_day_when_its_budget_has_no_daily_amount() {
+        let world = World::new().with(observed(2, TicketState::Queued));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.opened[0].day, None);
+    }
+
+    #[tokio::test]
+    async fn closes_every_lease_but_those_of_the_active_runs() {
+        let world = World::new().alive("r1").alive("r2");
+
+        let calls = world.tick().await;
+
+        assert_eq!(
+            calls.kept_leases,
+            [[RunId("r1".into()), RunId("r2".into())]]
+        );
+    }
+
+    #[tokio::test]
+    async fn starts_no_run_while_it_cannot_count_what_those_left_behind_used() {
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world.leases_unreadable = true;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn records_what_a_run_left_behind_used_before_forgetting_its_lease() {
+        let used = Usage {
+            tokens: Tokens(9_000_000),
+            cost: Some(Usd(9.0)),
+        };
+        let mut world = World::new().runs([failed_run("left", 1)]);
+        world.left_leases = vec![(
+            RunId("left".into()),
+            Metered {
+                usage: used,
+                spent: true,
+            },
+        )];
+
+        let calls = world.tick().await;
+
+        let saved: Vec<_> = calls.saved.iter().map(|m| (&m.run.0, m.usage)).collect();
+        assert_eq!(saved, [(&"left".to_owned(), used)]);
+        assert_eq!(calls.forgotten_leases, [RunId("left".into())]);
     }
 }
 

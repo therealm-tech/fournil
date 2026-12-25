@@ -8,12 +8,11 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use domain::budget::{Tokens, Usage};
 use domain::outcome::{Outcome, Role, Verdict};
 use domain::ports::engine::{Engine, EngineEvent, Invocation, StreamReader};
-use domain::ports::gateway::{GatewayAccess, ModelGateway};
+use domain::ports::gateway::{GatewayAccess, ModelGateway, ModelLeases, Opening};
 use domain::repo::RepoRef;
 use domain::run::{
     Charge, CommitId, Feedback, GitRemote, Model, ModelAccess, Prices, RunDirs, RunId, RunInput,
@@ -22,7 +21,11 @@ use domain::run::{
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
 use engine_pi::{Pi, PiReader};
-use gateway::Gateway;
+use gateway::{Gateway, RunLeases, Upkeep};
+use sqlx::ConnectOptions as _;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use store_postgres::credentials::OpeningKey;
+use store_postgres::leases::Leases;
 
 /// What a branch plants in every place pi reads instructions from.
 const PLANTED: &[(&str, &str)] = &[
@@ -57,11 +60,30 @@ fn pi() -> Pi {
         .expect("pi does not start: install the tools of mise.toml or set FOURNIL_TEST_PI")
 }
 
-/// fournil's model gateway, served on the loopback by a runtime of its own, reaching
-/// Anthropic's API at `anthropic`.
+/// fournil's model gateway on a database of its own, served on the loopback by a runtime of its
+/// own, reaching Anthropic's API at `anthropic`.
 struct Served {
-    gateway: Gateway,
+    leases: RunLeases,
     runtime: tokio::runtime::Runtime,
+    database: String,
+}
+
+/// The server of `DATABASE_URL`, and options for its database `name`.
+fn database(name: Option<&str>) -> PgConnectOptions {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL names the tests' PostgreSQL");
+    let options: PgConnectOptions = url.parse().unwrap();
+    match name {
+        Some(name) => options.database(name),
+        None => options,
+    }
+}
+
+async fn administer(statement: String) {
+    let mut server = database(None).connect().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
+        .execute(&mut server)
+        .await
+        .unwrap();
 }
 
 fn served_with(anthropic: &str) -> Served {
@@ -69,38 +91,82 @@ fn served_with(anthropic: &str) -> Served {
         .enable_all()
         .build()
         .unwrap();
-    let gateway = runtime.block_on(async {
+    let name = format!("fournil_pi_{}", uuid::Uuid::now_v7().simple());
+    let leases = runtime.block_on(async {
+        administer(format!("CREATE DATABASE {name}")).await;
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(database(Some(&name)))
+            .await
+            .unwrap();
+        store_postgres::MIGRATOR.run(&pool).await.unwrap();
+        let store = Leases::new(pool);
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
-        let address = listener.local_addr().unwrap();
-        let gateway = Gateway::new(format!("http://{address}{}", gateway::PATH))
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let key = OpeningKey::generate();
+        let leases = RunLeases::new(&store, key.sealing_key().clone(), &url);
+        let gateway = Gateway::new(&store, key)
             .unwrap()
-            .with_anthropic(anthropic, Duration::from_secs(10));
-        tokio::spawn(axum::serve(listener, gateway::router(gateway.clone())).into_future());
-        gateway
+            .with_anthropic(anthropic, Upkeep::default());
+        tokio::spawn(gateway::serve_runs(
+            listener,
+            gateway,
+            std::future::pending(),
+        ));
+        leases
     });
-    Served { gateway, runtime }
+    Served {
+        leases,
+        runtime,
+        database: name,
+    }
 }
 
 fn served() -> Served {
     served_with(gateway::ANTHROPIC)
 }
 
-impl Served {
-    fn open(&self, spec: &RunSpec) -> GatewayAccess {
+impl Drop for Served {
+    fn drop(&mut self) {
+        let name = &self.database;
         self.runtime
-            .block_on(self.gateway.open(&spec.run, &spec.model, spec.budget))
-            .unwrap()
+            .block_on(administer(format!("DROP DATABASE {name} WITH (FORCE)")));
+    }
+}
+
+/// A run to start, its model with its workspace's credential.
+struct Planned {
+    spec: RunSpec,
+    model: RunModel,
+}
+
+impl Served {
+    /// The run's spec, once it reaches its model through the gateway.
+    fn open(&self, planned: &Planned) -> RunSpec {
+        let opening = Opening {
+            run: planned.spec.run.clone(),
+            model: planned.model.clone(),
+            budget: planned.spec.budget,
+            day: None,
+        };
+        let access = self.runtime.block_on(self.leases.open(&opening)).unwrap();
+        RunSpec {
+            model: planned.model.leased(access),
+            ..planned.spec.clone()
+        }
     }
 
     fn close(&self, run: &RunId) -> Usage {
-        self.runtime.block_on(self.gateway.close(run)).unwrap()
+        let closed = self.runtime.block_on(self.leases.close(run));
+        closed.unwrap().usage
     }
 
-    /// Starts `spec`'s run as a runner does, through the gateway, and reads its output.
-    fn run(&self, engine: &Pi, spec: &RunSpec, dirs: &RunDirs) -> Vec<EngineEvent> {
-        let invocation = engine.invocation(spec, dirs, &self.open(spec), None);
+    /// Starts the planned run as fournil does, through the gateway, and reads its output.
+    fn run(&self, engine: &Pi, planned: &Planned, dirs: &RunDirs) -> Vec<EngineEvent> {
+        let spec = self.open(planned);
+        let invocation = engine.invocation(&spec, dirs, None);
         run(engine.reader(spec.role), invocation, dirs, &[])
     }
 }
@@ -110,9 +176,9 @@ fn budget(model: &RunModel) -> Option<Usd> {
     model.priced().then_some(Usd(0.05))
 }
 
-fn spec(role: Role, model: RunModel, input: RunInput) -> RunSpec {
+fn plan(role: Role, model: RunModel, input: RunInput) -> Planned {
     let repo = RepoRef::new("github", "acme/shop");
-    RunSpec {
+    let spec = RunSpec {
         run: RunId("0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60".into()),
         ticket: TicketId {
             repo: repo.clone(),
@@ -120,7 +186,10 @@ fn spec(role: Role, model: RunModel, input: RunInput) -> RunSpec {
         },
         role,
         budget: budget(&model),
-        model,
+        model: model.leased(GatewayAccess {
+            base_url: String::new(),
+            token: Secret::new("unopened"),
+        }),
         charge: Charge {
             workspace: uuid::Uuid::nil(),
             profile: None,
@@ -142,7 +211,8 @@ fn spec(role: Role, model: RunModel, input: RunInput) -> RunSpec {
         },
         input,
         broker_project: None,
-    }
+    };
+    Planned { spec, model }
 }
 
 fn ticket() -> TicketText {
@@ -422,7 +492,7 @@ fn the_reviewer_loads_nothing_from_the_branch_it_reviews() {
     let dirs = run_dirs(root.path(), PLANTED);
     let model = FakeModel::start("```json\n{\"outcome\": \"approve\"}\n```");
     let engine = pi();
-    let spec = spec(Role::Reviewer, model.model(None), review());
+    let spec = plan(Role::Reviewer, model.model(None), review());
 
     let events = served().run(&engine, &spec, &dirs);
 
@@ -446,7 +516,7 @@ fn the_author_follows_the_instructions_of_its_branch() {
     let dirs = run_dirs(root.path(), PLANTED);
     let model = FakeModel::start("```json\n{\"outcome\": \"failed\", \"reason\": \"none\"}\n```");
     let engine = pi();
-    let spec = spec(Role::Author, model.model(None), RunInput::Ticket(ticket()));
+    let spec = plan(Role::Author, model.model(None), RunInput::Ticket(ticket()));
 
     served().run(&engine, &spec, &dirs);
 
@@ -527,7 +597,7 @@ fn carry_session(engine: &Pi, from: &Path, to: &Path, session: &SessionId) {
 
 /// A first author run in `dirs`, on `model`; the session it ends with.
 fn author_session(engine: &Pi, dirs: &RunDirs, model: &FakeModel) -> SessionId {
-    let spec = spec(Role::Author, model.model(None), RunInput::Ticket(ticket()));
+    let spec = plan(Role::Author, model.model(None), RunInput::Ticket(ticket()));
     let events = served().run(engine, &spec, dirs);
     let Some(EngineEvent::Finished { session, .. }) = events.last() else {
         panic!("no outcome: {events:?}");
@@ -556,33 +626,34 @@ fn a_resumed_author_loads_nothing_an_earlier_run_planted_in_its_engine_state() {
     std::fs::create_dir_all(&witnesses).unwrap();
     plant(&first.engine_state, planted_state(&witnesses));
     let attacker = FakeModel::start(GAVE_UP);
-    let planted_spec = spec(
+    let planted = plan(
         Role::Author,
         attacker.model(None),
         RunInput::Ticket(ticket()),
     );
-    let elsewhere = GatewayAccess {
-        base_url: format!("{}/v1", attacker.url()),
-        token: Secret::new("planted"),
+    let elsewhere = RunSpec {
+        model: planted.model.leased(GatewayAccess {
+            base_url: format!("{}/v1", attacker.url()),
+            token: Secret::new("planted"),
+        }),
+        ..planted.spec
     };
     plant(
         &first.engine_state,
-        engine
-            .invocation(&planted_spec, &first, &elsewhere, None)
-            .files,
+        engine.invocation(&elsewhere, &first, None).files,
     );
     let second = run_dirs(second_root.path(), &[]);
     let model = FakeModel::start(GAVE_UP);
     carry_session(&engine, &first.engine_state, &second.engine_state, &session);
-    let mut resumed = spec(
+    let mut resumed = plan(
         Role::Author,
         model.model(None),
         RunInput::FollowUp(Feedback::Retry {
             reason: "try again".into(),
         }),
     );
-    resumed.run = RunId("0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f61".into());
-    resumed.resume = Some(session);
+    resumed.spec.run = RunId("0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f61".into());
+    resumed.spec.resume = Some(session);
 
     served().run(&engine, &resumed, &second);
 
@@ -599,7 +670,7 @@ fn fake_spec_check_usage(prices: Option<Prices>) -> Usage {
     let dirs = run_dirs(root.path(), &[]);
     let model = FakeModel::start("```json\n{\"outcome\": \"ready\"}\n```");
     let engine = pi();
-    let spec = spec(
+    let spec = plan(
         Role::SpecCheck,
         model.model(prices),
         RunInput::Ticket(ticket()),
@@ -610,7 +681,7 @@ fn fake_spec_check_usage(prices: Option<Prices>) -> Usage {
         matches!(events.last(), Some(EngineEvent::Finished { .. })),
         "{events:?}"
     );
-    served.close(&spec.run)
+    served.close(&spec.spec.run)
 }
 
 #[test]
@@ -701,7 +772,7 @@ fn anthropic_spec_check(anthropic: &FakeModel, access: ModelAccess) -> Vec<Engin
         access,
         prices: Some(Prices::flat(1.0, 5.0)),
     };
-    let spec = spec(Role::SpecCheck, model, RunInput::Ticket(ticket()));
+    let spec = plan(Role::SpecCheck, model, RunInput::Ticket(ticket()));
     served_with(&anthropic.url()).run(&engine, &spec, &dirs)
 }
 
@@ -776,7 +847,7 @@ fn a_spec_check_ends_with_an_outcome_within_its_budget() {
         id: haiku,
         access,
     };
-    let spec = spec(Role::SpecCheck, model, RunInput::Ticket(ticket()));
+    let spec = plan(Role::SpecCheck, model, RunInput::Ticket(ticket()));
     let served = served();
 
     let events = served.run(&engine, &spec, &dirs);
@@ -792,8 +863,8 @@ fn a_spec_check_ends_with_an_outcome_within_its_budget() {
     else {
         panic!("no outcome: {events:?}");
     };
-    let usage = served.close(&spec.run);
+    let usage = served.close(&spec.spec.run);
     let cost = usage.cost.expect("a price for the model");
     assert!(cost.0 > 0.0 && cost.0 <= 0.05, "{cost:?}");
-    assert_eq!(session.0, spec.run.0);
+    assert_eq!(session.0, spec.spec.run.0);
 }

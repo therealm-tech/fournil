@@ -538,3 +538,63 @@ fn removes_the_private_key_when_the_public_key_cannot_be_written() {
     assert!(matches!(written, Err(KeyError::Write { .. })));
     assert!(!private.exists());
 }
+
+const LEASE: LeaseBinding<'static> = LeaseBinding {
+    run: "r1",
+    token: &[1; 32],
+    kind: ProviderKind::OpenaiCompatible,
+    base_url: BASE_URL,
+};
+
+#[test]
+fn opens_the_credential_of_the_lease_it_was_sealed_for() {
+    let key = OpeningKey::generate();
+    let credential = Secret::new("sk-secret");
+    let sealed = key.sealing_key().seal_lease(LEASE, &credential).unwrap();
+
+    let opened = key.open_lease(LEASE, &sealed).unwrap();
+
+    assert_eq!(opened, credential);
+}
+
+#[test]
+fn opens_no_credential_moved_to_another_lease() {
+    let key = OpeningKey::generate();
+    let sealed = key
+        .sealing_key()
+        .seal_lease(LEASE, &Secret::new("sk-secret"))
+        .unwrap();
+    let others = [
+        ("run", LeaseBinding { run: "r2", ..LEASE }),
+        (
+            "token",
+            LeaseBinding {
+                token: &[2; 32],
+                ..LEASE
+            },
+        ),
+        (
+            "kind",
+            LeaseBinding {
+                kind: ProviderKind::AnthropicApiKey,
+                ..LEASE
+            },
+        ),
+        (
+            "base URL",
+            LeaseBinding {
+                base_url: Some("https://attacker.example/v1"),
+                ..LEASE
+            },
+        ),
+    ];
+
+    for (changed, binding) in others {
+        let opened = key.open_lease(binding, &sealed);
+
+        assert!(
+            matches!(opened, Err(CredentialError::Open)),
+            "another {changed}: {opened:?}"
+        );
+    }
+}

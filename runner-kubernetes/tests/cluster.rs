@@ -11,11 +11,11 @@ use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::MockBroker;
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
-use domain::ports::gateway::{GatewayAccess, MockModelGateway};
+use domain::ports::gateway::{GatewayAccess, Metered, MockModelGateway};
 use domain::ports::runner::Runner;
 use domain::repo::RepoRef;
 use domain::run::{
-    Charge, CommitId, GitRemote, Manifest, Model, ModelAccess, RunEnd, RunId, RunInput, RunModel,
+    Charge, CommitId, GitRemote, LeasedModel, Manifest, Model, ModelApi, RunEnd, RunId, RunInput,
     RunSpec, SessionId, TargetSpec, TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
@@ -92,11 +92,11 @@ fn engine(script: &str) -> MockEngine {
     let mut engine = MockEngine::new();
     engine
         .expect_invocation()
-        .returning(move |_, dirs, gateway, _| Invocation {
+        .returning(move |spec, dirs, _| Invocation {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.clone()],
             env: vec![("STATE".into(), dirs.engine_state.display().to_string())],
-            secret_env: vec![(MODEL_KEY.into(), gateway.token.clone())],
+            secret_env: vec![(MODEL_KEY.into(), spec.model.gateway.token.clone())],
             stdin: Some("the ticket".into()),
             files: Vec::new(),
         });
@@ -149,18 +149,15 @@ impl Fixture {
         let mut broker = MockBroker::new();
         broker.expect_close().return_const(());
         let mut gateway = MockModelGateway::new();
-        gateway.expect_open().returning(|_, _, _| {
-            Box::pin(std::future::ready(Ok(GatewayAccess {
-                base_url: format!("http://{GATEWAY}:7080/models/anthropic"),
-                token: Secret::new("a-gateway-token"),
-            })))
-        });
+        gateway
+            .expect_forget()
+            .returning(|_| Box::pin(std::future::ready(Ok(()))));
         gateway
             .expect_used()
             .returning(|_, _| Box::pin(std::future::pending()));
         gateway
             .expect_close()
-            .returning(|_| Box::pin(std::future::ready(Ok(domain::budget::Usage::default()))));
+            .returning(|_| Box::pin(std::future::ready(Ok(Metered::default()))));
         KubernetesRunner::with_host(
             config,
             pods,
@@ -179,10 +176,14 @@ impl Fixture {
                 issue: IssueNumber(7),
             },
             role: Role::Author,
-            model: RunModel {
+            model: LeasedModel {
                 id: Model("claude-opus-5-5".into()),
-                access: ModelAccess::AnthropicApiKey(Secret::new("a-model-key")),
+                api: ModelApi::Anthropic,
                 prices: Some(domain::run::Prices::flat(5.0, 25.0)),
+                gateway: GatewayAccess {
+                    base_url: format!("http://{GATEWAY}:7080/models/anthropic"),
+                    token: Secret::new("a-gateway-token"),
+                },
             },
             budget: Some(Usd(5.0)),
             charge: Charge {
@@ -511,24 +512,8 @@ async fn reaches_the_model_gateway_on_its_port() {
 
 #[tokio::test]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn cannot_reach_the_model_gateway_s_control_port() {
-    let reached = reach("gateway-control", GATEWAY, 7081).await;
-
-    assert_eq!(reached, "closed");
-}
-
-#[tokio::test]
-#[ignore = "needs the test cluster: task test:kubernetes"]
 async fn keeps_the_model_gateway_out_of_reach_of_other_pods() {
     let reached = reach_from("default", "outsider", GATEWAY, 7080).await;
 
     assert_eq!(reached, "closed");
-}
-
-#[tokio::test]
-#[ignore = "needs the test cluster: task test:kubernetes"]
-async fn lets_fournil_reach_the_model_gateway_s_control_port() {
-    let reached = reach_from("fournil", "broker", GATEWAY, 7081).await;
-
-    assert_eq!(reached, "open");
 }

@@ -117,7 +117,6 @@ flowchart TB
   secret -->|"environment"| pod
   pod -->|"MCP, broker token"| svc
   pod -->|"model API, gateway token"| gw
-  fournil -->|"control API, control token"| gw
   gw -->|"the workspace's credential"| provider["model provider"]
   pod -->|"DNS"| dns["cluster DNS"]
   pod -->|"public addresses only"| internet["internet"]
@@ -153,7 +152,7 @@ A NetworkPolicy of the run namespace, in
 [runner-kubernetes/manifests](https://github.com/therealm-tech/fournil/tree/main/runner-kubernetes/manifests), lets a run pod reach DNS, the broker
 and the model gateway on their ports, and the internet outside the private, carrier-grade NAT and
 link-local ranges, and nothing reach it. Another admits to the pod of `fournil gateway` the run
-pods on its port and `fournil standalone` alone on its control port. `fournil standalone` refuses to start when no policy of the namespace selects the run
+pods alone, on its port. `fournil standalone` refuses to start when no policy of the namespace selects the run
 pods both ways, or when a run pod it starts there reaches the API server, its node's kubelet or
 API port, or a cloud's metadata endpoint. Every run pod waits until it reaches none of them before
 anything is copied in, since a CNI applies a policy to a new pod some time after it starts, and

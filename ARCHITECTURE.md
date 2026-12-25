@@ -34,7 +34,7 @@ any of them can move to its own process without touching the others.
 | [runner-docker](runner-docker/) | runs agents in containers of their own on a Docker or Podman host | [Run sandbox](https://therealm-tech.github.io/fournil/security/sandbox/#docker-runner) |
 | [runner-kubernetes](runner-kubernetes/) | runs agents in pods of their own | [Run sandbox](https://therealm-tech.github.io/fournil/security/sandbox/#kubernetes-runner) |
 | [engine-pi](engine-pi/) | drives the pi coding agent | [Runs](https://therealm-tech.github.io/fournil/architecture/runs/#engine) |
-| [gateway](gateway/) | holds the model credentials, gives each run a token and counts what it uses | [Model gateway](https://therealm-tech.github.io/fournil/architecture/model-gateway/) |
+| [gateway](gateway/) | opens the runs' model credentials, takes each run's token and counts what it uses, on leases in the database | [Model gateway](https://therealm-tech.github.io/fournil/architecture/model-gateway/) |
 | [broker](broker/) | lets the agents of a project share facts | [Broker](https://therealm-tech.github.io/fournil/architecture/broker/) |
 | [forge-github](forge-github/) | the GitHub adapter | [Forges](https://therealm-tech.github.io/fournil/architecture/forges/#github) |
 | [forge-gitlab](forge-gitlab/) | the GitLab adapter | [Forges](https://therealm-tech.github.io/fournil/architecture/forges/#gitlab) |

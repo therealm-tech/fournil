@@ -56,7 +56,7 @@ around each run.
    ```
 
    ```sh
-   for password in postgres-password postgres-scheduler-password postgres-ui-password super-admin-password; do openssl rand -base64 -out "secrets/$password" 24; done
+   for password in postgres-password postgres-scheduler-password postgres-ui-password postgres-gateway-password super-admin-password; do openssl rand -base64 -out "secrets/$password" 24; done
    ```
 
    ```sh
@@ -83,8 +83,8 @@ URL in `FOURNIL_PUBLIC_URL` when starting Compose ([Serve the web UI](/operate/w
 sign in as the super admin, with the password in `secrets/super-admin-password`.
 
 Before `fournil standalone` starts, Compose runs `fournil migrate` once, as the database's owner:
-it brings the schema to the one of the image, and gives `fournil standalone` the scheduler's role
-and the UI's, with the passwords in `secrets/`
+it brings the schema to the one of the image, and gives `fournil standalone` the scheduler's role,
+the UI's and the model gateway's, with the passwords in `secrets/`
 ([Database roles](/architecture/components/#database-roles)). Each `docker compose up` of a new
 image migrates the same way.
 

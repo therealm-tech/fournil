@@ -31,9 +31,12 @@ whatever the test suite says.
 - **A budget's amount per ticket covers all the ticket's attempts**, its review included, and the
   ticket stops at whichever of the amount or the attempt limit is reached first. Its day applies
   across every ticket of the defaults and the profiles that pick it.
-- **Only the lack of a budget lifts the limit**: the gateway refuses to open a run whose budget it
-  cannot read, or that does not say it has none, and counts the run's usage and limits its calls
-  under way with or without a budget.
+- **Only the lack of a budget lifts the limit**: the database takes no lease whose budget is not an
+  amount or nothing, and the gateway counts the run's usage and limits its calls under way with or
+  without a budget.
+- **A budget holds across the gateway's replicas**: a call is let in by one statement that checks and
+  reserves in the lease's row, and in the row of the day its budget shares, whatever replica it
+  reaches.
 - **A budget never covers a model with no price**: the API refuses one, and an attempt
   whose model has lost its price goes to a person instead of starting.
 - **A profile label counts only when an account with triage access or more applied it last.**
@@ -75,8 +78,8 @@ whatever the test suite says.
   is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
 - **Only `fournil migrate` connects as the database's owner.** Every other command connects as
   its component's role, granted the tables its component needs and nothing else; the broker's
-  and the gateway's roles reach no table but the schema's version. `fournil migrate` refuses a
-  component's role that is the owner, that can do more than its grants, or that serves another
+  role reaches no table but the schema's version, and the gateway's the runs' leases beside it.
+  `fournil migrate` refuses a component's role that is the owner, that can do more than its grants, or that serves another
   database ([Database roles](/architecture/components/#database-roles)).
 - **The event log is only appended to.** No component's role may change or delete an event, and a
   reader that goes on from the last one it read misses none.
@@ -89,8 +92,11 @@ whatever the test suite says.
   token.** The web UI, served by `fournil ui` or by `fournil standalone`, seals one to the public
   key and is given no private key; the private key never enters the database.
 - **Fournil never handles a model provider login.** The credential of a workspace's provider
-  lives in the database, sealed, and in the model gateway's memory while a run uses it; Fournil's
-  own environment never holds it.
+  lives in the database, sealed to the operator's key and, while a run uses it, to the model
+  gateway's; Fournil's own environment never holds it.
+- **A run's lease holds a credential only the gateway opens, for that run alone.** It is sealed with
+  the run, its token's digest, the provider's kind and its base URL, and deleted when the run
+  closes.
 - **A forge connection's token never leaves the API it entered.** It is sealed in the database;
   no answer, log, error or event carries it, and `connection.expiring` names the connection and
   its account, never the token.

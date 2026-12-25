@@ -12,16 +12,19 @@ use axum::extract::{RawQuery, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
+use domain::run::ModelApi;
+use domain::secret::Secret;
 use futures_util::StreamExt as _;
 use serde_json::json;
+use store_postgres::leases::Reserved;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
 
+use crate::call::{Call, CallRefusal};
 use crate::request::{self, Rejection};
 use crate::usage::{self, Dialect, Meter};
-use crate::{AnthropicAuth, CallGuard, CallRefusal, Gateway, Reserved, Upstream};
+use crate::{Gateway, PATH};
 
-/// Where the gateway is served, under the listener the runs reach.
-pub const PATH: &str = "/models";
 pub(crate) const ANTHROPIC_PATH: &str = "/anthropic";
 pub(crate) const OPENAI_PATH: &str = "/openai";
 /// The largest request a run may send: the largest Anthropic takes.
@@ -49,7 +52,8 @@ const DROPPED_RESPONSE_HEADERS: &[&str] = &[
     "upgrade",
 ];
 
-/// Serves `gateway` to the runs on `listener` until `shutdown`.
+/// Serves `gateway` to the runs on `listener` until `shutdown`, then waits a while for its calls
+/// under way, which it renews to the end.
 ///
 /// # Errors
 ///
@@ -59,9 +63,38 @@ pub async fn serve_runs(
     gateway: Gateway,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, router(gateway))
-        .with_graceful_shutdown(shutdown)
-        .await
+    let stop = CancellationToken::new();
+    let _stops_the_upkeep = stop.clone().drop_guard();
+    tokio::spawn(gateway.clone().renew_calls(stop.clone()));
+    tokio::spawn(gateway.clone().end_expired_calls(stop));
+    let tasks = &gateway.inner.tasks;
+    let stopping = CancellationToken::new();
+    let stopped = stopping.clone();
+    let drained = async {
+        let served = axum::serve(listener, router(gateway.clone()))
+            .with_graceful_shutdown(async move {
+                shutdown.await;
+                stopped.cancel();
+            })
+            .await;
+        tasks.close();
+        tasks.wait().await;
+        served
+    };
+    let overdue = async {
+        stopping.cancelled().await;
+        tokio::time::sleep(gateway.inner.upkeep.drain).await;
+    };
+    tokio::select! {
+        served = drained => served,
+        () = overdue => {
+            tracing::warn!(
+                calls = tasks.len(),
+                "stopping with calls under way: another replica bills what they reserved"
+            );
+            Ok(())
+        }
+    }
 }
 
 /// The gateway's routes, under [`PATH`]. They forward the providers' own API, which is theirs to
@@ -100,12 +133,30 @@ async fn openai(State(gateway): State<Gateway>, request: Request) -> Response {
 enum Refusal {
     Unauthorized,
     BudgetSpent,
-    /// The run's other calls under way hold the rest of its budget, or are too many.
+    /// Calls under way hold what is left to spend, or the run's are too many.
     Busy,
     Rejected(Rejection),
     TooLarge,
     TooSlow,
     Unreachable,
+    /// The run's lease cannot be read or written, or its credential does not open.
+    Unavailable,
+}
+
+impl From<CallRefusal> for Refusal {
+    fn from(refusal: CallRefusal) -> Self {
+        match refusal {
+            CallRefusal::Unknown => Self::Unauthorized,
+            CallRefusal::TooMany => Self::Busy,
+            CallRefusal::Prices(_) | CallRefusal::Store(_) => {
+                tracing::warn!(
+                    error = &refusal as &dyn std::error::Error,
+                    "cannot let a call in"
+                );
+                Self::Unavailable
+            }
+        }
+    }
 }
 
 impl Refusal {
@@ -118,6 +169,7 @@ impl Refusal {
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::TooSlow => StatusCode::REQUEST_TIMEOUT,
             Self::Unreachable => StatusCode::BAD_GATEWAY,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -125,7 +177,7 @@ impl Refusal {
         match self {
             Self::Unauthorized => "the run's token is unknown or no longer valid".to_owned(),
             Self::BudgetSpent => "the run spent its budget".to_owned(),
-            Self::Busy => "the run's other calls under way hold the rest of its budget".to_owned(),
+            Self::Busy => "calls under way hold the rest of the run's budget".to_owned(),
             Self::Rejected(Rejection::Invalid(why)) => (*why).to_owned(),
             Self::Rejected(Rejection::Unsupported(what)) => format!("a run may not send {what}"),
             Self::Rejected(Rejection::WrongModel(model)) => {
@@ -134,6 +186,7 @@ impl Refusal {
             Self::TooLarge => format!("a request holds {} MiB at most", MAX_REQUEST_BYTES / MIB),
             Self::TooSlow => "the request's body came too slowly".to_owned(),
             Self::Unreachable => "the model provider cannot be reached".to_owned(),
+            Self::Unavailable => "the gateway cannot serve the run".to_owned(),
         }
     }
 
@@ -144,7 +197,7 @@ impl Refusal {
             Self::BudgetSpent => "permission_error",
             Self::Busy => "rate_limit_error",
             Self::Rejected(_) | Self::TooLarge | Self::TooSlow => "invalid_request_error",
-            Self::Unreachable => "api_error",
+            Self::Unreachable | Self::Unavailable => "api_error",
         };
         let body = match dialect {
             Dialect::Anthropic => json!({
@@ -210,30 +263,27 @@ async fn read_body(
 
 fn upstream_request(
     gateway: &Gateway,
-    upstream: &Upstream,
+    call: &Call,
+    credential: Option<&Secret>,
     query: Option<&str>,
     headers: HeaderMap,
     body: Bytes,
 ) -> reqwest::RequestBuilder {
-    let url = match upstream {
-        Upstream::Anthropic { base_url, .. } => match query {
-            Some(query) => format!("{base_url}/v1/messages?{query}"),
-            None => format!("{base_url}/v1/messages"),
-        },
-        Upstream::Openai { base_url, .. } => format!("{base_url}/chat/completions"),
+    let anthropic = &gateway.inner.anthropic;
+    let url = match (call.api(), query) {
+        (ModelApi::Openai, _) => {
+            format!("{}/chat/completions", call.base_url().unwrap_or_default())
+        }
+        (_, Some(query)) => format!("{anthropic}/v1/messages?{query}"),
+        (_, None) => format!("{anthropic}/v1/messages"),
     };
-    let request = gateway.client().post(url).headers(headers).body(body);
-    match upstream {
-        Upstream::Anthropic {
-            auth: AnthropicAuth::ApiKey(key),
-            ..
-        } => request.header("x-api-key", key.expose()),
-        Upstream::Anthropic {
-            auth: AnthropicAuth::Subscription(token),
-            ..
-        } => request.bearer_auth(token.expose()),
-        Upstream::Openai { key: Some(key), .. } => request.bearer_auth(key.expose()),
-        Upstream::Openai { key: None, .. } => request,
+    let request = gateway.inner.client.post(url).headers(headers).body(body);
+    match (call.api(), credential) {
+        (_, None) => request,
+        (ModelApi::Anthropic, Some(key)) => request.header("x-api-key", key.expose()),
+        (ModelApi::ClaudeSubscription | ModelApi::Openai, Some(token)) => {
+            request.bearer_auth(token.expose())
+        }
     }
 }
 
@@ -244,62 +294,94 @@ async fn forward(
     request: Request,
 ) -> Result<Response, Refusal> {
     let (parts, body) = request.into_parts();
-    let mut call = token(&parts.headers)
-        .ok_or(Refusal::Unauthorized)
-        .and_then(|token| {
-            gateway.call(token).map_err(|refusal| match refusal {
-                CallRefusal::Unknown => Refusal::Unauthorized,
-                CallRefusal::TooMany => Refusal::Busy,
-            })
-        })?;
-    let lease = call.lease();
-    let route_matches = matches!(
-        (&lease.upstream, dialect),
-        (Upstream::Anthropic { .. }, Dialect::Anthropic)
-            | (Upstream::Openai { .. }, Dialect::Openai)
-    );
+    let token = token(&parts.headers).ok_or(Refusal::Unauthorized)?;
+    let mut call = gateway.call(token).await?;
+    match admitted(
+        gateway,
+        dialect,
+        query.as_deref(),
+        &parts.headers,
+        body,
+        &call,
+    )
+    .await
+    {
+        Ok((upstream, meter)) => {
+            let (answered, answer) = oneshot::channel();
+            call.sent();
+            gateway
+                .inner
+                .tasks
+                .spawn(call_provider(upstream, meter, call, answered));
+            respond(answer.await.map_err(|_| Refusal::Unreachable)??)
+        }
+        Err(refusal) => {
+            call.end(false).await;
+            Err(refusal)
+        }
+    }
+}
+
+/// The request to forward and what reads its answer, once the run's lease allows the call and
+/// holds what it may use.
+async fn admitted(
+    gateway: &Gateway,
+    dialect: Dialect,
+    query: Option<&str>,
+    headers: &HeaderMap,
+    body: Body,
+    call: &Call,
+) -> Result<(reqwest::RequestBuilder, Meter), Refusal> {
+    let route_matches = match call.api() {
+        ModelApi::Anthropic | ModelApi::ClaudeSubscription => dialect == Dialect::Anthropic,
+        ModelApi::Openai => dialect == Dialect::Openai,
+    };
     if !route_matches {
         return Err(Refusal::Unauthorized);
     }
-    if lease.spent() {
-        tracing::debug!(run = %lease.run, "refusing a call past the run's budget");
+    if call.spent() {
+        tracing::debug!(run = call.run(), "refusing a call past the run's budget");
         return Err(Refusal::BudgetSpent);
     }
-    let headers = request::forwarded_headers(dialect, &parts.headers).map_err(Refusal::Rejected)?;
-    let (body, held) = read_body(body, gateway.bodies()).await?;
-    let checked = request::checked(dialect, &lease.model, &body).map_err(Refusal::Rejected)?;
+    let headers = request::forwarded_headers(dialect, headers).map_err(Refusal::Rejected)?;
+    let (body, held) = read_body(body, &gateway.inner.bodies).await?;
+    let checked = request::checked(dialect, call.model(), &body).map_err(Refusal::Rejected)?;
     drop(body);
     drop(held);
-    let reservation = usage::reservation(
-        lease.prices.as_ref(),
-        checked.body.len(),
-        checked.max_output,
-    );
-    match call.reserve(reservation) {
+    let credential = call.credential().map_err(|error| {
+        tracing::error!(run = call.run(), %error, "cannot open the credential of the run's lease");
+        Refusal::Unavailable
+    })?;
+    let request_bytes = checked.body.len();
+    let reservation = usage::reservation(call.prices(), request_bytes, checked.max_output);
+    let reserved = call.reserve(reservation).await.map_err(|error| {
+        tracing::warn!(run = call.run(), %error, "cannot reserve what a call may use");
+        Refusal::Unavailable
+    })?;
+    match reserved {
         Reserved::Yes => {}
         Reserved::Closed => return Err(Refusal::Unauthorized),
         Reserved::Spent => return Err(Refusal::BudgetSpent),
         Reserved::Held => {
-            tracing::debug!(run = %call.lease().run, "holding back a call its budget cannot cover beside the calls under way");
+            tracing::debug!(
+                run = call.run(),
+                "holding back a call its budget cannot cover beside the calls under way"
+            );
             return Err(Refusal::Busy);
         }
     }
-    let request_bytes = checked.body.len();
     let upstream = upstream_request(
         gateway,
-        &call.lease().upstream,
-        query.as_deref(),
+        call,
+        credential.as_ref(),
+        query,
         headers,
         checked.body,
     );
-    let (answered, answer) = oneshot::channel();
-    tokio::spawn(call_provider(
-        upstream,
-        Meter::new(dialect, checked.stream, request_bytes),
-        call,
-        answered,
-    ));
-    let (status, headers, chunks) = answer.await.map_err(|_| Refusal::Unreachable)??;
+    Ok((upstream, Meter::new(dialect, checked.stream, request_bytes)))
+}
+
+fn respond((status, headers, chunks): Answer) -> Result<Response, Refusal> {
     let mut response = Response::builder().status(status);
     if let Some(response_headers) = response.headers_mut() {
         *response_headers = headers;
@@ -319,29 +401,28 @@ type Answer = (StatusCode, HeaderMap, mpsc::Receiver<io::Result<Bytes>>);
 async fn call_provider(
     upstream: reqwest::RequestBuilder,
     meter: Meter,
-    mut call: CallGuard,
+    call: Call,
     answered: oneshot::Sender<Result<Answer, Refusal>>,
 ) {
-    let mut closed = call.lease().closed();
-    let sent = tokio::select! {
-        sent = upstream.send() => sent,
-        _ = closed.wait_for(|closed| *closed) => return,
+    let cut = call.cut();
+    // Ended elsewhere, it was billed what it reserved.
+    let Some(sent) = cut.run_until_cancelled(upstream.send()).await else {
+        call.end(true).await;
+        return;
     };
     let answer = match sent {
         Ok(answer) => answer,
         Err(error) => {
-            tracing::warn!(run = %call.lease().run, %error, "the model provider cannot be reached");
+            tracing::warn!(run = call.run(), %error, "the model provider cannot be reached");
             // Past the connection, the provider may have read the request and answered it, and
             // bill it whole: a call that took too long to answer would otherwise cost nothing.
-            if !error.is_connect() {
-                call.charge_reserved();
-            }
+            call.end(!error.is_connect()).await;
             let _ = answered.send(Err(Refusal::Unreachable));
             return;
         }
     };
     let status = StatusCode::from_u16(answer.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    tracing::debug!(run = %call.lease().run, %status, "model call answered");
+    tracing::debug!(run = call.run(), %status, "model call answered");
     // A provider bills no call it refused.
     let meter = status.is_success().then_some(meter);
     let mut headers = HeaderMap::new();
@@ -360,12 +441,12 @@ async fn call_provider(
         .send(Ok((status, headers, receiver)))
         .is_ok()
         .then_some(sender);
-    pump(answer, meter, client, call, closed).await;
+    pump(answer, meter, client, call, cut).await;
 }
 
-fn charge(meter: &mut Meter, call: &mut CallGuard) {
-    if let Some(used) = meter.charge(call.lease().prices.as_ref()) {
-        call.charge(used);
+async fn charge(meter: &mut Meter, call: &mut Call) {
+    if let Some(used) = meter.charge(call.prices()) {
+        call.charge(used).await;
     }
 }
 
@@ -375,21 +456,20 @@ async fn pump(
     answer: reqwest::Response,
     mut meter: Option<Meter>,
     mut client: Option<mpsc::Sender<io::Result<Bytes>>>,
-    mut call: CallGuard,
-    mut closed: tokio::sync::watch::Receiver<bool>,
+    mut call: Call,
+    cut: CancellationToken,
 ) {
     let mut chunks = answer.bytes_stream();
     loop {
-        let chunk = tokio::select! {
-            chunk = chunks.next() => chunk,
-            // The run was charged what the call reserved when it closed.
-            _ = closed.wait_for(|closed| *closed) => return,
+        let Some(chunk) = cut.run_until_cancelled(chunks.next()).await else {
+            call.end(true).await;
+            return;
         };
         match chunk {
             Some(Ok(bytes)) => {
                 if let Some(meter) = &mut meter {
                     meter.feed(&bytes);
-                    charge(meter, &mut call);
+                    charge(meter, &mut call).await;
                 }
                 if let Some(sender) = &client
                     && sender
@@ -397,20 +477,23 @@ async fn pump(
                         .await
                         .is_err()
                 {
-                    tracing::debug!(run = %call.lease().run, "the run stopped reading a call under way, reading its answer to the end");
+                    tracing::debug!(
+                        run = call.run(),
+                        "the run stopped reading a call under way, reading its answer to the end"
+                    );
                     client = None;
                 }
             }
             Some(Err(error)) => {
-                tracing::warn!(run = %call.lease().run, %error, "the model provider's answer broke off, charging what the call reserved");
+                tracing::warn!(run = call.run(), %error, "the model provider's answer broke off, billing what the call reserved");
+                if let Some(meter) = &mut meter {
+                    meter.finish();
+                    charge(meter, &mut call).await;
+                }
+                call.end(true).await;
                 if let Some(sender) = &client {
                     let _ = sender.try_send(Err(io::Error::other(error)));
                 }
-                if let Some(meter) = &mut meter {
-                    meter.finish();
-                    charge(meter, &mut call);
-                }
-                call.charge_reserved();
                 return;
             }
             None => break,
@@ -418,6 +501,9 @@ async fn pump(
     }
     if let Some(meter) = &mut meter {
         meter.finish();
-        charge(meter, &mut call);
+        charge(meter, &mut call).await;
     }
+    // Before the answer ends for the run, whose next call then finds nothing held.
+    call.end(false).await;
+    drop(client);
 }

@@ -73,10 +73,10 @@ enum Command {
     Events,
     /// Serve the read-only web UI and its API
     Ui(ui::Args),
-    /// Serve the model gateway the run pods reach their model through, which `fournil standalone`
-    /// drives
+    /// Serve the model gateway the run pods reach their model through: one replica, or several on
+    /// the same database
     Gateway(gateway::Args),
-    /// Write a new key pair that seals the model providers' credentials
+    /// Write a new key pair, for the model providers' credentials or for the model gateway
     KeyPair(key_pair::Args),
     /// Apply the database migrations as the owner, then give each component its role and
     /// grant it its tables, and exit
@@ -130,7 +130,11 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
             web::serve_alone(&cli.config_file, args, shutdown).await?;
         }
         Command::Gateway(args) => {
-            gateway::serve(args, standalone::stop_on_signal().cancelled_owned()).await?;
+            let config = config::load(&cli.config_file)?;
+            let component = domain::config::Component::Gateway;
+            let database = store_postgres::Database::connect(&config.database, component).await?;
+            let shutdown = standalone::stop_on_signal().cancelled_owned();
+            gateway::serve(args, &database, shutdown).await?;
         }
         Command::KeyPair(args) => key_pair::run(&args)?,
         Command::Migrate => {

@@ -1,481 +1,237 @@
 //! The model gateway: the runs reach their model provider through it, each with a token of its
 //! own, while the provider's credential stays out of their reach. It counts what each run uses
-//! from the provider's answers and refuses a run's calls once its budget is spent. fournil runs
-//! it in its own process for the runs on its host, and drives `fournil gateway`, a process of
-//! its own, through its control API for the runs in pods.
+//! from the provider's answers and refuses a run's calls once its budget is spent. What it
+//! knows of a run is its lease in the database, so that any replica serves any call:
+//! [`RunLeases`] opens and closes the leases, [`Gateway`] serves the calls under them.
 
+mod call;
 mod command;
-mod control;
-mod remote;
+mod leases;
 mod request;
 mod server;
 mod usage;
-mod wire;
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use domain::budget::{Tokens, Usage};
-use domain::ports::gateway::{GatewayAccess, ModelGateway};
-use domain::ports::{PortError, PortResult};
-use domain::run::{ModelAccess, Prices, RunId, RunModel, Usd};
-use domain::secret::Secret;
-use rand::Rng as _;
+use domain::run::ModelApi;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::{Semaphore, watch};
+use store_postgres::credentials::OpeningKey;
+use store_postgres::leases::{Leases, TokenDigest, within};
+use store_postgres::providers::ProviderKind;
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use uuid::Uuid;
 
-pub use crate::command::{Args, CommandError, read_control_token, serve};
-pub use crate::control::{CONTROL_TOKEN_BYTES, control_router};
-pub use crate::remote::RemoteGateway;
-pub use crate::server::{PATH, router, serve_runs};
+use crate::call::Run;
 
+pub use crate::command::{Args, CommandError, serve};
+pub use crate::leases::{LeaseError, RunLeases};
+pub use crate::server::{router, serve_runs};
+
+/// Where the gateway is served, under the listener the runs reach.
+pub const PATH: &str = "/models";
 /// Where Anthropic's API is.
 pub const ANTHROPIC: &str = "https://api.anthropic.com";
-/// How long closing a run waits for its calls under way, whose answers hold their usage.
+/// How long closing a run waits for its calls under way, whose answers hold their usage, and
+/// how long a replica that stops waits for its own.
 const DRAIN: Duration = Duration::from_secs(60);
-/// pi takes a key holding this for a Claude subscription's token, and speaks to Anthropic as a
-/// subscription does: the token of a run on a subscription carries it.
-const SUBSCRIPTION_PREFIX: &str = "sk-ant-oat01-fournil-";
-const TOKEN_PREFIX: &str = "fournil-";
+/// How long one pass over the calls of the replicas that died may take.
+const REAPING: Duration = Duration::from_secs(60);
+/// The connections a replica's calls share.
+const CONNECTIONS: u32 = 10;
+/// The most tokens never seen looked up at once, below [`CONNECTIONS`]: such calls, which cost
+/// nothing to make, never hold back those of the runs already served.
+const LOOKUPS: usize = 4;
+/// How long the server lets a statement of a call run.
+const STATEMENT: Duration = Duration::from_secs(5);
+/// The most calls of one run under way at once, whatever replicas they go through.
+pub(crate) const MAX_CALLS: i32 = 8;
 
-type Digest = [u8; 32];
-
-fn digest(token: &str) -> Digest {
+fn digest(token: &str) -> TokenDigest {
     Sha256::digest(token.as_bytes()).into()
 }
 
-/// A token of 256 bits from the operating system's generator, in hex after `prefix`.
-fn new_token(prefix: &str) -> Secret {
-    let mut bytes = [0_u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    let mut token = String::with_capacity(prefix.len() + 64);
-    token.push_str(prefix);
-    for byte in bytes {
-        let _ = write!(token, "{byte:02x}");
+fn api(kind: ProviderKind) -> ModelApi {
+    match kind {
+        ProviderKind::AnthropicApiKey => ModelApi::Anthropic,
+        ProviderKind::ClaudeSubscription => ModelApi::ClaudeSubscription,
+        ProviderKind::OpenaiCompatible => ModelApi::Openai,
     }
-    Secret::new(token)
 }
 
-/// The model of a run as the gateway forwards to it.
-#[derive(Debug, Clone)]
-pub(crate) enum Upstream {
-    Anthropic {
-        base_url: String,
-        auth: AnthropicAuth,
-    },
-    Openai {
-        base_url: String,
-        key: Option<Secret>,
-    },
+/// How a replica keeps its calls under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Upkeep {
+    /// The time between two renewals of the replica's calls, each also ending the calls of the
+    /// replicas that died.
+    pub every: Duration,
+    /// How long a call lasts without a renewal before any replica bills what it reserved.
+    pub ttl: Duration,
+    /// How long a replica that stops waits for its calls under way.
+    pub drain: Duration,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) enum AnthropicAuth {
-    ApiKey(Secret),
-    /// A Claude subscription's OAuth token, sent as a bearer.
-    Subscription(Secret),
-}
-
-/// The most calls of one run under way at once.
-pub(crate) const MAX_CALLS: usize = 8;
-
-/// One open run: what it may call, and what it used.
-pub(crate) struct Lease {
-    pub(crate) run: RunId,
-    pub(crate) upstream: Upstream,
-    /// The model as its provider names it, without a thinking level.
-    pub(crate) model: String,
-    pub(crate) prices: Option<Prices>,
-    /// `None` for no limit: the usage is reserved and counted all the same.
-    budget: Option<Usd>,
-    usage: watch::Sender<Usage>,
-    /// What the calls under way may still use, beyond what they were charged: each reserves
-    /// its whole input and output before it is forwarded.
-    outstanding: Mutex<Usage>,
-    /// The calls under way.
-    calls: watch::Sender<usize>,
-    /// Whether the run is being closed: its calls let in already reserve nothing more.
-    released: AtomicBool,
-    /// Whether the run was closed before its calls ended: they then count no further.
-    closed: watch::Sender<bool>,
-}
-
-impl Lease {
-    pub(crate) fn spent(&self) -> bool {
-        self.usage.borrow().spends(self.budget)
+impl Upkeep {
+    /// How long one renewal may take, well within the time a call lasts without one.
+    fn patience(self) -> Duration {
+        (self.ttl / 3).max(Duration::from_secs(5))
     }
+}
 
-    pub(crate) fn closed(&self) -> watch::Receiver<bool> {
-        self.closed.subscribe()
-    }
-
-    fn nothing(&self) -> Usage {
-        Usage {
-            tokens: Tokens::default(),
-            cost: self.prices.as_ref().map(|_| Usd::default()),
+impl Default for Upkeep {
+    fn default() -> Self {
+        Self {
+            every: Duration::from_secs(5),
+            ttl: Duration::from_secs(30),
+            drain: DRAIN,
         }
     }
-}
-
-/// One call under way, counted until it drops, with what it reserved and was not charged yet.
-pub(crate) struct CallGuard {
-    lease: Arc<Lease>,
-    remaining: Usage,
-}
-
-impl CallGuard {
-    pub(crate) fn lease(&self) -> &Lease {
-        &self.lease
-    }
-
-    /// Reserves `reservation` for the call, unless what the run used and what its other calls
-    /// under way reserved already spend its budget: a run spends at most one call past it.
-    pub(crate) fn reserve(&mut self, reservation: Usage) -> Reserved {
-        let mut outstanding = lock(&self.lease.outstanding);
-        if self.lease.released.load(Ordering::SeqCst) {
-            return Reserved::Closed;
-        }
-        if self.lease.spent() {
-            return Reserved::Spent;
-        }
-        if (*self.lease.usage.borrow() + *outstanding).spends(self.lease.budget) {
-            return Reserved::Held;
-        }
-        *outstanding = *outstanding + reservation;
-        self.remaining = self.remaining + reservation;
-        Reserved::Yes
-    }
-
-    /// Charges the run what the call reserved and was not charged yet: what a call that failed
-    /// once the provider had it may have cost.
-    pub(crate) fn charge_reserved(&mut self) {
-        let remaining = std::mem::replace(&mut self.remaining, self.lease.nothing());
-        let mut outstanding = lock(&self.lease.outstanding);
-        *outstanding = minus(*outstanding, remaining);
-        self.lease
-            .usage
-            .send_modify(|usage| *usage = *usage + remaining);
-    }
-
-    /// Charges `used` to the run, out of what the call reserved.
-    pub(crate) fn charge(&mut self, used: Usage) {
-        let taken = least(used, self.remaining);
-        self.remaining = minus(self.remaining, taken);
-        let mut outstanding = lock(&self.lease.outstanding);
-        *outstanding = minus(*outstanding, taken);
-        self.lease.usage.send_modify(|usage| *usage = *usage + used);
-    }
-}
-
-impl Drop for CallGuard {
-    fn drop(&mut self) {
-        let mut outstanding = lock(&self.lease.outstanding);
-        *outstanding = minus(*outstanding, self.remaining);
-        drop(outstanding);
-        self.lease.calls.send_modify(|calls| *calls -= 1);
-    }
-}
-
-fn least(a: Usage, b: Usage) -> Usage {
-    Usage {
-        tokens: Tokens(a.tokens.0.min(b.tokens.0)),
-        cost: a.cost.zip(b.cost).map(|(a, b)| Usd(a.0.min(b.0))),
-    }
-}
-
-fn minus(a: Usage, b: Usage) -> Usage {
-    Usage {
-        tokens: Tokens(a.tokens.0.saturating_sub(b.tokens.0)),
-        cost: a.cost.zip(b.cost).map(|(a, b)| Usd((a.0 - b.0).max(0.0))),
-    }
-}
-
-/// Whether a call could reserve what it may use.
-pub(crate) enum Reserved {
-    Yes,
-    /// The run is being closed.
-    Closed,
-    Spent,
-    /// The run's other calls under way hold the rest of its budget.
-    Held,
-}
-
-/// Why a call is not let in.
-pub(crate) enum CallRefusal {
-    Unknown,
-    TooMany,
 }
 
 struct Inner {
-    base_url: String,
+    store: Leases,
+    /// Opens the credentials of the leases, and nothing else.
+    key: OpeningKey,
+    replica: Uuid,
+    upkeep: Upkeep,
     anthropic: String,
-    drain: Duration,
     client: reqwest::Client,
-    leases: Mutex<HashMap<Digest, Arc<Lease>>>,
-    runs: Mutex<HashMap<RunId, Digest>>,
     bodies: Arc<Semaphore>,
+    /// The replica's calls under way, each cancelled once it is ended elsewhere.
+    calls: Mutex<HashMap<Uuid, CancellationToken>>,
+    tasks: TaskTracker,
+    runs: Mutex<HashMap<TokenDigest, Arc<Run>>>,
+    /// The tokens a run was found for, and when last.
+    known: Mutex<HashMap<TokenDigest, Instant>>,
+    lookups: Semaphore,
 }
 
-/// The gateway of every run. Cloning it shares it.
+/// One replica of the gateway. Cloning it shares it.
 #[derive(Clone)]
 pub struct Gateway {
     inner: Arc<Inner>,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum GatewayError {
-    #[error("cannot build the gateway's HTTP client")]
-    Client(#[source] reqwest::Error),
-    #[error("`{0}` is not the URL of a gateway's control API")]
-    ControlUrl(String),
-}
-
-/// Why a run cannot be let in.
-#[derive(Debug, thiserror::Error)]
-#[error("the run {0} already reaches its model")]
-pub(crate) struct AlreadyOpen(RunId);
+#[error("cannot build the gateway's HTTP client")]
+pub struct GatewayError(#[source] reqwest::Error);
 
 impl Gateway {
-    /// The gateway the runs reach under `base_url`, where [`router`] is served: `PATH` on a
-    /// listener the runs reach.
+    /// A replica serving the runs whose leases are in `store`, their credentials sealed to
+    /// `key`.
     ///
     /// # Errors
     ///
     /// The HTTP client cannot be built.
-    pub fn new(base_url: impl Into<String>) -> Result<Self, GatewayError> {
+    pub fn new(store: &Leases, key: OpeningKey) -> Result<Self, GatewayError> {
         // A provider's redirect would carry its credential to another host.
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(30))
             .read_timeout(Duration::from_mins(10))
             .build()
-            .map_err(GatewayError::Client)?;
+            .map_err(GatewayError)?;
         Ok(Self {
             inner: Arc::new(Inner {
-                base_url: base_url.into().trim_end_matches('/').to_owned(),
+                store: store.apart(CONNECTIONS, STATEMENT),
+                key,
+                replica: Uuid::now_v7(),
+                upkeep: Upkeep::default(),
                 anthropic: ANTHROPIC.to_owned(),
-                drain: DRAIN,
                 client,
-                leases: Mutex::default(),
-                runs: Mutex::default(),
                 bodies: Arc::new(Semaphore::new(server::BODIES_MIB)),
+                calls: Mutex::default(),
+                tasks: TaskTracker::new(),
+                runs: Mutex::default(),
+                known: Mutex::default(),
+                lookups: Semaphore::new(LOOKUPS),
             }),
         })
     }
 
-    /// The same gateway, reaching Anthropic's API at `url` and waiting `drain` for the calls
-    /// under way when a run closes: for tests.
+    /// The same replica, reaching Anthropic's API at `url` and keeping its calls as `upkeep`
+    /// says: for tests.
     ///
     /// # Panics
     ///
     /// When the gateway is already shared.
     #[must_use]
-    pub fn with_anthropic(mut self, url: &str, drain: Duration) -> Self {
+    pub fn with_anthropic(mut self, url: &str, upkeep: Upkeep) -> Self {
         let inner = Arc::get_mut(&mut self.inner).expect("a gateway not shared yet");
         url.trim_end_matches('/').clone_into(&mut inner.anthropic);
-        inner.drain = drain;
+        inner.upkeep = upkeep;
         self
     }
 
-    pub(crate) fn client(&self) -> &reqwest::Client {
-        &self.inner.client
+    fn lock_calls(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, CancellationToken>> {
+        self.inner
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn bodies(&self) -> &Arc<Semaphore> {
-        &self.inner.bodies
-    }
-
-    /// The open run `token` belongs to.
-    #[cfg(test)]
-    pub(crate) fn lease(&self, token: &str) -> Option<Arc<Lease>> {
-        lock(&self.inner.leases).get(&digest(token)).cloned()
-    }
-
-    /// Counts a call of the open run `token` belongs to, under the lock a close takes, so that
-    /// a close waits for every call it did not refuse.
-    pub(crate) fn call(&self, token: &str) -> Result<CallGuard, CallRefusal> {
-        let leases = lock(&self.inner.leases);
-        let lease = leases.get(&digest(token)).ok_or(CallRefusal::Unknown)?;
-        if *lease.calls.borrow() >= MAX_CALLS {
-            return Err(CallRefusal::TooMany);
-        }
-        lease.calls.send_modify(|calls| *calls += 1);
-        Ok(CallGuard {
-            remaining: Usage {
-                tokens: Tokens::default(),
-                cost: lease.nothing().cost,
-            },
-            lease: Arc::clone(lease),
-        })
-    }
-
-    fn upstream(&self, access: &ModelAccess) -> Upstream {
-        match access {
-            ModelAccess::AnthropicApiKey(key) => Upstream::Anthropic {
-                base_url: self.inner.anthropic.clone(),
-                auth: AnthropicAuth::ApiKey(key.clone()),
-            },
-            ModelAccess::ClaudeSubscription(token) => Upstream::Anthropic {
-                base_url: self.inner.anthropic.clone(),
-                auth: AnthropicAuth::Subscription(token.clone()),
-            },
-            ModelAccess::OpenaiCompatible { base_url, key } => Upstream::Openai {
-                base_url: base_url.trim_end_matches('/').to_owned(),
-                key: key.clone(),
-            },
-        }
-    }
-
-    /// Whether `run` is open.
-    pub(crate) fn is_open(&self, run: &RunId) -> bool {
-        lock(&self.inner.runs).contains_key(run)
-    }
-
-    /// Lets `run` in, as [`ModelGateway::open`] does.
-    pub(crate) fn admit(
-        &self,
-        run: &RunId,
-        model: &RunModel,
-        budget: Option<Usd>,
-    ) -> Result<GatewayAccess, AlreadyOpen> {
-        let token = self.open_lease(run, model, budget)?;
-        let path = match model.access {
-            ModelAccess::AnthropicApiKey(_) | ModelAccess::ClaudeSubscription(_) => {
-                server::ANTHROPIC_PATH
-            }
-            ModelAccess::OpenaiCompatible { .. } => server::OPENAI_PATH,
-        };
-        tracing::debug!(%run, model = %model.id.0, ?budget, "the run reaches its model");
-        Ok(GatewayAccess {
-            base_url: format!("{}{path}", self.inner.base_url),
-            token,
-        })
-    }
-
-    /// Refuses the token of `run`, waits for its calls under way, and returns what it used,
-    /// or `None` for a run it does not know. Calls still under way after the drain stop, and
-    /// what they reserved is charged in full.
-    pub(crate) async fn release(&self, run: &RunId) -> Option<Usage> {
-        let key = lock(&self.inner.runs).remove(run)?;
-        let lease = lock(&self.inner.leases).remove(&key)?;
-        // Under the lock reserving takes, so that no call reserves once this returns.
-        let reserved = lock(&lease.outstanding);
-        lease.released.store(true, Ordering::SeqCst);
-        drop(reserved);
-        let mut calls = lease.calls.subscribe();
-        if tokio::time::timeout(self.inner.drain, calls.wait_for(|calls| *calls == 0))
+    /// Renews the replica's calls and cancels those ended elsewhere, until `stop`, on a
+    /// connection of its own, which no flood of calls holds and which a query that takes too long
+    /// replaces.
+    async fn renew_calls(self, stop: CancellationToken) {
+        let Inner {
+            store,
+            replica,
+            upkeep,
+            ..
+        } = &*self.inner;
+        let mut apart = store.apart(1, upkeep.patience());
+        while stop
+            .run_until_cancelled(tokio::time::sleep(upkeep.every))
             .await
-            .is_err()
+            .is_some()
         {
-            // Charged and closed under one lock, so that no call frees what it reserved between.
-            let mut reserved = lock(&lease.outstanding);
-            let outstanding = std::mem::replace(&mut *reserved, lease.nothing());
-            lease
-                .usage
-                .send_modify(|usage| *usage = *usage + outstanding);
-            lease.closed.send_replace(true);
-            drop(reserved);
-            tracing::warn!(%run, calls = *calls.borrow(), tokens = outstanding.tokens.0, cost = ?outstanding.cost, "the run closed with calls still under way, charged what they reserved");
+            let calls: Vec<Uuid> = self.lock_calls().keys().copied().collect();
+            if calls.is_empty() {
+                continue;
+            }
+            let renewed = apart.renew(*replica, &calls, upkeep.ttl);
+            match within(upkeep.patience(), renewed).await {
+                Ok(ended) => {
+                    let under_way = self.lock_calls();
+                    for call in ended {
+                        if let Some(cut) = under_way.get(&call) {
+                            cut.cancel();
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "cannot renew the calls under way");
+                    apart = store.apart(1, upkeep.patience());
+                }
+            }
         }
-        let usage = *lease.usage.borrow();
-        tracing::debug!(%run, tokens = usage.tokens.0, cost = ?usage.cost, "the run no longer reaches its model");
-        Some(usage)
     }
 
-    fn open_lease(
-        &self,
-        run: &RunId,
-        model: &RunModel,
-        budget: Option<Usd>,
-    ) -> Result<Secret, AlreadyOpen> {
-        let mut runs = lock(&self.inner.runs);
-        if runs.contains_key(run) {
-            return Err(AlreadyOpen(run.clone()));
-        }
-        let prefix = match model.access {
-            ModelAccess::ClaudeSubscription(_) => SUBSCRIPTION_PREFIX,
-            ModelAccess::AnthropicApiKey(_) | ModelAccess::OpenaiCompatible { .. } => TOKEN_PREFIX,
-        };
-        let token = new_token(prefix);
-        let lease = Lease {
-            run: run.clone(),
-            upstream: self.upstream(&model.access),
-            model: provider_model(&model.id.0).to_owned(),
-            prices: model.prices.clone(),
-            budget,
-            usage: watch::Sender::new(Usage {
-                tokens: Tokens::default(),
-                cost: model.prices.as_ref().map(|_| Usd::default()),
-            }),
-            outstanding: Mutex::new(Usage {
-                tokens: Tokens::default(),
-                cost: model.prices.as_ref().map(|_| Usd::default()),
-            }),
-            calls: watch::Sender::new(0),
-            released: AtomicBool::new(false),
-            closed: watch::Sender::new(false),
-        };
-        let key = digest(token.expose());
-        lock(&self.inner.leases).insert(key, Arc::new(lease));
-        runs.insert(run.clone(), key);
-        Ok(token)
-    }
-}
-
-/// The thinking levels pi reads after a model's name.
-const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
-
-/// The model as its provider names it: pi reads a thinking level after the last `:`, as in
-/// `claude-opus-5-5:high`, and sends the provider what comes before.
-fn provider_model(id: &str) -> &str {
-    match id.rsplit_once(':') {
-        Some((model, level)) if THINKING.contains(&level) => model,
-        _ => id,
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl ModelGateway for Gateway {
-    fn open(
-        &self,
-        run: &RunId,
-        model: &RunModel,
-        budget: Option<Usd>,
-    ) -> impl Future<Output = PortResult<GatewayAccess>> + Send {
-        std::future::ready(
-            self.admit(run, model, budget)
-                .map_err(|error| PortError::Other(Box::new(error))),
-        )
-    }
-
-    async fn used(&self, run: &RunId, known: Usage) -> Usage {
-        let lease = lock(&self.inner.runs)
-            .get(run)
-            .and_then(|key| lock(&self.inner.leases).get(key).cloned());
-        let Some(lease) = lease else {
-            return std::future::pending().await;
-        };
-        let mut usage = lease.usage.subscribe();
-        let changed = usage
-            .wait_for(|usage| *usage != known)
+    /// Ends the calls of the replicas that died, until `stop`, on a connection of its own too.
+    async fn end_expired_calls(self, stop: CancellationToken) {
+        let Inner { store, upkeep, .. } = &*self.inner;
+        let mut apart = store.apart(1, upkeep.patience());
+        while stop
+            .run_until_cancelled(tokio::time::sleep(upkeep.every))
             .await
-            .map(|usage| *usage);
-        match changed {
-            Ok(usage) => usage,
-            Err(_) => std::future::pending().await,
+            .is_some()
+        {
+            match within(REAPING, apart.end_expired()).await {
+                Ok(0) => {}
+                Ok(ended) => tracing::warn!(
+                    calls = ended,
+                    "calls whose replica stopped renewing them, billed what they reserved"
+                ),
+                Err(error) => {
+                    tracing::warn!(%error, "cannot end the calls no replica renews");
+                    apart = store.apart(1, upkeep.patience());
+                }
+            }
         }
-    }
-
-    async fn close(&self, run: &RunId) -> PortResult<Usage> {
-        self.release(run)
-            .await
-            .ok_or_else(|| PortError::NotFound(format!("the run {run} at the model gateway")))
     }
 }
 

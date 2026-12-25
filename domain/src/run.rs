@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::budget::Usage;
 use crate::outcome::{Outcome, ReviewComment, Role};
 use crate::ports::forge::CiFailure;
+use crate::ports::gateway::GatewayAccess;
 use crate::repo::RepoRef;
 use crate::secret::Secret;
 use crate::ticket::{Comment, TicketId};
@@ -81,7 +82,7 @@ impl std::iter::Sum for Usd {
 }
 
 /// What a model's tokens cost, in US dollars per million tokens.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Rates {
     pub input: f64,
     pub output: f64,
@@ -91,14 +92,14 @@ pub struct Rates {
 }
 
 /// The rates that apply once a request reads more than `above` tokens, its cache included.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Tier {
     pub above: u64,
     pub rates: Rates,
 }
 
 /// A model's prices: its rates, and the tiers a long request moves to.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Prices {
     pub rates: Rates,
     pub tiers: Vec<Tier>,
@@ -132,8 +133,8 @@ impl Prices {
 }
 
 /// How fournil reaches a run's model. The credential is opened from its workspace's provider
-/// when the run starts, and lives in fournil's memory only: the run reaches its model through
-/// fournil's model gateway, with a token of its own.
+/// when the run starts, and sealed at once to the model gateway's own key, in the run's lease:
+/// the run reaches its model through the gateway, with a token of its own.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelAccess {
     AnthropicApiKey(Secret),
@@ -146,7 +147,27 @@ pub enum ModelAccess {
     },
 }
 
-/// The model a run works with.
+/// How a run's engine speaks to its model, behind the gateway: nothing of the credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ModelApi {
+    Anthropic,
+    /// Anthropic's, as a Claude subscription is served.
+    ClaudeSubscription,
+    Openai,
+}
+
+impl ModelAccess {
+    #[must_use]
+    pub fn api(&self) -> ModelApi {
+        match self {
+            Self::AnthropicApiKey(_) => ModelApi::Anthropic,
+            Self::ClaudeSubscription(_) => ModelApi::ClaudeSubscription,
+            Self::OpenaiCompatible { .. } => ModelApi::Openai,
+        }
+    }
+}
+
+/// A model and the credential that opens it, which goes no further than the gateway's lease.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunModel {
     /// As its provider names it, a thinking level such as `:high` possibly after it.
@@ -162,6 +183,27 @@ impl RunModel {
     pub fn priced(&self) -> bool {
         self.prices.is_some()
     }
+
+    /// The model as its run reaches it, through `gateway`.
+    #[must_use]
+    pub fn leased(&self, gateway: GatewayAccess) -> LeasedModel {
+        LeasedModel {
+            id: self.id.clone(),
+            api: self.access.api(),
+            prices: self.prices.clone(),
+            gateway,
+        }
+    }
+}
+
+/// The model a run works with, reached with the run's own token: no credential of its provider.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LeasedModel {
+    /// As its provider names it, a thinking level such as `:high` possibly after it.
+    pub id: Model,
+    pub api: ModelApi,
+    pub prices: Option<Prices>,
+    pub gateway: GatewayAccess,
 }
 
 /// What a run counts against: its workspace's defaults or one of its profiles, and the budget
@@ -179,7 +221,7 @@ pub struct Charge {
 /// The model a run works with and the most it may spend.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Allotment {
-    pub model: RunModel,
+    pub model: LeasedModel,
     /// `None` for no limit.
     pub budget: Option<Usd>,
 }
@@ -276,7 +318,7 @@ pub struct RunSpec {
     pub run: RunId,
     pub ticket: TicketId,
     pub role: Role,
-    pub model: RunModel,
+    pub model: LeasedModel,
     /// The most this run may spend: what is left of the ticket's amount or of the day's,
     /// whichever is less. `None` for no limit.
     pub budget: Option<Usd>,

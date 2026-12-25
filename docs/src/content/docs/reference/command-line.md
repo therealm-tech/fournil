@@ -14,16 +14,16 @@ the option on the command line wins over the variable.
 | `fournil standalone` | Runs every component in one process, the web UI included: it reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/operate/deploy/). |
 | `fournil ui` | Serves the web UI and its API alone, from the state directory and the database a `fournil standalone` keeps. See [Serve the web UI](/operate/web-ui/). |
 | `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/use/tickets-from-your-agent/). |
-| `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, which `fournil standalone` drives. See [the Kubernetes mode](/modes/kubernetes/). |
+| `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, one replica or several on the same database. See [the Kubernetes mode](/modes/kubernetes/). |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
 | `fournil events` | Exports the event log as JSONL. See [State and events](/architecture/state-and-events/#the-event-log). |
-| `fournil key-pair` | Writes a new key pair that seals the workspaces' model credentials. See [Deploy Fournil](/operate/deploy/#configuration). |
+| `fournil key-pair` | Writes a new key pair, for the workspaces' model credentials or for the model gateway. See [Deploy Fournil](/operate/deploy/#configuration) and [the Kubernetes mode](/modes/kubernetes/). |
 
 ## Every command
 
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
-| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The [configuration](/reference/configuration/) file. `fournil gateway` and `fournil key-pair` read none. |
+| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The [configuration](/reference/configuration/) file. `fournil gateway` uses its `[database]` alone, and `fournil key-pair` reads none. |
 | `FOURNIL_LOG_FILTER` | `--log-filter` | `info` | A [`tracing` filter directive](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives), such as `info,scheduler=debug`. |
 | `FOURNIL_LOG_FORMAT` | `--log-format` | `text` | `text` or `json`, written to standard error. |
 
@@ -63,14 +63,16 @@ It takes no option of its own.
 
 ## `fournil gateway`
 
+It connects as the gateway's role, and refuses to start until `fournil migrate` has brought the
+database to the schema of its build.
+
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
 | `FOURNIL_GATEWAY_LISTEN` | `--listen` | `0.0.0.0:7080` | The address the run pods reach the gateway at. |
-| `FOURNIL_GATEWAY_URL` | `--url` | required | The URL the run pods reach that address at, such as a Service's: `http://fournil-gateway.fournil.svc:7080`. |
-| `FOURNIL_GATEWAY_CONTROL_LISTEN` | `--control-listen` | `0.0.0.0:7081` | The address `fournil standalone` drives the gateway at. |
-| `FOURNIL_GATEWAY_CONTROL_TOKEN_FILE` | `--control-token-file` | required | The file holding the token `fournil standalone` drives the gateway with, at least 32 bytes after its trailing newline is dropped. `runner.kubernetes.gateway.token_file` names the same token. |
+| `FOURNIL_GATEWAY_PRIVATE_KEY_FILE` | `--private-key-file` | required | The gateway's private key, an X25519 key in PEM (PKCS#8) as [`fournil key-pair`](#fournil-key-pair) writes it, the same for every replica. It opens the credentials of the runs in flight, which `fournil standalone` seals to the public key `runner.kubernetes.gateway.public_key_file` names. |
 
-`SIGTERM` or `SIGINT` stops it. It keeps its runs in memory: a restarted gateway forgets them.
+`SIGTERM` or `SIGINT` stops it, once its calls under way end or a minute has passed. The runs go on
+through the other replicas, or through the next one started.
 
 ## `fournil messages`
 

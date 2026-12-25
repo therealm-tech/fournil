@@ -640,18 +640,20 @@ pub struct KubernetesConfig {
     #[serde(default)]
     pub broker: Option<Endpoint>,
     /// The `fournil gateway` the run pods reach their model through.
-    pub gateway: GatewayControl,
+    pub gateway: GatewayService,
 }
 
-/// How fournil drives the model gateway of the run pods.
+/// The model gateway of the run pods, one replica of it or several.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-pub struct GatewayControl {
-    /// The URL of its control API, such as a Service's: `http://fournil-gateway.fournil.svc:7081`.
+pub struct GatewayService {
+    /// The URL the run pods reach it at, such as a Service's:
+    /// `http://fournil-gateway.fournil.svc:7080`.
     pub url: String,
-    /// The file holding the token it admits fournil with, as `fournil gateway` reads it.
-    pub token_file: PathBuf,
+    /// The file holding its public key, in PEM, which fournil seals the credentials of the runs
+    /// in flight to: the gateway alone opens them, with its private key.
+    pub public_key_file: PathBuf,
 }
 
 /// Where a server of fournil's listens for the runs, and the URL they reach it at.
@@ -1223,8 +1225,8 @@ mod tests {
             "kubernetes": {
                 "image": "registry.example/fournil-run:1",
                 "gateway": {
-                    "url": "http://fournil-gateway.fournil.svc:7081",
-                    "token_file": "/run/secrets/fournil-gateway-token",
+                    "url": "http://fournil-gateway.fournil.svc:7080",
+                    "public_key_file": "/run/secrets/fournil-gateway.pub",
                 },
             },
         });

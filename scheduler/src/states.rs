@@ -18,6 +18,7 @@ use domain::ports::event_log::EventLog;
 use domain::ports::forge::{
     ChangeRequests, CiStatus, PullRequest, PullRequestState, Repositories, Tickets,
 };
+use domain::ports::gateway::ModelLeases;
 use domain::ports::runner::Runner;
 use domain::repo::RepoRef;
 use domain::run::{
@@ -90,7 +91,7 @@ fn ticket_spent(tick: &Tick<'_>, history: &History<'_>) -> bool {
     history.usage().spends(tick.plan().per_ticket())
 }
 
-impl<F, R, A, L, P, V, W, S> Scheduler<F, R, A, L, P, V, W, S>
+impl<F, R, A, L, P, V, W, S, G> Scheduler<F, R, A, L, P, V, W, S, G>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runner,
@@ -100,6 +101,7 @@ where
     V: Reviewer,
     W: Workspaces,
     S: StuckAlerts,
+    G: ModelLeases,
 {
     pub(crate) async fn advance(
         &mut self,
@@ -830,8 +832,8 @@ where
         history: &History<'_>,
         pull_request: &PullRequest,
     ) -> Result<(), Error> {
-        let allotment = match self.allot(tick, history, Role::Reviewer).await? {
-            Ok(allotment) => allotment,
+        let grant = match self.allot(tick, history, Role::Reviewer).await? {
+            Ok(grant) => grant,
             Err(NoRun::Capped) => return Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
                 return self
@@ -856,8 +858,9 @@ where
         let (target, mirrors) = self.workspace(tick, &ticket.issue.ticket.repo).await?;
         let run = RunId::generate();
         let charge = tick.plan().charge();
-        let budget = allotment.budget;
-        let model = allotment.model.id.0.clone();
+        let budget = grant.budget;
+        let model = grant.model.id.0.clone();
+        let allotment = self.open(&run, grant).await?;
         self.ports
             .reviewer
             .start(
@@ -1280,8 +1283,8 @@ where
         history: &History<'_>,
         request: Request,
     ) -> Result<Result<RunId, NoRun>, Error> {
-        let Allotment { model, budget } = match self.allot(tick, history, request.role).await? {
-            Ok(allotment) => allotment,
+        let grant = match self.allot(tick, history, request.role).await? {
+            Ok(grant) => grant,
             Err(no) => return Ok(Err(no)),
         };
         let charge = tick.plan().charge();
@@ -1299,7 +1302,8 @@ where
             None => (target.head.clone(), target.head.0.clone()),
         };
         let run = RunId::generate();
-        let model_id = model.id.0.clone();
+        let model_id = grant.model.id.0.clone();
+        let Allotment { model, budget } = self.open(&run, grant).await?;
         let spec = RunSpec {
             run: run.clone(),
             ticket: id.clone(),

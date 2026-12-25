@@ -17,7 +17,7 @@ pages it concerns explain the design it follows from.
   and several UI processes behind one address each count their own. The epoch, in the database,
   is what drops sessions everywhere.
 - **`fournil standalone` serves the web UI beside the engine's socket.** The UI listens in the
-  process that holds the run tokens and credentials in the gateway's memory, the private key that
+  process that holds the run tokens, the key that opens the credentials of the runs in flight, the private key that
   opens every stored model credential and, in the Docker mode, the engine's socket: a flaw in the
   UI or its API that runs code reaches all of them, and the engine is root on the host with a
   rootful Docker. `fournil ui` as a process of its own holds the public key and the configuration,
@@ -47,8 +47,9 @@ pages it concerns explain the design it follows from.
   the rest of what the forge last said of it, unless the forge no longer has the issue.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
   newer `fournil migrate` comes goes on with the schema it started on until it stops.
-- **`fournil standalone` holds two roles.** It runs the web UI and the scheduler in one process,
-  so it connects as both, and a takeover of its web UI reaches the scheduler's tables too.
+- **`fournil standalone` holds several roles.** It runs the web UI, the scheduler and, unless its
+  runs are pods, the model gateway in one process, so it connects as each of them, and a takeover
+  of its web UI reaches the others' tables too.
 - **`fournil migrate` holds every role's password.** It sets each role's password from the file
   the configuration names, so its job mounts all of them, beside the owner's.
 - **The local process runner is not a security boundary, between runs or between workspaces.**
@@ -95,14 +96,25 @@ pages it concerns explain the design it follows from.
   or those an endpoint declares, and counts an answer that reports no usage from its size.
 - **The model gateway speaks the APIs pi uses**: Anthropic's messages and `OpenAI`'s chat
   completions. An engine that calls another endpoint of a provider is refused it.
-- **A run's token and the workspace's credential cross the runs' network in clear**: the run
-  pods and containers reach the model gateway, and `fournil standalone` the control API of `fournil
-  gateway`, over HTTP, guarded by the NetworkPolicies, the Docker host's firewall and the tokens,
-  not by TLS.
-- **`fournil gateway` keeps its runs in memory**: when it restarts, the runs under way lose
-  their model and crash, and what they used past the last count `fournil standalone` read is lost. A
-  run whose `fournil standalone` is gone, or whose close keeps failing, keeps its token until its
-  gateway restarts, within its budget if it has one.
+- **A run's token crosses the runs' network in clear**: the run
+  pods and containers reach the model gateway over HTTP, guarded by the NetworkPolicies, the Docker
+  host's firewall and the tokens, not by TLS.
+- **The model gateway needs the database for every call**: while PostgreSQL is away, no replica lets
+  a call in, and the runs under way fail once pi has given up trying again.
+- **A gateway taken over reads the credentials of the runs in flight**: its private key and its
+  database role open those of the leases, and change their counts. The key also opens the leases a
+  copy of the database holds. The remedy is a new key pair for the gateway and a new credential for
+  every provider whose runs it served.
+- **A lease outlives a Fournil that died** until the next one starts, whose first pass deletes it: its
+  token goes on working until then, within its budget if it has one.
+- **A run can be held back by those sharing its day**: a call the others' reservations leave no room
+  for is refused with a 429, and a run whose engine gives up trying again ends as crashed, which
+  counts as an attempt.
+- **An agent can delay the first call of another run**: it can flood the gateway with made-up
+  tokens, and a token a replica has not served waits behind them to be looked up, until a 503 that
+  pi retries. The calls of the runs a replica already serves do not wait.
+- **A call whose replica died is charged its reservation**, which can be more or less than what the
+  provider bills for it.
 - **A run's reservation counts its input by its bytes**: images, documents and a thread's
   earlier messages cost more tokens than that, so concurrent calls can take a run that much
   further past its budget before the provider's counts arrive.
@@ -117,11 +129,7 @@ pages it concerns explain the design it follows from.
   repository of the workspace starts tickets that only their attempts stop, and some runs are no
   attempt: the review each new head of an approved ticket asks for, and the run each trusted
   reply to an agent's questions starts, the issue's author being trusted whatever their access. The
-  gateway token of a run without a budget, once leaked, spends until the run is closed, and until
-  the gateway restarts when that close keeps failing.
-- **Runs that share a day can go past it together**: each starts with all that was left of the
-  day, and the scheduler stops them at its first pass after the day is spent, not in the middle of
-  a call. Between two passes, each of them can spend that whole remainder.
+  gateway token of a run without a budget, once leaked, spends until the run is closed.
 - **The model gateway limits each run's calls, not its connections**: it sets no cap on the
   connections a run pod opens, nor a deadline on the headers that open a request.
 - **The model gateway forwards what the pinned version of pi sends**: a version that sends a new

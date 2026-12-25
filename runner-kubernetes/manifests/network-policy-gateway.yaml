@@ -1,5 +1,4 @@
-# The pod of `fournil gateway` takes the run pods' calls on its port, and fournil's control on
-# its control port: nothing else reaches it.
+# The pods of `fournil gateway` take the run pods' calls on their port: nothing else reaches them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -24,11 +23,3 @@ spec:
       ports:
         - protocol: TCP
           port: 7080
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: fournil
-              app.kubernetes.io/component: reconciler
-      ports:
-        - protocol: TCP
-          port: 7081

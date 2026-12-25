@@ -15,7 +15,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use domain::budget::Budget;
+use domain::budget::{Budget, Usage};
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::event::{
     DailyBudgetExceeded, EventKind, NewEvent, RunEnded, Source, Spending, TicketMoved,
@@ -27,6 +27,7 @@ use domain::outcome::Role;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, Repositories, Tickets};
+use domain::ports::gateway::{ModelLeases, Opening, SharedDay};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
@@ -42,7 +43,7 @@ use crate::plan::Plan;
 use crate::ports::{Publisher, Reviewer, StuckAlerts, Unavailable, Workspaces};
 
 /// Everything the scheduler reads and acts through.
-pub struct Ports<F, R, A, L, P, V, W, S> {
+pub struct Ports<F, R, A, L, P, V, W, S, G> {
     pub forge: F,
     pub runner: R,
     pub artifacts: A,
@@ -51,6 +52,7 @@ pub struct Ports<F, R, A, L, P, V, W, S> {
     pub reviewer: V,
     pub workspaces: W,
     pub stuck_alerts: S,
+    pub leases: G,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,14 +130,21 @@ enum NoRun {
     Model(Trigger, String),
 }
 
+/// The model of a run about to start, its credential opened, and what it may spend.
+struct Grant {
+    model: RunModel,
+    budget: Option<Usd>,
+    day: Option<SharedDay>,
+}
+
 /// The scheduler: exactly one is active at a time.
-pub struct Scheduler<F, R, A, L, P, V, W, S> {
-    ports: Ports<F, R, A, L, P, V, W, S>,
+pub struct Scheduler<F, R, A, L, P, V, W, S, G> {
+    ports: Ports<F, R, A, L, P, V, W, S, G>,
     config: OperatorConfig,
     memory: Memory,
 }
 
-impl<F, R, A, L, P, V, W, S> Scheduler<F, R, A, L, P, V, W, S>
+impl<F, R, A, L, P, V, W, S, G> Scheduler<F, R, A, L, P, V, W, S, G>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runner,
@@ -145,9 +154,10 @@ where
     V: Reviewer,
     W: Workspaces,
     S: StuckAlerts,
+    G: ModelLeases,
 {
     #[must_use]
-    pub fn new(ports: Ports<F, R, A, L, P, V, W, S>, config: OperatorConfig) -> Self {
+    pub fn new(ports: Ports<F, R, A, L, P, V, W, S, G>, config: OperatorConfig) -> Self {
         Self {
             ports,
             config,
@@ -186,8 +196,13 @@ where
             running: BTreeMap::new(),
             projects: BTreeMap::new(),
         };
+        let settled = self.settle_leases(&tick).await;
         self.cancel_untracked(&tick).await;
         self.cancel_capped(&mut tick).await;
+        if let Err(error) = settled {
+            warn!(%error, "cannot count what the runs no longer going used, taking no ticket further this tick");
+            return;
+        }
         self.report_idle(&directory, snapshot);
 
         let mut tickets: Vec<_> = snapshot
@@ -215,6 +230,36 @@ where
         }
 
         self.forget_untracked(snapshot);
+    }
+
+    /// Closes the leases of the runs no longer going, which a fournil that died left with their
+    /// tokens good, and records what those runs used before anything counts it: every other run is
+    /// active until its lease is closed, and none starts meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// The leases cannot be read, or a run's usage recorded: its ticket would then be given more
+    /// than it has left.
+    async fn settle_leases(&self, tick: &Tick<'_>) -> PortResult<()> {
+        let active: Vec<_> = tick.active.iter().cloned().collect();
+        for (run, metered) in self.ports.leases.settle_all_but(&active).await? {
+            self.record_usage(&run, metered.usage).await?;
+            if let Err(error) = self.ports.leases.forget(&run).await {
+                warn!(%run, %error, "cannot delete a closed lease, trying again at the next tick");
+            }
+        }
+        Ok(())
+    }
+
+    async fn record_usage(&self, run: &RunId, usage: Usage) -> PortResult<()> {
+        if let Some(mut manifest) = self.ports.artifacts.manifest(run).await?
+            && manifest.usage.tokens < usage.tokens
+        {
+            info!(%run, tokens = usage.tokens.0, cost = ?usage.cost, "recording what a run left behind used");
+            manifest.usage = usage;
+            self.ports.artifacts.save_manifest(&manifest).await?;
+        }
+        Ok(())
     }
 
     /// Reports once each observed repository no workspace can work in: none holds it, or the
@@ -378,16 +423,33 @@ where
         Ok(mirrors)
     }
 
+    /// Lets `run` reach its model, with what it may spend.
+    async fn open(&self, run: &RunId, grant: Grant) -> PortResult<Allotment> {
+        let opening = Opening {
+            run: run.clone(),
+            model: grant.model,
+            budget: grant.budget,
+            day: grant.day,
+        };
+        let gateway = self.ports.leases.open(&opening).await?;
+        Ok(Allotment {
+            model: opening.model.leased(gateway),
+            budget: opening.budget,
+        })
+    }
+
     /// The model of the ticket's next run of `role`, and the most it may spend: what is left of
-    /// its budget's amount per ticket or of its day, whichever is less.
+    /// its budget's amount per ticket or of its day, whichever is less. The day itself is
+    /// shared with the budget's other runs.
     async fn allot(
         &mut self,
         tick: &mut Tick<'_>,
         history: &History<'_>,
         role: Role,
-    ) -> PortResult<Result<Allotment, NoRun>> {
+    ) -> PortResult<Result<Grant, NoRun>> {
         let plan = tick.plan();
         let mut left = None;
+        let mut shared = None;
         if let Some(per_ticket) = plan.per_ticket() {
             let used = history.usage();
             let Some(spent) = used.cost.filter(|_| !used.spends(Some(per_ticket))) else {
@@ -399,7 +461,8 @@ where
             let Some(day) = self.left_today(tick, plan.workspace.id, budget).await? else {
                 return Ok(Err(NoRun::Capped));
             };
-            left = match (left, day) {
+            shared = day;
+            left = match (left, day.map(|day| day.limit - day.spent)) {
                 (Some(ticket), Some(day)) => Some(Usd(ticket.0.min(day.0))),
                 (ticket, day) => ticket.or(day),
             };
@@ -420,28 +483,34 @@ where
                 )));
             }
         };
-        Ok(Ok(Allotment {
+        Ok(Ok(Grant {
             model,
             budget: left,
+            day: shared,
         }))
     }
 
-    /// What is left of the day of `budget`: `Some(None)` when it has no daily amount, and `None`
-    /// once it is spent, which is reported.
+    /// The day of `budget`, which has some left: `Some(None)` when it has no daily amount, and
+    /// `None` once it is spent, which is reported.
     async fn left_today(
         &mut self,
         tick: &mut Tick<'_>,
         workspace: Uuid,
         budget: &Budget,
-    ) -> PortResult<Option<Option<Usd>>> {
+    ) -> PortResult<Option<Option<SharedDay>>> {
         let Some(limit) = budget.daily else {
             return Ok(Some(None));
         };
         let spent = self.spent_today(tick, budget.id).await?;
-        if spent < limit {
-            return Ok(Some(Some(limit - spent)));
-        }
         let day = tick.now.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+        if spent < limit {
+            return Ok(Some(Some(SharedDay {
+                budget: budget.id,
+                day,
+                limit,
+                spent,
+            })));
+        }
         if self.memory.reported_days.insert((budget.id, day)) {
             warn!(%workspace, budget = %budget.id, %day, %spent, %limit, "the budget's day is spent, none of its tickets goes on");
             let exceeded = DailyBudgetExceeded {

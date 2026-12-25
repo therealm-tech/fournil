@@ -102,6 +102,10 @@ pub enum Rejection {
     Unsupported(String),
 }
 
+/// The most output a call may ask for: it reserves that much, which would otherwise hold back
+/// every run sharing its budget's day.
+const MOST_OUTPUT: u64 = 1 << 20;
+
 /// A request checked to call the run's model, and nothing billed beside its tokens.
 #[derive(Debug)]
 pub struct Checked {
@@ -191,6 +195,11 @@ pub fn checked(dialect: Dialect, model: &str, body: &[u8]) -> Result<Checked, Re
     }
     let body = serde_json::to_vec(&fields)
         .map_err(|_| Rejection::Invalid("the body cannot be forwarded"))?;
+    if max_output > MOST_OUTPUT {
+        return Err(Rejection::Invalid(
+            "the token limit is past what any model writes",
+        ));
+    }
     Ok(Checked {
         body: Bytes::from(body),
         stream,

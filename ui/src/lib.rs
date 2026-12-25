@@ -26,7 +26,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use artifact_store_local::LocalArtifactStore;
 use axum::http::{HeaderName, HeaderValue, Method};
 use domain::config::OperatorConfig;
 use domain::ports::event_log::Position;
@@ -207,7 +206,6 @@ pub async fn serve(
     args: Args,
     config: OperatorConfig,
     catalogue: &impl ModelCatalogue,
-    artifacts: LocalArtifactStore,
     accounts: Accounts,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
@@ -228,6 +226,7 @@ pub async fn serve(
     };
     let observations = accounts.observations();
     let log = accounts.event_log();
+    let artifacts = accounts.artifacts();
     let auth = Arc::new(Auth::new(
         &settings,
         &config.auth,

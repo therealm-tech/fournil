@@ -198,21 +198,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
-name = "artifact-store-local"
-version = "0.0.0"
-dependencies = [
- "domain",
- "jiff 1.1.1",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "assert-json-diff"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1149,7 +1134,6 @@ dependencies = [
 name = "fournil"
 version = "0.0.0"
 dependencies = [
- "artifact-store-local",
  "broker",
  "clap",
  "domain",
@@ -3098,13 +3082,14 @@ dependencies = [
 name = "runner-docker"
 version = "0.0.0"
 dependencies = [
- "artifact-store-local",
  "bollard",
  "domain",
  "futures-util",
  "nix",
  "runner-container",
  "runner-local",
+ "sqlx",
+ "store-postgres",
  "tempfile",
  "thiserror",
  "tokio",
@@ -3116,13 +3101,14 @@ dependencies = [
 name = "runner-kubernetes"
 version = "0.0.0"
 dependencies = [
- "artifact-store-local",
  "domain",
  "k8s-openapi",
  "kube",
  "runner-container",
  "runner-local",
  "serde",
+ "sqlx",
+ "store-postgres",
  "tempfile",
  "thiserror",
  "tokio",
@@ -3134,12 +3120,13 @@ dependencies = [
 name = "runner-local"
 version = "0.0.0"
 dependencies = [
- "artifact-store-local",
  "domain",
  "jiff 1.1.1",
  "nix",
  "serde",
  "serde_json",
+ "sqlx",
+ "store-postgres",
  "tempfile",
  "thiserror",
  "tokio",
@@ -3833,6 +3820,7 @@ dependencies = [
  "hkdf",
  "hpke",
  "jiff 1.1.1",
+ "nix",
  "pem",
  "postgres-protocol",
  "serde_json",
@@ -4334,7 +4322,6 @@ version = "0.0.0"
 dependencies = [
  "aide",
  "argon2",
- "artifact-store-local",
  "axum",
  "base64 0.23.1",
  "clap",

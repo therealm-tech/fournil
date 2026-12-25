@@ -10,6 +10,7 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, Sse};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use store_postgres::artifacts::PgArtifactStore;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
@@ -22,7 +23,7 @@ use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::Run;
 use crate::state::AppState;
-use crate::transcript::TranscriptFile;
+use crate::transcript::Transcript;
 
 /// One message of the update stream: the SSE event's name is `kind`, its data the JSON of
 /// the rest.
@@ -112,7 +113,7 @@ struct Follower {
     run: Option<String>,
     next: usize,
     cursor: Cursor,
-    transcript: Option<TranscriptFile>,
+    transcript: Option<Transcript<PgArtifactStore>>,
     sender: mpsc::Sender<Result<Event, Infallible>>,
 }
 
@@ -154,39 +155,24 @@ impl Follower {
         Some(last)
     }
 
-    /// Sends the entries the transcript gained; `false` once the client left.
-    async fn send_transcript(&mut self) -> bool {
+    /// Sends the entries of one read of the transcript, and tells whether it may have more; `None`
+    /// once the client left.
+    async fn send_transcript(&mut self) -> Option<bool> {
         let Some(run) = self.run.clone().filter(|_| self.seat.reads_agents()) else {
-            return true;
+            return Some(false);
         };
         if self.transcript.is_none() {
-            let Some(path) = runs::transcript_path(&self.state, &run).await else {
-                return true;
-            };
-            tracing::debug!(run, path = %path.display(), "following a transcript");
-            self.transcript = Some(TranscriptFile::new(path));
+            self.transcript = runs::transcript(&self.state, &run).await;
         }
-        let Some(mut file) = self.transcript.take() else {
-            return true;
+        let Some(transcript) = &mut self.transcript else {
+            return Some(false);
         };
-        let read = tokio::task::spawn_blocking(move || {
-            let entries = file.read_new();
-            (file, entries)
-        })
-        .await;
-        let (file, entries) = match read {
-            Ok(read) => read,
-            Err(error) => {
-                tracing::warn!(run, %error, "reading the transcript failed");
-                return true;
-            }
-        };
-        self.transcript = Some(file);
-        let entries = match entries {
-            Ok(entries) => entries,
+        let entries = match transcript.read_next().await {
+            Ok(Some(entries)) => entries,
+            Ok(None) => return Some(false),
             Err(error) => {
                 tracing::warn!(run, %error, "cannot read the transcript");
-                return true;
+                return Some(false);
             }
         };
         let from = self.cursor.transcript.unwrap_or(0);
@@ -197,10 +183,10 @@ impl Follower {
                 entry,
             };
             if !self.send(&update, true).await {
-                return false;
+                return None;
             }
         }
-        true
+        Some(true)
     }
 
     fn run_is_active(&self) -> bool {
@@ -231,25 +217,23 @@ impl Follower {
                     return;
                 }
             }
-            let Some(more) = self.send_events(ingested).await else {
+            let Some(more_events) = self.send_events(ingested).await else {
                 return;
             };
-            if !self.send_transcript().await {
+            let Some(more_entries) = self.send_transcript().await else {
                 return;
-            }
-            if more {
-                continue;
-            }
+            };
+            let more = more_events || more_entries;
             let polling = self.run_is_active();
             tokio::select! {
+                // What ends the stream comes before what is left to send.
+                biased;
                 () = self.state.stopping().cancelled() => return,
                 () = self.sender.closed() => return,
                 () = tokio::time::sleep_until(expiry) => {
                     tracing::debug!("update stream ended for its viewer to be authorized again");
                     return;
                 }
-                changed = log.changed() => if changed.is_err() { return },
-                () = tokio::time::sleep(TRANSCRIPT_POLL), if polling => {}
                 () = tokio::time::sleep_until(heartbeat) => {
                     let indexed_at = self.state.index().indexed_at().unwrap_or_else(jiff::Timestamp::now);
                     let update = UpdateResponse::Heartbeat { indexed_at: Time(indexed_at) };
@@ -258,6 +242,9 @@ impl Follower {
                     }
                     heartbeat = Instant::now() + HEARTBEAT;
                 }
+                () = std::future::ready(()), if more => {}
+                changed = log.changed() => if changed.is_err() { return },
+                () = tokio::time::sleep(TRANSCRIPT_POLL), if polling => {}
             }
         }
     }
@@ -265,19 +252,18 @@ impl Follower {
 
 /// How many entries the run's transcript holds now: where a new stream starts it.
 async fn transcript_length(state: &AppState, run: &str) -> u64 {
-    let Some(path) = runs::transcript_path(state, run).await else {
+    let Some(mut transcript) = runs::transcript(state, run).await else {
         return 0;
     };
-    let read = tokio::task::spawn_blocking(move || TranscriptFile::new(path).read_new()).await;
-    match read {
-        Ok(Ok(entries)) => entries.last().map_or(0, |e| e.index + 1),
-        Ok(Err(error)) => {
-            tracing::warn!(run, %error, "cannot read the transcript");
-            0
-        }
-        Err(error) => {
-            tracing::warn!(run, %error, "reading the transcript failed");
-            0
+    let mut length = 0;
+    loop {
+        match transcript.read_next().await {
+            Ok(Some(entries)) => length += entries.len() as u64,
+            Ok(None) => return length,
+            Err(error) => {
+                tracing::warn!(run, %error, "cannot read the transcript");
+                return 0;
+            }
         }
     }
 }

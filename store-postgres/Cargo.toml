@@ -15,6 +15,7 @@ domain = { path = "../domain" }
 hkdf = "=0.13.0"
 hpke = { version = "=0.15.3", default-features = false, features = ["aes", "alloc", "getrandom", "x25519"] }
 jiff.workspace = true
+nix.workspace = true
 pem = "=4.0.1"
 postgres-protocol = "=0.6.13"
 serde_json.workspace = true

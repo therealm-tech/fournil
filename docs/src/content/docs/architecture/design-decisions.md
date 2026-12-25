@@ -95,6 +95,18 @@ trigger does it, so no writer can leave it out.
 The notifier takes an event before it posts it. The other way round, a database that can be read and
 not written, such as a replica after a failover, would have it post the same alert again and again.
 
+## What a run left is rows, not files
+
+The manifests, the bundles and the transcripts are in PostgreSQL, which Fournil already needs,
+rather than in a directory or an object store. A process then needs the database and nothing else to
+show a run or resume its session, on any machine, and one backup holds the history and what it
+speaks of. A role reads the tables it is granted: the web UI's never reads a bundle. The price is a
+larger database: bundles are packed and transcripts are text, a few megabytes a run, and the store
+refuses what would weigh on it. The `ArtifactStore` port leaves room for an object store.
+
+Only the session's files are stored, not the engine's directory: an agent writes what it wants
+there, and no configuration, instruction or code it plants may reach a later run.
+
 ## One port per forge, shaped by Fournil's verbs
 
 GitHub and GitLab differ on scoped labels, checks versus pipelines, and dependency links. A port

@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use artifact_store_local::LocalArtifactStore;
 use broker::MessageBroker;
 use domain::config::{Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
 use engine_pi::{BinaryError, CatalogueError, Pi};
@@ -18,6 +17,7 @@ use runner_local::host::Host;
 use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
 use scheduler::{Ports, Scheduler};
 use store_postgres::accounts::{Accounts, StoreError};
+use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey, SealingKey};
 use store_postgres::event_log::PgEventLog;
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
@@ -109,18 +109,9 @@ pub async fn standalone(
     std::fs::create_dir_all(state_dir).map_err(state_dir_error(state_dir))?;
 
     let forges = Forges::from_config(&config)?;
-    let artifacts_dir = state_dir.join("artifacts");
-    let artifacts =
-        LocalArtifactStore::new(&artifacts_dir).map_err(state_dir_error(&artifacts_dir))?;
     // Before the broker, the gateway and the runner start: a UI that cannot listen then stops
     // the factory before its first tick.
-    let web = serve_ui(
-        config.clone(),
-        artifacts.clone(),
-        ui_database.accounts(),
-        ui,
-        &shutdown,
-    );
+    let web = serve_ui(config.clone(), ui_database.accounts(), ui, &shutdown);
     let events = database.event_log();
     let notifier = start_notifier(&config, events.clone()).await?;
     let (broker, broker_server) = start_broker(&config, events.clone()).await?;
@@ -136,7 +127,7 @@ pub async fn standalone(
             .map_err(StandaloneError::ConnectionCheck)?,
         engine: engine.clone(),
         forges,
-        artifacts,
+        artifacts: database.artifacts(),
         events,
     };
     let outcome;
@@ -210,7 +201,7 @@ struct Started<'a> {
     /// The engine as fournil's host runs it, which says which models have a price.
     engine: Pi,
     forges: Forges,
-    artifacts: LocalArtifactStore,
+    artifacts: PgArtifactStore,
     events: PgEventLog,
 }
 
@@ -219,7 +210,7 @@ impl Started<'_> {
     /// each tick, it purges what deleted workspaces left, and reads the workspaces again.
     async fn reconcile<H: Host>(
         self,
-        runner: HostRunner<Pi, LocalArtifactStore, RunBroker, RunLeases, H>,
+        runner: HostRunner<Pi, PgArtifactStore, RunBroker, RunLeases, H>,
         leases: RunLeases,
     ) -> Result<(), StandaloneError> {
         let Self {
@@ -235,6 +226,7 @@ impl Started<'_> {
             artifacts,
             events,
         } = self;
+        runner.discard_left_runs().await;
         let state_dir = &config.state_dir;
         let watch = ConnectionWatch::new(
             database.connections(),
@@ -313,7 +305,6 @@ type WebTask = JoinHandle<Result<(), ui::ServeError>>;
 /// leaves a factory nobody can see.
 fn serve_ui(
     config: OperatorConfig,
-    artifacts: LocalArtifactStore,
     accounts: Accounts,
     args: ui::Args,
     shutdown: &CancellationToken,
@@ -321,7 +312,7 @@ fn serve_ui(
     let stop = shutdown.clone();
     tokio::spawn(async move {
         let _stops_the_loop = stop.clone().drop_guard();
-        web::serve(config, artifacts, accounts, args, stop.cancelled_owned()).await
+        web::serve(config, accounts, args, stop.cancelled_owned()).await
     })
 }
 

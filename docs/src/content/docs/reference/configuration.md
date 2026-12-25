@@ -31,7 +31,7 @@ engine, which of them it sets.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `state_dir` | path | required | `standalone`, `ui` | Holds the artifact store, the runner's workspaces and mirrors, and the publisher's clones. `fournil ui` reads the artifact store there, so it runs on the same machine as the `fournil standalone` that writes them. |
+| `state_dir` | path | required | `standalone` | Holds the runner's workspaces and mirrors, and the publisher's clones: caches, made again when they are missing. |
 
 ```toml
 state_dir = "/var/lib/fournil"

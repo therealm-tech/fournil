@@ -17,8 +17,9 @@ tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
 
 [dev-dependencies]
-artifact-store-local = { path = "../artifact-store-local" }
 domain = { path = "../domain", features = ["mock"] }
+sqlx.workspace = true
+store-postgres = { path = "../store-postgres" }
 tempfile.workspace = true
 uuid.workspace = true
 

@@ -1,11 +1,12 @@
 //! A `fournil standalone` started for one scenario, on a state directory of its own.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use domain::config::{Component, OperatorConfig};
 use store_postgres::Database;
+use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::event_log::PgEventLog;
 use tokio::process::{Child, Command};
 
@@ -14,8 +15,8 @@ use crate::log::Log;
 
 pub struct Fournil {
     child: tokio::sync::Mutex<Child>,
-    state_dir: PathBuf,
     events: PgEventLog,
+    artifacts: PgArtifactStore,
 }
 
 /// How long fournil has to stop its runs and exit once asked.
@@ -25,11 +26,9 @@ impl Fournil {
     /// Writes `config` under `dir`, then starts `fournil standalone` on it. The engine gets the model
     /// provider's credential from the workspace, never from the test's environment.
     pub async fn start(dir: &Path, config: &OperatorConfig) -> Self {
-        let state_dir = config.state_dir.clone();
-        let events = Database::connect(&config.database, Component::Ui)
+        let database = Database::connect(&config.database, Component::Ui)
             .await
-            .unwrap()
-            .event_log();
+            .unwrap();
         let config_file = dir.join("fournil.toml");
         config::write(config, &config_file);
         let log = std::fs::File::create(dir.join("fournil.log")).unwrap();
@@ -55,14 +54,14 @@ impl Fournil {
             .unwrap();
         Self {
             child: tokio::sync::Mutex::new(child),
-            state_dir,
-            events,
+            events: database.event_log(),
+            artifacts: database.artifacts(),
         }
     }
 
     /// What fournil has recorded so far.
     pub async fn log(&self) -> Log {
-        Log::read(&self.events, &self.state_dir).await
+        Log::read(&self.events, &self.artifacts).await
     }
 
     /// Fails the scenario when fournil exited on its own.

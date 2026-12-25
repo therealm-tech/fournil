@@ -1,4 +1,4 @@
-//! Erases what a deleted workspace's runs left on disk, before each tick: the purges its
+//! Erases what a deleted workspace's runs left, before each tick: the purges its
 //! deletion recorded, one per stay of a repository in it.
 
 use std::collections::BTreeSet;
@@ -39,7 +39,7 @@ impl<R: Runner, A: ArtifactStore, C: Copies> Purger<R, A, C> {
         }
     }
 
-    /// Takes every pending purge, each done once its files are gone: one that fails is taken
+    /// Takes every pending purge, each done once all it names is gone: one that fails is taken
     /// again on the next tick, and erases again what it already did, which changes nothing.
     pub async fn purge(&self, now: jiff::Timestamp) {
         let pending = match self.purges.pending().await {

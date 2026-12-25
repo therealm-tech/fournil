@@ -8,14 +8,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use domain::event::{
-    AutoMergeEnabled, BranchPushed, Cause, CiRestarted, EventKind, NewEvent, PullRequestOpened,
-    Source, VerdictPosted, verdict_name,
+    AutoMergeDisabled, AutoMergeEnabled, BranchPushed, Cause, CiRestarted, EventKind, NewEvent,
+    PullRequestOpened, Source, VerdictPosted, verdict_name,
 };
 use domain::outcome::{AuthorOutcome, Outcome, Verdict};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{
-    ChangeRequests, PullRequest, PullRequestDraft, PullRequestId, Repositories,
+    ChangeRequests, PullRequest, PullRequestDraft, PullRequestId, PullRequestState, Repositories,
 };
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
@@ -275,6 +275,14 @@ where
                 }
             }
         };
+        let open = self
+            .forge
+            .pull_request(ticket)
+            .await?
+            .filter(|p| p.state == PullRequestState::Open);
+        if let Some(open) = open {
+            self.disable_auto_merge(ticket, &open.id, cause).await?;
+        }
         self.push(&fetched, &commit, ticket, Some(run), cause)
             .await?;
         let draft = PullRequestDraft {
@@ -330,6 +338,8 @@ where
         let upstream = fetched.clone.merge_base(&tip, &fetched.head).await?;
         match fetched.clone.rebase(&upstream, &fetched.head, &tip).await? {
             Rebased::Clean(commit) => {
+                self.disable_auto_merge(ticket, &pull_request.id, cause)
+                    .await?;
                 self.push(&fetched, &commit, ticket, None, cause).await?;
                 Ok(Update::Rebased)
             }
@@ -387,18 +397,20 @@ where
         Ok(())
     }
 
-    /// Enables the forge's native auto-merge, once the scheduler found every gate passing.
+    /// Enables the forge's native auto-merge on `head`, once the scheduler found every gate
+    /// passing.
     ///
     /// # Errors
     ///
-    /// The forge's.
+    /// The forge's, a pull request at another commit than `head` included.
     pub async fn enable_auto_merge(
         &self,
         ticket: &TicketId,
         pull_request: &PullRequestId,
+        head: &CommitId,
         cause: &Cause,
     ) -> PortResult<()> {
-        self.forge.enable_auto_merge(pull_request).await?;
+        self.forge.enable_auto_merge(pull_request, head).await?;
         self.record(event(
             cause,
             AutoMergeEnabled {
@@ -407,6 +419,30 @@ where
             },
         ))
         .await;
+        Ok(())
+    }
+
+    /// Turns the forge's native auto-merge off, recording it only when it was on.
+    ///
+    /// # Errors
+    ///
+    /// The forge's.
+    pub async fn disable_auto_merge(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequestId,
+        cause: &Cause,
+    ) -> PortResult<()> {
+        if self.forge.disable_auto_merge(pull_request).await? {
+            self.record(event(
+                cause,
+                AutoMergeDisabled {
+                    ticket: ticket.into(),
+                    pull_request: pull_request.number,
+                },
+            ))
+            .await;
+        }
         Ok(())
     }
 

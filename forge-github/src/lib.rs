@@ -23,6 +23,7 @@ use domain::config::ForgeConfig;
 use domain::ports::PortResult;
 use domain::ports::forge::CiStatus;
 use domain::repo::{ForgeDirectory, ForgeId, RepoRef};
+use domain::run::CommitId;
 use domain::secret::Secret;
 use domain::ticket::{Access, Account};
 use jiff::{SignedDuration, Timestamp};
@@ -59,6 +60,12 @@ pub enum GithubError {
     Decode {
         url: String,
         source: serde_json::Error,
+    },
+    #[error("the pull request #{number} is at {found}, not at the approved {expected}")]
+    HeadMoved {
+        number: u64,
+        expected: CommitId,
+        found: CommitId,
     },
     #[error("GitHub GraphQL: {0}")]
     GraphQl(String),

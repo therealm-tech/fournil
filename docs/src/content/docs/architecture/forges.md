@@ -37,7 +37,8 @@ added by a person over `needs-human`, is in the state labelled last according to
 Bots, Fournil's own app included, never count as maintainers. A commit whose branch requires a
 check that has not reported yet is pending, not without CI: GitHub registers the workflows of a
 push a moment after it. Enabling auto-merge on a pull request with nothing left to wait for
-merges it directly, since GitHub refuses auto-merge then.
+merges it directly, since GitHub refuses auto-merge then. Both calls name the approved commit,
+`expectedHeadOid` for auto-merge and `sha` for the merge, and GitHub refuses another head.
 
 ## GitLab
 
@@ -51,4 +52,8 @@ request pipeline, never a tag's, and a merge request whose head has no pipeline 
 long as the repository defines a CI. An "is blocked by" link counts as a `Depends-on:` entry.
 GitLab issues have no "not planned" close reason: an issue closed as a duplicate or moved to
 another project stands for it. Auto-merge is merge when the pipeline succeeds, or the merge train
-on a project that has one. A merge request from a fork reusing a `fournil/*` branch name is ignored.
+on a project that has one, and both calls send the approved commit as `sha`, which GitLab refuses
+when the head moved. Turning it off also takes the merge request off its train; the adapter calls
+`cancel_merge_when_pipeline_succeeds`, deprecated since GitLab 19.5, because older instances have no
+other, and reads the answer's `status`, since GitLab reports a refusal with a `201`. A merge
+request from a fork reusing a `fournil/*` branch name is ignored.

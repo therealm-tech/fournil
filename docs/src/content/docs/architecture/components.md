@@ -88,7 +88,8 @@ The only component that writes code to the forge: it fetches the bundle into its
 it against the run's manifest, rebases it on the default branch, pushes the branch
 `fournil/<issue>`, opens or updates the pull request, posts the reviewer's verdict, rebases a branch
 that fell behind its default branch, and enables native auto-merge once the scheduler finds every
-gate passing. It measures each pull request (files and lines changed) for the scheduler's gates.
+gate passing. It turns auto-merge off before each push to an open pull request, and when the
+scheduler asks. It measures each pull request (files and lines changed) for the scheduler's gates.
 Every one of these steps is idempotent: a rebase replays the commits with their author dates as
 committer dates, so publishing the same run onto the same base pushes the same commits, and a
 verdict comment carries the id of its review run in a hidden marker, so posting that run's verdict

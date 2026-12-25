@@ -135,6 +135,13 @@ pub struct MergeRequest {
     pub head_pipeline: Option<Pipeline>,
 }
 
+/// The outcome of cancelling an auto-merge.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Cancellation {
+    pub status: String,
+    pub message: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Reviewer {
     pub user: User,

@@ -14,7 +14,9 @@ use tracing::{debug, info};
 
 use crate::api::{GitlabError, encode};
 use crate::ci;
-use crate::model::{Bridge, Discussion, Job, MergeRequest, Note, Pipeline, Project, Reviewer};
+use crate::model::{
+    Bridge, Cancellation, Discussion, Job, MergeRequest, Note, Pipeline, Project, Reviewer,
+};
 use crate::transport::{Method, Transport};
 use crate::{Accounts, GitlabForge};
 
@@ -427,14 +429,29 @@ impl<T: Transport> ChangeRequests for GitlabForge<T> {
         Ok(())
     }
 
-    async fn enable_auto_merge(&self, pull_request: &PullRequestId) -> PortResult<()> {
+    async fn enable_auto_merge(
+        &self,
+        pull_request: &PullRequestId,
+        head: &CommitId,
+    ) -> PortResult<()> {
         let path = self.merge_request_path(pull_request)?;
         let mr: MergeRequest = self.api.get(&path, &[]).await?;
-        if mr.merge_when_pipeline_succeeds || mr.state == "merged" {
+        if mr.state == "merged" {
+            return Ok(());
+        }
+        let found = mr.sha.unwrap_or_default();
+        if found != head.0 {
+            return Err(GitlabError::HeadMoved {
+                number: pull_request.number,
+                expected: head.clone(),
+                found: CommitId(found),
+            }
+            .into());
+        }
+        if mr.merge_when_pipeline_succeeds {
             debug!(repo = %pull_request.repo, merge_request = pull_request.number, "auto-merge is already on");
             return Ok(());
         }
-        let sha = mr.sha.unwrap_or_default();
         let project = self.project_info(&pull_request.repo).await?;
         if project.merge_trains_enabled == Some(true) {
             self.api
@@ -445,7 +462,7 @@ impl<T: Transport> ChangeRequests for GitlabForge<T> {
                         self.project(&pull_request.repo)?,
                         pull_request.number
                     ),
-                    json!({"sha": sha, "auto_merge": true}),
+                    json!({"sha": head, "auto_merge": true}),
                 )
                 .await?;
             info!(repo = %pull_request.repo, merge_request = pull_request.number, "queued the merge request on the merge train");
@@ -457,7 +474,7 @@ impl<T: Transport> ChangeRequests for GitlabForge<T> {
                     Method::Put,
                     &format!("{path}/merge"),
                     json!({
-                        "sha": sha,
+                        "sha": head,
                         "auto_merge": true,
                         "merge_when_pipeline_succeeds": true,
                         "should_remove_source_branch": true,
@@ -467,6 +484,35 @@ impl<T: Transport> ChangeRequests for GitlabForge<T> {
             info!(repo = %pull_request.repo, merge_request = pull_request.number, "enabled auto-merge");
         }
         Ok(())
+    }
+
+    async fn disable_auto_merge(&self, pull_request: &PullRequestId) -> PortResult<bool> {
+        let path = self.merge_request_path(pull_request)?;
+        let mr: MergeRequest = self.api.get(&path, &[]).await?;
+        if mr.state != "opened" || !mr.merge_when_pipeline_succeeds {
+            debug!(repo = %pull_request.repo, merge_request = pull_request.number, "auto-merge is not on");
+            return Ok(false);
+        }
+        // `cancel_auto_merge` replaced it in GitLab 19.5, and older instances have only this
+        // one. It takes the merge request off its merge train too, and answers a refusal with
+        // a 201 whose body alone says so.
+        let cancelled: Cancellation = self
+            .api
+            .send(
+                Method::Post,
+                &format!("{path}/cancel_merge_when_pipeline_succeeds"),
+                json!({}),
+            )
+            .await?;
+        if cancelled.status != "success" {
+            return Err(GitlabError::AutoMergeKept {
+                number: pull_request.number,
+                message: cancelled.message.unwrap_or(cancelled.status),
+            }
+            .into());
+        }
+        info!(repo = %pull_request.repo, merge_request = pull_request.number, "turned auto-merge off");
+        Ok(true)
     }
 }
 
@@ -520,6 +566,26 @@ mod tests {
 
     fn pipeline(id: u64, sha: &str, status: &str) -> serde_json::Value {
         json!({"id": id, "project_id": 1, "sha": sha, "status": status, "created_at": "2026-12-01T10:05:00Z"})
+    }
+
+    fn head() -> CommitId {
+        CommitId("head1".into())
+    }
+
+    /// The merge request 9 of a project, with auto-merge on.
+    fn armed() -> Route {
+        route(
+            &format!("GET {PROJECT}/merge_requests/9"),
+            merge_request(9, &json!({"merge_when_pipeline_succeeds": true})),
+        )
+    }
+
+    fn cancelling(answer: serde_json::Value) -> Route {
+        route(
+            &format!("POST {PROJECT}/merge_requests/9/cancel_merge_when_pipeline_succeeds"),
+            answer,
+        )
+        .status(201)
     }
 
     fn pr(number: u64) -> PullRequestId {
@@ -942,7 +1008,7 @@ mod tests {
             })),
         ]);
 
-        let result = forge.enable_auto_merge(&pr(9)).await;
+        let result = forge.enable_auto_merge(&pr(9), &head()).await;
 
         assert!(result.is_ok(), "{result:?}");
     }
@@ -962,19 +1028,16 @@ mod tests {
             .expecting(json!({"sha": "head1", "auto_merge": true})),
         ]);
 
-        let result = forge.enable_auto_merge(&pr(9)).await;
+        let result = forge.enable_auto_merge(&pr(9), &head()).await;
 
         assert!(result.is_ok(), "{result:?}");
     }
 
     #[tokio::test]
     async fn leaves_auto_merge_alone_once_enabled() {
-        let forge = forge(vec![route(
-            &format!("GET {PROJECT}/merge_requests/9"),
-            merge_request(9, &json!({"merge_when_pipeline_succeeds": true})),
-        )]);
+        let forge = forge(vec![armed()]);
 
-        let result = forge.enable_auto_merge(&pr(9)).await;
+        let result = forge.enable_auto_merge(&pr(9), &head()).await;
 
         assert!(result.is_ok(), "{result:?}");
     }
@@ -994,9 +1057,96 @@ mod tests {
             .status(405),
         ]);
 
-        let result = forge.enable_auto_merge(&pr(9)).await;
+        let result = forge.enable_auto_merge(&pr(9), &head()).await;
 
         assert!(matches!(result, Err(PortError::Other(e)) if e.to_string().contains("405")));
+    }
+
+    #[tokio::test]
+    async fn refuses_to_enable_auto_merge_on_a_head_that_moved() {
+        for already_on in [false, true] {
+            let forge = forge(vec![route(
+                &format!("GET {PROJECT}/merge_requests/9"),
+                merge_request(9, &json!({"merge_when_pipeline_succeeds": already_on})),
+            )]);
+
+            let result = forge
+                .enable_auto_merge(&pr(9), &CommitId("approved".into()))
+                .await;
+
+            assert!(
+                matches!(&result, Err(PortError::Other(e)) if e.to_string().contains("not at the approved")),
+                "already on: {already_on}, {result:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_a_head_gitlab_finds_moved() {
+        let forge = forge(vec![
+            route(
+                &format!("GET {PROJECT}/merge_requests/9"),
+                merge_request(9, &json!({})),
+            ),
+            project(&json!({})),
+            route(
+                &format!("PUT {PROJECT}/merge_requests/9/merge"),
+                json!({"message": "SHA does not match HEAD of source branch"}),
+            )
+            .status(409),
+        ]);
+
+        let result = forge.enable_auto_merge(&pr(9), &head()).await;
+
+        assert!(
+            matches!(&result, Err(PortError::Other(e)) if e.to_string().contains("does not match")),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off() {
+        let forge = forge(vec![armed(), cancelling(json!({"status": "success"}))]);
+
+        let turned_off = forge.disable_auto_merge(&pr(9)).await.unwrap();
+
+        assert!(turned_off);
+    }
+
+    #[tokio::test]
+    async fn reports_auto_merge_gitlab_keeps_on_behind_a_201() {
+        let refusal = json!({
+            "status": "error",
+            "message": "Can't cancel the automatic merge",
+            "http_status": 406,
+        });
+        let forge = forge(vec![armed(), cancelling(refusal)]);
+
+        let result = forge.disable_auto_merge(&pr(9)).await;
+
+        assert!(
+            matches!(&result, Err(PortError::Other(e)) if e.to_string().contains("Can't cancel")),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn has_no_auto_merge_to_turn_off_when_none_is_on_or_the_merge_request_is_over() {
+        let over_or_off = [
+            json!({}),
+            json!({"state": "merged", "merge_when_pipeline_succeeds": true}),
+            json!({"state": "closed", "merge_when_pipeline_succeeds": true}),
+        ];
+        for extra in over_or_off {
+            let forge = forge(vec![route(
+                &format!("GET {PROJECT}/merge_requests/9"),
+                merge_request(9, &extra),
+            )]);
+
+            let turned_off = forge.disable_auto_merge(&pr(9)).await.unwrap();
+
+            assert!(!turned_off, "{extra}");
+        }
     }
 
     #[tokio::test]

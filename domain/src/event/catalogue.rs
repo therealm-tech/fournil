@@ -261,6 +261,7 @@ fn trigger_name(trigger: Trigger) -> &'static str {
         Trigger::SpecCheckFailed => "spec_check_failed",
         Trigger::ReviewerNeedsHuman => "reviewer_needs_human",
         Trigger::RebasedCleanly => "rebased_cleanly",
+        Trigger::HeadNotReviewed => "head_not_reviewed",
         Trigger::MergeConflict { .. } => "merge_conflict",
         Trigger::SensitivePathTouched => "sensitive_path_touched",
         Trigger::ProfileLabelsConflict => "profile_labels_conflict",

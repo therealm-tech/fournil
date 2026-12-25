@@ -46,6 +46,7 @@ fn run(id: &str, workspace: Option<Uuid>, hour: i64) -> Manifest {
         ended_at: None,
         end: None,
         bundle: None,
+        reviewed: None,
     }
 }
 

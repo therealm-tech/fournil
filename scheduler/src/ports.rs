@@ -6,7 +6,7 @@ use domain::event::Cause;
 use domain::outcome::Verdict;
 use domain::ports::PortResult;
 use domain::ports::forge::{PullRequest, PullRequestId};
-use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel};
+use domain::run::{Allotment, Charge, CommitId, Manifest, MirrorSpec, RunId, RunModel};
 use domain::ticket::{Issue, TicketId};
 use domain::workspace::{Directory, ModelChoice};
 use uuid::Uuid;
@@ -22,7 +22,10 @@ pub enum Publication {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    UpToDate,
+    /// The branch, at `head`, needs no rebase.
+    UpToDate {
+        head: CommitId,
+    },
     /// Rebased on the default branch and pushed: CI runs again.
     Rebased,
     Conflict {
@@ -31,8 +34,10 @@ pub enum Update {
 }
 
 /// What a pull request changes against its base branch: what the auto-merge gates check.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Changes {
+    /// The head of the pull request's branch they were measured at.
+    pub head: CommitId,
     pub files: Vec<String>,
     pub lines: u32,
 }

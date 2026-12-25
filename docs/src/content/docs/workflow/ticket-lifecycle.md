@@ -53,10 +53,11 @@ stateDiagram-v2
   ci --> running : red
   ci --> needsHuman : CI pending past its timeout
   review --> running : request_changes
+  review --> ci : approve, for an earlier head
   review --> merging : approve, auto-merge on
   review --> awaitingMerge : approve, auto-merge off
   review --> needsHuman : needs_human or no verdict
-  merging --> ci : clean rebase
+  merging --> ci : clean rebase, or a head the review did not approve
   merging --> running : conflict
   merging --> needsHuman : sensitive path touched
   merging --> [*] : merged, issue closed

@@ -40,7 +40,11 @@ whatever the test suite says.
 - **Auto-merge requires a required CI check on the repository** and every gate passing: green CI,
   the reviewer's `approve`, no sensitive path touched, a diff within the size limit, the budget
   not exceeded, and no pending change request from a person.
-- **Sensitive paths turn auto-merge off for the pull request**, they do not forbid the change. They
+- **An approval moves a ticket forward only for the commit the reviewer read.** With
+  [another head](/architecture/runs/#every-loop-resumes-the-author), a ticket in `review` or
+  `merging` goes back to `ci`, then to a new review. What the forge does meanwhile is a
+  [limitation](/security/limitations/).
+- **Sensitive paths keep auto-merge from being enabled**, they do not forbid the change. They
   are the paths through which an agent could widen its own power or get around the gates: CI
   definitions, `CODEOWNERS`, dependency manifests, `.agents/`, `.pi/`, `AGENTS.md`, `.claude/`,
   `CLAUDE.md`, `mise.toml`, and any Fournil settings in the repository. The built-in list is

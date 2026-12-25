@@ -952,6 +952,22 @@ where
     ) -> Result<(), Error> {
         let repo = &ticket.issue.ticket.repo;
         let changes = self.ports.publisher.changes(&ticket.issue.ticket).await?;
+        if run.reviewed.as_ref() != Some(&changes.head) {
+            info!(ticket = %ticket.issue.ticket, run = %run.run, reviewed = ?run.reviewed, head = %changes.head, "the approval is for another head, running CI again");
+            return self
+                .transition(
+                    tick,
+                    ticket,
+                    TicketState::Review,
+                    Trigger::HeadNotReviewed,
+                    None,
+                )
+                .await;
+        }
+        if pull_request.head != changes.head {
+            info!(ticket = %ticket.issue.ticket, observed = %pull_request.head, head = %changes.head, "the CI observed is another head's, waiting for the forge");
+            return Ok(());
+        }
         let required_check = self.ports.forge.repository(repo).await?.required_check;
         let failing = gates::failing(&gates::Inputs {
             repository: self.repository(repo),
@@ -1014,7 +1030,18 @@ where
             .update(&ticket.issue.ticket, pull_request, &tick.snapshot.cause)
             .await?
         {
-            Update::UpToDate => Ok(()),
+            Update::UpToDate { head } if history.approved_head() == Some(&head) => Ok(()),
+            Update::UpToDate { head } => {
+                info!(ticket = %ticket.issue.ticket, %head, approved = ?history.approved_head(), "the head is not the one approved, running CI again");
+                self.transition(
+                    tick,
+                    ticket,
+                    TicketState::Merging,
+                    Trigger::HeadNotReviewed,
+                    None,
+                )
+                .await
+            }
             Update::Rebased => {
                 self.transition(
                     tick,

@@ -87,6 +87,8 @@ pub enum Trigger {
     ReviewerNeedsHuman,
 
     RebasedCleanly,
+    /// The pull request's head is not the commit its review approved.
+    HeadNotReviewed,
     MergeConflict {
         allowance: Allowance,
     },
@@ -184,7 +186,8 @@ pub fn next(state: TicketState, trigger: Trigger) -> Result<Next, InvalidTransit
         (S::Running, T::AuthorDone) => Next::To(S::Publishing),
         (S::Running, T::AuthorFlaky)
         | (S::Publishing, T::PullRequestOpened)
-        | (S::Merging, T::RebasedCleanly) => Next::To(S::Ci),
+        | (S::Merging, T::RebasedCleanly)
+        | (S::Review | S::Merging, T::HeadNotReviewed) => Next::To(S::Ci),
         (S::Running, T::AuthorFailed { allowance })
         | (S::Publishing, T::RebaseConflict { allowance })
         | (S::Ci, T::CiRed { allowance })
@@ -227,7 +230,7 @@ mod tests {
     use TicketState as S;
     use Trigger as T;
 
-    const ALL_TRIGGERS: [Trigger; 36] = [
+    const ALL_TRIGGERS: [Trigger; 37] = [
         T::MarkedReady,
         T::Unlabelled,
         T::IssueClosed,
@@ -270,6 +273,7 @@ mod tests {
         T::Approved { auto_merge: false },
         T::ReviewerNeedsHuman,
         T::RebasedCleanly,
+        T::HeadNotReviewed,
         T::MergeConflict { allowance: Left },
         T::SensitivePathTouched,
         T::ProfileLabelsConflict,
@@ -280,7 +284,7 @@ mod tests {
 
     /// Every arrow of the state diagram in `docs/…/workflow/ticket-lifecycle.md`, with an
     /// allowance left.
-    const ARROWS: [(TicketState, Trigger, TicketState); 35] = [
+    const ARROWS: [(TicketState, Trigger, TicketState); 37] = [
         (S::Ready, T::SpecCheckStarted, S::SpecCheck),
         (S::SpecCheck, T::SpecQuestions, S::WaitingUser),
         (
@@ -346,7 +350,9 @@ mod tests {
             S::AwaitingMerge,
         ),
         (S::Review, T::ReviewerNeedsHuman, S::NeedsHuman),
+        (S::Review, T::HeadNotReviewed, S::Ci),
         (S::Merging, T::RebasedCleanly, S::Ci),
+        (S::Merging, T::HeadNotReviewed, S::Ci),
         (S::Merging, T::MergeConflict { allowance: Left }, S::Running),
         (S::Merging, T::SensitivePathTouched, S::NeedsHuman),
         (

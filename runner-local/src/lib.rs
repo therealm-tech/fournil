@@ -24,7 +24,7 @@ use domain::ports::gateway::ModelGateway;
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Bundle, Manifest, MirrorHead, RunEnd, RunId, RunSpec, SessionId, Usd};
+use domain::run::{Bundle, Manifest, MirrorHead, RunEnd, RunId, RunInput, RunSpec, SessionId, Usd};
 use domain::ticket::TicketId;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
@@ -582,6 +582,10 @@ where
             ended_at: None,
             end: None,
             bundle: None,
+            reviewed: match &spec.input {
+                RunInput::Review { head, .. } => Some(head.clone()),
+                RunInput::Ticket(_) | RunInput::FollowUp(_) => None,
+            },
         };
         self.artifacts.save_manifest(&manifest).await?;
         let started = match place.spawn().await {

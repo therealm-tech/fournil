@@ -54,7 +54,10 @@ pub enum Publication {
 /// What bringing a pull request up to date with its default branch gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Update {
-    UpToDate,
+    /// Nothing to do: the branch, at `head`, holds the default branch's head.
+    UpToDate {
+        head: CommitId,
+    },
     /// Rebased cleanly and pushed: the CI runs again.
     Rebased,
     Conflict {
@@ -67,6 +70,8 @@ pub enum Update {
 pub struct Changes {
     /// The head of the default branch, which the reviewer reads the repository at.
     pub base: CommitId,
+    /// The head of the ticket's branch, where `diff` ends.
+    pub head: CommitId,
     pub files: Vec<String>,
     pub lines: u32,
     pub diff: String,
@@ -320,7 +325,7 @@ where
         let (fetched, tip) = self.fetch_ticket(ticket).await?;
         if fetched.clone.is_ancestor(&fetched.head, &tip).await? {
             debug!(%ticket, pull_request = pull_request.id.number, "up to date");
-            return Ok(Update::UpToDate);
+            return Ok(Update::UpToDate { head: tip });
         }
         let upstream = fetched.clone.merge_base(&tip, &fetched.head).await?;
         match fetched.clone.rebase(&upstream, &fetched.head, &tip).await? {
@@ -348,6 +353,7 @@ where
         let diff = fetched.clone.diff(&from, &tip).await?;
         Ok(Changes {
             base: fetched.head,
+            head: tip,
             files: stat.files,
             lines: stat.lines,
             diff,

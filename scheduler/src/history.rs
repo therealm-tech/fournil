@@ -7,8 +7,8 @@ use std::num::NonZeroU32;
 
 use domain::budget::Usage;
 use domain::lifecycle::Allowance;
-use domain::outcome::{AuthorOutcome, Outcome, Role};
-use domain::run::{Manifest, RunEnd, RunId, SessionId, Usd};
+use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
+use domain::run::{CommitId, Manifest, RunEnd, RunId, SessionId, Usd};
 use domain::workspace::Stay;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +77,19 @@ impl<'a> History<'a> {
     #[must_use]
     pub fn last_of(&self, role: Role) -> Option<&'a Manifest> {
         self.runs.iter().rev().find(|m| m.role == role).copied()
+    }
+
+    /// The commit the latest review approved. CI passed on that commit too: a ticket
+    /// enters `merging` only when it is the head whose CI the gates checked.
+    #[must_use]
+    pub fn approved_head(&self) -> Option<&'a CommitId> {
+        let review = self.last_of(Role::Reviewer)?;
+        match &review.end {
+            Some(RunEnd::Finished {
+                outcome: Outcome::Reviewer(Verdict::Approve),
+            }) => review.reviewed.as_ref(),
+            _ => None,
+        }
     }
 
     /// The latest author run that produced commits: what the publisher pushes.
@@ -174,7 +187,7 @@ mod tests {
     use domain::budget::Tokens;
     use domain::outcome::Outcome;
     use domain::repo::RepoRef;
-    use domain::run::{Charge, CommitId, Model};
+    use domain::run::{Charge, Model};
     use domain::ticket::{IssueNumber, TicketId};
 
     use uuid::Uuid;
@@ -210,6 +223,7 @@ mod tests {
             ended_at: None,
             end,
             bundle: None,
+            reviewed: None,
         }
     }
 

@@ -151,7 +151,7 @@ not read.
 ## Artifact store
 
 Holds, per run, the git bundle of the agent's commits, the manifest (base
-commit, session, cost, outcome) and the session transcript. The local store is a directory:
+commit, session, cost, outcome, and for a review the commit it judged) and the session transcript. The local store is a directory:
 `runs/<run>/` holds `manifest.json`, the `bundle`, and the engine's state in `engine/`, where the
 runner also copies the engine's standard output and error.
 
@@ -204,3 +204,9 @@ Every loop goes back to the author's session, forked into the new run: a red CI 
 person's change request on the pull request. Each one counts as an attempt, and every attempt
 spends from the same ticket budget. A clean rebase is mechanical: it reruns CI and consumes no
 attempt, and the reviewer then reviews the rebased change again.
+
+To the scheduler, an approval holds for one commit, the head the review read, which its manifest
+records. An approval of another head than the pull request's sends the ticket back to `ci`, from
+`review` as from `merging`, whether a rebase or a person's push moved the head. The check compares
+commits instead of trusting that each rebase was recorded: the rebase is pushed before the ticket
+moves, and Fournil can stop between the two.

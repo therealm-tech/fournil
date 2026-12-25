@@ -113,7 +113,7 @@ where
         cause: &Cause,
     ) -> PortResult<Update> {
         Ok(match self.0.update(ticket, pull_request, cause).await? {
-            publisher::Update::UpToDate => Update::UpToDate,
+            publisher::Update::UpToDate { head } => Update::UpToDate { head },
             publisher::Update::Rebased => Update::Rebased,
             publisher::Update::Conflict { files } => Update::Conflict { files },
         })
@@ -122,6 +122,7 @@ where
     async fn changes(&self, ticket: &TicketId) -> PortResult<Changes> {
         let changes = self.0.changes(ticket).await?;
         Ok(Changes {
+            head: changes.head,
             files: changes.files,
             lines: changes.lines,
         })

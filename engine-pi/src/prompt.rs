@@ -131,7 +131,7 @@ pub fn message(spec: &RunSpec, mirrors: &Path, broker: Option<&BrokerAccess>) ->
     let mut text = match &spec.input {
         RunInput::Ticket(ticket) => ticket_text(ticket),
         RunInput::FollowUp(feedback) => feedback_text(feedback, spec),
-        RunInput::Review { ticket, diff } => {
+        RunInput::Review { ticket, diff, .. } => {
             format!(
                 "{}\n# The change\n\n```diff\n{diff}\n```\n",
                 ticket_text(ticket)

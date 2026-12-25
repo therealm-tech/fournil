@@ -396,6 +396,7 @@ fn anthropic_events(reply: &str) -> String {
 fn review() -> RunInput {
     RunInput::Review {
         ticket: ticket(),
+        head: CommitId("d".repeat(40)),
         diff: "+fn version() {}".into(),
     }
 }

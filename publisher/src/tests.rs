@@ -68,6 +68,7 @@ fn manifest(bundle: Bundle) -> Manifest {
             }),
         }),
         bundle: Some(bundle),
+        reviewed: None,
     }
 }
 
@@ -268,7 +269,12 @@ async fn leaves_a_branch_holding_the_default_head_as_it_is() {
         )
         .await;
 
-    assert_eq!(update.unwrap(), Update::UpToDate);
+    assert_eq!(
+        update.unwrap(),
+        Update::UpToDate {
+            head: tip.clone().unwrap()
+        }
+    );
     assert_eq!(origin.head("fournil/42"), tip);
 }
 
@@ -326,18 +332,21 @@ async fn measures_a_change_from_where_it_left_the_default_branch() {
     let origin = Origin::new();
     origin.commit("fournil/42", "cart.txt", "one\ntwo\n");
     origin.commit("main", "LICENSE", "Apache-2.0\n");
-    let head = origin.head("main").unwrap();
+    let main = origin.head("main").unwrap();
+    let tip = origin.head("fournil/42").unwrap();
     let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
 
     let changes = publisher.changes(&ticket()).await.unwrap();
 
     let Changes {
         base,
+        head,
         files,
         lines,
         diff,
     } = changes;
-    assert_eq!((base, files, lines), (head, vec!["cart.txt".into()], 2));
+    assert_eq!((base, head), (main, tip));
+    assert_eq!((files, lines), (vec!["cart.txt".into()], 2));
     assert!(diff.contains("+++ b/cart.txt\n"), "{diff}");
     assert!(!diff.contains("LICENSE"), "{diff}");
 }

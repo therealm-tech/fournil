@@ -60,7 +60,8 @@ mockall::mock! {
         fn ci_failures(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<Vec<CiFailure>>> + Send;
         fn rerun_ci(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
         fn post_verdict(&self, pull_request: &PullRequestId, run: &RunId, verdict: &Verdict) -> impl Future<Output = PortResult<()>> + Send;
-        fn enable_auto_merge(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<()>> + Send;
+        fn enable_auto_merge(&self, pull_request: &PullRequestId, head: &CommitId) -> impl Future<Output = PortResult<()>> + Send;
+        fn disable_auto_merge(&self, pull_request: &PullRequestId) -> impl Future<Output = PortResult<bool>> + Send;
     }
 
     impl Repositories for Forge {
@@ -96,7 +97,9 @@ struct Calls {
     chains: Vec<Cause>,
     published: Vec<RunId>,
     verdicts: Vec<(RunId, Verdict)>,
-    auto_merged: Vec<PullRequestId>,
+    auto_merged: Vec<(PullRequestId, CommitId)>,
+    /// For each turn-off of auto-merge, how many labels had been set before it.
+    auto_merge_off: Vec<usize>,
     reruns: Vec<PullRequestId>,
 }
 
@@ -128,6 +131,16 @@ impl Calls {
     }
 }
 
+/// What does not answer the scheduler.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Down {
+    AutoMergeTurnOff,
+    /// The remote the publisher reads the branch from.
+    Git,
+    /// The store of the workspaces' models.
+    Models,
+}
+
 /// The forges, the artifact store and the runner as one tick finds them.
 struct World {
     config: OperatorConfig,
@@ -144,6 +157,7 @@ struct World {
     updates: Vec<Update>,
     /// How many label changes the forge refuses before it takes one.
     refused_labels: usize,
+    down: Option<Down>,
     changes: Changes,
     required_check: bool,
     ci_failures: Vec<CiFailure>,
@@ -535,22 +549,7 @@ fn ports(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockForge, MockRunner, Mo
     (forge, runner, artifacts)
 }
 
-fn components(
-    world: &World,
-    calls: &Arc<Mutex<Calls>>,
-) -> (MockEventLog, MockPublisher, MockReviewer, MockWorkspaces) {
-    let mut events = MockEventLog::new();
-    let c = calls.clone();
-    events
-        .expect_append()
-        .withf(|event| event.source == Source::Scheduler)
-        .returning(move |event| {
-            let mut calls = c.lock().unwrap();
-            calls.events.push(event.kind.clone());
-            calls.chains.push(event.cause.clone());
-            Box::pin(async { Ok(EventId::generate()) })
-        });
-
+fn publisher(world: &World, calls: &Arc<Mutex<Calls>>) -> MockPublisher {
     let mut publisher = MockPublisher::new();
     let publication = world.publication.clone();
     let c = calls.clone();
@@ -571,9 +570,14 @@ fn components(
         Box::pin(async move { Ok(update) })
     });
     let changes = world.changes.clone();
+    let git_down = world.down == Some(Down::Git);
     publisher.expect_changes().returning(move |_| {
-        let changes = changes.clone();
-        Box::pin(async move { Ok(changes) })
+        let changes = if git_down {
+            Err(domain::ports::PortError::Transient("git is down".into()))
+        } else {
+            Ok(changes.clone())
+        };
+        Box::pin(async move { changes })
     });
     let c = calls.clone();
     publisher
@@ -587,15 +591,56 @@ fn components(
     let c = calls.clone();
     publisher
         .expect_enable_auto_merge()
-        .returning(move |_, pr, _| {
-            c.lock().unwrap().auto_merged.push(pr.clone());
+        .returning(move |_, pr, head, _| {
+            c.lock()
+                .unwrap()
+                .auto_merged
+                .push((pr.clone(), head.clone()));
             Box::pin(async { Ok(()) })
+        });
+    let c = calls.clone();
+    let stuck_on = world.down == Some(Down::AutoMergeTurnOff);
+    publisher
+        .expect_disable_auto_merge()
+        .returning(move |_, _, _| {
+            let mut calls = c.lock().unwrap();
+            let labels = calls.labels.len();
+            calls.auto_merge_off.push(labels);
+            Box::pin(async move {
+                if stuck_on {
+                    Err(domain::ports::PortError::Transient(
+                        "the forge is down".into(),
+                    ))
+                } else {
+                    Ok(())
+                }
+            })
         });
     let c = calls.clone();
     publisher.expect_rerun_ci().returning(move |_, pr, _| {
         c.lock().unwrap().reruns.push(pr.clone());
         Box::pin(async { Ok(()) })
     });
+    publisher
+}
+
+fn components(
+    world: &World,
+    calls: &Arc<Mutex<Calls>>,
+) -> (MockEventLog, MockPublisher, MockReviewer, MockWorkspaces) {
+    let mut events = MockEventLog::new();
+    let c = calls.clone();
+    events
+        .expect_append()
+        .withf(|event| event.source == Source::Scheduler)
+        .returning(move |event| {
+            let mut calls = c.lock().unwrap();
+            calls.events.push(event.kind.clone());
+            calls.chains.push(event.cause.clone());
+            Box::pin(async { Ok(EventId::generate()) })
+        });
+
+    let publisher = publisher(world, calls);
 
     let mut reviewer = MockReviewer::new();
     let c = calls.clone();
@@ -616,7 +661,15 @@ fn components(
     });
     let unavailable = world.unavailable.clone();
     let unpriced = world.unpriced.clone();
+    let models_down = world.down == Some(Down::Models);
     workspaces.expect_model().returning(move |_, choice| {
+        if models_down {
+            return Box::pin(async {
+                Err(domain::ports::PortError::Transient(
+                    "the database is down".into(),
+                ))
+            });
+        }
         let model = match unavailable.get(&choice.model) {
             Some(unavailable) => Err(unavailable.clone()),
             None => Ok(RunModel {
@@ -669,6 +722,7 @@ impl World {
             publication: Publication::Opened(pull_request(CiStatus::Pending { since: now() })),
             updates: vec![up_to_date("tip")],
             refused_labels: 0,
+            down: None,
             changes: Changes {
                 head: CommitId("tip".into()),
                 files: vec!["src/cart.rs".into()],
@@ -1903,7 +1957,11 @@ mod review {
         let calls = world.tick().await;
 
         assert_eq!(calls.verdicts, [(RunId("r1".into()), Verdict::Approve)]);
-        assert_eq!(calls.auto_merged.len(), 1);
+        assert_eq!(
+            calls.auto_merged,
+            [(pull_request(CiStatus::Green).id, CommitId("tip".into()))]
+        );
+        assert_eq!(calls.auto_merge_off, [0_usize; 0]);
         assert_eq!(calls.label(), Some(TicketState::Merging));
     }
 
@@ -1915,6 +1973,7 @@ mod review {
         let calls = world.tick().await;
 
         assert_eq!(calls.auto_merged, []);
+        assert_eq!(calls.auto_merge_off, [0]);
         assert_eq!(calls.label(), Some(TicketState::AwaitingMerge));
     }
 
@@ -1986,6 +2045,7 @@ mod review {
         let calls = world.tick().await;
 
         assert_eq!(calls.auto_merged, []);
+        assert_eq!(calls.auto_merge_off, [0]);
         assert_eq!(calls.label(), Some(TicketState::Ci));
     }
 
@@ -2015,6 +2075,13 @@ mod merging {
             .runs([done_run("a1", 1), reviewed("r1", 10, Verdict::Approve)])
     }
 
+    fn pull_request_of(world: &mut World) -> &mut PullRequest {
+        world.snapshot.repositories[0].tickets[0]
+            .pull_request
+            .as_mut()
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn waits_for_the_forge_to_merge_an_up_to_date_branch() {
         let world = merging();
@@ -2022,6 +2089,7 @@ mod merging {
         let calls = world.tick().await;
 
         assert_eq!(calls.labels, []);
+        assert_eq!(calls.auto_merge_off, [0_usize; 0]);
     }
 
     #[tokio::test]
@@ -2056,6 +2124,65 @@ mod merging {
     }
 
     #[tokio::test]
+    async fn turns_auto_merge_off_on_a_moved_head_even_when_git_does_not_answer() {
+        let mut world = merging();
+        pull_request_of(&mut world).head = CommitId("pushed-since".into());
+        world.down = Some(Down::Git);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_ticket_in_merging_until_auto_merge_is_off() {
+        let mut world = merging();
+        world.changes.head = CommitId("pushed-since".into());
+        world.updates = vec![up_to_date("pushed-since")];
+        world.down = Some(Down::AutoMergeTurnOff);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off_when_a_person_requests_changes() {
+        let mut world = merging();
+        pull_request_of(&mut world).change_requests = vec![change_request(20, vec![])];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off.first(), Some(&0));
+        assert_eq!(calls.label(), Some(TicketState::Running));
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off_on_a_change_request_even_when_no_model_can_be_read() {
+        let mut world = merging();
+        pull_request_of(&mut world).change_requests = vec![change_request(20, vec![])];
+        world.down = Some(Down::Models);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off_while_a_change_request_waits_for_the_days_budget() {
+        let mut world = merging();
+        pull_request_of(&mut world).change_requests = vec![change_request(20, vec![])];
+        world.budget().daily = Some(Usd(1.0));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
     async fn runs_ci_again_when_the_approval_names_no_head() {
         let mut world = merging();
         world.manifests[1].reviewed = None;
@@ -2084,6 +2211,7 @@ mod merging {
 
         let calls = world.tick().await;
 
+        assert_eq!(calls.auto_merge_off, [0]);
         assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
     }
 }

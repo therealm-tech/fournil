@@ -87,6 +87,7 @@ impl Message {
             | EventKind::PullRequestOpened(_)
             | EventKind::VerdictPosted(_)
             | EventKind::AutoMergeEnabled(_)
+            | EventKind::AutoMergeDisabled(_)
             | EventKind::CiRestarted(_)
             | EventKind::MessagePosted(_)
             | EventKind::MessageRead(_) => return None,

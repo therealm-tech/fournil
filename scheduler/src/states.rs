@@ -980,7 +980,12 @@ where
         if auto_merge {
             self.ports
                 .publisher
-                .enable_auto_merge(&ticket.issue.ticket, &pull_request.id, &tick.snapshot.cause)
+                .enable_auto_merge(
+                    &ticket.issue.ticket,
+                    &pull_request.id,
+                    &changes.head,
+                    &tick.snapshot.cause,
+                )
                 .await?;
         } else {
             let gates: Vec<_> = failing.iter().map(ToString::to_string).collect();
@@ -1002,6 +1007,14 @@ where
         ticket: &TicketObservation,
         history: &History<'_>,
     ) -> Result<(), Error> {
+        // On the head the forge showed, before any step that can fail or wait: the publisher
+        // reads the branch through git, and the forge can merge while git does not answer.
+        if let Some(observed) = &ticket.pull_request
+            && observed.state == PullRequestState::Open
+            && history.approved_head() != Some(&observed.head)
+        {
+            self.turn_auto_merge_off(tick, ticket).await?;
+        }
         let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
             return Ok(());
         };
@@ -1030,7 +1043,12 @@ where
             .update(&ticket.issue.ticket, pull_request, &tick.snapshot.cause)
             .await?
         {
-            Update::UpToDate { head } if history.approved_head() == Some(&head) => Ok(()),
+            Update::UpToDate { head } if history.approved_head() == Some(&head) => {
+                if !pull_request.auto_merge {
+                    warn!(ticket = %ticket.issue.ticket, url = %pull_request.url, "approved and up to date, but auto-merge is off: a person merges");
+                }
+                Ok(())
+            }
             Update::UpToDate { head } => {
                 info!(ticket = %ticket.issue.ticket, %head, approved = ?history.approved_head(), "the head is not the one approved, running CI again");
                 self.transition(
@@ -1126,6 +1144,11 @@ where
         history: &History<'_>,
         back: Loop,
     ) -> Result<(), Error> {
+        // The ticket may wait here, for the next day's budget or a store that does not answer:
+        // the forge must not merge meanwhile.
+        if matches!(back.from, TicketState::Review | TicketState::Merging) {
+            self.turn_auto_merge_off(tick, ticket).await?;
+        }
         let allowance = history.allowance(tick.plan().per_ticket(), tick.plan().attempts);
         let trigger = (back.trigger)(allowance);
         match allowance {
@@ -1432,6 +1455,20 @@ where
         Ok(())
     }
 
+    async fn turn_auto_merge_off(
+        &self,
+        tick: &Tick<'_>,
+        ticket: &TicketObservation,
+    ) -> Result<(), Error> {
+        if let Some(pull_request) = &ticket.pull_request {
+            self.ports
+                .publisher
+                .disable_auto_merge(&ticket.issue.ticket, &pull_request.id, &tick.snapshot.cause)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Moves the ticket's label along the lifecycle, from `from` which may differ from the
     /// state observed when one step makes two moves.
     async fn transition(
@@ -1444,6 +1481,13 @@ where
     ) -> Result<(), Error> {
         let id = &ticket.issue.ticket;
         let next = domain::lifecycle::next(from, trigger)?;
+        // Before the label: once it has moved, nothing looks at auto-merge again. `review`
+        // counts too, a move to `merging` that failed having left auto-merge on.
+        if matches!(from, TicketState::Review | TicketState::Merging)
+            && matches!(next, Next::To(to) if to != TicketState::Merging)
+        {
+            self.turn_auto_merge_off(tick, ticket).await?;
+        }
         match next {
             Next::To(to) => {
                 if to != from {

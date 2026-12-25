@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use domain::event::{
-    AutoMergeEnabled, BranchPushed, CiRestarted, EventKind, PullRequestOpened, VerdictPosted,
+    AutoMergeDisabled, AutoMergeEnabled, BranchPushed, CiRestarted, EventKind, PullRequestOpened,
+    VerdictPosted,
 };
 use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
 use domain::ports::PortError;
@@ -75,6 +76,9 @@ fn manifest(bundle: Bundle) -> Manifest {
 /// A forge on `origin` that opens the ticket's pull request, keeping the drafts it is given.
 fn opening_forge(origin: &Origin) -> (MockForge, Kept<PullRequestDraft>) {
     let mut forge = origin.forge();
+    forge
+        .expect_pull_request()
+        .returning(|_| Box::pin(std::future::ready(Ok(None))));
     let drafts = Arc::new(Mutex::new(Vec::new()));
     let kept = Arc::clone(&drafts);
     forge.expect_open_pull_request().returning(move |_, draft| {
@@ -85,6 +89,41 @@ fn opening_forge(origin: &Origin) -> (MockForge, Kept<PullRequestDraft>) {
         ))))
     });
     (forge, drafts)
+}
+
+fn without_auto_merge(mut forge: MockForge) -> MockForge {
+    forge
+        .expect_disable_auto_merge()
+        .returning(|_| Box::pin(std::future::ready(Ok(false))));
+    forge
+}
+
+/// `forge` with auto-merge on for the pull request 7. Keeps the ticket's branch as each
+/// turn-off found it.
+fn with_auto_merge(
+    mut forge: MockForge,
+    origin: &Arc<Origin>,
+) -> (MockForge, Kept<Option<CommitId>>) {
+    let found = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&found);
+    let origin = Arc::clone(origin);
+    forge
+        .expect_disable_auto_merge()
+        .withf(|pr| pr.number == 7)
+        .returning(move |_| {
+            kept.lock().unwrap().push(origin.head("fournil/42"));
+            Box::pin(std::future::ready(Ok(true)))
+        });
+    (forge, found)
+}
+
+fn stubborn_auto_merge(mut forge: MockForge) -> MockForge {
+    forge.expect_disable_auto_merge().returning(|_| {
+        Box::pin(std::future::ready(Err(PortError::Transient(
+            "the forge is down".into(),
+        ))))
+    });
+    forge
 }
 
 fn publisher(
@@ -283,7 +322,8 @@ async fn rebases_and_pushes_a_branch_behind_the_default_branch() {
     let origin = Origin::new();
     origin.commit("fournil/42", "cart.txt", "cart\n");
     let head = origin.commit("main", "LICENSE", "Apache-2.0\n");
-    let (publisher, events) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+    let forge = without_auto_merge(origin.forge());
+    let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
 
     let update = publisher
         .update(
@@ -403,15 +443,16 @@ async fn enables_the_forges_auto_merge_and_records_it() {
     let mut forge = MockForge::new();
     forge
         .expect_enable_auto_merge()
-        .withf(|pr| pr.number == 7)
+        .withf(|pr, head| pr.number == 7 && head.0 == "approved")
         .times(1)
-        .returning(|_| Box::pin(std::future::ready(Ok(()))));
+        .returning(|_, _| Box::pin(std::future::ready(Ok(()))));
     let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
 
     publisher
         .enable_auto_merge(
             &ticket(),
             &pull_request(7, PullRequestState::Open).id,
+            &CommitId("approved".into()),
             &cause(),
         )
         .await
@@ -424,6 +465,103 @@ async fn enables_the_forges_auto_merge_and_records_it() {
             pull_request: 7,
         })]
     );
+}
+
+#[tokio::test]
+async fn turns_auto_merge_off_before_it_pushes_a_rebase() {
+    let origin = Arc::new(Origin::new());
+    origin.commit("fournil/42", "cart.txt", "cart\n");
+    let approved = origin.head("fournil/42");
+    origin.commit("main", "LICENSE", "Apache-2.0\n");
+    let (forge, found) = with_auto_merge(origin.forge(), &origin);
+    let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
+
+    let update = publisher
+        .update(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open),
+            &cause(),
+        )
+        .await;
+
+    assert_eq!(update.unwrap(), Update::Rebased);
+    assert_eq!(*found.lock().unwrap(), [approved]);
+    assert_eq!(
+        events.lock().unwrap()[0],
+        EventKind::from(AutoMergeDisabled {
+            ticket: (&ticket()).into(),
+            pull_request: 7,
+        })
+    );
+}
+
+#[tokio::test]
+async fn pushes_no_rebase_while_auto_merge_stays_on() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "cart.txt", "cart\n");
+    let approved = origin.head("fournil/42");
+    origin.commit("main", "LICENSE", "Apache-2.0\n");
+    let forge = stubborn_auto_merge(origin.forge());
+    let (publisher, _) = publisher(&origin, forge, MockArtifactStore::new());
+
+    let update = publisher
+        .update(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open),
+            &cause(),
+        )
+        .await;
+
+    assert!(matches!(update, Err(PortError::Transient(_))), "{update:?}");
+    assert_eq!(origin.head("fournil/42"), approved);
+}
+
+#[tokio::test]
+async fn turns_auto_merge_off_before_it_pushes_a_run_to_an_open_pull_request() {
+    let origin = Arc::new(Origin::new());
+    let base = origin.head("main").unwrap();
+    let (path, bundle) = origin.bundle(&base, "fournil/42", "cart.txt", "cart\n");
+    let mut forge = origin.forge();
+    forge.expect_pull_request().returning(|_| {
+        Box::pin(std::future::ready(Ok(Some(pull_request(
+            7,
+            PullRequestState::Open,
+        )))))
+    });
+    forge.expect_open_pull_request().returning(|_, _| {
+        Box::pin(std::future::ready(Ok(pull_request(
+            7,
+            PullRequestState::Open,
+        ))))
+    });
+    let (forge, found) = with_auto_merge(forge, &origin);
+    let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
+
+    publisher
+        .publish(&issue(), &manifest(bundle.clone()), &cause())
+        .await
+        .unwrap();
+
+    assert_eq!(*found.lock().unwrap(), [None]);
+    assert_eq!(origin.head("fournil/42"), Some(bundle.tip));
+}
+
+#[tokio::test]
+async fn records_no_turn_off_when_auto_merge_was_not_on() {
+    let origin = Origin::new();
+    let forge = without_auto_merge(MockForge::new());
+    let (publisher, events) = publisher(&origin, forge, MockArtifactStore::new());
+
+    publisher
+        .disable_auto_merge(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open).id,
+            &cause(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(*events.lock().unwrap(), []);
 }
 
 #[tokio::test]
@@ -467,7 +605,7 @@ async fn reports_a_rebased_branch_when_the_log_cannot_take_the_event() {
         ))))
     });
     let publisher = Publisher::new(
-        origin.forge(),
+        without_auto_merge(origin.forge()),
         MockArtifactStore::new(),
         log,
         &origin.state_dir(),

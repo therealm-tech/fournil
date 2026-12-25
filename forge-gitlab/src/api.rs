@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 use std::sync::Mutex;
 
 use domain::ports::{PortError, PortResult};
+use domain::run::CommitId;
 use serde::de::DeserializeOwned;
 use tracing::debug;
 
@@ -24,6 +25,14 @@ pub enum GitlabError {
     },
     #[error("{0} is not on the forge `{1}`")]
     WrongForge(String, String),
+    #[error("the merge request !{number} is at `{found}`, not at the approved {expected}")]
+    HeadMoved {
+        number: u64,
+        expected: CommitId,
+        found: CommitId,
+    },
+    #[error("GitLab kept auto-merge on for the merge request !{number}: {message}")]
+    AutoMergeKept { number: u64, message: String },
     #[error("{0}")]
     Unsupported(String),
 }

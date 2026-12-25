@@ -22,8 +22,14 @@ use crate::{GithubError, GithubForge, Location};
 /// Enough of a failing job's log for an agent to see why, without flooding its context.
 const LOG_LINES: usize = 200;
 
-const ENABLE_AUTO_MERGE: &str = "mutation($id: ID!, $method: PullRequestMergeMethod!) {
-  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method }) {
+pub(crate) const ENABLE_AUTO_MERGE: &str = "mutation($id: ID!, $method: PullRequestMergeMethod!, $head: GitObjectID!) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method, expectedHeadOid: $head }) {
+    clientMutationId
+  }
+}";
+
+const DISABLE_AUTO_MERGE: &str = "mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) {
     clientMutationId
   }
 }";
@@ -402,10 +408,24 @@ impl ChangeRequests for GithubForge {
         Ok(())
     }
 
-    async fn enable_auto_merge(&self, pull_request: &PullRequestId) -> PortResult<()> {
+    async fn enable_auto_merge(
+        &self,
+        pull_request: &PullRequestId,
+        head: &CommitId,
+    ) -> PortResult<()> {
         let at = self.locate(&pull_request.repo)?;
         let pull = self.pull(&at, pull_request.number).await?;
-        if pull.auto_merge.is_some() || pull.merged_at.is_some() {
+        if pull.merged_at.is_some() {
+            return Ok(());
+        }
+        if pull.head.sha != head.0 {
+            return Err(other(GithubError::HeadMoved {
+                number: pull.number,
+                expected: head.clone(),
+                found: CommitId(pull.head.sha),
+            }));
+        }
+        if pull.auto_merge.is_some() {
             return Ok(());
         }
         let repository: model::Repository = self.api.get(&at.owner, &at.base).await?;
@@ -415,7 +435,7 @@ impl ChangeRequests for GithubForge {
             .graphql::<serde_json::Value>(
                 &at.owner,
                 ENABLE_AUTO_MERGE,
-                json!({ "id": pull.node_id, "method": graphql }),
+                json!({ "id": pull.node_id, "method": graphql, "head": head }),
             )
             .await?;
         let messages: Vec<String> = response.errors.into_iter().map(|e| e.message).collect();
@@ -435,7 +455,7 @@ impl ChangeRequests for GithubForge {
                 &at.owner,
                 Method::PUT,
                 &format!("{}/pulls/{}/merge", at.base, pull.number),
-                Some(&json!({ "merge_method": rest, "sha": pull.head.sha })),
+                Some(&json!({ "merge_method": rest, "sha": head })),
             )
             .await?;
         info!(
@@ -444,6 +464,29 @@ impl ChangeRequests for GithubForge {
             "merged a pull request with nothing left to wait for"
         );
         Ok(())
+    }
+
+    async fn disable_auto_merge(&self, pull_request: &PullRequestId) -> PortResult<bool> {
+        let at = self.locate(&pull_request.repo)?;
+        let pull = self.pull(&at, pull_request.number).await?;
+        if pull.state != "open" || pull.auto_merge.is_none() {
+            debug!(pull_request = pull_request.number, "auto-merge is not on");
+            return Ok(false);
+        }
+        let response = self
+            .api
+            .graphql::<serde_json::Value>(
+                &at.owner,
+                DISABLE_AUTO_MERGE,
+                json!({ "id": pull.node_id }),
+            )
+            .await?;
+        if !response.errors.is_empty() {
+            let messages: Vec<String> = response.errors.into_iter().map(|e| e.message).collect();
+            return Err(other(GithubError::GraphQl(messages.join("; "))));
+        }
+        info!(pull_request = pull_request.number, "turned auto-merge off");
+        Ok(true)
     }
 }
 
@@ -496,6 +539,14 @@ mod tests {
             repo: repo(),
             number: 20,
         }
+    }
+
+    fn head() -> CommitId {
+        CommitId("head1".into())
+    }
+
+    async fn pull_request_20(server: &MockServer, pull: Value) {
+        respond(server, "GET", &format!("{BASE}/pulls/20"), 200, pull).await;
     }
 
     async fn quiet_ci(server: &MockServer) {
@@ -959,7 +1010,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enables_native_auto_merge_with_the_method_the_repository_allows() {
+    async fn enables_native_auto_merge_on_the_approved_head_with_the_method_the_repository_allows()
+    {
         let (server, forge) = forge().await;
         respond(
             &server,
@@ -972,12 +1024,12 @@ mod tests {
         squash_only(&server).await;
         respond(&server, "POST", "/graphql", 200, json!({ "data": {} })).await;
 
-        forge.enable_auto_merge(&pr()).await.unwrap();
+        forge.enable_auto_merge(&pr(), &head()).await.unwrap();
 
         let sent = body(&received(&server, "POST", "/graphql").await[0]);
         assert_eq!(
             sent["variables"],
-            json!({ "id": "PR_20", "method": "SQUASH" })
+            json!({ "id": "PR_20", "method": "SQUASH", "head": "head1" })
         );
         assert!(
             received(&server, "PUT", &format!("{BASE}/pulls/20/merge"))
@@ -1015,7 +1067,7 @@ mod tests {
         )
         .await;
 
-        forge.enable_auto_merge(&pr()).await.unwrap();
+        forge.enable_auto_merge(&pr(), &head()).await.unwrap();
 
         let sent = body(&received(&server, "PUT", &format!("{BASE}/pulls/20/merge")).await[0]);
         assert_eq!(sent, json!({ "merge_method": "squash", "sha": "head1" }));
@@ -1042,7 +1094,7 @@ mod tests {
         )
         .await;
 
-        let result = forge.enable_auto_merge(&pr()).await;
+        let result = forge.enable_auto_merge(&pr(), &head()).await;
 
         assert!(
             matches!(result, Err(PortError::Other(e)) if e.to_string().contains("not allowed"))
@@ -1061,9 +1113,116 @@ mod tests {
         )
         .await;
 
-        forge.enable_auto_merge(&pr()).await.unwrap();
+        forge.enable_auto_merge(&pr(), &head()).await.unwrap();
 
         assert!(received(&server, "POST", "/graphql").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_to_enable_auto_merge_on_a_head_that_moved() {
+        for already_on in [false, true] {
+            let (server, forge) = forge().await;
+            pull_request_20(&server, pull(20, "open", false, already_on)).await;
+
+            let result = forge
+                .enable_auto_merge(&pr(), &CommitId("approved".into()))
+                .await;
+
+            assert!(
+                matches!(&result, Err(PortError::Other(e)) if e.to_string().contains("not at the approved")),
+                "already on: {already_on}, {result:?}"
+            );
+            assert!(received(&server, "POST", "/graphql").await.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_a_head_github_finds_moved() {
+        let (server, forge) = forge().await;
+        pull_request_20(&server, pull(20, "open", false, false)).await;
+        squash_only(&server).await;
+        respond(
+            &server,
+            "POST",
+            "/graphql",
+            200,
+            json!({ "data": null, "errors": [{ "message": "Head sha didn't match expected OID" }] }),
+        )
+        .await;
+
+        let result = forge.enable_auto_merge(&pr(), &head()).await;
+
+        assert!(
+            matches!(&result, Err(PortError::Other(e)) if e.to_string().contains("expected OID")),
+            "{result:?}"
+        );
+        assert!(
+            received(&server, "PUT", &format!("{BASE}/pulls/20/merge"))
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off() {
+        let (server, forge) = forge().await;
+        pull_request_20(&server, pull(20, "open", false, true)).await;
+        respond(&server, "POST", "/graphql", 200, json!({ "data": {} })).await;
+
+        let turned_off = forge.disable_auto_merge(&pr()).await.unwrap();
+
+        let sent = body(&received(&server, "POST", "/graphql").await[0]);
+        assert!(turned_off);
+        assert!(
+            sent["query"]
+                .as_str()
+                .unwrap()
+                .contains("disablePullRequestAutoMerge"),
+            "{sent}"
+        );
+        assert_eq!(sent["variables"], json!({ "id": "PR_20" }));
+    }
+
+    #[tokio::test]
+    async fn has_no_auto_merge_to_turn_off_when_none_is_on_or_the_pull_request_is_over() {
+        let over_or_off = [
+            pull(20, "open", false, false),
+            pull(20, "closed", true, true),
+            pull(20, "closed", false, true),
+        ];
+        for pull in over_or_off {
+            let (server, forge) = forge().await;
+            pull_request_20(&server, pull.clone()).await;
+
+            let turned_off = forge.disable_auto_merge(&pr()).await.unwrap();
+
+            assert!(!turned_off, "{pull}");
+            assert!(
+                received(&server, "POST", "/graphql").await.is_empty(),
+                "{pull}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_auto_merge_github_keeps_on() {
+        let (server, forge) = forge().await;
+        pull_request_20(&server, pull(20, "open", false, true)).await;
+        respond(
+            &server,
+            "POST",
+            "/graphql",
+            200,
+            json!({ "data": null, "errors": [{ "message": "Resource not accessible by integration" }] }),
+        )
+        .await;
+
+        let result = forge.disable_auto_merge(&pr()).await;
+
+        assert!(
+            matches!(&result, Err(PortError::Other(e)) if e.to_string().contains("not accessible")),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]

@@ -71,6 +71,7 @@ catalogue! {
     PullRequestOpened(PullRequestOpened) = "tech.therealm.fournil.pull_request.opened",
     VerdictPosted(VerdictPosted) = "tech.therealm.fournil.verdict.posted",
     AutoMergeEnabled(AutoMergeEnabled) = "tech.therealm.fournil.auto_merge.enabled",
+    AutoMergeDisabled(AutoMergeDisabled) = "tech.therealm.fournil.auto_merge.disabled",
     CiRestarted(CiRestarted) = "tech.therealm.fournil.ci.restarted",
     DailyBudgetExceeded(DailyBudgetExceeded) = "tech.therealm.fournil.daily_budget.exceeded",
     MessagePosted(MessagePosted) = "tech.therealm.fournil.message.posted",
@@ -97,6 +98,7 @@ impl EventKind {
             | Self::PullRequestOpened(PullRequestOpened { ticket, .. })
             | Self::VerdictPosted(VerdictPosted { ticket, .. })
             | Self::AutoMergeEnabled(AutoMergeEnabled { ticket, .. })
+            | Self::AutoMergeDisabled(AutoMergeDisabled { ticket, .. })
             | Self::CiRestarted(CiRestarted { ticket, .. })
             | Self::MessagePosted(MessagePosted { ticket, .. })
             | Self::MessageRead(MessageRead { ticket, .. }) => ticket.subject(),
@@ -489,6 +491,15 @@ pub fn outcome_name(outcome: &Outcome) -> &'static str {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AutoMergeEnabled {
+    #[serde(flatten)]
+    pub ticket: Ticket,
+    pub pull_request: u64,
+}
+
+/// Auto-merge was on and fournil turned it off: the approval no longer covers what would merge.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoMergeDisabled {
     #[serde(flatten)]
     pub ticket: Ticket,
     pub pull_request: u64,

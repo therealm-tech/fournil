@@ -47,7 +47,7 @@ pub struct Changes {
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Publisher: Send + Sync {
     /// Pushes the bundle of the author run `run` to the ticket's branch, and opens or updates
-    /// its pull request.
+    /// its pull request, whose auto-merge it turns off before the push.
     fn publish(
         &self,
         issue: &Issue,
@@ -55,7 +55,8 @@ pub trait Publisher: Send + Sync {
         cause: &Cause,
     ) -> impl Future<Output = PortResult<Publication>> + Send;
 
-    /// Rebases the pull request on its base branch when the branch lacks its head.
+    /// Rebases the pull request on its base branch when the branch lacks its head, turning
+    /// auto-merge off before the push.
     fn update(
         &self,
         ticket: &TicketId,
@@ -77,7 +78,17 @@ pub trait Publisher: Send + Sync {
         cause: &Cause,
     ) -> impl Future<Output = PortResult<()>> + Send;
 
+    /// Enables the forge's auto-merge on the commit `head` alone, failing on another one.
     fn enable_auto_merge(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequestId,
+        head: &CommitId,
+        cause: &Cause,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// Turns the forge's auto-merge off, if it is on.
+    fn disable_auto_merge(
         &self,
         ticket: &TicketId,
         pull_request: &PullRequestId,

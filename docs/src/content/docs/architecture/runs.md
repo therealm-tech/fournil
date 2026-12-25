@@ -210,3 +210,8 @@ records. An approval of another head than the pull request's sends the ticket ba
 `review` as from `merging`, whether a rebase or a person's push moved the head. The check compares
 commits instead of trusting that each rebase was recorded: the rebase is pushed before the ticket
 moves, and Fournil can stop between the two.
+
+The forge must not merge what the scheduler sends back. Auto-merge is therefore enabled on the
+approved commit alone, and turned off as soon as the scheduler sees another head on a ticket in
+`merging`. It is also turned off before every push and before the label moves, never after:
+stopping in between leaves an approved change waiting, not an unreviewed one free to merge.

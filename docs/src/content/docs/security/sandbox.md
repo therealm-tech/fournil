@@ -145,7 +145,8 @@ once it reads as a git bundle, objects checked, and bundles from there as the lo
 copies the engine's state back, extracting regular files and directories only, then deletes the pod.
 Every command the runner runs in a pod has a deadline and a cap on what it prints, past which its
 connection is dropped rather than drained, and the engine's lines and logs are capped too: nothing
-an agent writes holds Fournil up or fills its memory or its disk.
+an agent writes holds Fournil up or fills its memory. What a run leaves is capped as well, not what
+all the runs leave together ([Limitations](/security/limitations/)).
 
 ### Network
 

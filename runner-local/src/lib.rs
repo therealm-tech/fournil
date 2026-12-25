@@ -682,8 +682,8 @@ where
     }
 
     /// Stores the files of the run's session, whole, in place of what was recorded of it while
-    /// the engine ran; nothing else of the engine's state is kept. Returns whether that failed
-    /// and left the store with none of it.
+    /// the engine ran; nothing else of the engine's state is kept. Returns whether the store is
+    /// left with none of them, or cannot say.
     async fn lost_session(&self, manifest: &Manifest, engine_state: &Path) -> bool {
         let Some(session) = &manifest.session else {
             return false;
@@ -696,14 +696,15 @@ where
             }
             insist(run, || self.artifacts.save_state(run, engine_state, &files)).await
         };
-        let Err(error) = saved.await else {
-            return false;
-        };
-        warn!(%run, %error, "cannot save the run's session");
-        self.artifacts
-            .state_files(run)
-            .await
-            .is_ok_and(|kept| kept.is_empty())
+        match saved.await {
+            Ok(0) => debug!(%run, session = %session.0, "the engine left no file of the session"),
+            Ok(_) => return false,
+            Err(error) => warn!(%run, %error, "cannot save the run's session"),
+        }
+        !self.artifacts.state_files(run).await.is_ok_and(|kept| {
+            kept.iter()
+                .any(|file| self.engine.holds_session(file, session))
+        })
     }
 
     /// Follows the engine until it ends or is stopped, then records how the run ended.

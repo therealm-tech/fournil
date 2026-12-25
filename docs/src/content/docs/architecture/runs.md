@@ -163,7 +163,8 @@ keeps them in three tables of the database:
 
 A part is 1 MiB at most, so neither Fournil nor the database's client ever holds a whole bundle in
 memory. A bundle over 512 MiB is refused, and the run ends as crashed, saying so; a session over
-256 MiB is refused too, and the next run starts afresh unless the store has recorded a part of it. A
+256 MiB is refused too, and unless a part of it was recorded, the manifest names the session
+the run resumed instead, or none, and the next run starts from there. A
 session is one file, and the runner stores eight at most, whatever an agent adds. Erasing a run's
 manifest erases the rest.
 

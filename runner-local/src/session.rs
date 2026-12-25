@@ -11,6 +11,7 @@ use domain::ports::{PortError, PortResult};
 use domain::run::{RunId, SessionId};
 use nix::fcntl::OFlag;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+use tokio::time::Instant;
 use tracing::{debug, warn};
 
 use crate::{blocking, tree};
@@ -18,6 +19,10 @@ use crate::{blocking, tree};
 /// How often a running session's new lines go to the store: what a killed fournil may lose of
 /// it, and how late a page following the run is.
 pub const RECORD_EVERY: Duration = Duration::from_secs(1);
+/// How long one recording may hold the run up, whose output and spending wait meanwhile.
+const RECORD_DEADLINE: Duration = Duration::from_secs(5);
+/// How long a run goes on unrecorded once the store failed.
+const RECORD_AGAIN: Duration = Duration::from_secs(30);
 /// The most one recording adds.
 const RECORD_BYTES: u64 = 4 * 1024 * 1024;
 
@@ -102,6 +107,8 @@ pub struct Recorder {
     following: Option<Following>,
     /// A session the store or its file refuses, left to the end of the run.
     refused: Option<SessionId>,
+    /// When the store may be asked again, after it failed.
+    again_at: Option<Instant>,
 }
 
 struct Following {
@@ -120,6 +127,7 @@ impl Recorder {
             resumed,
             following: None,
             refused: None,
+            again_at: None,
         }
     }
 
@@ -135,19 +143,31 @@ impl Recorder {
         if self.resumed.as_ref() == Some(session) || self.refused.as_ref() == Some(session) {
             return;
         }
+        if self.again_at.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
         let followed = self
             .following
             .as_ref()
             .is_some_and(|f| f.session == *session);
-        let recorded = if followed {
-            self.gained(artifacts).await
-        } else {
-            self.follow(engine, artifacts, session).await
-        };
+        let recorded = tokio::time::timeout(RECORD_DEADLINE, async {
+            if followed {
+                self.gained(artifacts).await
+            } else {
+                self.follow(engine, artifacts, session).await
+            }
+        })
+        .await
+        .unwrap_or_else(|_| {
+            Err(PortError::Transient(
+                "the artifact store took too long".into(),
+            ))
+        });
         match recorded {
-            Ok(()) => {}
+            Ok(()) => self.again_at = None,
             Err(PortError::Transient(error)) => {
                 warn!(run = %self.run, %error, "cannot record the session yet");
+                self.again_at = Some(Instant::now() + RECORD_AGAIN);
             }
             Err(error) => {
                 warn!(run = %self.run, %error, "cannot record the session while the run goes on");

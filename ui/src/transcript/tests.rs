@@ -158,6 +158,52 @@ async fn reads_lines_the_store_hands_over_in_pieces() {
     assert_eq!(entries.len(), 4);
 }
 
+#[tokio::test]
+async fn skips_a_line_too_long_to_parse_and_reads_the_next_ones() {
+    let long = format!("\"{}\"\n", "x".repeat(MAX_LINE));
+    let text = long + &session_lines().concat();
+    let store = store_with(text, 1024 * 1024);
+    let mut transcript = Transcript::new(store, RunId("r1".into()), "session.jsonl".into());
+
+    let entries = transcript.read_new().await.unwrap();
+
+    assert_eq!(entries.len(), 4);
+    assert_eq!(transcript.partial.len(), 0);
+}
+
+#[tokio::test]
+async fn returns_what_it_read_before_a_failure_on_the_next_read() {
+    let lines = session_lines();
+    let mut transcript = transcript_with(&[]);
+    let (first, rest) = (lines[..3].concat(), lines[3..].concat());
+    let end = first.len() as u64;
+    let mut failing = MockArtifactStore::new();
+    failing.expect_read_state().returning(move |_, _, from| {
+        let read = if from == 0 {
+            Ok(first.clone().into_bytes())
+        } else {
+            Err(domain::ports::PortError::Transient("gone".into()))
+        };
+        Box::pin(std::future::ready(read))
+    });
+    transcript.artifacts = failing;
+    assert!(transcript.read_new().await.is_err());
+    let mut back = MockArtifactStore::new();
+    back.expect_read_state().returning(move |_, _, from| {
+        let read = if from == end {
+            rest.clone()
+        } else {
+            String::new()
+        };
+        Box::pin(std::future::ready(Ok(read.into_bytes())))
+    });
+    transcript.artifacts = back;
+
+    let entries = transcript.read_new().await.unwrap();
+
+    assert_eq!(entries.len(), 4);
+}
+
 #[test]
 fn finds_the_transcript_of_a_session_in_the_engine_state() {
     let file = PathBuf::from(format!(

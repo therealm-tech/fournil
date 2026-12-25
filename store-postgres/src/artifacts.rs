@@ -26,7 +26,7 @@ use crate::storable;
 /// The most one row holds, which the tables check.
 const PART: usize = 1024 * 1024;
 /// How many parts one read of a state takes.
-const PARTS_READ: i64 = 4;
+const PARTS_READ: i64 = 16;
 /// The largest bundle the store takes.
 pub const MAX_BUNDLE: u64 = 512 * 1024 * 1024;
 /// The largest state the store takes of one run.
@@ -34,7 +34,7 @@ pub const MAX_STATE: u64 = 256 * 1024 * 1024;
 
 /// How long an operation on a few rows may take, the wait for a connection included.
 const QUICK: Duration = Duration::from_secs(10);
-/// How long storing a whole bundle or a whole state may take, or an operation on every run.
+/// How long storing a whole bundle or a whole state, or erasing a run, may take.
 const LONG: Duration = Duration::from_mins(1);
 /// How many whole bundles and states move at once: each holds a connection of the pool, which the
 /// rest of the component shares.
@@ -220,7 +220,7 @@ impl ArtifactStore for PgArtifactStore {
     }
 
     async fn manifests_since(&self, since: jiff::Timestamp) -> PortResult<Vec<Manifest>> {
-        let found = within(LONG, async {
+        let found = within(QUICK, async {
             let rows = sqlx::query_scalar(include_str!("../queries/artifacts/manifests_since.sql"))
                 .bind(offset(since))
                 .fetch_all(&self.pool)

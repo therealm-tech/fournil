@@ -414,7 +414,7 @@ async fn bundles_the_commits_of_an_author_who_is_done(pool: PgPool) {
 async fn records_the_session_and_cost_of_a_run(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     fx.counting(usage(0.5));
-    let runner = fx.runner(COMMIT);
+    let runner = fx.runner(SESSION_AND_PLANTED);
 
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
@@ -1672,4 +1672,14 @@ async fn gives_up_storing_what_a_run_left_when_the_store_hangs() {
     let stored = insist(&RunId("r1".into()), std::future::pending::<PortResult<()>>).await;
 
     assert!(matches!(stored, Err(PortError::Transient(_))), "{stored:?}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn names_no_session_its_engine_left_no_file_of(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("echo session; sleep 1; exit 1");
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(manifest.session, None);
 }

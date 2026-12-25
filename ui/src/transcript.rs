@@ -37,6 +37,9 @@ pub fn locate(files: Vec<PathBuf>, session: &str) -> Option<PathBuf> {
     })
 }
 
+/// The longest line parsed: an agent can write any, and a parsed one takes many times its size.
+const MAX_LINE: usize = 8 * 1024 * 1024;
+
 /// A transcript read as it grows: the whole lines the store gained since the last read.
 #[derive(Debug)]
 pub struct Transcript<A> {
@@ -46,6 +49,10 @@ pub struct Transcript<A> {
     offset: u64,
     /// The start of a line whose end the store does not have yet.
     partial: Vec<u8>,
+    /// Whether that line is past `MAX_LINE`, and skipped to its end.
+    oversized: bool,
+    /// Read, and not returned yet.
+    entries: Vec<TranscriptEntryResponse>,
     reader: EntryReader,
 }
 
@@ -58,6 +65,8 @@ impl<A: ArtifactStore> Transcript<A> {
             file,
             offset: 0,
             partial: Vec::new(),
+            oversized: false,
+            entries: Vec::new(),
             reader: EntryReader::default(),
         }
     }
@@ -67,48 +76,52 @@ impl<A: ArtifactStore> Transcript<A> {
     ///
     /// # Errors
     ///
-    /// The store cannot be read, and this read found nothing before that: the next one goes on
-    /// from there.
+    /// The store cannot be read: the next read goes on from there, and returns what this one had
+    /// read before that too.
     pub async fn read_new(&mut self) -> PortResult<Vec<TranscriptEntryResponse>> {
-        let mut entries = Vec::new();
         loop {
-            let read = self
+            let bytes = self
                 .artifacts
                 .read_state(&self.run, &self.file, self.offset)
-                .await;
-            let bytes = match read {
-                Ok(bytes) => bytes,
-                Err(error) if entries.is_empty() => return Err(error),
-                Err(error) => {
-                    tracing::warn!(run = %self.run, %error, "cannot read the rest of the transcript");
-                    return Ok(entries);
-                }
-            };
+                .await?;
             if bytes.is_empty() {
-                return Ok(entries);
+                return Ok(std::mem::take(&mut self.entries));
             }
             self.offset += bytes.len() as u64;
-            self.take_lines(&bytes, &mut entries);
+            self.take_lines(&bytes);
         }
     }
 
-    fn take_lines(&mut self, bytes: &[u8], entries: &mut Vec<TranscriptEntryResponse>) {
+    fn take_lines(&mut self, bytes: &[u8]) {
         let mut lines = bytes.split(|byte| *byte == b'\n');
         let rest = lines.next_back().unwrap_or_default();
         for end in lines {
-            self.partial.extend_from_slice(end);
+            self.extend_line(end);
             let line = std::mem::take(&mut self.partial);
+            if std::mem::take(&mut self.oversized) {
+                tracing::warn!(run = %self.run, "skipping a transcript line that is too long");
+                continue;
+            }
             if line.is_empty() {
                 continue;
             }
             match serde_json::from_slice::<Value>(&line) {
-                Ok(value) => entries.extend(self.reader.entries(&value)),
+                Ok(value) => self.entries.extend(self.reader.entries(&value)),
                 Err(error) => {
                     tracing::debug!(run = %self.run, %error, "skipping a transcript line that does not read");
                 }
             }
         }
-        self.partial.extend_from_slice(rest);
+        self.extend_line(rest);
+    }
+
+    fn extend_line(&mut self, bytes: &[u8]) {
+        if self.oversized || self.partial.len() + bytes.len() > MAX_LINE {
+            self.oversized = true;
+            self.partial = Vec::new();
+        } else {
+            self.partial.extend_from_slice(bytes);
+        }
     }
 }
 

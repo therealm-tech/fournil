@@ -100,7 +100,7 @@ impl host::Process for EngineProcess {
         )
     }
 
-    async fn stop(mut self, grace: Duration) {
+    async fn stop(mut self, grace: Duration) -> Vec<String> {
         self.signal(Signal::SIGTERM);
         if tokio::time::timeout(grace, self.child.wait())
             .await
@@ -110,7 +110,9 @@ impl host::Process for EngineProcess {
         }
         self.signal(Signal::SIGKILL);
         let _ = self.child.wait().await;
+        let lines = host::drain(&mut self).await;
         let _ = self.stderr.await;
+        lines
     }
 }
 

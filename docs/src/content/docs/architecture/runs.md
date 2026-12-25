@@ -42,7 +42,10 @@ to them instead of starting them again. When the engine ends, the runner writes 
 to the artifact store, with the bundle of the commits on top of the base commit after a `done`:
 the scheduler reads a run's result there. The manifest is written before `start` returns and
 names the run's session as soon as the engine reports it; a run stays in `list_active` until its
-final manifest is written. Only the author works on a branch, `fournil/<issue>`; the spec check
+final manifest is written. A stop, on a cancel, a spent budget or Fournil shutting down, can
+land before the runner has read all the engine printed: once the engine is killed, the runner reads
+what is left of its output, for a second at most, so that the run keeps the session named there, when the engine's state holds it.
+Only the author works on a branch, `fournil/<issue>`; the spec check
 and the reviewer get their commit detached. A run that resumes a session starts from the files of
 that session alone, which the engine names (`Engine::holds_session`), copied from the engine
 state of the run that held it: the transcript, and nothing the engine loads as configuration or

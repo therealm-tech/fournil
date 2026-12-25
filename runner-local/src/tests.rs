@@ -330,9 +330,23 @@ async fn wait_for_file(path: &Path) {
     .expect("the engine never got there");
 }
 
+/// Waits without yielding: the runner's task, on the test's only thread, reads nothing
+/// meanwhile.
+fn block_until_exists(path: &Path) {
+    let since = std::time::Instant::now();
+    while !path.exists() {
+        assert!(
+            since.elapsed() < Duration::from_secs(30),
+            "the engine never got there"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 const COMMIT: &str = "echo session; echo change > f.txt; git add f.txt; \
                       git commit --quiet --message change; echo done";
-const LONG: &str = "echo session; touch \"$STATE/started\"; sleep 30 & wait";
+const LONG: &str = "mkdir -p \"$STATE/sessions/s1\"; touch \"$STATE/sessions/s1/transcript\"; \
+                    echo session; touch \"$STATE/started\"; sleep 30 & wait";
 
 #[tokio::test]
 async fn bundles_the_commits_of_an_author_who_is_done() {
@@ -639,8 +653,9 @@ async fn keeps_what_the_gateway_counted_for_a_cancelled_run() {
     let runner = fx.runner("echo session; touch \"$STATE/used\"; sleep 30 & wait");
     let mut spec = fx.spec("r1");
     spec.budget = Some(Usd(1.0));
+    let used = fx.state("r1").await.join("used");
     runner.start(spec).await.unwrap();
-    wait_for_file(&fx.state("r1").await.join("used")).await;
+    block_until_exists(&used);
 
     runner.cancel(&RunId("r1".into())).await.unwrap();
 
@@ -654,6 +669,35 @@ async fn keeps_what_the_gateway_counted_for_a_cancelled_run() {
         (manifest.end, manifest.usage.tokens),
         (Some(RunEnd::Cancelled), Tokens(600))
     );
+}
+
+#[tokio::test]
+async fn keeps_what_a_cancelled_engine_printed_before_the_runner_read_it() {
+    let fx = Fixture::new();
+    let runner = fx.runner(LONG);
+    let printed = fx.state("r1").await.join("started");
+    runner.start(fx.spec("r1")).await.unwrap();
+    block_until_exists(&printed);
+
+    runner.cancel(&RunId("r1".into())).await.unwrap();
+
+    let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
+    assert_eq!(manifest.unwrap().session, Some(SessionId("s1".into())));
+    assert_eq!(fx.read_state("r1", host::STDOUT_LOG).await, "session");
+}
+
+#[tokio::test]
+async fn records_no_session_for_an_engine_stopped_before_it_wrote_one() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session; touch \"$STATE/printed\"; sleep 30 & wait");
+    let printed = fx.state("r1").await.join("printed");
+    runner.start(fx.spec("r1")).await.unwrap();
+    block_until_exists(&printed);
+
+    runner.cancel(&RunId("r1".into())).await.unwrap();
+
+    let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
+    assert_eq!(manifest.unwrap().session, None);
 }
 
 #[tokio::test]

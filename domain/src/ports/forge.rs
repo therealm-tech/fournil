@@ -154,11 +154,20 @@ pub trait ChangeRequests: Send + Sync {
         verdict: &Verdict,
     ) -> impl Future<Output = PortResult<()>> + Send;
 
-    /// Enables the forge's native auto-merge.
+    /// Enables the forge's native auto-merge on the commit `head`, and fails when the pull
+    /// request is at another one.
     fn enable_auto_merge(
         &self,
         pull_request: &PullRequestId,
+        head: &CommitId,
     ) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// Turns the forge's native auto-merge off, whoever enabled it, and says whether it was
+    /// on. A pull request no longer open is left as it is.
+    fn disable_auto_merge(
+        &self,
+        pull_request: &PullRequestId,
+    ) -> impl Future<Output = PortResult<bool>> + Send;
 }
 
 /// The repositories themselves: the managed ones and those the agents read as context.

@@ -15,7 +15,7 @@ use domain::ports::gateway::ModelGateway;
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunSpec};
+use domain::run::{Allotment, Charge, CommitId, Manifest, MirrorSpec, RunId, RunSpec};
 use domain::ticket::{Issue, TicketId};
 use runner_local::HostRunner;
 use runner_local::host::Host;
@@ -145,9 +145,21 @@ where
         &self,
         ticket: &TicketId,
         pull_request: &PullRequestId,
+        head: &CommitId,
         cause: &Cause,
     ) -> PortResult<()> {
-        self.0.enable_auto_merge(ticket, pull_request, cause).await
+        self.0
+            .enable_auto_merge(ticket, pull_request, head, cause)
+            .await
+    }
+
+    async fn disable_auto_merge(
+        &self,
+        ticket: &TicketId,
+        pull_request: &PullRequestId,
+        cause: &Cause,
+    ) -> PortResult<()> {
+        self.0.disable_auto_merge(ticket, pull_request, cause).await
     }
 
     async fn rerun_ci(

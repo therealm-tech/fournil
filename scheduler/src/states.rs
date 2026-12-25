@@ -980,7 +980,12 @@ where
         if auto_merge {
             self.ports
                 .publisher
-                .enable_auto_merge(&ticket.issue.ticket, &pull_request.id, &tick.snapshot.cause)
+                .enable_auto_merge(
+                    &ticket.issue.ticket,
+                    &pull_request.id,
+                    &changes.head,
+                    &tick.snapshot.cause,
+                )
                 .await?;
         } else {
             let gates: Vec<_> = failing.iter().map(ToString::to_string).collect();
@@ -1002,10 +1007,26 @@ where
         ticket: &TicketObservation,
         history: &History<'_>,
     ) -> Result<(), Error> {
-        let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
+        let open = ticket
+            .pull_request
+            .as_ref()
+            .is_some_and(|p| p.state == PullRequestState::Open);
+        let changes = if open {
+            let changes = self.ports.publisher.changes(&ticket.issue.ticket).await?;
+            // Before any other step: one of them may leave the ticket here until the day's
+            // budget allows a run, while the forge merges a head no review approved.
+            if history.approved_head() != Some(&changes.head) {
+                self.turn_auto_merge_off(tick, ticket).await?;
+            }
+            Some(changes)
+        } else {
+            None
+        };
+        let (Some(pull_request), Some(changes)) =
+            (self.pull_request(tick, ticket, history).await?, changes)
+        else {
             return Ok(());
         };
-        let changes = self.ports.publisher.changes(&ticket.issue.ticket).await?;
         let repository = self.repository(&ticket.issue.ticket.repo);
         let sensitive = repository
             .sensitive_files(&changes.files)
@@ -1432,6 +1453,20 @@ where
         Ok(())
     }
 
+    async fn turn_auto_merge_off(
+        &self,
+        tick: &Tick<'_>,
+        ticket: &TicketObservation,
+    ) -> Result<(), Error> {
+        if let Some(pull_request) = &ticket.pull_request {
+            self.ports
+                .publisher
+                .disable_auto_merge(&ticket.issue.ticket, &pull_request.id, &tick.snapshot.cause)
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Moves the ticket's label along the lifecycle, from `from` which may differ from the
     /// state observed when one step makes two moves.
     async fn transition(
@@ -1444,6 +1479,16 @@ where
     ) -> Result<(), Error> {
         let id = &ticket.issue.ticket;
         let next = domain::lifecycle::next(from, trigger)?;
+        // Before the label: once it has moved, nothing looks at auto-merge again. `review`
+        // counts too, a move to `merging` that failed having left auto-merge on.
+        if matches!(from, TicketState::Review | TicketState::Merging)
+            && matches!(
+                next,
+                Next::To(to) if !matches!(to, TicketState::Merging | TicketState::AwaitingMerge)
+            )
+        {
+            self.turn_auto_merge_off(tick, ticket).await?;
+        }
         match next {
             Next::To(to) => {
                 if to != from {

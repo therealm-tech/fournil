@@ -42,7 +42,11 @@ whatever the test suite says.
   not exceeded, and no pending change request from a person.
 - **An approval moves a ticket forward only for the commit the reviewer read.** With
   [another head](/architecture/runs/#every-loop-resumes-the-author), a ticket in `review` or
-  `merging` goes back to `ci`, then to a new review. What the forge does meanwhile is a
+  `merging` goes back to `ci`, then to a new review.
+- **Auto-merge follows the approval.** Fournil enables it on the approved commit alone, which the
+  forge checks, and turns it off before it pushes to the pull request and before a ticket leaves
+  `merging` for any reason but a merge. A forge that refuses to turn it off holds the push and the
+  ticket. What a push gets until the scheduler sees it is a
   [limitation](/security/limitations/).
 - **Sensitive paths keep auto-merge from being enabled**, they do not forbid the change. They
   are the paths through which an agent could widen its own power or get around the gates: CI

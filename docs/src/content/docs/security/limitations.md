@@ -106,13 +106,16 @@ pages it concerns explain the design it follows from.
 - **A run's reservation counts its input by its bytes**: images, documents and a thread's
   earlier messages cost more tokens than that, so concurrent calls can take a run that much
   further past its budget before the provider's counts arrive.
-- **GitHub's auto-merge outlives the approval it was enabled for**: Fournil never turns it off, and
-  GitHub keeps it on through a push by an account with write access, Fournil's own rebase included.
-  Wherever the ticket goes from `merging`, `needs-human` for a sensitive path included, GitHub
-  merges the new head as soon as its own rules are met. A rule requiring a person's approval,
-  dismissed by new commits, is what holds the merge.
-- **Auto-merge is enabled on the head the forge has at that moment**: a push landing between the
-  scheduler's last check and that call gets it without a review, on GitHub and on GitLab.
+- **A push to an approved pull request keeps GitHub's auto-merge on until the scheduler's next
+  pass**: GitHub turns it off only for a push by an account without write access. If the new head
+  meets the repository's rules before that pass, or while `fournil standalone` is stopped, GitHub
+  merges it without a review. A rule requiring a person's approval, dismissed by new commits, is
+  what holds the merge. GitLab cancels auto-merge itself on a push.
+- **Fournil watches auto-merge only on a ticket in `review` or `merging`**: a person who takes the
+  ticket out of `merging` by its label, or enables auto-merge in another state, leaves it on, until
+  Fournil next pushes to the pull request.
+- **Fournil never takes a pull request out of GitHub's merge queue**: turning auto-merge off acts on
+  one still waiting to enter it.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a
   repository of the workspace starts tickets that only their attempts stop, and some runs are no
   attempt: the review each new head of an approved ticket asks for, and the run each trusted

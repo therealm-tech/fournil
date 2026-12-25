@@ -97,6 +97,6 @@ whatever the test suite says.
 - **What a run is charged rests on nothing the run writes.** The model gateway counts it from
   the provider's answers, and the runner records what the gateway counted; no engine reports a
   usage. This holds under the Kubernetes and Docker runners: under the local runner, the agent
-  runs as Fournil's account, which writes the artifact store and the database.
+  runs as Fournil's account, which writes the database, the artifact store included.
 - **No run of the Kubernetes or Docker runner gets a model credential.** It gets a token of its
   own, which reaches its own model through the gateway, until it ends or spends its budget.

@@ -1,11 +1,15 @@
-use artifact_store_local::LocalArtifactStore;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use domain::config::Component;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::forge::PullRequestState;
 use domain::repo::RepoRef;
+use domain::run::RunId;
 use domain::ticket::{Access, Account, DependencyStatus, ProfileLabel, TicketState};
 use serde_json::{Value, json};
+use sqlx::PgPool;
+use store_postgres::artifacts::PgArtifactStore;
+use store_postgres::testing::{as_component, unreachable};
 use tokio_stream::StreamExt;
 use tower::ServiceExt;
 
@@ -20,9 +24,9 @@ use crate::testing::{about, caller, config, event, run_ended, run_started, unpri
 const NOW: &str = "2026-12-13T12:00:00Z";
 const LOOPBACK_HOST: &str = "127.0.0.1:8080";
 
-/// A UI over a state directory of its own, its log holding `events`.
+/// A UI whose log holds `events`, on no database unless it is made over one.
 struct Fixture {
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
     state: AppState,
 }
 
@@ -33,16 +37,25 @@ impl Fixture {
     }
 
     fn seen_by(gate: Gate, events: Vec<LoggedEvent>) -> Self {
+        Self::reading(unreachable(), gate, events)
+    }
+
+    /// Seen by a signed-in account, over the artifacts of `pool`.
+    async fn over(pool: &PgPool, events: Vec<LoggedEvent>) -> Self {
+        let pool = as_component(pool, Component::Ui).await;
+        Self::reading(pool, Gate::As(Some(caller())), events)
+    }
+
+    fn reading(pool: PgPool, gate: Gate, events: Vec<LoggedEvent>) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
         let state = AppState::new(
             config(dir.path()),
             gate,
-            artifacts,
+            PgArtifactStore::new(pool),
             crate::models::Models::none(),
             tokio_util::sync::CancellationToken::new(),
         );
-        let fixture = Self { dir, state };
+        let fixture = Self { _dir: dir, state };
         fixture.append(events);
         fixture
     }
@@ -177,32 +190,29 @@ fn read_by(id: &str, repository: &str, issue: u64, run: &str, messages: &[&str])
     )
 }
 
-async fn save_manifest(ui: &Fixture, run: &str, session: Option<&str>, mirrors: &[&str]) {
-    save_manifest_at(ui, run, session, mirrors, "2026-12-13T10:00:00Z").await;
+/// The store as the runner writes it, `run` on the session `session` in it.
+async fn runner_store(pool: &PgPool, run: &str, session: &str) -> PgArtifactStore {
+    let store = PgArtifactStore::new(as_component(pool, Component::Scheduler).await);
+    let manifest = crate::testing::manifest(run, Some(session), &[]);
+    store.save_manifest(&manifest).await.unwrap();
+    store
 }
 
-async fn save_manifest_at(
-    ui: &Fixture,
+/// Adds `lines` to the transcript of `session` from the byte `at` on; returns where it ends.
+async fn write_transcript(
+    store: &PgArtifactStore,
     run: &str,
-    session: Option<&str>,
-    mirrors: &[&str],
-    started_at: &str,
-) {
-    let mirrors: Vec<RepoRef> = mirrors.iter().map(|p| RepoRef::new("github", p)).collect();
-    let mut manifest = crate::testing::manifest(run, session, &mirrors);
-    manifest.started_at = started_at.parse().unwrap();
-    ui.state.artifacts().save_manifest(&manifest).await.unwrap();
-}
-
-fn write_transcript(ui: &Fixture, run: &str, session: &str, lines: &[Value]) -> std::path::PathBuf {
-    let dir = ui.dir.path().join(format!(
-        "artifacts/runs/{run}/engine/sessions/--workspace--"
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(format!("2026-12-13T10-00-00-000Z_{session}.jsonl"));
+    session: &str,
+    at: u64,
+    lines: &[Value],
+) -> u64 {
+    let file = format!("sessions/--workspace--/2026-12-13T10-00-00-000Z_{session}.jsonl");
     let text: String = lines.iter().map(|l| l.to_string() + "\n").collect();
-    std::fs::write(&path, text).unwrap();
-    path
+    store
+        .append_state(&RunId(run.into()), file.as_ref(), at, text.as_bytes())
+        .await
+        .unwrap();
+    at + text.len() as u64
 }
 
 fn agent_says(text: &str) -> Value {
@@ -769,16 +779,14 @@ async fn shows_the_cost_of_a_running_run_as_partial() {
     assert_eq!(page["items"][0]["end"], Value::Null);
 }
 
-#[tokio::test]
-async fn reads_a_runs_session_from_its_manifest() {
-    let ui = Fixture::new(vec![run_started(
-        "e1",
-        "r1",
-        1,
-        "author",
-        "2026-12-13T10:00:00Z",
-    )]);
-    save_manifest(&ui, "r1", Some("s-1"), &[]).await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reads_a_runs_session_from_its_manifest(pool: PgPool) {
+    let ui = Fixture::over(
+        &pool,
+        vec![run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z")],
+    )
+    .await;
+    runner_store(&pool, "r1", "s-1").await;
 
     let run = ui.body("/api/v1/workspaces/acme/runs/r1").await;
 
@@ -786,25 +794,25 @@ async fn reads_a_runs_session_from_its_manifest() {
     assert_eq!(run["baseCommit"], "abc123");
 }
 
-#[tokio::test]
-async fn reads_a_runs_transcript_from_its_engine_state() {
-    let ui = Fixture::new(vec![run_started(
-        "e1",
-        "r1",
-        1,
-        "author",
-        "2026-12-13T10:00:00Z",
-    )]);
-    save_manifest(&ui, "r1", Some("s-1"), &[]).await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reads_a_runs_transcript_from_its_engine_state(pool: PgPool) {
+    let ui = Fixture::over(
+        &pool,
+        vec![run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z")],
+    )
+    .await;
+    let store = runner_store(&pool, "r1", "s-1").await;
     write_transcript(
-        &ui,
+        &store,
         "r1",
         "s-1",
+        0,
         &[
             json!({"type": "message", "message": {"role": "user", "content": "Add a --json flag"}}),
             agent_says("Done."),
         ],
-    );
+    )
+    .await;
 
     let page = ui.body("/api/v1/workspaces/acme/runs/r1/transcript").await;
 
@@ -1063,29 +1071,19 @@ async fn sends_a_heartbeat_when_nothing_happens() {
     assert_eq!(data["indexedAt"], NOW);
 }
 
-#[tokio::test]
-async fn streams_the_steps_a_running_session_adds_to_its_transcript() {
-    let ui = Fixture::new(vec![run_started(
-        "e1",
-        "r1",
-        1,
-        "author",
-        "2026-12-13T10:00:00Z",
-    )]);
-    save_manifest(&ui, "r1", Some("s-1"), &[]).await;
-    let path = write_transcript(&ui, "r1", "s-1", &[agent_says("Reading the CLI.")]);
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn streams_the_steps_a_running_session_adds_to_its_transcript(pool: PgPool) {
+    let ui = Fixture::over(
+        &pool,
+        vec![run_started("e1", "r1", 1, "author", "2026-12-13T10:00:00Z")],
+    )
+    .await;
+    let store = runner_store(&pool, "r1", "s-1").await;
+    let end = write_transcript(&store, "r1", "s-1", 0, &[agent_says("Reading the CLI.")]).await;
     let mut updates = ui
         .updates("/api/v1/workspaces/acme/updates?runId=r1", None)
         .await;
-    std::fs::write(
-        &path,
-        format!(
-            "{}\n{}\n",
-            agent_says("Reading the CLI."),
-            agent_says("Done.")
-        ),
-    )
-    .unwrap();
+    write_transcript(&store, "r1", "s-1", end, &[agent_says("Done.")]).await;
 
     let (name, id, data) = updates.next().await;
 

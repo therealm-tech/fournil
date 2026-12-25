@@ -88,6 +88,8 @@ tasks:
 
   test:kubernetes:
     desc: Run the Kubernetes runner's tests in the disposable cluster, which they start runs in
+    deps:
+      - db
     env:
       FOURNIL_TEST_KUBECONFIG: '{{.CLUSTER_KUBECONFIG}}'
       FOURNIL_TEST_CREDENTIAL: a-credential
@@ -122,6 +124,8 @@ tasks:
 
   test:docker:
     desc: Run the Docker runner's tests on the disposable Docker host, which they start runs on
+    deps:
+      - db
     env:
       FOURNIL_TEST_DOCKER_HOST: '{{.DIND_HOST}}'
       FOURNIL_TEST_CREDENTIAL: a-credential

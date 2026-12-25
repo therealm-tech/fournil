@@ -32,7 +32,8 @@ pub struct OperatorConfig {
     /// instance. Empty, none.
     #[serde(default)]
     pub allowed_hosts: AllowedHosts,
-    /// Holds the artifact store and the workspaces.
+    /// Holds the runs' workspaces, the mirrors and the publisher's clones, all made again when
+    /// missing.
     pub state_dir: PathBuf,
     pub database: DatabaseConfig,
 }

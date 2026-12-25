@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use artifact_store_local::LocalArtifactStore;
 use domain::budget::{Tokens, Usage};
+use domain::config::Component;
 use domain::outcome::{AuthorOutcome, Outcome};
 use domain::ports::broker::{BrokerAccess, MockBroker};
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader, StopReason};
@@ -15,10 +15,13 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::IssueNumber;
+use sqlx::PgPool;
+use store_postgres::artifacts::PgArtifactStore;
+use store_postgres::testing::as_component;
 
 use super::*;
 
-type TestRunner = LocalRunner<MockEngine, LocalArtifactStore, MockBroker, MockModelGateway>;
+type TestRunner = LocalRunner<MockEngine, PgArtifactStore, MockBroker, MockModelGateway>;
 
 /// Runs git in a test repository, away from the configuration of whoever runs the tests.
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -139,9 +142,9 @@ fn gateway(counted: &watch::Sender<Usage>) -> MockModelGateway {
     gateway
 }
 
-/// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories. A
-/// session's files are under `sessions/<session>/`.
-fn engine(script: &str) -> MockEngine {
+/// An engine that runs `script` with `sh`, `$STATE` and `$MIRRORS` set to its directories, and
+/// `$OUT` to the run's under `out`. A session's files are under `sessions/<session>/`.
+fn engine(script: &str, out: PathBuf) -> MockEngine {
     let script = script.to_owned();
     let mut engine = MockEngine::new();
     engine
@@ -149,20 +152,25 @@ fn engine(script: &str) -> MockEngine {
         .returning(|path, session| path.starts_with(Path::new("sessions").join(&session.0)));
     engine
         .expect_invocation()
-        .returning(move |_, dirs, gateway, broker| Invocation {
-            program: "/bin/sh".into(),
-            args: vec!["-c".into(), script.clone()],
-            env: vec![
-                ("STATE".into(), dirs.engine_state.display().to_string()),
-                ("MIRRORS".into(), dirs.mirrors.display().to_string()),
-                (
-                    "BROKER".into(),
-                    broker.map_or_else(String::new, |b| b.url.clone()),
-                ),
-            ],
-            secret_env: vec![("MODEL_API_KEY".into(), gateway.token.clone())],
-            stdin: Some("the ticket".into()),
-            files: vec![("engine-file".into(), "from the engine".into())],
+        .returning(move |spec, dirs, gateway, broker| {
+            let out = out.join(&spec.run.0);
+            std::fs::create_dir_all(&out).unwrap();
+            Invocation {
+                program: "/bin/sh".into(),
+                args: vec!["-c".into(), script.clone()],
+                env: vec![
+                    ("OUT".into(), out.display().to_string()),
+                    ("STATE".into(), dirs.engine_state.display().to_string()),
+                    ("MIRRORS".into(), dirs.mirrors.display().to_string()),
+                    (
+                        "BROKER".into(),
+                        broker.map_or_else(String::new, |b| b.url.clone()),
+                    ),
+                ],
+                secret_env: vec![("MODEL_API_KEY".into(), gateway.token.clone())],
+                stdin: Some("the ticket".into()),
+                files: vec![("engine-file".into(), "from the engine".into())],
+            }
         });
     engine.expect_reader().returning(|_| {
         let mut reader = MockStreamReader::new();
@@ -176,20 +184,20 @@ struct Fixture {
     dir: tempfile::TempDir,
     target: PathBuf,
     base: CommitId,
-    artifacts: LocalArtifactStore,
+    artifacts: PgArtifactStore,
     /// What the gateway counts for every run.
     counted: watch::Sender<Usage>,
 }
 
 impl Fixture {
-    fn new() -> Self {
-        Self::with_files(&[("README.md", "shop\n")])
+    async fn new(pool: &PgPool) -> Self {
+        Self::with_files(pool, &[("README.md", "shop\n")]).await
     }
 
-    fn with_files(files: &[(&str, &str)]) -> Self {
+    async fn with_files(pool: &PgPool, files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (target, commits) = forge_repo(dir.path(), "shop", files);
-        let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
+        let artifacts = PgArtifactStore::new(as_component(pool, Component::Scheduler).await);
         Self {
             base: commits.last().unwrap().clone(),
             target,
@@ -239,7 +247,7 @@ impl Fixture {
     ) -> TestRunner {
         LocalRunner::new(
             config,
-            engine(script),
+            engine(script, self.dir.path().join("out")),
             self.artifacts.clone(),
             broker,
             gateway,
@@ -283,27 +291,31 @@ impl Fixture {
         }
     }
 
-    async fn state(&self, run: &str) -> PathBuf {
-        self.artifacts
-            .engine_state_dir(&RunId(run.into()))
-            .await
-            .unwrap()
+    /// Where the engine of `run` leaves what a test looks at, outside the run's directory.
+    fn out(&self, run: &str) -> PathBuf {
+        self.dir.path().join("out").join(run)
     }
 
-    async fn read_state(&self, run: &str, file: &str) -> String {
-        std::fs::read_to_string(self.state(run).await.join(file))
+    fn read_out(&self, run: &str, file: &str) -> String {
+        std::fs::read_to_string(self.out(run).join(file))
             .unwrap_or_default()
             .trim()
             .to_owned()
     }
+
+    /// What the store keeps of the first file of `run`'s engine state, empty with none.
+    async fn stored_session(&self, run: &str) -> String {
+        let run = RunId(run.into());
+        let Some(file) = self.artifacts.state_files(&run).await.unwrap().pop() else {
+            return String::new();
+        };
+        let bytes = self.artifacts.read_state(&run, &file, 0).await.unwrap();
+        String::from_utf8(bytes).unwrap()
+    }
 }
 
 /// Starts `spec` and waits for its run to end.
-async fn run_to_end(
-    runner: &TestRunner,
-    artifacts: &LocalArtifactStore,
-    spec: RunSpec,
-) -> Manifest {
+async fn run_to_end(runner: &TestRunner, artifacts: &PgArtifactStore, spec: RunSpec) -> Manifest {
     let run = spec.run.clone();
     runner.start(spec).await.unwrap();
     wait_inactive(runner, &run).await;
@@ -345,12 +357,12 @@ fn block_until_exists(path: &Path) {
 
 const COMMIT: &str = "echo session; echo change > f.txt; git add f.txt; \
                       git commit --quiet --message change; echo done";
-const LONG: &str = "mkdir -p \"$STATE/sessions/s1\"; touch \"$STATE/sessions/s1/transcript\"; \
-                    echo session; touch \"$STATE/started\"; sleep 30 & wait";
+const LONG: &str = "mkdir -p \"$STATE/sessions/s1\"; echo transcript > \"$STATE/sessions/s1/t_s1.jsonl\"; \
+                    echo session; touch \"$OUT/started\"; sleep 30 & wait";
 
-#[tokio::test]
-async fn records_the_commit_a_review_judges() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn records_the_commit_a_review_judges(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo session");
     let judged = CommitId("d".repeat(40));
     let mut spec = fx.spec("r1");
@@ -369,9 +381,9 @@ async fn records_the_commit_a_review_judges() {
     assert_eq!(manifest.reviewed, Some(judged));
 }
 
-#[tokio::test]
-async fn bundles_the_commits_of_an_author_who_is_done() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn bundles_the_commits_of_an_author_who_is_done(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(COMMIT);
 
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
@@ -398,9 +410,9 @@ async fn bundles_the_commits_of_an_author_who_is_done() {
     assert_eq!(heads, format!("{} refs/heads/fournil/7", bundle.tip));
 }
 
-#[tokio::test]
-async fn records_the_session_and_cost_of_a_run() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn records_the_session_and_cost_of_a_run(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     fx.counting(usage(0.5));
     let runner = fx.runner(COMMIT);
 
@@ -412,9 +424,9 @@ async fn records_the_session_and_cost_of_a_run() {
     assert!(manifest.ended_at.is_some());
 }
 
-#[tokio::test]
-async fn keeps_no_bundle_for_an_author_with_questions() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_no_bundle_for_an_author_with_questions(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo session; echo needs_input");
 
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
@@ -428,9 +440,9 @@ async fn keeps_no_bundle_for_an_author_with_questions() {
     assert_eq!(manifest.bundle, None);
 }
 
-#[tokio::test]
-async fn counts_a_done_without_a_commit_as_a_crash() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn counts_a_done_without_a_commit_as_a_crash(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo session; echo done");
 
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
@@ -441,9 +453,9 @@ async fn counts_a_done_without_a_commit_as_a_crash() {
     ));
 }
 
-#[tokio::test]
-async fn records_a_spent_budget() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn records_a_spent_budget(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     fx.counting(usage(1.0));
     let runner = fx.runner("echo session; echo budget");
 
@@ -461,14 +473,14 @@ fn tokens(count: u32) -> Usage {
     }
 }
 
-#[tokio::test]
-async fn stops_a_run_once_the_usage_the_gateway_counts_spends_its_budget() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stops_a_run_once_the_usage_the_gateway_counts_spends_its_budget(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(LONG);
     let mut spec = fx.spec("r1");
     spec.budget = Some(Usd(1.0));
     runner.start(spec).await.unwrap();
-    wait_for_file(&fx.state("r1").await.join("started")).await;
+    wait_for_file(&fx.out("r1").join("started")).await;
     fx.counting(tokens(1200));
 
     wait_inactive(&runner, &RunId("r1".into())).await;
@@ -484,9 +496,9 @@ async fn stops_a_run_once_the_usage_the_gateway_counts_spends_its_budget() {
     assert_eq!(manifest.usage.tokens, Tokens(1200));
 }
 
-#[tokio::test]
-async fn takes_a_run_its_gateway_refused_once_spent_for_one_that_spent_its_budget() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn takes_a_run_its_gateway_refused_once_spent_for_one_that_spent_its_budget(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let mut gateway = MockModelGateway::new();
     gateway.expect_open().returning(|_, _, _| {
         Box::pin(std::future::ready(Ok(GatewayAccess {
@@ -511,9 +523,11 @@ async fn takes_a_run_its_gateway_refused_once_spent_for_one_that_spent_its_budge
     assert_eq!(manifest.end, Some(RunEnd::BudgetSpent));
 }
 
-#[tokio::test]
-async fn opens_the_run_s_access_to_its_model_with_its_budget_and_closes_it_at_the_end() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn opens_the_run_s_access_to_its_model_with_its_budget_and_closes_it_at_the_end(
+    pool: PgPool,
+) {
+    let fx = Fixture::new(&pool).await;
     let mut gateway = MockModelGateway::new();
     gateway
         .expect_open()
@@ -585,9 +599,9 @@ impl Fixture {
     }
 }
 
-#[tokio::test]
-async fn keeps_what_the_gateway_last_counted_when_it_cannot_close_the_run() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_what_the_gateway_last_counted_when_it_cannot_close_the_run(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let mut gateway = gateway_without_close(&fx);
     gateway.expect_close().returning(|_| {
         Box::pin(std::future::ready(Err(PortError::Other(
@@ -601,9 +615,9 @@ async fn keeps_what_the_gateway_last_counted_when_it_cannot_close_the_run() {
     assert_eq!(manifest.usage.tokens, Tokens(600));
 }
 
-#[tokio::test]
-async fn tries_closing_the_run_again_when_the_gateway_fails_for_a_while() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn tries_closing_the_run_again_when_the_gateway_fails_for_a_while(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let mut gateway = gateway_without_close(&fx);
     let failed = std::sync::atomic::AtomicBool::new(false);
     gateway.expect_close().times(2).returning(move |_| {
@@ -621,9 +635,9 @@ async fn tries_closing_the_run_again_when_the_gateway_fails_for_a_while() {
     assert_eq!(manifest.usage.tokens, Tokens(900));
 }
 
-#[tokio::test]
-async fn stops_a_run_at_once_when_the_gateway_already_counts_its_budget_spent() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stops_a_run_at_once_when_the_gateway_already_counts_its_budget_spent(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     fx.counting(tokens(1200));
     let runner = fx.runner("echo session; sleep 30 & wait");
     let mut spec = fx.spec("r1");
@@ -635,9 +649,9 @@ async fn stops_a_run_at_once_when_the_gateway_already_counts_its_budget_spent() 
     assert_eq!(manifest.usage.tokens, Tokens(1200));
 }
 
-#[tokio::test]
-async fn stops_a_run_with_no_price_under_a_budget() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stops_a_run_with_no_price_under_a_budget(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     fx.counting(Usage {
         cost: None,
         ..tokens(10)
@@ -649,9 +663,9 @@ async fn stops_a_run_with_no_price_under_a_budget() {
     assert_eq!(manifest.end, Some(RunEnd::BudgetSpent));
 }
 
-#[tokio::test]
-async fn never_stops_a_run_without_a_budget_for_what_it_used() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn never_stops_a_run_without_a_budget_for_what_it_used(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let used = Usage {
         cost: None,
         ..tokens(9_000_000)
@@ -667,14 +681,14 @@ async fn never_stops_a_run_without_a_budget_for_what_it_used() {
     assert_eq!(manifest.usage, used);
 }
 
-#[tokio::test]
-async fn keeps_what_the_gateway_counted_for_a_cancelled_run() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_what_the_gateway_counted_for_a_cancelled_run(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     fx.counting(tokens(600));
-    let runner = fx.runner("echo session; touch \"$STATE/used\"; sleep 30 & wait");
+    let runner = fx.runner("echo session; touch \"$OUT/used\"; sleep 30 & wait");
     let mut spec = fx.spec("r1");
     spec.budget = Some(Usd(1.0));
-    let used = fx.state("r1").await.join("used");
+    let used = fx.out("r1").join("used");
     runner.start(spec).await.unwrap();
     block_until_exists(&used);
 
@@ -692,11 +706,11 @@ async fn keeps_what_the_gateway_counted_for_a_cancelled_run() {
     );
 }
 
-#[tokio::test]
-async fn keeps_what_a_cancelled_engine_printed_before_the_runner_read_it() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_what_a_cancelled_engine_printed_before_the_runner_read_it(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(LONG);
-    let printed = fx.state("r1").await.join("started");
+    let printed = fx.out("r1").join("started");
     runner.start(fx.spec("r1")).await.unwrap();
     block_until_exists(&printed);
 
@@ -704,14 +718,13 @@ async fn keeps_what_a_cancelled_engine_printed_before_the_runner_read_it() {
 
     let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
     assert_eq!(manifest.unwrap().session, Some(SessionId("s1".into())));
-    assert_eq!(fx.read_state("r1", host::STDOUT_LOG).await, "session");
 }
 
-#[tokio::test]
-async fn records_no_session_for_an_engine_stopped_before_it_wrote_one() {
-    let fx = Fixture::new();
-    let runner = fx.runner("echo session; touch \"$STATE/printed\"; sleep 30 & wait");
-    let printed = fx.state("r1").await.join("printed");
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn records_no_session_for_an_engine_stopped_before_it_wrote_one(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("echo session; touch \"$OUT/printed\"; sleep 30 & wait");
+    let printed = fx.out("r1").join("printed");
     runner.start(fx.spec("r1")).await.unwrap();
     block_until_exists(&printed);
 
@@ -721,19 +734,19 @@ async fn records_no_session_for_an_engine_stopped_before_it_wrote_one() {
     assert_eq!(manifest.unwrap().session, None);
 }
 
-#[tokio::test]
-async fn writes_the_engine_s_files_into_its_state_before_starting_it() {
-    let fx = Fixture::new();
-    let runner = fx.runner("cp \"$STATE/engine-file\" \"$STATE/seen\"; echo needs_input");
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn writes_the_engine_s_files_into_its_state_before_starting_it(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("cp \"$STATE/engine-file\" \"$OUT/seen\"; echo needs_input");
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    assert_eq!(fx.read_state("r1", "seen").await, "from the engine");
+    assert_eq!(fx.read_out("r1", "seen"), "from the engine");
 }
 
-#[tokio::test]
-async fn reports_an_engine_that_exits_without_an_outcome_with_its_error_output() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reports_an_engine_that_exits_without_an_outcome_with_its_error_output(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo session; echo 'model unreachable' >&2; exit 3");
 
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
@@ -744,9 +757,9 @@ async fn reports_an_engine_that_exits_without_an_outcome_with_its_error_output()
     ));
 }
 
-#[tokio::test]
-async fn reports_an_outcome_the_engine_cannot_read() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reports_an_outcome_the_engine_cannot_read(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo session; echo garbage");
 
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
@@ -757,9 +770,9 @@ async fn reports_an_outcome_the_engine_cannot_read() {
     ));
 }
 
-#[tokio::test]
-async fn writes_the_manifest_before_start_returns() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn writes_the_manifest_before_start_returns(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(LONG);
 
     runner.start(fx.spec("r1")).await.unwrap();
@@ -769,9 +782,9 @@ async fn writes_the_manifest_before_start_returns() {
     assert!(matches!(manifest, Some(Manifest { end: None, .. })));
 }
 
-#[tokio::test]
-async fn lists_a_run_as_active_while_its_engine_runs() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn lists_a_run_as_active_while_its_engine_runs(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(LONG);
     runner.start(fx.spec("r1")).await.unwrap();
 
@@ -781,9 +794,9 @@ async fn lists_a_run_as_active_while_its_engine_runs() {
     assert_eq!(active, [RunId("r1".into())]);
 }
 
-#[tokio::test]
-async fn refuses_to_start_a_run_already_active() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_start_a_run_already_active(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(LONG);
     runner.start(fx.spec("r1")).await.unwrap();
 
@@ -793,26 +806,26 @@ async fn refuses_to_start_a_run_already_active() {
     assert!(second.is_err());
 }
 
-#[tokio::test]
-async fn stops_a_cancelled_run_and_everything_it_started() {
-    let fx = Fixture::new();
-    let runner = fx.runner("echo session; sleep 30 & echo $! > \"$STATE/child\"; wait");
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stops_a_cancelled_run_and_everything_it_started(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("echo session; sleep 30 & echo $! > \"$OUT/child\"; wait");
     runner.start(fx.spec("r1")).await.unwrap();
-    wait_for_file(&fx.state("r1").await.join("child")).await;
+    wait_for_file(&fx.out("r1").join("child")).await;
 
     runner.cancel(&RunId("r1".into())).await.unwrap();
 
     let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
     assert_eq!(manifest.unwrap().end, Some(RunEnd::Cancelled));
     assert_eq!(runner.list_active().await.unwrap(), []);
-    let child = fx.read_state("r1", "child").await;
+    let child = fx.read_out("r1", "child");
     let alive = Command::new("kill").args(["-0", &child]).status().unwrap();
     assert!(!alive.success(), "the agent's child {child} still runs");
 }
 
-#[tokio::test]
-async fn cancels_a_run_it_does_not_know_without_error() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn cancels_a_run_it_does_not_know_without_error(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(LONG);
 
     let result = runner.cancel(&RunId("r1".into())).await;
@@ -820,12 +833,12 @@ async fn cancels_a_run_it_does_not_know_without_error() {
     assert!(result.is_ok());
 }
 
-#[tokio::test]
-async fn stops_its_engines_when_fournil_stops_and_leaves_them_to_resume() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stops_its_engines_when_fournil_stops_and_leaves_them_to_resume(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(LONG);
     runner.start(fx.spec("r1")).await.unwrap();
-    wait_for_file(&fx.state("r1").await.join("started")).await;
+    wait_for_file(&fx.out("r1").join("started")).await;
 
     runner.shutdown().await;
 
@@ -836,9 +849,9 @@ async fn stops_its_engines_when_fournil_stops_and_leaves_them_to_resume() {
     assert_eq!(runner.list_active().await.unwrap(), []);
 }
 
-#[tokio::test]
-async fn refuses_new_runs_once_stopping() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_new_runs_once_stopping(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(COMMIT);
     runner.shutdown().await;
 
@@ -847,17 +860,17 @@ async fn refuses_new_runs_once_stopping() {
     assert!(result.is_err());
 }
 
-#[tokio::test]
-async fn gives_the_engine_only_the_environment_it_needs() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn gives_the_engine_only_the_environment_it_needs(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let mut config = fx.config();
     // Cargo sets both for the tests it runs: one is passed through, the other is not.
     config.pass_env = vec!["CARGO_PKG_NAME".into()];
-    let runner = fx.runner_with(config, "env > \"$STATE/env\"; echo needs_input");
+    let runner = fx.runner_with(config, "env > \"$OUT/env\"; echo needs_input");
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    let env = fx.read_state("r1", "env").await;
+    let env = fx.read_out("r1", "env");
     assert!(env.contains("CARGO_PKG_NAME=runner-local"), "{env}");
     assert!(!env.contains("CARGO_MANIFEST_DIR"), "{env}");
     assert!(env.contains("GIT_CONFIG_GLOBAL=/dev/null"), "{env}");
@@ -866,29 +879,32 @@ async fn gives_the_engine_only_the_environment_it_needs() {
     assert!(!env.contains("forge-token"), "{env}");
 }
 
-#[tokio::test]
-async fn hands_the_engine_its_gateway_token_and_the_workspace_key_nowhere() {
-    let fx = Fixture::new();
-    let runner = fx.runner(
-        "[ \"$MODEL_API_KEY\" = fournil-gateway-token ] && touch \"$STATE/had-key\"; echo needs_input",
-    );
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn hands_the_engine_its_gateway_token_and_the_workspace_key_nowhere(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner(&format!(
+        "[ \"$MODEL_API_KEY\" = {GATEWAY_TOKEN} ] && touch \"$OUT/had-key\"; \
+         {{ env; cat \"$STATE\"/*; }} | grep {MODEL_KEY} > \"$OUT/leaked\"; echo needs_input"
+    ));
     let logs = Logs::default();
     let _logging = logs.capture();
 
-    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    assert!(fx.state("r1").await.join("had-key").exists());
-    assert_eq!(
-        files_holding(&fx.dir.path().join("artifacts"), MODEL_KEY),
-        Vec::<PathBuf>::new()
+    assert!(fx.out("r1").join("had-key").exists());
+    assert_eq!(fx.read_out("r1", "leaked"), "");
+    assert!(
+        !serde_json::to_string(&manifest)
+            .unwrap()
+            .contains(MODEL_KEY)
     );
     assert_ne!(logs.text(), "");
     assert!(!logs.text().contains(MODEL_KEY));
 }
 
-#[tokio::test]
-async fn forgets_the_mirror_of_a_repository() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn forgets_the_mirror_of_a_repository(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo needs_input");
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
     let mirror = fx.dir.path().join("runner/cache/github/acme/shop.git");
@@ -902,9 +918,9 @@ async fn forgets_the_mirror_of_a_repository() {
     assert!(!mirror.exists());
 }
 
-#[tokio::test]
-async fn keeps_the_mirror_of_a_repository_whose_name_differs_by_an_extension() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_the_mirror_of_a_repository_whose_name_differs_by_an_extension(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let (js, _) = forge_repo(fx.dir.path(), "shop.js", &[("index.js", "1")]);
     let runner = fx.runner("echo needs_input");
     let mut spec = fx.spec("r1");
@@ -936,9 +952,9 @@ async fn keeps_the_mirror_of_a_repository_whose_name_differs_by_an_extension() {
     );
 }
 
-#[tokio::test]
-async fn copies_none_of_what_the_repository_s_refs_no_longer_reach() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn copies_none_of_what_the_repository_s_refs_no_longer_reach(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     git(&fx.target, &["checkout", "--quiet", "-b", "gone"]);
     std::fs::write(fx.target.join("secret.txt"), "deleted").unwrap();
     git(&fx.target, &["add", "secret.txt"]);
@@ -948,17 +964,17 @@ async fn copies_none_of_what_the_repository_s_refs_no_longer_reach() {
     run_to_end(&fx.runner("echo needs_input"), &fx.artifacts, fx.spec("r1")).await;
     git(&fx.target, &["branch", "--quiet", "-D", "gone"]);
     let runner = fx.runner(&format!(
-        "git cat-file -e {gone} 2>/dev/null && echo yes > \"$STATE/reached\"; echo needs_input"
+        "git cat-file -e {gone} 2>/dev/null && echo yes > \"$OUT/reached\"; echo needs_input"
     ));
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r2")).await;
 
-    assert_eq!(fx.read_state("r2", "reached").await, "");
+    assert_eq!(fx.read_out("r2", "reached"), "");
 }
 
-#[tokio::test]
-async fn records_what_the_run_counts_against() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn records_what_the_run_counts_against(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo needs_input");
 
     let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
@@ -996,42 +1012,24 @@ impl std::io::Write for Logs {
     }
 }
 
-/// The files under `dir` that hold `text`.
-fn files_holding(dir: &Path, text: &str) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            found.extend(files_holding(&path, text));
-        } else if std::fs::read(&path).is_ok_and(|bytes| {
-            bytes
-                .windows(text.len())
-                .any(|window| window == text.as_bytes())
-        }) {
-            found.push(path);
-        }
-    }
-    found
-}
-
-#[tokio::test]
-async fn gives_the_engine_a_home_of_its_own_and_mise_s_directories() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn gives_the_engine_a_home_of_its_own_and_mise_s_directories(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(
-        "echo \"$HOME\" > \"$STATE/home\"; echo \"$MISE_DATA_DIR\" > \"$STATE/mise\"; echo needs_input",
+        "echo \"$HOME\" > \"$OUT/home\"; echo \"$MISE_DATA_DIR\" > \"$OUT/mise\"; echo needs_input",
     );
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    let home = fx.read_state("r1", "home").await;
+    let home = fx.read_out("r1", "home");
     assert!(home.trim_end().ends_with("/r1/home"), "{home}");
     assert_ne!(Some(home.trim_end()), std::env::var("HOME").ok().as_deref());
-    assert_ne!(fx.read_state("r1", "mise").await.trim(), "");
+    assert_ne!(fx.read_out("r1", "mise").trim(), "");
 }
 
-#[tokio::test]
-async fn starts_each_home_as_a_copy_of_the_operator_s_template() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn starts_each_home_as_a_copy_of_the_operator_s_template(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let template = fx.dir.path().join("agent-home");
     std::fs::create_dir_all(template.join(".config")).unwrap();
     std::fs::write(template.join(".config/tool.toml"), "answer = 42\n").unwrap();
@@ -1039,56 +1037,56 @@ async fn starts_each_home_as_a_copy_of_the_operator_s_template() {
     config.home = Some(template);
     let runner = fx.runner_with(
         config,
-        "cp \"$HOME/.config/tool.toml\" \"$STATE/tool\"; echo needs_input",
+        "cp \"$HOME/.config/tool.toml\" \"$OUT/tool\"; echo needs_input",
     );
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    assert_eq!(fx.read_state("r1", "tool").await, "answer = 42");
+    assert_eq!(fx.read_out("r1", "tool"), "answer = 42");
 }
 
-#[tokio::test]
-async fn sets_the_operator_s_variables_over_its_own() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn sets_the_operator_s_variables_over_its_own(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let mut config = fx.config();
     config.env = vec![
         ("FOURNIL_IMAGE".into(), "custom".into()),
         ("GIT_AUTHOR_NAME".into(), "agent".into()),
     ];
-    let runner = fx.runner_with(config, "env > \"$STATE/env\"; echo needs_input");
+    let runner = fx.runner_with(config, "env > \"$OUT/env\"; echo needs_input");
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    let env = fx.read_state("r1", "env").await;
+    let env = fx.read_out("r1", "env");
     assert!(env.contains("FOURNIL_IMAGE=custom"), "{env}");
     assert!(env.contains("GIT_AUTHOR_NAME=agent"), "{env}");
 }
 
-#[tokio::test]
-async fn hands_the_engine_its_input_on_standard_input() {
-    let fx = Fixture::new();
-    let runner = fx.runner("cat > \"$STATE/stdin\"; echo needs_input");
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn hands_the_engine_its_input_on_standard_input(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("cat > \"$OUT/stdin\"; echo needs_input");
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    assert_eq!(fx.read_state("r1", "stdin").await, "the ticket");
+    assert_eq!(fx.read_out("r1", "stdin"), "the ticket");
 }
 
-#[tokio::test]
-async fn keeps_the_forge_credential_out_of_the_workspace() {
-    let fx = Fixture::new();
-    let runner = fx.runner("cat .git/config > \"$STATE/config\"; echo needs_input");
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_the_forge_credential_out_of_the_workspace(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("cat .git/config > \"$OUT/config\"; echo needs_input");
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    let config = fx.read_state("r1", "config").await;
+    let config = fx.read_out("r1", "config");
     assert!(config.contains("[remote \"origin\"]"), "{config}");
     assert!(!config.contains("forge-token"), "{config}");
 }
 
-#[tokio::test]
-async fn continues_a_ticket_from_its_branch_on_the_forge() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn continues_a_ticket_from_its_branch_on_the_forge(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     git(&fx.target, &["checkout", "--quiet", "-b", "fournil/7"]);
     std::fs::write(fx.target.join("wip.txt"), "wip").unwrap();
     git(&fx.target, &["add", "wip.txt"]);
@@ -1096,7 +1094,7 @@ async fn continues_a_ticket_from_its_branch_on_the_forge() {
     let tip = git(&fx.target, &["rev-parse", "HEAD"]);
     git(&fx.target, &["checkout", "--quiet", "main"]);
     let runner = fx.runner(
-        "git rev-parse HEAD > \"$STATE/head\"; git branch --show-current > \"$STATE/branch\"; \
+        "git rev-parse HEAD > \"$OUT/head\"; git branch --show-current > \"$OUT/branch\"; \
          echo needs_input",
     );
     let mut spec = fx.spec("r1");
@@ -1104,15 +1102,15 @@ async fn continues_a_ticket_from_its_branch_on_the_forge() {
 
     run_to_end(&runner, &fx.artifacts, spec).await;
 
-    assert_eq!(fx.read_state("r1", "head").await, tip);
-    assert_eq!(fx.read_state("r1", "branch").await, "fournil/7");
+    assert_eq!(fx.read_out("r1", "head"), tip);
+    assert_eq!(fx.read_out("r1", "branch"), "fournil/7");
 }
 
-#[tokio::test]
-async fn checks_the_base_commit_out_detached_for_a_reviewer() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn checks_the_base_commit_out_detached_for_a_reviewer(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(
-        "git rev-parse HEAD > \"$STATE/head\"; git branch --show-current > \"$STATE/branch\"; \
+        "git rev-parse HEAD > \"$OUT/head\"; git branch --show-current > \"$OUT/branch\"; \
          echo needs_input",
     );
     let mut spec = fx.spec("r1");
@@ -1120,18 +1118,18 @@ async fn checks_the_base_commit_out_detached_for_a_reviewer() {
 
     run_to_end(&runner, &fx.artifacts, spec).await;
 
-    assert_eq!(fx.read_state("r1", "head").await, fx.base.0);
-    assert_eq!(fx.read_state("r1", "branch").await, "");
+    assert_eq!(fx.read_out("r1", "head"), fx.base.0);
+    assert_eq!(fx.read_out("r1", "branch"), "");
 }
 
-#[tokio::test]
-async fn hands_the_engine_read_only_mirrors_at_their_heads_with_a_catalogue() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn hands_the_engine_read_only_mirrors_at_their_heads_with_a_catalogue(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let (lib, commits) = forge_repo(fx.dir.path(), "lib", &[("a", "1"), ("b", "2")]);
     let runner = fx.runner(
-        "cp \"$MIRRORS/catalogue.json\" \"$STATE/catalogue.json\"; \
-         git -C \"$MIRRORS/github/acme/lib.git\" rev-parse main > \"$STATE/head\"; \
-         touch \"$MIRRORS/github/new\" 2>/dev/null && echo yes > \"$STATE/writable\"; \
+        "cp \"$MIRRORS/catalogue.json\" \"$OUT/catalogue.json\"; \
+         git -C \"$MIRRORS/github/acme/lib.git\" rev-parse main > \"$OUT/head\"; \
+         touch \"$MIRRORS/github/new\" 2>/dev/null && echo yes > \"$OUT/writable\"; \
          echo needs_input",
     );
     let mut spec = fx.spec("r1");
@@ -1145,10 +1143,10 @@ async fn hands_the_engine_read_only_mirrors_at_their_heads_with_a_catalogue() {
 
     let manifest = run_to_end(&runner, &fx.artifacts, spec).await;
 
-    assert_eq!(fx.read_state("r1", "head").await, commits[0].0);
-    assert_eq!(fx.read_state("r1", "writable").await, "");
+    assert_eq!(fx.read_out("r1", "head"), commits[0].0);
+    assert_eq!(fx.read_out("r1", "writable"), "");
     let catalogue: serde_json::Value =
-        serde_json::from_str(&fx.read_state("r1", "catalogue.json").await).unwrap();
+        serde_json::from_str(&fx.read_out("r1", "catalogue.json")).unwrap();
     assert_eq!(
         catalogue,
         serde_json::json!([{
@@ -1191,41 +1189,43 @@ async fn resume_after(fx: &Fixture, script: &str, resumed: &str) -> PortResult<(
     Ok(())
 }
 
-#[tokio::test]
-async fn resumes_a_session_from_its_files_in_the_run_that_held_it() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn resumes_a_session_from_its_files_in_the_run_that_held_it(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
 
     resume_after(
         &fx,
         SESSION_AND_PLANTED,
-        "cp \"$STATE/sessions/s1/t_s1.jsonl\" \"$STATE/seen\"; echo needs_input",
+        "cp \"$STATE/sessions/s1/t_s1.jsonl\" \"$OUT/seen\"; echo needs_input",
     )
     .await
     .unwrap();
 
-    assert_eq!(fx.read_state("r2", "seen").await, "transcript");
+    assert_eq!(fx.read_out("r2", "seen"), "transcript");
 }
 
-#[tokio::test]
-async fn leaves_behind_what_the_run_that_held_the_session_planted_in_its_engine_state() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn leaves_behind_what_the_run_that_held_the_session_planted_in_its_engine_state(
+    pool: PgPool,
+) {
+    let fx = Fixture::new(&pool).await;
 
     resume_after(
         &fx,
         SESSION_AND_PLANTED,
         "for f in settings.json models.json AGENTS.md extensions; do \
            [ -e \"$STATE/$f\" ] && echo \"$f\"; \
-         done > \"$STATE/carried\"; echo needs_input",
+         done > \"$OUT/carried\"; echo needs_input",
     )
     .await
     .unwrap();
 
-    assert_eq!(fx.read_state("r2", "carried").await, "");
+    assert_eq!(fx.read_out("r2", "carried"), "");
 }
 
-#[tokio::test]
-async fn refuses_to_resume_a_session_whose_run_kept_none_of_its_files() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_resume_a_session_whose_run_kept_none_of_its_files(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
 
     let result = resume_after(
         &fx,
@@ -1237,9 +1237,9 @@ async fn refuses_to_resume_a_session_whose_run_kept_none_of_its_files() {
     assert!(matches!(result, Err(PortError::NotFound(_))), "{result:?}");
 }
 
-#[tokio::test]
-async fn refuses_to_resume_a_session_no_run_holds() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_resume_a_session_no_run_holds(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(COMMIT);
     let mut spec = fx.spec("r1");
     spec.resume = Some(SessionId("s0".into()));
@@ -1249,9 +1249,9 @@ async fn refuses_to_resume_a_session_no_run_holds() {
     assert!(matches!(result, Err(PortError::NotFound(_))));
 }
 
-#[tokio::test]
-async fn refuses_to_resume_a_session_a_run_of_another_workspace_holds() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_to_resume_a_session_a_run_of_another_workspace_holds(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     run_to_end(
         &fx.runner(SESSION_AND_PLANTED),
         &fx.artifacts,
@@ -1268,9 +1268,9 @@ async fn refuses_to_resume_a_session_a_run_of_another_workspace_holds() {
     assert!(matches!(result, Err(PortError::NotFound(_))), "{result:?}");
 }
 
-#[tokio::test]
-async fn refuses_a_run_whose_repository_cannot_be_fetched() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_run_whose_repository_cannot_be_fetched(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(COMMIT);
     let mut spec = fx.spec("r1");
     spec.workspace.target.remote = remote(&fx.dir.path().join("nowhere"));
@@ -1285,9 +1285,9 @@ async fn refuses_a_run_whose_repository_cannot_be_fetched() {
     );
 }
 
-#[tokio::test]
-async fn removes_the_run_directory_once_the_run_ends() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn removes_the_run_directory_once_the_run_ends(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let runner = fx.runner(COMMIT);
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
@@ -1317,20 +1317,20 @@ fn fake_mise(dir: &Path) -> PathBuf {
 /// A `mise.toml` setting a variable, which the fake mise gives back.
 const MISE_ENV: (&str, &str) = ("mise.toml", "[env]\nFROM_MISE = \"yes\"\n");
 
-#[tokio::test]
-async fn installs_the_tools_of_the_ticket_repository_for_the_engine() {
-    let fx = Fixture::with_files(&[MISE_ENV]);
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn installs_the_tools_of_the_ticket_repository_for_the_engine(pool: PgPool) {
+    let fx = Fixture::with_files(&pool, &[MISE_ENV]).await;
     let mut config = fx.config();
     config.mise = fake_mise(fx.dir.path());
     let runner = fx.runner_with(
         config,
-        "echo \"$FROM_MISE\" > \"$STATE/mise\"; echo \"$MISE_TRUSTED_CONFIG_PATHS\" > \"$STATE/trust\"; echo needs_input",
+        "echo \"$FROM_MISE\" > \"$OUT/mise\"; echo \"$MISE_TRUSTED_CONFIG_PATHS\" > \"$OUT/trust\"; echo needs_input",
     );
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    assert_eq!(fx.read_state("r1", "mise").await, "yes");
-    let config_paths = fx.read_state("r1", "trust").await;
+    assert_eq!(fx.read_out("r1", "mise"), "yes");
+    let config_paths = fx.read_out("r1", "trust");
     assert!(
         config_paths.ends_with("/runs/r1/workspace"),
         "{config_paths}"
@@ -1342,13 +1342,13 @@ async fn installs_the_tools_of_the_ticket_repository_for_the_engine() {
     assert!(workspace.ends_with("/runs/r1/workspace"), "{workspace}");
 }
 
-#[tokio::test]
-async fn runs_no_mise_and_gives_none_of_its_variables_to_a_spec_check_or_a_reviewer() {
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn runs_no_mise_and_gives_none_of_its_variables_to_a_spec_check_or_a_reviewer(pool: PgPool) {
     for role in [Role::SpecCheck, Role::Reviewer] {
-        let fx = Fixture::with_files(&[MISE_ENV]);
+        let fx = Fixture::with_files(&pool, &[MISE_ENV]).await;
         let mut config = fx.config();
         config.mise = fake_mise(fx.dir.path());
-        let runner = fx.runner_with(config, "env > \"$STATE/env\"; echo needs_input");
+        let runner = fx.runner_with(config, "env > \"$OUT/env\"; echo needs_input");
         let mut spec = fx.spec("r1");
         spec.role = role;
 
@@ -1358,7 +1358,7 @@ async fn runs_no_mise_and_gives_none_of_its_variables_to_a_spec_check_or_a_revie
             !fx.dir.path().join("mise.log").exists(),
             "{role:?} ran mise"
         );
-        let env = fx.read_state("r1", "env").await;
+        let env = fx.read_out("r1", "env");
         let from_mise: Vec<_> = env
             .lines()
             .filter(|l| l.starts_with("MISE_") || l.starts_with("FROM_MISE="))
@@ -1367,9 +1367,9 @@ async fn runs_no_mise_and_gives_none_of_its_variables_to_a_spec_check_or_a_revie
     }
 }
 
-#[tokio::test]
-async fn skips_mise_for_a_repository_without_its_configuration() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn skips_mise_for_a_repository_without_its_configuration(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let mut config = fx.config();
     config.mise = fake_mise(fx.dir.path());
     let runner = fx.runner_with(config, "echo needs_input");
@@ -1401,14 +1401,14 @@ fn broker_admitting_r1() -> MockBroker {
     broker
 }
 
-#[tokio::test]
-async fn hands_the_engine_the_broker_of_the_project_its_spec_names() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn hands_the_engine_the_broker_of_the_project_its_spec_names(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let mut broker = broker_admitting_r1();
     broker.expect_close().return_const(());
     let runner = fx.runner_reaching(
         fx.config(),
-        "echo session; echo \"$BROKER\" > \"$STATE/broker\"; echo needs_input",
+        "echo session; echo \"$BROKER\" > \"$OUT/broker\"; echo needs_input",
         broker,
     );
     let mut spec = fx.spec("r1");
@@ -1416,15 +1416,12 @@ async fn hands_the_engine_the_broker_of_the_project_its_spec_names() {
 
     run_to_end(&runner, &fx.artifacts, spec).await;
 
-    assert_eq!(
-        fx.read_state("r1", "broker").await,
-        "http://127.0.0.1:4000/mcp"
-    );
+    assert_eq!(fx.read_out("r1", "broker"), "http://127.0.0.1:4000/mcp");
 }
 
-#[tokio::test]
-async fn revokes_the_run_s_broker_token_when_it_ends() {
-    let fx = Fixture::new();
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn revokes_the_run_s_broker_token_when_it_ends(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
     let mut broker = broker_admitting_r1();
     broker
         .expect_close()
@@ -1438,13 +1435,241 @@ async fn revokes_the_run_s_broker_token_when_it_ends() {
     run_to_end(&runner, &fx.artifacts, spec).await;
 }
 
-#[tokio::test]
-async fn opens_no_broker_for_a_run_its_spec_gives_none() {
-    let fx = Fixture::new();
-    let runner =
-        fx.runner("echo session; echo \"[$BROKER]\" > \"$STATE/broker\"; echo needs_input");
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn opens_no_broker_for_a_run_its_spec_gives_none(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("echo session; echo \"[$BROKER]\" > \"$OUT/broker\"; echo needs_input");
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    assert_eq!(fx.read_state("r1", "broker").await, "[]");
+    assert_eq!(fx.read_out("r1", "broker"), "[]");
+}
+
+/// Waits until the store holds a file of `run`'s engine state.
+async fn wait_recorded(fx: &Fixture, run: &str) {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while fx.stored_session(run).await.is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the session was never recorded");
+}
+
+/// An engine that writes a line of its session, then goes on.
+const TALKING: &str = "echo session; mkdir -p \"$STATE/sessions/s1\"; \
+                       echo first > \"$STATE/sessions/s1/t_s1.jsonl\"; sleep 30 & wait";
+const READ_SESSION: &str = "cp \"$STATE/sessions/s1/t_s1.jsonl\" \"$OUT/seen\"; echo needs_input";
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stores_the_session_as_the_engine_writes_it(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner(TALKING);
+    runner.start(fx.spec("r1")).await.unwrap();
+
+    wait_recorded(&fx, "r1").await;
+
+    let stored = fx.stored_session("r1").await;
+    let active = runner.list_active().await.unwrap();
+    runner.shutdown().await;
+    assert_eq!(stored, "first\n");
+    assert_eq!(active, [RunId("r1".into())]);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stores_nothing_of_the_engine_s_state_but_its_session(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+
+    run_to_end(
+        &fx.runner(SESSION_AND_PLANTED),
+        &fx.artifacts,
+        fx.spec("r1"),
+    )
+    .await;
+
+    let files = fx.artifacts.state_files(&RunId("r1".into())).await.unwrap();
+    assert_eq!(files, [PathBuf::from("sessions/s1/t_s1.jsonl")]);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stores_the_whole_session_of_a_run_it_stops(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner(TALKING);
+    runner.start(fx.spec("r1")).await.unwrap();
+    wait_recorded(&fx, "r1").await;
+    let session = fx
+        .dir
+        .path()
+        .join("runner/runs/r1/engine/sessions/s1/t_s1.jsonl");
+    std::fs::write(session, "rewritten\nand longer\n").unwrap();
+
+    runner.shutdown().await;
+
+    assert_eq!(fx.stored_session("r1").await, "rewritten\nand longer\n");
+}
+
+/// What another process with an empty state directory sees when it resumes `s1` in `r2`.
+async fn resumed_elsewhere(fx: &Fixture, pool: &PgPool) -> String {
+    let mut elsewhere = Fixture::new(pool).await;
+    elsewhere.target.clone_from(&fx.target);
+    elsewhere.base.clone_from(&fx.base);
+    let runner = elsewhere.runner(READ_SESSION);
+    let mut spec = elsewhere.spec("r2");
+    spec.resume = Some(SessionId("s1".into()));
+    run_to_end(&runner, &elsewhere.artifacts, spec).await;
+    elsewhere.read_out("r2", "seen")
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn resumes_a_session_another_process_saved_from_an_empty_state_directory(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    run_to_end(
+        &fx.runner(SESSION_AND_PLANTED),
+        &fx.artifacts,
+        fx.spec("r1"),
+    )
+    .await;
+
+    let seen = resumed_elsewhere(&fx, &pool).await;
+
+    assert_eq!(seen, "transcript");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn resumes_elsewhere_the_session_of_a_run_that_never_ended(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner(TALKING);
+    runner.start(fx.spec("r1")).await.unwrap();
+    wait_recorded(&fx, "r1").await;
+
+    let seen = resumed_elsewhere(&fx, &pool).await;
+
+    runner.shutdown().await;
+    assert_eq!(seen, "first");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn resumes_from_the_run_before_one_killed_with_none_of_the_session_s_files(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let first = run_to_end(
+        &fx.runner(SESSION_AND_PLANTED),
+        &fx.artifacts,
+        fx.spec("r1"),
+    )
+    .await;
+    let killed = Manifest {
+        run: RunId("r1-killed".into()),
+        started_at: jiff::Timestamp::now(),
+        ended_at: None,
+        end: None,
+        ..first
+    };
+    fx.artifacts.save_manifest(&killed).await.unwrap();
+
+    let seen = resumed_elsewhere(&fx, &pool).await;
+
+    assert_eq!(seen, "transcript");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn removes_the_directories_of_the_runs_a_killed_fournil_left(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let left = fx.dir.path().join("runner/runs/r0/engine");
+    std::fs::create_dir_all(&left).unwrap();
+
+    fx.runner(COMMIT).discard_left_runs().await;
+
+    assert!(!left.exists());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stores_what_a_run_left_once_the_store_answers_again() {
+    let tries = std::sync::atomic::AtomicU32::new(0);
+
+    let stored = insist(&RunId("r1".into()), || {
+        let answer = if tries.fetch_add(1, Ordering::SeqCst) < 2 {
+            Err(PortError::Transient("the database restarts".into()))
+        } else {
+            Ok(())
+        };
+        std::future::ready(answer)
+    })
+    .await;
+
+    assert!(stored.is_ok(), "{stored:?}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn cancels_a_run_whose_agent_put_a_pipe_in_place_of_its_session(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner(
+        "mkdir -p \"$STATE/sessions/s1\"; echo first > \"$STATE/sessions/s1/t_s1.jsonl\"; \
+         echo session; sleep 1; rm \"$STATE/sessions/s1/t_s1.jsonl\"; \
+         mkfifo \"$STATE/sessions/s1/t_s1.jsonl\"; touch \"$OUT/started\"; sleep 30 & wait",
+    );
+    runner.start(fx.spec("r1")).await.unwrap();
+    wait_for_file(&fx.out("r1").join("started")).await;
+    tokio::time::sleep(session::RECORD_EVERY * 2).await;
+
+    let cancelled =
+        tokio::time::timeout(Duration::from_secs(20), runner.cancel(&RunId("r1".into()))).await;
+
+    assert!(matches!(cancelled, Ok(Ok(()))), "{cancelled:?}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stores_a_few_files_of_a_session_whose_agent_planted_many(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner(
+        "mkdir -p \"$STATE/sessions/s1\"; \
+         for i in $(seq 50); do echo x > \"$STATE/sessions/s1/$i.jsonl\"; done; \
+         echo session; echo needs_input",
+    );
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    let files = fx.artifacts.state_files(&RunId("r1".into())).await.unwrap();
+    assert_eq!(files.len(), session::MAX_FILES);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn names_no_session_the_store_refused(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner(
+        "mkdir -p \"$STATE/sessions/s1\"; truncate -s 300M \"$STATE/sessions/s1/t_s1.jsonl\"; \
+         echo session; echo needs_input",
+    );
+
+    let manifest = run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(manifest.session, None);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn records_nothing_of_a_resumed_session_until_the_run_names_its_own(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    run_to_end(
+        &fx.runner(SESSION_AND_PLANTED),
+        &fx.artifacts,
+        fx.spec("r1"),
+    )
+    .await;
+    let runner = fx.runner("touch \"$OUT/started\"; sleep 30 & wait");
+    let mut spec = fx.spec("r2");
+    spec.resume = Some(SessionId("s1".into()));
+    runner.start(spec).await.unwrap();
+    wait_for_file(&fx.out("r2").join("started")).await;
+    tokio::time::sleep(session::RECORD_EVERY * 2).await;
+
+    let recorded = fx.stored_session("r2").await;
+
+    runner.shutdown().await;
+    assert_eq!(recorded, "");
+}
+
+#[tokio::test(start_paused = true)]
+async fn gives_up_storing_what_a_run_left_when_the_store_hangs() {
+    let stored = insist(&RunId("r1".into()), std::future::pending::<PortResult<()>>).await;
+
+    assert!(matches!(stored, Err(PortError::Transient(_))), "{stored:?}");
 }

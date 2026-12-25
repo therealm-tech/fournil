@@ -52,12 +52,15 @@ const UI: &[Grant] = &[
     grant("ticket_observations", "SELECT"),
     grant("observation_passes", "SELECT"),
     grant("event_log", "SELECT"),
+    grant("run_manifests", "SELECT"),
+    grant("run_state", "SELECT"),
 ];
 
 /// The scheduler reads the workspaces before each tick, checks their forge connections again,
 /// records the alerts it sends for stuck tickets, its purger marks the purges done, the puller
-/// beside it keeps what the forges said, and every component beside it appends to the event log,
-/// which its notifier and its broker read.
+/// beside it keeps what the forges said, every component beside it appends to the event log, which
+/// its notifier and its broker read, and its runner and its publisher keep there what each run
+/// left.
 const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
@@ -82,6 +85,10 @@ const SCHEDULER: &[Grant] = &[
     // Neither `seq` nor `id`: a writer can neither choose its place nor rewrite the past.
     grant("event_log", "SELECT, INSERT (cloudevent)"),
     grant("event_cursors", "SELECT, INSERT, UPDATE (seq)"),
+    // Its deletion erases the run's rows of the two others.
+    grant("run_manifests", "SELECT, INSERT, DELETE, UPDATE (manifest)"),
+    grant("run_bundles", "SELECT, INSERT, DELETE"),
+    grant("run_state", "SELECT, INSERT, DELETE"),
 ];
 
 const SCHEMA_VERSION_ONLY: &[Grant] = &[SCHEMA_VERSION];

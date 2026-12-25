@@ -1,6 +1,7 @@
 use domain::config::SuperAdmin;
 use domain::ports::event_log::EventLog as _;
 use sqlx::PgPool;
+use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::credentials::{KeyError, OpeningKey};
 
 use super::*;
@@ -21,10 +22,6 @@ fn catalogue() -> models::MockModelCatalogue {
         .expect_anthropic_models()
         .returning(|| Ok(Vec::new()));
     catalogue
-}
-
-fn store(dir: &tempfile::TempDir) -> LocalArtifactStore {
-    LocalArtifactStore::new(dir.path().join("artifacts")).unwrap()
 }
 
 /// A configuration whose super admin's password sits in `dir`.
@@ -97,7 +94,6 @@ async fn refuses_a_session_key_shorter_than_32_bytes(pool: PgPool) {
         args,
         config(&dir),
         &catalogue(),
-        store(&dir),
         Accounts::new(pool),
         std::future::pending(),
     )
@@ -127,7 +123,6 @@ async fn refuses_a_public_key_file_that_holds_a_private_key(pool: PgPool) {
         args("127.0.0.1:0", None),
         config,
         &catalogue(),
-        store(&dir),
         Accounts::new(pool),
         std::future::pending(),
     )
@@ -156,7 +151,6 @@ async fn starts_with_the_public_key_alone(pool: PgPool) {
         args("127.0.0.1:0", None),
         config,
         &catalogue(),
-        store(&dir),
         Accounts::new(pool),
         std::future::ready(()),
     )
@@ -173,7 +167,6 @@ async fn refuses_to_start_without_a_super_admin(pool: PgPool) {
         args("127.0.0.1:0", None),
         testing::config(dir.path()),
         &catalogue(),
-        store(&dir),
         Accounts::new(pool),
         std::future::pending(),
     )
@@ -196,7 +189,6 @@ async fn writes_the_super_admin_then_stops_once_shutdown_completes(pool: PgPool)
         args("127.0.0.1:0", None),
         config(&dir),
         &catalogue(),
-        store(&dir),
         accounts.clone(),
         std::future::ready(()),
     )
@@ -243,7 +235,7 @@ async fn indexes_the_events_appended_while_it_follows_the_log(pool: PgPool) {
     let state = AppState::new(
         config(&dir),
         Gate::As(None),
-        store(&dir),
+        PgArtifactStore::new(store_postgres::testing::unreachable()),
         models::Models::none(),
         stopping.clone(),
     );

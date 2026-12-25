@@ -1,5 +1,4 @@
-use std::io::Write;
-
+use domain::ports::artifacts::MockArtifactStore;
 use serde_json::json;
 
 use super::*;
@@ -30,18 +29,28 @@ fn session_lines() -> Vec<String> {
     .collect()
 }
 
-fn transcript_with(lines: &[String]) -> (tempfile::TempDir, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("session.jsonl");
-    std::fs::write(&path, lines.concat()).unwrap();
-    (dir, path)
+/// A store whose file reads as `text`, `part` bytes at a time.
+fn store_with(text: String, part: usize) -> MockArtifactStore {
+    let mut store = MockArtifactStore::new();
+    store.expect_read_state().returning(move |_, _, from| {
+        let from = usize::try_from(from).unwrap();
+        let rest = text.as_bytes().get(from..).unwrap_or_default();
+        let read = rest[..rest.len().min(part)].to_vec();
+        Box::pin(std::future::ready(Ok(read)))
+    });
+    store
 }
 
-#[test]
-fn maps_the_input_the_agent_text_a_tool_call_and_its_result() {
-    let (_dir, path) = transcript_with(&session_lines());
+fn transcript_with(lines: &[String]) -> Transcript<MockArtifactStore> {
+    let store = store_with(lines.concat(), usize::MAX);
+    Transcript::new(store, RunId("r1".into()), "session.jsonl".into())
+}
 
-    let entries = TranscriptFile::new(path).read_new().unwrap();
+#[tokio::test]
+async fn maps_the_input_the_agent_text_a_tool_call_and_its_result() {
+    let mut transcript = transcript_with(&session_lines());
+
+    let entries = transcript.read_new().await.unwrap();
 
     let kinds: Vec<_> = entries
         .iter()
@@ -62,11 +71,11 @@ fn maps_the_input_the_agent_text_a_tool_call_and_its_result() {
     );
 }
 
-#[test]
-fn shows_what_a_tool_was_called_on_and_keeps_its_input_for_later() {
-    let (_dir, path) = transcript_with(&session_lines());
+#[tokio::test]
+async fn shows_what_a_tool_was_called_on_and_keeps_its_input_for_later() {
+    let mut transcript = transcript_with(&session_lines());
 
-    let entries = TranscriptFile::new(path).read_new().unwrap();
+    let entries = transcript.read_new().await.unwrap();
 
     let call = &entries[2];
     assert_eq!(call.tool.as_deref(), Some("bash"));
@@ -74,11 +83,11 @@ fn shows_what_a_tool_was_called_on_and_keeps_its_input_for_later() {
     assert!(call.detail.as_deref().unwrap().contains("echo done"));
 }
 
-#[test]
-fn names_the_tool_a_result_answers() {
-    let (_dir, path) = transcript_with(&session_lines());
+#[tokio::test]
+async fn names_the_tool_a_result_answers() {
+    let mut transcript = transcript_with(&session_lines());
 
-    let entries = TranscriptFile::new(path).read_new().unwrap();
+    let entries = transcript.read_new().await.unwrap();
 
     let result = &entries[3];
     assert_eq!(result.tool.as_deref(), Some("bash"));
@@ -89,67 +98,83 @@ fn names_the_tool_a_result_answers() {
     );
 }
 
-#[test]
-fn keeps_markup_in_what_the_agent_wrote_as_text() {
+#[tokio::test]
+async fn keeps_markup_in_what_the_agent_wrote_as_text() {
     let line = message(
         "2026-12-13T10:00:05Z",
         &json!({"role": "assistant", "content": [{"type": "text", "text": "<script>alert(1)</script>"}]}),
     );
-    let (_dir, path) = transcript_with(&[format!("{line}\n")]);
+    let mut transcript = transcript_with(&[format!("{line}\n")]);
 
-    let entries = TranscriptFile::new(path).read_new().unwrap();
+    let entries = transcript.read_new().await.unwrap();
 
     assert_eq!(entries[0].text, "<script>alert(1)</script>");
 }
 
-#[test]
-fn reads_only_the_entries_appended_since_the_last_read_and_numbers_them_on() {
+#[tokio::test]
+async fn reads_only_the_entries_appended_since_the_last_read_and_numbers_them_on() {
     let lines = session_lines();
-    let (_dir, path) = transcript_with(&lines[..4]);
-    let mut file = TranscriptFile::new(path.clone());
-    file.read_new().unwrap();
-    let mut appended = std::fs::OpenOptions::new()
-        .append(true)
-        .open(&path)
-        .unwrap();
-    appended.write_all(lines[4].as_bytes()).unwrap();
+    let mut transcript = transcript_with(&lines[..4]);
+    transcript.read_new().await.unwrap();
+    transcript.artifacts = store_with(lines[..5].concat(), usize::MAX);
 
-    let entries = file.read_new().unwrap();
+    let entries = transcript.read_new().await.unwrap();
 
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].index, 3);
     assert_eq!(entries[0].tool.as_deref(), Some("bash"));
 }
 
-#[test]
-fn waits_for_the_end_of_a_partial_last_line() {
+#[tokio::test]
+async fn waits_for_the_end_of_a_partial_last_line() {
     let lines = session_lines();
-    let (_dir, path) = transcript_with(&[lines[2].clone(), lines[3][..30].to_owned()]);
-    let mut file = TranscriptFile::new(path);
+    let mut transcript = transcript_with(&[lines[2].clone(), lines[3][..30].to_owned()]);
 
-    let entries = file.read_new().unwrap();
+    let entries = transcript.read_new().await.unwrap();
 
     assert_eq!(entries.len(), 1);
 }
 
+#[tokio::test]
+async fn reads_a_line_whose_end_comes_later() {
+    let lines = session_lines();
+    let mut transcript = transcript_with(&[lines[2].clone(), lines[3][..30].to_owned()]);
+    transcript.read_new().await.unwrap();
+    transcript.artifacts = store_with(lines[2..4].concat(), usize::MAX);
+
+    let entries = transcript.read_new().await.unwrap();
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[1].text, "cargo test");
+}
+
+#[tokio::test]
+async fn reads_lines_the_store_hands_over_in_pieces() {
+    let store = store_with(session_lines().concat(), 7);
+    let mut transcript = Transcript::new(store, RunId("r1".into()), "session.jsonl".into());
+
+    let entries = transcript.read_new().await.unwrap();
+
+    assert_eq!(entries.len(), 4);
+}
+
 #[test]
 fn finds_the_transcript_of_a_session_in_the_engine_state() {
-    let dir = tempfile::tempdir().unwrap();
-    let workspace = dir.path().join("sessions/--runs-r1-workspace--");
-    std::fs::create_dir_all(&workspace).unwrap();
-    let file = workspace.join(format!("2026-12-13T10-00-00-000Z_{SESSION}.jsonl"));
-    std::fs::write(&file, "").unwrap();
+    let file = PathBuf::from(format!(
+        "sessions/--runs-r1-workspace--/2026-12-13T10-00-00-000Z_{SESSION}.jsonl"
+    ));
+    let files = vec!["sessions/w/t_other.jsonl".into(), file.clone()];
 
-    let found = locate(dir.path(), SESSION).unwrap();
+    let found = locate(files, SESSION);
 
     assert_eq!(found, Some(file));
 }
 
 #[test]
 fn looks_nowhere_for_a_session_id_that_names_a_path() {
-    let dir = tempfile::tempdir().unwrap();
+    let files = vec!["sessions/w/t_../../etc/passwd.jsonl".into()];
 
-    let found = locate(dir.path(), "../../etc/passwd").unwrap();
+    let found = locate(files, "../../etc/passwd");
 
     assert_eq!(found, None);
 }

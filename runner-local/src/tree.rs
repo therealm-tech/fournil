@@ -1,7 +1,7 @@
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use domain::ports::PortError;
 use domain::repo::RepoRef;
@@ -99,16 +99,9 @@ pub fn files(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
-/// Copies each of `files`, relative to `from`, to the same place under `to`.
-pub fn copy_files(from: &Path, to: &Path, files: &[PathBuf]) -> io::Result<()> {
-    for file in files {
-        let target = to.join(file);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(from.join(file), target)?;
-    }
-    Ok(())
+/// Whether `path` only goes down from where it starts.
+pub fn plain(path: &Path) -> bool {
+    path.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 fn set_writable(path: &Path, writable: bool) -> io::Result<()> {
@@ -123,7 +116,9 @@ fn set_writable(path: &Path, writable: bool) -> io::Result<()> {
     }
     let mut permissions = meta.permissions();
     let mode = permissions.mode();
-    permissions.set_mode(if writable {
+    permissions.set_mode(if writable && meta.is_dir() {
+        mode | 0o700
+    } else if writable {
         mode | 0o200
     } else {
         mode & !0o222
@@ -228,12 +223,38 @@ mod tests {
     }
 
     #[test]
+    fn takes_only_a_path_that_goes_down_for_plain() {
+        let paths = [
+            "sessions/w/t_s1.jsonl",
+            "../escape",
+            "a/../../b",
+            "/etc/passwd",
+        ];
+
+        let plain = paths.map(|path| plain(Path::new(path)));
+
+        assert_eq!(plain, [true, false, false, false]);
+    }
+
+    #[test]
     fn removes_a_tree_it_made_read_only() {
         let dir = tempfile::tempdir().unwrap();
         let tree = dir.path().join("tree");
         fs::create_dir_all(tree.join("sub")).unwrap();
         fs::write(tree.join("sub/file"), "x").unwrap();
         make_read_only(&tree).unwrap();
+
+        remove(&tree).unwrap();
+
+        assert!(!tree.exists());
+    }
+
+    #[test]
+    fn removes_a_tree_that_holds_a_directory_nobody_may_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        fs::create_dir_all(tree.join("closed/sub")).unwrap();
+        fs::set_permissions(tree.join("closed"), fs::Permissions::from_mode(0o000)).unwrap();
 
         remove(&tree).unwrap();
 

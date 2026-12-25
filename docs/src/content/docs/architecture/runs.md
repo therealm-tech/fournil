@@ -47,10 +47,10 @@ land before the runner has read all the engine printed: once the engine is kille
 what is left of its output, for a second at most, so that the run keeps the session named there, when the engine's state holds it.
 Only the author works on a branch, `fournil/<issue>`; the spec check
 and the reviewer get their commit detached. A run that resumes a session starts from the files of
-that session alone, which the engine names (`Engine::holds_session`), copied from the engine
-state of the run that held it: the transcript, and nothing the engine loads as configuration or
+that session alone, which the engine names (`Engine::holds_session`), read from the artifact
+store, where the latest run that has some of them left them: the transcript, and nothing the engine loads as configuration or
 code, which that run's agent could have written there for every later run of the ticket to load.
-A session the run kept no file of cannot be resumed, nor one a run charged to another workspace
+A session the store has no file of cannot be resumed, nor one a run charged to another workspace
 held. Before it starts the engine, the runner writes the files the engine asks for into the run's
 engine state, and opens the run at the [model gateway](/architecture/model-gateway/) with its
 model and budget, which gives the run a token of its own. While the run goes on, it follows what
@@ -94,8 +94,8 @@ what it used. The [model gateway](/architecture/model-gateway/) counts that inst
 ## pi
 
 The engine is [pi](https://github.com/earendil-works/pi), run as `pi --mode json`, the version
-Fournil's [`mise.toml`](https://github.com/therealm-tech/fournil/blob/main/mise.toml) pins. Each run gets its own agent directory inside the artifact store
-(`--agent-dir`): its settings, its MCP servers and its session, which is its transcript. The
+Fournil's [`mise.toml`](https://github.com/therealm-tech/fournil/blob/main/mise.toml) pins. Each run gets its own agent directory in the
+run's directory (`--agent-dir`): its settings, its MCP servers and its session, which is its transcript. The
 session is named after the run (`--session-id`). pi looks a session id up among the sessions of
 the working directory only, and each run has a workspace of its own, so a run that resumes a
 session forks it into its own (`--fork <session>`), which carries the whole conversation over.
@@ -144,16 +144,39 @@ model is set per role, by the ticket's plan.
 The run's MCP servers are written to `mcp.json` in its agent directory: none, or for an author
 run of a project with a broker that one server, its endpoint and an `Authorization` header that
 pi reads from `FOURNIL_BROKER_TOKEN` in its environment, so the run's token is never written to
-the artifact store. Its tools are exposed `direct`, declared to the model like the built-in ones;
+disk. Its tools are exposed `direct`, declared to the model like the built-in ones;
 the system prompt says when to use them, and the message ends with the messages the ticket has
 not read.
 
 ## Artifact store
 
-Holds, per run, the git bundle of the agent's commits, the manifest (base
-commit, session, cost, outcome, and for a review the commit it judged) and the session transcript. The local store is a directory:
-`runs/<run>/` holds `manifest.json`, the `bundle`, and the engine's state in `engine/`, where the
-runner also copies the engine's standard output and error.
+Holds, per run, the git bundle of the agent's commits, the manifest (base commit, session, cost,
+outcome, and for a review the commit it judged) and the files of its session, the transcript, behind the `ArtifactStore` port. Its adapter,
+[store-postgres](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/artifacts.rs),
+keeps them in three tables of the database:
+
+| Table | A row |
+| --- | --- |
+| `run_manifests` | a run: its manifest as JSON, its ticket and its start |
+| `run_bundles` | a part of a run's bundle |
+| `run_state` | a part of a file of its session, and where it starts in the file |
+
+A part is 1 MiB at most, so neither Fournil nor the database's client ever holds a whole bundle in
+memory. A bundle over 512 MiB is refused, and the run ends as crashed, saying so; a session over
+256 MiB is refused too, and the next run starts afresh unless the store has recorded a part of it. A
+session is one file, and the runner stores eight at most, whatever an agent adds. Erasing a run's
+manifest erases the rest.
+
+While a run goes on under the local runner, the runner stores its session whole once the engine
+wrote it, then what it gained every second, which is what a page follows, and what a killed Fournil leaves to resume from. Once
+the engine ends, or Fournil stops, the whole session replaces what was recorded, before the final
+manifest. Each of these last writes is tried again while the database fails, for a minute and a half at most.
+Nothing else of the engine's directory is stored, neither its settings nor its output: it goes with
+the run's directory.
+
+The state directory holds only what a process makes again: the mirrors, the publisher's clones and
+the directories of the runs going, which the next `fournil standalone` removes when a killed one
+left some. It can be lost between two runs, and a resumed session continues from another machine.
 
 ## Implementing a ticket
 

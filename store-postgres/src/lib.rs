@@ -3,9 +3,10 @@
 //! single `fournil standalone` active, the accounts of the people who sign in to `fournil ui`, their
 //! workspaces, each workspace's model providers, defaults and profiles, its forge connections,
 //! the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the forges last
-//! said of each ticket, and the event log.
+//! said of each ticket, the event log, and what each run left.
 
 pub mod accounts;
+pub mod artifacts;
 pub mod budgets;
 pub mod connections;
 pub mod credentials;
@@ -26,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use domain::config::{Component, DatabaseConfig};
+use serde_json::Value;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, PgPool};
@@ -164,6 +166,11 @@ impl Database {
     }
 
     #[must_use]
+    pub fn artifacts(&self) -> artifacts::PgArtifactStore {
+        artifacts::PgArtifactStore::new(self.pool.clone())
+    }
+
+    #[must_use]
     pub fn event_log(&self) -> event_log::PgEventLog {
         event_log::PgEventLog::new(self.pool.clone())
     }
@@ -248,6 +255,20 @@ pub async fn migrate_with(pool: &PgPool, config: &DatabaseConfig) -> Result<(), 
         .map_err(|error| DatabaseError::Role(RoleError::Database(error)))?;
     tracing::info!(roles = roles.len(), "roles granted their tables");
     Ok(())
+}
+
+/// The document without the NUL that PostgreSQL's `jsonb` refuses: one in what an agent wrote
+/// would keep the whole document out of the database.
+fn storable(value: Value) -> Value {
+    match value {
+        Value::String(text) if text.contains('\0') => Value::String(text.replace('\0', "\u{FFFD}")),
+        Value::Array(items) => items.into_iter().map(storable).collect(),
+        Value::Object(fields) => fields
+            .into_iter()
+            .map(|(name, value)| (name, storable(value)))
+            .collect(),
+        other => other,
+    }
 }
 
 async fn check_version(pool: &PgPool) -> Result<(), DatabaseError> {

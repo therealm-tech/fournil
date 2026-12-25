@@ -11,8 +11,8 @@ web UI alone, `fournil gateway` serves the model gateway to the run pods, `fourn
 ticket creation to a person's agent, `fournil messages` prints the broker's messages from the event
 log, `fournil events` exports that log, `fournil migrate` prepares the database, and `fournil
 key-pair` writes the key pair that seals the model credentials, of which `fournil ui` reads only the
-public key and `fournil standalone` both. `fournil ui` reads the transcripts in the state directory
-`fournil standalone` writes, so they run on the same machine, and both use the same database.
+public key and `fournil standalone` both. `fournil ui` shares nothing with `fournil standalone` but
+the database, so they may run on different machines.
 `fournil messages` and `fournil events` need the database alone. `fournil mcp` runs where a person's
 agent does, with the configuration and the forge credentials.
 

@@ -1,9 +1,9 @@
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard};
 
-use artifact_store_local::LocalArtifactStore;
 use domain::config::OperatorConfig;
 use domain::ports::artifacts::ArtifactStore as _;
 use domain::run::{Manifest, RunId};
+use store_postgres::artifacts::PgArtifactStore;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -27,7 +27,7 @@ struct Shared {
     gate: Gate,
     index: RwLock<EventIndex>,
     forge: RwLock<ForgeSnapshot>,
-    artifacts: LocalArtifactStore,
+    artifacts: PgArtifactStore,
     models: Models,
     /// How many events the index holds, for the update streams to wake on.
     events: watch::Sender<usize>,
@@ -39,7 +39,7 @@ impl AppState {
     pub fn new(
         config: OperatorConfig,
         gate: Gate,
-        artifacts: LocalArtifactStore,
+        artifacts: PgArtifactStore,
         models: Models,
         stopping: CancellationToken,
     ) -> Self {
@@ -91,7 +91,7 @@ impl AppState {
     }
 
     #[must_use]
-    pub fn artifacts(&self) -> &LocalArtifactStore {
+    pub fn artifacts(&self) -> &PgArtifactStore {
         &self.0.artifacts
     }
 

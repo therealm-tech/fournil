@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use artifact_store_local::LocalArtifactStore;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::MockBroker;
@@ -25,6 +24,8 @@ use kube::api::{AttachParams, ListParams};
 use kube::{Api, Client};
 use runner_kubernetes::{KubernetesRunner, Pods, PodsConfig, PodsError, pod};
 use runner_local::LocalRunnerConfig;
+use sqlx::PgPool;
+use store_postgres::artifacts::PgArtifactStore;
 use tokio::io::AsyncReadExt;
 
 const RUNS: &str = "fournil-runs";
@@ -35,7 +36,7 @@ const CREDENTIAL: &str = "FOURNIL_TEST_CREDENTIAL";
 /// The variable the engine of every test run takes its gateway token from.
 const MODEL_KEY: &str = "FOURNIL_TEST_MODEL_KEY";
 
-type TestRunner = KubernetesRunner<MockEngine, LocalArtifactStore, MockBroker, MockModelGateway>;
+type TestRunner = KubernetesRunner<MockEngine, PgArtifactStore, MockBroker, MockModelGateway>;
 
 /// The current context of `$FOURNIL_TEST_KUBECONFIG`, refused unless it is a k3d cluster made
 /// for these tests: they create and delete pods.
@@ -100,6 +101,9 @@ fn engine(script: &str) -> MockEngine {
             stdin: Some("the ticket".into()),
             files: Vec::new(),
         });
+    engine
+        .expect_holds_session()
+        .returning(|path, _| path == Path::new(PROBE));
     engine.expect_reader().returning(|_| {
         let mut reader = MockStreamReader::new();
         reader
@@ -110,15 +114,18 @@ fn engine(script: &str) -> MockEngine {
     engine
 }
 
+/// The file of the engine's state its session is, which the store keeps.
+const PROBE: &str = "probe";
+
 struct Fixture {
     dir: tempfile::TempDir,
     target: PathBuf,
     base: CommitId,
-    artifacts: LocalArtifactStore,
+    artifacts: PgArtifactStore,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(pool: PgPool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("forge/shop");
         std::fs::create_dir_all(&target).unwrap();
@@ -127,7 +134,7 @@ impl Fixture {
         git(&target, &["add", "."]);
         git(&target, &["commit", "--quiet", "--message", "README.md"]);
         let base = CommitId(git(&target, &["rev-parse", "HEAD"]));
-        let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
+        let artifacts = PgArtifactStore::new(pool);
         Self {
             dir,
             target,
@@ -229,17 +236,17 @@ impl Fixture {
 
     /// Runs `script` in a run pod; returns what it wrote to `$STATE/probe`.
     async fn probe(&self, run: &str, script: &str) -> String {
-        self.run(run, &format!("{{ {script} ; }} > \"$STATE/probe\" 2>&1"))
-            .await;
-        let state = self
+        self.run(
+            run,
+            &format!("{{ {script} ; }} > \"$STATE/{PROBE}\" 2>&1; echo done"),
+        )
+        .await;
+        let probe = self
             .artifacts
-            .engine_state_dir(&RunId(run.into()))
+            .read_state(&RunId(run.into()), Path::new(PROBE), 0)
             .await
             .unwrap();
-        std::fs::read_to_string(state.join("probe"))
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
+        String::from_utf8_lossy(&probe).trim().to_owned()
     }
 }
 
@@ -250,8 +257,8 @@ const say = (w) => { console.log(w); process.exit(0); };
 s.on("connect", () => say("open")); s.on("timeout", () => say("closed")); s.on("error", () => say("closed"));
 ' "$1" "$2"; }"#;
 
-async fn reach(run: &str, host: &str, port: u16) -> String {
-    Fixture::new()
+async fn reach(pool: PgPool, run: &str, host: &str, port: u16) -> String {
+    Fixture::new(pool)
         .probe(run, &format!("{REACH}; reach {host} {port}"))
         .await
 }
@@ -277,10 +284,10 @@ async fn refuses_a_namespace_whose_policy_lets_run_pods_reach_the_node() {
     assert!(matches!(result, Err(PodsError::Leaking { .. })));
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn bundles_the_commits_the_agent_made_in_its_pod() {
-    let fx = Fixture::new();
+async fn bundles_the_commits_the_agent_made_in_its_pod(pool: PgPool) {
+    let fx = Fixture::new(pool);
     let script = "echo change > f.txt && git add f.txt && git commit --quiet --message change \
                   && echo done";
 
@@ -294,10 +301,10 @@ async fn bundles_the_commits_the_agent_made_in_its_pod() {
     assert!(manifest.bundle.is_some_and(|b| b.base == fx.base));
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn deletes_the_pod_and_its_secret_once_the_run_ends() {
-    let fx = Fixture::new();
+async fn deletes_the_pod_and_its_secret_once_the_run_ends(pool: PgPool) {
+    let fx = Fixture::new(pool);
     fx.run("cleanup", "echo done").await;
 
     let client = cluster(false).await;
@@ -325,10 +332,10 @@ async fn deletes_the_pod_and_its_secret_once_the_run_ends() {
     assert!(names.is_empty(), "Secrets left: {names:?}");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn mounts_no_service_account_token() {
-    let fx = Fixture::new();
+async fn mounts_no_service_account_token(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -340,10 +347,10 @@ async fn mounts_no_service_account_token() {
     assert_eq!(probe, "none");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn mounts_no_volume_but_its_own_directories() {
-    let fx = Fixture::new();
+async fn mounts_no_volume_but_its_own_directories(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -356,10 +363,10 @@ async fn mounts_no_volume_but_its_own_directories() {
     assert_eq!(probe, "/fournil\n/tmp");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn gives_the_engine_its_credential() {
-    let fx = Fixture::new();
+async fn gives_the_engine_its_credential(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -371,10 +378,10 @@ async fn gives_the_engine_its_credential() {
     assert_eq!(probe, "set");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn gives_the_engine_its_gateway_token() {
-    let fx = Fixture::new();
+async fn gives_the_engine_its_gateway_token(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -386,10 +393,10 @@ async fn gives_the_engine_its_gateway_token() {
     assert_eq!(probe, "set");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn resolves_names_through_the_cluster_dns() {
-    let fx = Fixture::new();
+async fn resolves_names_through_the_cluster_dns(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -402,43 +409,43 @@ async fn resolves_names_through_the_cluster_dns() {
     assert_eq!(probe, "resolved");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn reaches_the_internet() {
-    let reached = reach("internet", "example.com", 443).await;
+async fn reaches_the_internet(pool: PgPool) {
+    let reached = reach(pool, "internet", "example.com", 443).await;
 
     assert_eq!(reached, "open");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn reaches_the_broker_on_its_port() {
-    let reached = reach("broker", BROKER, 7070).await;
+async fn reaches_the_broker_on_its_port(pool: PgPool) {
+    let reached = reach(pool, "broker", BROKER, 7070).await;
 
     assert_eq!(reached, "open");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn cannot_reach_the_broker_pod_on_another_port() {
+async fn cannot_reach_the_broker_pod_on_another_port(pool: PgPool) {
     let ip = pod_ip("fournil", "broker").await;
 
-    let reached = reach("broker-port", &ip, 7071).await;
+    let reached = reach(pool, "broker-port", &ip, 7071).await;
 
     assert_eq!(reached, "closed");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn cannot_reach_the_kubernetes_api() {
-    let reached = reach("api", "kubernetes.default.svc.cluster.local", 443).await;
+async fn cannot_reach_the_kubernetes_api(pool: PgPool) {
+    let reached = reach(pool, "api", "kubernetes.default.svc.cluster.local", 443).await;
 
     assert_eq!(reached, "closed");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn cannot_reach_the_node() {
+async fn cannot_reach_the_node(pool: PgPool) {
     let nodes: Api<Node> = Api::all(cluster(false).await);
     let node = nodes
         .list(&ListParams::default())
@@ -455,17 +462,17 @@ async fn cannot_reach_the_node() {
         .unwrap()
         .address;
 
-    let reached = reach("node", &ip, 6443).await;
+    let reached = reach(pool, "node", &ip, 6443).await;
 
     assert_eq!(reached, "closed");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn cannot_reach_another_pod() {
+async fn cannot_reach_another_pod(pool: PgPool) {
     let ip = pod_ip("default", "outsider").await;
 
-    let reached = reach("outsider", &ip, 7070).await;
+    let reached = reach(pool, "outsider", &ip, 7070).await;
 
     assert_eq!(reached, "closed");
 }
@@ -501,18 +508,18 @@ async fn keeps_the_broker_out_of_reach_of_other_pods() {
     assert_eq!(reached, "closed");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn reaches_the_model_gateway_on_its_port() {
-    let reached = reach("gateway", GATEWAY, 7080).await;
+async fn reaches_the_model_gateway_on_its_port(pool: PgPool) {
+    let reached = reach(pool, "gateway", GATEWAY, 7080).await;
 
     assert_eq!(reached, "open");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
-async fn cannot_reach_the_model_gateway_s_control_port() {
-    let reached = reach("gateway-control", GATEWAY, 7081).await;
+async fn cannot_reach_the_model_gateway_s_control_port(pool: PgPool) {
+    let reached = reach(pool, "gateway-control", GATEWAY, 7081).await;
 
     assert_eq!(reached, "closed");
 }

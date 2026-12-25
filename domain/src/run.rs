@@ -354,7 +354,7 @@ pub struct MirrorHead {
 pub struct RunDirs {
     /// The repository checkout the engine works in.
     pub workspace: PathBuf,
-    /// The engine's own state, its session transcript included, inside the artifact store.
+    /// The engine's own state, its session transcript included.
     pub engine_state: PathBuf,
     /// The mirrors, read-only, with the catalogue of the repositories they hold.
     pub mirrors: PathBuf,

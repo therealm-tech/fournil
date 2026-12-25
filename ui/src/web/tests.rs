@@ -1,6 +1,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
+use store_postgres::artifacts::PgArtifactStore;
 use tower::ServiceExt;
 
 use super::{Asset, routes_with};
@@ -128,7 +129,7 @@ async fn leaves_the_api_routes_to_the_api() {
     let state = crate::state::AppState::new(
         crate::testing::config(dir.path()),
         crate::access::Gate::As(None),
-        artifact_store_local::LocalArtifactStore::new(dir.path().join("artifacts")).unwrap(),
+        PgArtifactStore::new(store_postgres::testing::unreachable()),
         crate::models::Models::none(),
         tokio_util::sync::CancellationToken::new(),
     );

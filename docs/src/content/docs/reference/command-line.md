@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-Fournil is one binary with six commands. Every option is also set by its environment variable;
+Fournil is one binary with several commands. Every option is also set by its environment variable;
 the option on the command line wins over the variable.
 
 | Command | What it does |
@@ -16,13 +16,14 @@ the option on the command line wins over the variable.
 | `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/use/tickets-from-your-agent/). |
 | `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, which `fournil standalone` drives. See [the Kubernetes mode](/modes/kubernetes/). |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
+| `fournil events` | Exports the event log as JSONL. See [State and events](/architecture/state-and-events/#the-event-log). |
 | `fournil key-pair` | Writes a new key pair that seals the workspaces' model credentials. See [Deploy Fournil](/operate/deploy/#configuration). |
 
 ## Every command
 
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
-| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The [configuration](/reference/configuration/) file. `fournil gateway` and `fournil messages` read none. |
+| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The [configuration](/reference/configuration/) file. `fournil gateway` and `fournil key-pair` read none. |
 | `FOURNIL_LOG_FILTER` | `--log-filter` | `info` | A [`tracing` filter directive](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives), such as `info,scheduler=debug`. |
 | `FOURNIL_LOG_FORMAT` | `--log-format` | `text` | `text` or `json`, written to standard error. |
 
@@ -73,15 +74,27 @@ It takes no option of its own.
 
 ## `fournil messages`
 
+It connects as the UI's role, and refuses to start until `fournil migrate` has brought the
+database to the schema of its build.
+
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
-| `FOURNIL_STATE_DIR` | `--state-dir` | required | Fournil's state directory, which holds the event log. |
 | `FOURNIL_MESSAGES_PROJECT` | `--project` | all | Only the messages of this project. |
 | `FOURNIL_MESSAGES_FORGE` | `--forge` | all | Only the messages posted from this forge. |
 | `FOURNIL_MESSAGES_REPOSITORY` | `--repository` | all | Only the messages posted from this repository, its path on its forge. |
 | `FOURNIL_MESSAGES_ISSUE` | `--issue` | all | Only the messages posted from this issue. |
 | `FOURNIL_MESSAGES_RUN` | `--run` | all | Only the messages posted by this run. |
 | `FOURNIL_MESSAGES_FORMAT` | `--format` | `text` | `text`: one block per message, its text escaped, then who read it. `json`: the matching `message.posted` events and the `message.read` events that delivered them, as CloudEvents, one per line. |
+
+## `fournil events`
+
+```sh
+fournil events > events.jsonl
+```
+
+It takes no option of its own. It connects as the UI's role, like `fournil messages`, and writes
+every event of the log to standard output in the order they were appended, one CloudEvents document
+per line, then exits.
 
 ## `fournil key-pair`
 

@@ -7,6 +7,7 @@ mod forges;
 mod key_pair;
 mod mcp;
 mod messages;
+mod notifications;
 mod ports;
 mod purge;
 mod standalone;
@@ -16,10 +17,13 @@ mod web;
 mod workspaces;
 
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use domain::config::Component;
+use store_postgres::Database;
+use store_postgres::event_log::PgEventLog;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 enum LogFormat {
@@ -65,6 +69,8 @@ enum Command {
     Mcp,
     /// Print what agents shared through the broker, and who read it, from the event log
     Messages(messages::Args),
+    /// Export the event log to standard output, one CloudEvents document per line
+    Events,
     /// Serve the read-only web UI and its API
     Ui(ui::Args),
     /// Serve the model gateway the run pods reach their model through, which `fournil standalone`
@@ -112,9 +118,12 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
         }
         Command::Mcp => mcp::serve(&config::load(&cli.config_file)?).await?,
         Command::Messages(args) => {
-            let text = messages::run(&args)
-                .map_err(|error| format!("cannot read the event log: {error}"))?;
+            let text = messages::run(&event_log(&cli.config_file).await?, &args).await?;
             print!("{text}");
+        }
+        Command::Events => {
+            let log = event_log(&cli.config_file).await?;
+            events::export(&log, &mut std::io::stdout().lock()).await?;
         }
         Command::Ui(args) => {
             let shutdown = standalone::stop_on_signal().cancelled_owned();
@@ -129,6 +138,13 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+/// The event log, as the UI's role reads it: no component that only reads it has less.
+async fn event_log(config_file: &Path) -> Result<PgEventLog, Box<dyn Error>> {
+    let config = config::load(config_file)?;
+    let database = Database::connect(&config.database, Component::Ui).await?;
+    Ok(database.event_log())
 }
 
 /// Reports why fournil stops, with every cause in the chain.
@@ -160,8 +176,6 @@ mod tests {
         let args = [
             "fournil",
             "messages",
-            "--state-dir",
-            "/var/lib/fournil",
             "--repository",
             "acme/shop",
             "--format",
@@ -171,6 +185,13 @@ mod tests {
         let cli = Cli::try_parse_from(args).unwrap();
 
         assert!(matches!(cli.command, Command::Messages(_)));
+    }
+
+    #[test]
+    fn parses_the_events_subcommand() {
+        let cli = Cli::try_parse_from(["fournil", "events"]).unwrap();
+
+        assert!(matches!(cli.command, Command::Events));
     }
 
     #[test]

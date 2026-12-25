@@ -7,7 +7,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use domain::ports::broker::{BrokerMessage, Grant};
-use domain::ports::event_log::EventLog;
+use domain::ports::event_log::{EventHistory, EventLog};
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
@@ -105,7 +105,7 @@ impl<L> Clone for Tools<L> {
 }
 
 #[tool_router]
-impl<L: EventLog + 'static> Tools<L> {
+impl<L: EventLog + EventHistory + 'static> Tools<L> {
     #[tool(
         description = "Shares one fact about your change with the other tickets of your project, such as a contract that changes. Nobody answers it.",
         annotations(
@@ -146,7 +146,7 @@ impl<L: EventLog + 'static> Tools<L> {
             .broker
             .deliver(&grant)
             .await
-            .map_err(|e| format!("the broker cannot record the delivery: {e}"))?;
+            .map_err(|error| crate::Refusal::from(error).to_string())?;
         Ok(Json(Inbox::of(&messages)))
     }
 }
@@ -154,7 +154,7 @@ impl<L: EventLog + 'static> Tools<L> {
 // `tool_handler` generates an `async fn list_tools` that awaits nothing.
 #[allow(clippy::unused_async_trait_impl)]
 #[tool_handler]
-impl<L: EventLog + 'static> ServerHandler for Tools<L> {
+impl<L: EventLog + EventHistory + 'static> ServerHandler for Tools<L> {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(
@@ -167,7 +167,7 @@ impl<L: EventLog + 'static> ServerHandler for Tools<L> {
 
 /// Lets a request through only with the bearer token of a run the broker admitted, and gives
 /// the tools that run's grant: the agent never says who it is.
-async fn authenticate<L: EventLog + 'static>(
+async fn authenticate<L: EventLog + EventHistory + 'static>(
     State(broker): State<MessageBroker<L>>,
     mut request: Request,
     next: Next,
@@ -219,7 +219,7 @@ fn authority(url: &str) -> Option<String> {
 /// # Errors
 ///
 /// The listener fails.
-pub async fn serve<L: EventLog + 'static>(
+pub async fn serve<L: EventLog + EventHistory + 'static>(
     listener: TcpListener,
     broker: MessageBroker<L>,
     stop: CancellationToken,

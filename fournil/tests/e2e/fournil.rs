@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use domain::config::OperatorConfig;
+use domain::config::{Component, OperatorConfig};
+use store_postgres::Database;
+use store_postgres::event_log::PgEventLog;
 use tokio::process::{Child, Command};
 
 use crate::config;
@@ -13,6 +15,7 @@ use crate::log::Log;
 pub struct Fournil {
     child: tokio::sync::Mutex<Child>,
     state_dir: PathBuf,
+    events: PgEventLog,
 }
 
 /// How long fournil has to stop its runs and exit once asked.
@@ -21,8 +24,12 @@ const STOP_DEADLINE: Duration = Duration::from_secs(60);
 impl Fournil {
     /// Writes `config` under `dir`, then starts `fournil standalone` on it. The engine gets the model
     /// provider's credential from the workspace, never from the test's environment.
-    pub fn start(dir: &Path, config: &OperatorConfig) -> Self {
+    pub async fn start(dir: &Path, config: &OperatorConfig) -> Self {
         let state_dir = config.state_dir.clone();
+        let events = Database::connect(&config.database, Component::Ui)
+            .await
+            .unwrap()
+            .event_log();
         let config_file = dir.join("fournil.toml");
         config::write(config, &config_file);
         let log = std::fs::File::create(dir.join("fournil.log")).unwrap();
@@ -49,12 +56,13 @@ impl Fournil {
         Self {
             child: tokio::sync::Mutex::new(child),
             state_dir,
+            events,
         }
     }
 
     /// What fournil has recorded so far.
-    pub fn log(&self) -> Log {
-        Log::read(&self.state_dir)
+    pub async fn log(&self) -> Log {
+        Log::read(&self.events, &self.state_dir).await
     }
 
     /// Fails the scenario when fournil exited on its own.

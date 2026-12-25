@@ -8,12 +8,10 @@ mod server;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use domain::event::{
-    Cause, Event, EventId, MessagePosted, MessageRead, NewEvent, Source, role_name,
-};
+use domain::event::{Cause, EventId, MessagePosted, MessageRead, NewEvent, Source, role_name};
 use domain::outcome::Role;
 use domain::ports::broker::{Broker, BrokerAccess, BrokerMessage, Grant};
-use domain::ports::event_log::EventLog;
+use domain::ports::event_log::{EventHistory, EventLog};
 use domain::ports::{PortError, PortResult};
 use domain::run::RunId;
 use domain::secret::Secret;
@@ -40,7 +38,8 @@ pub(crate) enum Refusal {
     TooLong(usize),
     #[error("this run already posted {MAX_MESSAGES_PER_RUN} messages, the most it may")]
     TooMany,
-    #[error("the broker cannot record the message: {0}")]
+    /// The log says why in fournil's own logs: the agent has no use for the database's errors.
+    #[error("the broker cannot reach its log")]
     Log(#[from] PortError),
 }
 
@@ -56,8 +55,8 @@ struct Inner<L> {
     admitted: Mutex<Vec<Admitted>>,
 }
 
-/// The broker of every project. It records into `L` and learns from what it records, so the
-/// components that let tickets go must append through it: see [`EventLog`] below.
+/// The broker of every project. The log `L` is its only record: it writes there, and reads what
+/// every component appended since before it answers a run.
 pub struct MessageBroker<L> {
     inner: Arc<Inner<L>>,
 }
@@ -70,18 +69,14 @@ impl<L> Clone for MessageBroker<L> {
     }
 }
 
-impl<L: EventLog> MessageBroker<L> {
-    /// A broker reached at `url`, knowing what `history`, the event log read back, holds.
-    pub fn new(log: L, url: impl Into<String>, history: impl IntoIterator<Item = Event>) -> Self {
-        let mut book = Book::default();
-        for event in history {
-            book.apply(&event);
-        }
+impl<L: EventLog + EventHistory> MessageBroker<L> {
+    /// A broker reached at `url`.
+    pub fn new(log: L, url: impl Into<String>) -> Self {
         Self {
             inner: Arc::new(Inner {
                 log,
                 url: url.into(),
-                book: tokio::sync::Mutex::new(book),
+                book: tokio::sync::Mutex::default(),
                 admitted: Mutex::default(),
             }),
         }
@@ -107,10 +102,16 @@ impl<L: EventLog> MessageBroker<L> {
             .map(|a| a.grant.clone())
     }
 
-    async fn record(&self, book: &mut Book, event: NewEvent) -> PortResult<EventId> {
-        let id = self.inner.log.append(&event).await?;
-        book.apply(&event.stored(id));
-        Ok(id)
+    /// The book, with everything the log holds. What the broker appends while it holds the
+    /// book is read there the next time.
+    async fn book(&self) -> PortResult<tokio::sync::MutexGuard<'_, Book>> {
+        let mut book = self.inner.book.lock().await;
+        let (events, position) = self.inner.log.since(book.position, Book::TYPES).await?;
+        for event in &events {
+            book.apply(event);
+        }
+        book.position = position;
+        Ok(book)
     }
 
     pub(crate) async fn post(&self, grant: &Grant, text: &str) -> Result<EventId, Refusal> {
@@ -121,7 +122,7 @@ impl<L: EventLog> MessageBroker<L> {
         if text.len() > MAX_MESSAGE_BYTES {
             return Err(Refusal::TooLong(text.len()));
         }
-        let mut book = self.inner.book.lock().await;
+        let book = self.book().await?;
         if book.posted_by(&grant.run.0) >= MAX_MESSAGES_PER_RUN {
             return Err(Refusal::TooMany);
         }
@@ -139,14 +140,14 @@ impl<L: EventLog> MessageBroker<L> {
             &Cause::start(),
             posted,
         );
-        let id = self.record(&mut book, event).await?;
+        let id = self.inner.log.append(&event).await?;
         tracing::debug!(event_id = %id, run = %grant.run, ticket = %grant.ticket, "message posted");
         Ok(id)
     }
 
     /// Hands the run the messages its ticket has not read, and records that it read them.
     pub(crate) async fn deliver(&self, grant: &Grant) -> PortResult<Vec<BrokerMessage>> {
-        let mut book = self.inner.book.lock().await;
+        let book = self.book().await?;
         let unread = book.unread(grant.workspace, &grant.project, &grant.ticket);
         if unread.is_empty() {
             return Ok(unread);
@@ -164,7 +165,7 @@ impl<L: EventLog> MessageBroker<L> {
             &Cause::start(),
             read,
         );
-        let id = self.record(&mut book, event).await?;
+        let id = self.inner.log.append(&event).await?;
         tracing::debug!(event_id = %id, run = %grant.run, ticket = %grant.ticket, messages = unread.len(), "messages delivered");
         Ok(unread)
     }
@@ -180,7 +181,7 @@ fn new_token() -> Secret {
     }))
 }
 
-impl<L: EventLog + 'static> Broker for MessageBroker<L> {
+impl<L: EventLog + EventHistory + 'static> Broker for MessageBroker<L> {
     async fn open(&self, grant: Grant) -> PortResult<BrokerAccess> {
         if grant.role == Role::Reviewer {
             return Err(PortError::Denied(
@@ -209,16 +210,6 @@ impl<L: EventLog + 'static> Broker for MessageBroker<L> {
     fn close(&self, run: &RunId) {
         self.lock_admitted().retain(|a| a.grant.run != *run);
         tracing::debug!(%run, "run's broker token revoked");
-    }
-}
-
-/// Every event goes on to the log; the broker keeps what it needs of it, such as a ticket let
-/// go, whose messages no other ticket receives from then on.
-impl<L: EventLog> EventLog for MessageBroker<L> {
-    async fn append(&self, event: &NewEvent) -> PortResult<EventId> {
-        let id = self.inner.log.append(event).await?;
-        self.inner.book.lock().await.apply(&event.stored(id));
-        Ok(id)
     }
 }
 

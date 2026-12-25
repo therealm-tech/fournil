@@ -1,118 +1,99 @@
-//! The event log the components append to, which hands each stored event to the notifier.
+//! `fournil events`: exports the event log as JSONL.
 
-use std::sync::Arc;
+use std::error::Error;
+use std::fmt::Write as _;
+use std::io::{ErrorKind, Write};
 
-use domain::event::{EventId, NewEvent};
-use domain::ports::PortResult;
-use domain::ports::event_log::EventLog;
-use domain::ports::notifier::Notifier;
-use event_log_jsonl::JsonlEventLog;
+use domain::ports::event_log::Position;
+use store_postgres::event_log::PgEventLog;
 
-/// Appends to the log, then notifies: an event the log could not store is not sent either.
-pub struct Events<N> {
-    log: Arc<JsonlEventLog>,
-    notifier: Arc<N>,
-}
-
-impl<N> Clone for Events<N> {
-    fn clone(&self) -> Self {
-        Self {
-            log: Arc::clone(&self.log),
-            notifier: Arc::clone(&self.notifier),
+/// Writes every event of `log` to `out` in the order it was appended, one CloudEvents document
+/// per line. A reader that closes `out` early, such as `head`, ends the export.
+///
+/// # Errors
+///
+/// The database's, or `out`'s.
+pub async fn export(log: &PgEventLog, out: &mut impl Write) -> Result<(), Box<dyn Error>> {
+    let mut position = Position::default();
+    loop {
+        let events = log.after(position).await?;
+        let Some(last) = events.last() else {
+            return Ok(());
+        };
+        position = last.position;
+        let written = events
+            .iter()
+            .try_for_each(|event| writeln!(out, "{}", printable(&event.document)))
+            .and_then(|()| out.flush());
+        match written {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => return Ok(()),
+            Err(error) => return Err(error.into()),
         }
     }
 }
 
-impl<N: Notifier> Events<N> {
-    pub fn new(log: JsonlEventLog, notifier: N) -> Self {
-        Self {
-            log: Arc::new(log),
-            notifier: Arc::new(notifier),
+/// `json` with the characters that drive a terminal escaped: serializers leave DEL, the C1 controls
+/// and the bidirectional overrides as they are, and an agent may have written them.
+pub fn printable(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        match c {
+            '\u{7f}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}' => {
+                let _ = write!(out, "\\u{:04x}", u32::from(c));
+            }
+            c => out.push(c),
         }
     }
-}
-
-impl<N: Notifier> EventLog for Events<N> {
-    /// A failed notification is not the log's failure: the notifier is best-effort and has
-    /// already reported it.
-    async fn append(&self, event: &NewEvent) -> PortResult<EventId> {
-        let id = self.log.append(event).await?;
-        let stored = event.stored(id);
-        if let Err(error) = self.notifier.notify(&stored).await {
-            tracing::debug!(event_id = %id, event_type = stored.type_name(), %error, "event logged, not notified");
-        }
-        Ok(id)
-    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use domain::event::{Cause, Event, Source, TicketEscalated};
-    use domain::ports::PortError;
-    use domain::ports::notifier::MockNotifier;
-    use domain::repo::RepoRef;
-    use domain::ticket::{IssueNumber, TicketId};
+    use domain::config::Component;
+    use domain::event::Event;
+    use domain::ports::event_log::EventLog as _;
+    use sqlx::PgPool;
+    use store_postgres::testing::as_component;
 
     use super::*;
+    use crate::testing::escalated;
 
-    fn escalated() -> NewEvent {
-        let ticket = TicketId {
-            repo: RepoRef::new("github", "acme/shop"),
-            issue: IssueNumber(7),
-        };
-        NewEvent::new(
-            Source::Scheduler,
-            "2026-12-13T10:00:00Z".parse().unwrap(),
-            &Cause::start(),
-            TicketEscalated {
-                ticket: (&ticket).into(),
-                run_id: None,
-                reason: "attempts spent".into(),
-            },
-        )
+    #[test]
+    fn escapes_what_drives_a_terminal_and_keeps_the_same_json() {
+        let text = "caf\u{e9} \u{9b}2J \u{7f} \u{202e}";
+        let json = serde_json::to_string(text).unwrap();
+
+        let printed = printable(&json);
+
+        assert_eq!(printed, r#""café \u009b2J \u007f \u202e""#);
+        assert_eq!(serde_json::from_str::<String>(&printed).unwrap(), text);
     }
 
-    async fn log(dir: &std::path::Path) -> JsonlEventLog {
-        JsonlEventLog::in_state_dir(dir).await.unwrap()
-    }
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn writes_one_event_per_line_in_the_order_of_the_log(pool: PgPool) {
+        let writer = PgEventLog::new(as_component(&pool, Component::Scheduler).await);
+        let events = [escalated(1), escalated(2)];
+        let mut stored = Vec::new();
+        for event in &events {
+            stored.push(event.stored(writer.append(event).await.unwrap()));
+        }
+        let log = PgEventLog::new(as_component(&pool, Component::Ui).await);
+        let mut out = Vec::new();
 
-    fn logged(dir: &std::path::Path) -> Vec<Event> {
-        std::fs::read_to_string(dir.join(JsonlEventLog::FILE_NAME))
+        let exported = export(&log, &mut out).await;
+
+        assert!(exported.is_ok(), "{exported:?}");
+        let lines: Vec<Event> = String::from_utf8(out)
             .unwrap()
             .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn notifies_the_event_it_logged_under_the_same_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut notifier = MockNotifier::new();
-        let kept = Arc::clone(&seen);
-        notifier.expect_notify().returning(move |event| {
-            kept.lock().unwrap().push(event.clone());
-            Box::pin(async { Ok(()) })
-        });
-        let events = Events::new(log(dir.path()).await, notifier);
-
-        events.append(&escalated()).await.unwrap();
-
-        assert_eq!(*seen.lock().unwrap(), logged(dir.path()));
-    }
-
-    #[tokio::test]
-    async fn keeps_the_event_logged_when_the_notification_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut notifier = MockNotifier::new();
-        notifier
-            .expect_notify()
-            .returning(|_| Box::pin(async { Err(PortError::Denied("webhook gone".into())) }));
-        let events = Events::new(log(dir.path()).await, notifier);
-
-        let appended = events.append(&escalated()).await;
-
-        assert!(appended.is_ok());
-        assert_eq!(logged(dir.path()).len(), 1);
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines, stored);
     }
 }

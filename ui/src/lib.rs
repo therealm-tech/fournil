@@ -29,8 +29,9 @@ use std::time::Duration;
 use artifact_store_local::LocalArtifactStore;
 use axum::http::{HeaderName, HeaderValue, Method};
 use domain::config::OperatorConfig;
-use event_log_jsonl::JsonlEventLog;
-use store_postgres::accounts::{Accounts, StoreResult};
+use domain::ports::event_log::Position;
+use store_postgres::accounts::{Accounts, StoreError, StoreResult};
+use store_postgres::event_log::{Appends, PgEventLog, StoredEvent};
 use store_postgres::observations::Observations;
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, CorsLayer};
@@ -40,12 +41,9 @@ pub use crate::api::openapi;
 use crate::auth::{Auth, Settings, SiteError, password::Hasher};
 pub use crate::connections::HttpConnectionCheck;
 use crate::forge::ForgeSnapshot;
-use crate::index::LogFile;
+use crate::index::LoggedEvent;
 pub use crate::models::{CatalogueModel, ModelCatalogue};
 use crate::state::AppState;
-
-/// How often the UI looks for the lines the event log gained.
-const LOG_POLL: Duration = Duration::from_millis(500);
 
 /// How often the UI looks for a new pass over the forges in the database.
 const OBSERVATIONS_POLL: Duration = Duration::from_secs(1);
@@ -95,12 +93,8 @@ pub enum ServeError {
     CredentialsKey(#[from] store_postgres::credentials::KeyError),
     #[error("cannot build the HTTP client that checks model providers")]
     Http(#[source] reqwest::Error),
-    #[error("cannot read the event log {path}")]
-    EventLog {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
+    #[error("cannot read the event log")]
+    EventLog(#[source] StoreError),
     #[error("cannot listen on {addr}")]
     Listen {
         addr: SocketAddr,
@@ -201,8 +195,7 @@ fn app(state: AppState, cors: Option<CorsLayer>) -> axum::Router {
 
 /// Serves the UI and its API until `shutdown` completes: writes the configuration's super
 /// admin to `accounts`, reads the Anthropic models of `catalogue` once, indexes the event log
-/// in the configuration's state directory, follows it, and follows in the database what
-/// `fournil standalone` reads of the forges.
+/// of the database, follows it, and follows there what `fournil standalone` reads of the forges.
 ///
 /// # Errors
 ///
@@ -234,6 +227,7 @@ pub async fn serve(
         https_only: true,
     };
     let observations = accounts.observations();
+    let log = accounts.event_log();
     let auth = Arc::new(Auth::new(
         &settings,
         &config.auth,
@@ -252,7 +246,6 @@ pub async fn serve(
     let models =
         models::Models::new(key, models::anthropic_models(catalogue)).map_err(ServeError::Http)?;
     let stopping = CancellationToken::new();
-    let log = LogFile::new(config.state_dir.join(JsonlEventLog::FILE_NAME));
     let state = AppState::new(
         config,
         Gate::Accounts(auth),
@@ -260,11 +253,11 @@ pub async fn serve(
         models,
         stopping.clone(),
     );
-    let (log, read) = read_log(&state, log).await;
-    read.map_err(|source| ServeError::EventLog {
-        path: log.path().to_owned(),
-        source,
-    })?;
+    // Before the first read, so that nothing appended in between is missed.
+    let appends = log.appends().await.map_err(ServeError::EventLog)?;
+    let read = read_log(&state, &log, Position::default())
+        .await
+        .map_err(ServeError::EventLog)?;
     let listener = tokio::net::TcpListener::bind(args.listen)
         .await
         .map_err(|source| ServeError::Listen {
@@ -279,7 +272,7 @@ pub async fn serve(
         events = state.index().events().len(),
         "serving the UI"
     );
-    let following = tokio::spawn(follow_log(state.clone(), log));
+    let following = tokio::spawn(follow_log(state.clone(), log, appends, read));
     let observing = tokio::spawn(follow_observations(state.clone(), observations));
     let stop = stopping.clone();
     let app = app(state.clone(), cors(&origins));
@@ -303,35 +296,49 @@ pub async fn serve(
     served.map_err(ServeError::Serve)
 }
 
-/// Reads what the log gained into the index, and hands back where the reading stands.
-async fn read_log(state: &AppState, mut log: LogFile) -> (LogFile, std::io::Result<()>) {
-    let path = log.path().to_owned();
-    let read = tokio::task::spawn_blocking(move || {
-        let gained = log.read_new();
-        (log, gained)
-    })
-    .await;
-    match read {
-        Ok((log, Ok(gained))) => {
-            state.ingest(gained, jiff::Timestamp::now());
-            (log, Ok(()))
+/// Reads what the log gained since `position` into the index, and says where the reading
+/// stands.
+async fn read_log(
+    state: &AppState,
+    log: &PgEventLog,
+    mut position: Position,
+) -> StoreResult<Position> {
+    loop {
+        let events = log.after(position).await?;
+        let end = events.last().map(|event| event.position);
+        let gained = events.iter().filter_map(logged).collect();
+        state.ingest(gained, jiff::Timestamp::now());
+        match end {
+            Some(end) => position = end,
+            None => return Ok(position),
         }
-        Ok((log, Err(error))) => (log, Err(error)),
-        Err(error) => (LogFile::new(path), Err(std::io::Error::other(error))),
     }
 }
 
-async fn follow_log(state: AppState, mut log: LogFile) {
+fn logged(stored: &StoredEvent) -> Option<LoggedEvent> {
+    serde_json::from_str(&stored.document)
+        .and_then(LoggedEvent::parse)
+        .inspect_err(|error| {
+            tracing::warn!(position = stored.position.0, %error, "skipping an event that does not read");
+        })
+        .ok()
+}
+
+async fn follow_log(
+    state: AppState,
+    log: PgEventLog,
+    mut appends: Appends,
+    mut position: Position,
+) {
     loop {
         tokio::select! {
             () = state.stopping().cancelled() => return,
-            () = tokio::time::sleep(LOG_POLL) => {}
+            () = appends.wait() => {}
         }
-        let (read, result) = read_log(&state, log).await;
-        if let Err(error) = result {
-            tracing::warn!(path = %read.path().display(), %error, "cannot read the event log");
+        match read_log(&state, &log, position).await {
+            Ok(read) => position = read,
+            Err(error) => tracing::warn!(%error, "cannot read the event log"),
         }
-        log = read;
     }
 }
 

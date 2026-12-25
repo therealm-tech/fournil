@@ -51,11 +51,13 @@ const UI: &[Grant] = &[
     grant("repository_purges", "INSERT"),
     grant("ticket_observations", "SELECT"),
     grant("observation_passes", "SELECT"),
+    grant("event_log", "SELECT"),
 ];
 
 /// The scheduler reads the workspaces before each tick, checks their forge connections again,
-/// records the alerts it sends for stuck tickets, its purger marks the purges done, and the puller
-/// beside it keeps what the forges said.
+/// records the alerts it sends for stuck tickets, its purger marks the purges done, the puller
+/// beside it keeps what the forges said, and every component beside it appends to the event log,
+/// which its notifier and its broker read.
 const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
@@ -77,6 +79,9 @@ const SCHEDULER: &[Grant] = &[
     grant("stuck_alerts", "SELECT, INSERT, UPDATE (blocked_since)"),
     grant("ticket_observations", READ_WRITE),
     grant("observation_passes", "SELECT, INSERT, UPDATE"),
+    // Neither `seq` nor `id`: a writer can neither choose its place nor rewrite the past.
+    grant("event_log", "SELECT, INSERT (cloudevent)"),
+    grant("event_cursors", "SELECT, INSERT, UPDATE (seq)"),
 ];
 
 const SCHEMA_VERSION_ONLY: &[Grant] = &[SCHEMA_VERSION];

@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use domain::config::{Component, DatabaseConfig, OperatorConfig, RoleConfig};
+use domain::event::{Cause, NewEvent, Source, Ticket, TicketEscalated};
 use sqlx::PgPool;
 
 /// The smallest configuration fournil reads: no forge, no project, and `database_url`.
@@ -54,4 +55,22 @@ pub fn config_file(dir: &Path, database: &DatabaseConfig) -> PathBuf {
     let path = dir.join("fournil.toml");
     std::fs::write(&path, text).unwrap();
     path
+}
+
+/// Issue `issue` handed to a person.
+pub fn escalated(issue: u64) -> NewEvent {
+    NewEvent::new(
+        Source::Scheduler,
+        "2026-12-13T10:00:00Z".parse().unwrap(),
+        &Cause::start(),
+        TicketEscalated {
+            ticket: Ticket {
+                forge: "github".into(),
+                repository: "acme/shop".into(),
+                issue,
+            },
+            run_id: None,
+            reason: "attempts spent".into(),
+        },
+    )
 }

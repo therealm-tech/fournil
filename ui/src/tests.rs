@@ -1,4 +1,5 @@
 use domain::config::SuperAdmin;
+use domain::ports::event_log::EventLog as _;
 use sqlx::PgPool;
 use store_postgres::credentials::{KeyError, OpeningKey};
 
@@ -228,4 +229,53 @@ async fn reads_a_pass_over_the_forges_once(pool: PgPool) {
 
     assert_eq!(first.map(|(at, _)| at), Some(pass));
     assert!(second.is_none());
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn indexes_the_events_appended_while_it_follows_the_log(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let writer =
+        store_postgres::testing::as_component(&pool, domain::config::Component::Scheduler).await;
+    let writer = PgEventLog::new(writer);
+    let ui = store_postgres::testing::as_component(&pool, domain::config::Component::Ui).await;
+    let log = PgEventLog::new(ui);
+    let stopping = CancellationToken::new();
+    let state = AppState::new(
+        config(&dir),
+        Gate::As(None),
+        store(&dir),
+        models::Models::none(),
+        stopping.clone(),
+    );
+    let appends = log.appends().await.unwrap();
+    let mut gained = state.subscribe();
+    let following = tokio::spawn(follow_log(state.clone(), log, appends, Position::default()));
+
+    let id = writer.append(&escalated()).await.unwrap();
+
+    tokio::time::timeout(Duration::from_secs(20), gained.changed())
+        .await
+        .expect("the index gained nothing")
+        .unwrap();
+    assert_eq!(state.index().position(&id.to_string()), Some(0));
+    stopping.cancel();
+    following.await.unwrap();
+}
+
+fn escalated() -> domain::event::NewEvent {
+    use domain::event::{Cause, NewEvent, Source, Ticket, TicketEscalated};
+    NewEvent::new(
+        Source::Scheduler,
+        jiff::Timestamp::now(),
+        &Cause::start(),
+        TicketEscalated {
+            ticket: Ticket {
+                forge: "github".into(),
+                repository: "acme/shop".into(),
+                issue: 1,
+            },
+            run_id: None,
+            reason: "attempts spent".into(),
+        },
+    )
 }

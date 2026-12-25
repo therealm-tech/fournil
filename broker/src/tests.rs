@@ -1,9 +1,9 @@
 use std::sync::{Arc, Mutex};
 
-use domain::event::{EventKind, TicketMoved};
+use domain::event::{Event, EventKind, Payload, TicketMoved};
 use domain::lifecycle::{Next, Trigger};
 use domain::outcome::Role;
-use domain::ports::event_log::MockEventLog;
+use domain::ports::event_log::Position;
 use domain::repo::RepoRef;
 use domain::ticket::{IssueNumber, TicketId, TicketState};
 use rmcp::ServiceExt as _;
@@ -15,15 +15,39 @@ use uuid::Uuid;
 
 use super::*;
 
-type Recorded = Arc<Mutex<Vec<NewEvent>>>;
+type Recorded = Arc<Mutex<Vec<Event>>>;
 
-fn recording_log() -> (MockEventLog, Recorded) {
+mockall::mock! {
+    Log {}
+
+    impl EventLog for Log {
+        fn append(&self, event: &NewEvent) -> impl Future<Output = PortResult<EventId>> + Send;
+    }
+
+    impl EventHistory for Log {
+        fn since(
+            &self,
+            after: Position,
+            types: &'static [&'static str],
+        ) -> impl Future<Output = PortResult<(Vec<Event>, Position)>> + Send;
+    }
+}
+
+fn recording_log() -> (MockLog, Recorded) {
     let recorded = Recorded::default();
     let kept = Arc::clone(&recorded);
-    let mut log = MockEventLog::new();
+    let read = Arc::clone(&recorded);
+    let mut log = MockLog::new();
     log.expect_append().returning(move |event| {
-        kept.lock().unwrap().push(event.clone());
-        Box::pin(std::future::ready(Ok(EventId::generate())))
+        let id = EventId::generate();
+        kept.lock().unwrap().push(event.stored(id));
+        Box::pin(std::future::ready(Ok(id)))
+    });
+    log.expect_since().returning(move |after, _| {
+        let events = read.lock().unwrap();
+        let from = usize::try_from(after.0).unwrap();
+        let end = Position(events.len().try_into().unwrap());
+        Box::pin(std::future::ready(Ok((events[from..].to_vec(), end))))
     });
     (log, recorded)
 }
@@ -33,7 +57,10 @@ fn kinds(recorded: &Recorded) -> Vec<EventKind> {
         .lock()
         .unwrap()
         .iter()
-        .map(|e| e.kind.clone())
+        .map(|e| match &e.payload {
+            Payload::Known(kind) => kind.clone(),
+            unknown @ Payload::Unknown { .. } => panic!("{unknown:?}"),
+        })
         .collect()
 }
 
@@ -58,12 +85,9 @@ fn grant(issue: u64, run: &str) -> Grant {
     }
 }
 
-fn broker() -> (MessageBroker<MockEventLog>, Recorded) {
+fn broker() -> (MessageBroker<MockLog>, Recorded) {
     let (log, recorded) = recording_log();
-    (
-        MessageBroker::new(log, "http://127.0.0.1:1/mcp", []),
-        recorded,
-    )
+    (MessageBroker::new(log, "http://127.0.0.1:1/mcp"), recorded)
 }
 
 #[tokio::test]
@@ -187,8 +211,8 @@ async fn hands_a_message_over_only_once() {
 }
 
 #[tokio::test]
-async fn forgets_the_messages_of_a_ticket_let_go_through_it() {
-    let (broker, _) = broker();
+async fn forgets_the_messages_of_a_ticket_another_component_let_go() {
+    let (broker, recorded) = broker();
     broker
         .post(&grant(2, "r2"), "currency is required")
         .await
@@ -201,15 +225,16 @@ async fn forgets_the_messages_of_a_ticket_let_go_through_it() {
         Trigger::IssueClosed,
         Next::Untracked,
     );
-    broker
-        .append(&NewEvent::new(
-            Source::Scheduler,
-            jiff::Timestamp::now() + jiff::SignedDuration::from_secs(1),
-            &Cause::start(),
-            merged,
-        ))
-        .await
-        .unwrap();
+    let merged = NewEvent::new(
+        Source::Scheduler,
+        jiff::Timestamp::now() + jiff::SignedDuration::from_secs(1),
+        &Cause::start(),
+        merged,
+    );
+    recorded
+        .lock()
+        .unwrap()
+        .push(merged.stored(EventId::generate()));
 
     let unread = broker.deliver(&grant(1, "r1")).await.unwrap();
 
@@ -279,13 +304,13 @@ async fn gives_the_url_the_runs_reach_the_bound_address_at() {
 
 /// Serves a broker the runs reach at `http://broker.test:<port>/mcp`, on the loopback; returns
 /// it and the port.
-async fn served_as_a_service() -> (MessageBroker<MockEventLog>, u16, CancellationGuard) {
+async fn served_as_a_service() -> (MessageBroker<MockLog>, u16, CancellationGuard) {
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
         .await
         .unwrap();
     let port = listener.local_addr().unwrap().port();
     let (log, _) = recording_log();
-    let broker = MessageBroker::new(log, format!("http://broker.test:{port}/mcp"), []);
+    let broker = MessageBroker::new(log, format!("http://broker.test:{port}/mcp"));
     let stop = tokio_util::sync::CancellationToken::new();
     tokio::spawn(serve(listener, broker.clone(), stop.clone()));
     (broker, port, stop.drop_guard())
@@ -335,10 +360,10 @@ async fn refuses_a_request_naming_another_host() {
 }
 
 /// A broker serving on the loopback, until the test ends.
-async fn served() -> (MessageBroker<MockEventLog>, CancellationGuard) {
+async fn served() -> (MessageBroker<MockLog>, CancellationGuard) {
     let (listener, url) = bind_loopback().await.unwrap();
     let (log, _) = recording_log();
-    let broker = MessageBroker::new(log, url, []);
+    let broker = MessageBroker::new(log, url);
     let stop = tokio_util::sync::CancellationToken::new();
     tokio::spawn(serve(listener, broker.clone(), stop.clone()));
     (broker, stop.drop_guard())

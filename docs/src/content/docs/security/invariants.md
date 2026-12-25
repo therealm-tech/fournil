@@ -74,9 +74,11 @@ whatever the test suite says.
   and the gateway's roles reach no table but the schema's version. `fournil migrate` refuses a
   component's role that is the owner, that can do more than its grants, or that serves another
   database ([Database roles](/architecture/components/#database-roles)).
-- **No component starts on a schema its build does not expect**: `fournil standalone` and
-  `fournil ui` refuse to start until `fournil migrate` has applied every migration of their build, and none
-  other.
+- **The event log is only appended to.** No component's role may change or delete an event, and a
+  reader that goes on from the last one it read misses none.
+- **No component starts on a schema its build does not expect**: the commands that connect as a
+  component refuse to start until `fournil migrate` has applied every migration of their build, and
+  none other.
 - **No run starts without the instance lock**: the runner refuses a start while the lock is
   lost, even in the middle of a tick.
 - **Only the loop of `fournil standalone` opens a model credential or a forge connection's

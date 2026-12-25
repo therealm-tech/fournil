@@ -467,6 +467,7 @@ dependencies = [
  "axum",
  "domain",
  "jiff 1.1.1",
+ "mockall",
  "rand",
  "reqwest",
  "rmcp",
@@ -1042,18 +1043,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "event-log-jsonl"
-version = "0.0.0"
-dependencies = [
- "domain",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "fallible-iterator"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1163,7 +1152,6 @@ dependencies = [
  "clap",
  "domain",
  "engine-pi",
- "event-log-jsonl",
  "forge-github",
  "forge-gitlab",
  "futures-util",
@@ -3841,6 +3829,7 @@ dependencies = [
  "jiff 1.1.1",
  "pem",
  "postgres-protocol",
+ "serde_json",
  "sha2",
  "sqlx",
  "tempfile",
@@ -4344,7 +4333,6 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "domain",
- "event-log-jsonl",
  "forge-github",
  "forge-gitlab",
  "hkdf",

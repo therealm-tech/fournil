@@ -28,7 +28,7 @@ flowchart TB
     snapshot --> view
     view --> api
   end
-  log[("events.jsonl")] -->|"read whole, then follow every 500 ms"| index
+  db -->|"event log: read whole, then followed"| index
   forges["forges"] -->|"every poll_interval"| puller["puller, in fournil standalone"]
   puller -->|"titles, states, pull requests, CI"| db
   db -->|"after each pass"| snapshot
@@ -41,24 +41,24 @@ flowchart TB
 
 ## The event log index
 
-The UI reads `events.jsonl` whole at start-up, then every half second reads the whole lines appended
-since: a last line with no newline yet waits for its end, a line that does not read is skipped, and
-a file shorter than what was read is read again from its start. Each line is kept once, as written:
-its attributes, its data whatever its type, those it does not know included, and the repository,
-ticket and run its data names. Beside it the index keeps what the answers need: each run from its
-`run.started`, with the profile it counted against, and its latest `run.ended`, which a restarted
-scheduler may record twice; for each ticket the title its latest run started with, which the forge's
-own wins over while the workspace holds its repository, so that a ticket closed before a restart
-keeps its title, the state its latest move left it in, its questions, the reason it was handed to a
-person, its branch and pull request; and who read each broker message. A query filters references to
-that memory and builds the answer of the page it returns only; a page of events stays put while the
-log grows by naming the newest event it counts. A run's cost is the one its end recorded: its
-tokens, and its dollars, or `n/a` when its model has no price. A sum of costs adds up the dollars of
-the runs with a price and the tokens of all of them apart, never one into the other, and counts the
-runs with no price. A cost is partial while a run it counts goes on or when a run ended before its
-engine reported what it spent. A ticket's profile is the one its counted label names while the forge
-tracks it, and the one its latest run counted against once it does not: the forges are read for the
-labels of tracked issues only, so a closed ticket keeps the profile it ran under.
+The UI reads the [event log](/architecture/state-and-events/#appending-and-reading) whole at
+start-up, then what is appended as soon as the database notifies it. A document that does not read
+is skipped. Each event is kept once, as written: its attributes, its data whatever its type, those
+it does not know included, and the repository, ticket and run its data names. Beside it the index
+keeps what the answers need: each run from its `run.started`, with the profile it counted against,
+and its latest `run.ended`, which a restarted scheduler may record twice; for each ticket the title
+its latest run started with, which the forge's own wins over while the workspace holds its
+repository, so that a ticket closed before a restart keeps its title, the state its latest move left
+it in, its questions, the reason it was handed to a person, its branch and pull request; and who
+read each broker message. A query filters references to that memory and builds the answer of the
+page it returns only; a page of events stays put while the log grows by naming the newest event it
+counts. A run's cost is the one its end recorded: its tokens, and its dollars, or `n/a` when its
+model has no price. A sum of costs adds up the dollars of the runs with a price and the tokens of
+all of them apart, never one into the other, and counts the runs with no price. A cost is partial
+while a run it counts goes on or when a run ended before its engine reported what it spent. A
+ticket's profile is the one its counted label names while the forge tracks it, and the one its
+latest run counted against once it does not: the forges are read for the labels of tracked issues
+only, so a closed ticket keeps the profile it ran under.
 
 ## What the forges said
 

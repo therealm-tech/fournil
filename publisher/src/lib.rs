@@ -21,7 +21,7 @@ use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{Bundle, CommitId, GitRemote, Manifest, RunEnd, RunId};
 use domain::ticket::{Issue, TicketId};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::git::{Clone, Rebased};
 
@@ -134,8 +134,13 @@ where
         }
     }
 
-    async fn record(&self, event: NewEvent) -> PortResult<()> {
-        self.events.append(&event).await.map(|_| ())
+    /// Records what the forge already did. A log that cannot take the event does not make it
+    /// fail: the caller would do it again, or find it done and miss that a rebased branch
+    /// needs its CI and its review again.
+    async fn record(&self, event: NewEvent) {
+        if let Err(error) = self.events.append(&event).await {
+            warn!(event_type = event.kind.type_name(), subject = event.kind.subject(), %error, "cannot append to the event log");
+        }
     }
 
     async fn lock(&self, repo: &RepoRef) -> tokio::sync::OwnedMutexGuard<()> {
@@ -218,7 +223,8 @@ where
                 tip: commit.0.clone(),
             },
         ))
-        .await
+        .await;
+        Ok(())
     }
 
     /// Publishes an author run that ended with `done`: its commits rebased on the default
@@ -281,7 +287,7 @@ where
                 url: pull_request.url.clone(),
             },
         ))
-        .await?;
+        .await;
         Ok(Publication::Opened(pull_request))
     }
 
@@ -371,7 +377,8 @@ where
                 verdict: verdict_name(verdict).to_owned(),
             },
         ))
-        .await
+        .await;
+        Ok(())
     }
 
     /// Enables the forge's native auto-merge, once the scheduler found every gate passing.
@@ -393,7 +400,8 @@ where
                 pull_request: pull_request.number,
             },
         ))
-        .await
+        .await;
+        Ok(())
     }
 
     /// Runs the CI again as it is, after the author found the failure was not the change's.
@@ -415,7 +423,8 @@ where
                 pull_request: pull_request.number,
             },
         ))
-        .await
+        .await;
+        Ok(())
     }
 }
 

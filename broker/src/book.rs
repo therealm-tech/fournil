@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use domain::event::{Event, EventId, EventKind, Payload, TicketMoved};
 use domain::ports::broker::BrokerMessage;
+use domain::ports::event_log::Position;
 use domain::ticket::TicketId;
 use uuid::Uuid;
 
@@ -26,9 +27,18 @@ pub struct Book {
     messages: Vec<Posted>,
     read: HashMap<TicketId, HashSet<EventId>>,
     let_go: HashMap<TicketId, jiff::Timestamp>,
+    /// How far in the log it read.
+    pub position: Position,
 }
 
 impl Book {
+    /// The types of the events it learns from.
+    pub const TYPES: &[&str] = &[
+        "tech.therealm.fournil.message.posted",
+        "tech.therealm.fournil.message.read",
+        "tech.therealm.fournil.ticket.moved",
+    ];
+
     pub fn apply(&mut self, event: &Event) {
         let Payload::Known(kind) = &event.payload else {
             return;
@@ -180,6 +190,19 @@ mod tests {
 
     fn texts(messages: &[BrokerMessage]) -> Vec<&str> {
         messages.iter().map(|m| m.text.as_str()).collect()
+    }
+
+    #[test]
+    fn asks_the_log_for_every_type_it_learns_from() {
+        let first = posted(1, 2, "first");
+
+        let types = [
+            first.type_name().to_owned(),
+            read(1, &[&first]).type_name().to_owned(),
+            let_go(2, 2).type_name().to_owned(),
+        ];
+
+        assert_eq!(Book::TYPES, types);
     }
 
     #[test]

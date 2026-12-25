@@ -48,7 +48,7 @@ sequenceDiagram
   S->>R: start, resume or cancel runs
   S->>P: publish, post a verdict, merge
   S->>L: append what it did
-  L-->>N: events a person must act on
+  N->>L: read what was appended
   N->>N: post to Slack, Discord or Teams
 ```
 
@@ -111,9 +111,15 @@ only sends: answers come back through the issue. A webhook URL is a credential, 
 agents, so they are escaped for each platform, and Discord messages allow no mention. An event of a
 type it does not know is skipped.
 
-The notifier is best-effort. Every webhook gets the message even when another fails, and a
-failed post is not retried; chat webhooks take no idempotency key, so an event delivered twice
-is posted twice. The event stays in the log and the state on the issue.
+It reads the [event log](/architecture/state-and-events/#appending-and-reading) in a task of its
+own, so neither a slow webhook nor a failing one holds back or fails an append. Its cursor is in the
+database: a restarted Fournil goes on after the last event the notifier took, what was appended
+while it was stopped included, and the first start begins at the end of the log.
+
+The notifier is best-effort. Every webhook gets the message even when another fails, and a failed
+post is not retried. Chat webhooks take no idempotency key, so the notifier moves its cursor past an
+event before it posts it: an event is never posted twice, and a crash in between loses its post. The
+event stays in the log and the state on the issue.
 
 ## Database
 
@@ -136,7 +142,7 @@ that migrated it.
 flowchart TB
   migrate["fournil migrate"] -->|"owner: migrations, roles, GRANT"| db[("PostgreSQL")]
   standalone["fournil standalone"] -->|"scheduler's role, UI's role"| db
-  ui["fournil ui"] -->|"UI's role"| db
+  ui["fournil ui, messages, events"] -->|"UI's role"| db
 ```
 
 Each component connects as a role of its own, `database.roles.<component>` in the
@@ -159,13 +165,17 @@ one transaction, it:
 - takes back every privilege each role holds on the schema's tables and sequences, then grants it
   those its component needs, and nothing else.
 
-`fournil standalone` holds a pool for each of the two components it runs that read the database:
-the scheduler's, which its purger shares, and the UI's; `fournil ui` holds the UI's alone. The UI writes the accounts, the workspaces, their providers,
-forge connections and profiles, and requests the purges of a deleted workspace; the scheduler
-reads the workspaces, their models and budgets, seals a credential again to the current public
-key, records what a forge says of a connection's credential and the alerts it sent for stuck
-tickets, marks a purge done, and keeps what the puller, which runs beside it, read of each ticket,
-for the UI to show. The other components reach the schema's version alone:
+`fournil standalone` holds a pool for each of the two components it runs that read the database: the
+scheduler's, which its purger shares, and the UI's; `fournil ui` holds the UI's alone. The UI writes
+the accounts, the workspaces, their providers, forge connections and profiles, and requests the
+purges of a deleted workspace; the scheduler reads the workspaces, their models and budgets, seals a
+credential again to the current public key, records what a forge says of a connection's credential
+and the alerts it sent for stuck tickets, marks a purge done, and keeps what the puller, which runs
+beside it, read of each ticket, for the UI to show. In `fournil standalone`, the
+puller, the publisher and the broker append to the event log as the scheduler's role, and the broker
+and the notifier read it as that role;
+the UI's role only reads it, and `fournil messages` and `fournil events` connect as the UI's. The
+other components' roles reach the schema's version alone:
 
 | Table | `ui` | `scheduler` | `puller`, `publisher`, `runner`, `broker`, `gateway` |
 | --- | --- | --- | --- |
@@ -190,6 +200,8 @@ for the UI to show. The other components reach the schema's version alone:
 | `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | |
 | `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | |
 | `observation_passes` | SELECT | SELECT, INSERT, UPDATE | |
+| `event_log` | SELECT | SELECT, INSERT (cloudevent) | |
+| `event_cursors` | | SELECT, INSERT, UPDATE (seq) | |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the

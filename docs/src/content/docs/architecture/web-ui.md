@@ -49,8 +49,8 @@ keeps what the answers need: each run from its `run.started`, with the profile i
 and its latest `run.ended`, which a restarted scheduler may record twice; for each ticket the title
 its latest run started with, which the forge's own wins over while the workspace holds its
 repository, so that a ticket closed before a restart keeps its title, the state its latest move left
-it in, its questions, the reason it was handed to a person, its branch and pull request; and who
-read each broker message. A query filters references to that memory and builds the answer of the
+it in, its questions, the reason it was handed to a person, the alert that it is blocked for too
+long, dropped once it leaves `blocked`, its branch and pull request; and who read each broker message. A query filters references to that memory and builds the answer of the
 page it returns only; a page of events stays put while the log grows by naming the newest event it
 counts. A run's cost is the one its end recorded: its tokens, and its dollars, or `n/a` when its
 model has no price. A sum of costs adds up the dollars of the runs with a price and the tokens of

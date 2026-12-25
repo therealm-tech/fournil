@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   attentionLabel,
-  boardOrder,
   countByGroup,
   groupOf,
+  inProgress,
   oldestAttention,
   stateDetail,
+  upNext,
 } from "./board";
 import { makeTicket, minutesAgo } from "./fake/data";
 
@@ -19,15 +20,24 @@ describe("groupOf", () => {
     ["ci", "ci"],
     ["review", "review"],
     ["merging", "review"],
-    ["spec-check", "queue"],
+    ["spec-check", "build"],
+    ["queued", "queue"],
     ["blocked", "queue"],
     ["merged", "merged"],
   ] as const)("puts a %s ticket in %s", (state, group) => {
-    expect(groupOf(state)?.id).toBe(group);
+    expect(groupOf({ state })?.id).toBe(group);
   });
 
   it("leaves a closed ticket off the Board", () => {
-    expect(groupOf("closed")).toBeUndefined();
+    expect(groupOf({ state: "closed" })).toBeUndefined();
+  });
+
+  it("puts a ticket blocked for too long with those that need a person", () => {
+    const attention = { reason: "stuck", questions: [], since: minutesAgo(5) } as const;
+
+    expect(groupOf({ state: "blocked", attention: { ...attention, questions: [] } })?.id).toBe(
+      "person",
+    );
   });
 });
 
@@ -45,18 +55,18 @@ describe("countByGroup", () => {
   });
 });
 
-describe("boardOrder", () => {
-  it("puts what waits on a person first, the blocked tickets last in the queue", () => {
+describe("inProgress", () => {
+  it("puts what waits on a person first and leaves out the tickets that wait their turn", () => {
     const tickets = [
-      makeTicket("api", 1, "merged", { state: "merged" }),
-      makeTicket("api", 2, "blocked", { state: "blocked", since: minutesAgo(90) }),
-      makeTicket("api", 3, "queued", { state: "queued", since: minutesAgo(10) }),
+      makeTicket("api", 1, "running", { state: "running" }),
+      makeTicket("api", 2, "blocked", { state: "blocked" }),
+      makeTicket("api", 3, "queued", { state: "queued" }),
       makeTicket("api", 4, "person", { state: "needs-human" }),
     ];
 
-    const order = [...tickets].sort(boardOrder).map((ticket) => ticket.title);
+    const order = inProgress(tickets).map((ticket) => ticket.title);
 
-    expect(order).toEqual(["person", "queued", "blocked", "merged"]);
+    expect(order).toEqual(["person", "running"]);
   });
 
   it("puts the older ticket first within a group", () => {
@@ -65,9 +75,23 @@ describe("boardOrder", () => {
       makeTicket("api", 2, "older", { state: "running", since: minutesAgo(50) }),
     ];
 
-    const order = [...tickets].sort(boardOrder).map((ticket) => ticket.title);
+    const order = inProgress(tickets).map((ticket) => ticket.title);
 
     expect(order).toEqual(["older", "recent"]);
+  });
+});
+
+describe("upNext", () => {
+  it("puts the ticket ready for the longest first, blocked or not", () => {
+    const tickets = [
+      makeTicket("api", 1, "recent", { state: "queued", readyAt: minutesAgo(5) }),
+      makeTicket("api", 2, "oldest", { state: "blocked", readyAt: minutesAgo(90) }),
+      makeTicket("api", 3, "older", { state: "ready", readyAt: minutesAgo(50) }),
+    ];
+
+    const order = upNext(tickets).map((ticket) => ticket.title);
+
+    expect(order).toEqual(["oldest", "older", "recent"]);
   });
 });
 
@@ -94,7 +118,32 @@ describe("stateDetail", () => {
     expect(stateDetail(ticket)).toBe("Budget spent");
   });
 
-  it("names the spec check of a queued ticket", () => {
+  it("names what stopped a ticket from its code rather than its long reason", () => {
+    const ticket = makeTicket("api", 1, "a", {
+      state: "needs-human",
+      attention: {
+        reason: "stopped",
+        questions: [],
+        detail: "Two profile labels, cheap and local: keep one.",
+        trigger: "profile_labels_conflict",
+        since: minutesAgo(5),
+      },
+    });
+
+    expect(stateDetail(ticket)).toBe("Two profile labels");
+  });
+
+  it("says a ticket that spent its budget gets no other attempt", () => {
+    const ticket = makeTicket("api", 1, "a", {
+      state: "ci",
+      budgetUsd: 3,
+      cost: { usd: 3.6, tokens: 10, unpricedRuns: 0, complete: true },
+    });
+
+    expect(stateDetail(ticket)).toBe("Over budget: no next attempt");
+  });
+
+  it("names the spec check of a ticket", () => {
     expect(stateDetail(makeTicket("api", 1, "a", { state: "spec-check" }))).toBe("Spec check");
   });
 

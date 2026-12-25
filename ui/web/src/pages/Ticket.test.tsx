@@ -26,12 +26,36 @@ describe("Ticket", () => {
     );
   });
 
-  it("lists its runs with their outcome", async () => {
+  it("lists its runs with their cost, the live one marked", async () => {
     renderAt(WEBHOOK);
 
     const runs = await screen.findByRole("region", { name: "Runs" });
 
-    expect(await within(runs).findByText(/running/)).toBeInTheDocument();
-    expect(within(runs).getByText(/done/)).toBeInTheDocument();
+    expect(await within(runs).findByText("live")).toBeInTheDocument();
+    expect(within(runs).getByText(/\$2\.56/)).toBeInTheDocument();
+  });
+
+  it("shows its spend against its budget, its attempts and its profile", async () => {
+    renderAt(WEBHOOK);
+
+    const spent = await screen.findByRole("region", { name: "Spent" });
+
+    expect(spent).toHaveTextContent("Budget$10Attempts2 of 4Profiledefaults");
+  });
+
+  it("says a ticket without a budget is unlimited", async () => {
+    renderAt(`/w/acme/tickets/${encodeURIComponent(ticketId("api", 144))}`);
+
+    const spent = await screen.findByRole("region", { name: "Spent" });
+
+    expect(spent).toHaveTextContent("BudgetUnlimited");
+  });
+
+  it("names the tickets it blocks", async () => {
+    renderAt(WEBHOOK);
+
+    const details = await screen.findByRole("region", { name: "Details" });
+
+    expect(await within(details).findByRole("link", { name: "worker #149" })).toBeInTheDocument();
   });
 });

@@ -691,6 +691,114 @@ async fn shows_the_questions_of_a_ticket_waiting_on_its_author() {
     assert_eq!(attention["questions"], json!(["Which currency?"]));
 }
 
+/// The alert that ticket 1 is blocked since 08:00, sent at 10:00.
+fn stuck(id: &str) -> LoggedEvent {
+    event(
+        id,
+        "ticket.stuck",
+        "2026-12-13T10:00:00Z",
+        &about(
+            "acme/shop",
+            1,
+            &json!({"blockedSince": "2026-12-13T08:00:00Z", "waitsOn": []}),
+        ),
+    )
+}
+
+#[tokio::test]
+async fn counts_a_ticket_blocked_for_too_long_among_those_waiting_on_a_person() {
+    let ui =
+        Fixture::new(vec![stuck("e1")]).forge(tracked(vec![issue(1, "t", TicketState::Blocked)]));
+
+    let page = ui
+        .body("/api/v1/workspaces/acme/tickets?attention=true")
+        .await;
+
+    assert_eq!(page["items"][0]["attention"]["reason"], "stuck");
+    assert_eq!(page["items"][0]["since"], "2026-12-13T08:00:00Z");
+}
+
+#[tokio::test]
+async fn drops_the_alert_of_a_ticket_no_longer_blocked() {
+    let ui = Fixture::new(vec![
+        stuck("e1"),
+        moved(
+            "e2",
+            1,
+            Some("queued"),
+            "prerequisites_met",
+            "2026-12-13T11:00:00Z",
+        ),
+        moved(
+            "e3",
+            1,
+            Some("blocked"),
+            "spec_passed",
+            "2026-12-13T11:30:00Z",
+        ),
+    ])
+    .forge(tracked(vec![issue(1, "t", TicketState::Blocked)]));
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(page["items"][0]["attention"], Value::Null);
+}
+
+#[tokio::test]
+async fn names_what_stopped_a_ticket_by_its_code() {
+    let ui = Fixture::new(vec![moved(
+        "e1",
+        1,
+        Some("needs-human"),
+        "profile_labels_conflict",
+        "2026-12-13T10:00:00Z",
+    )])
+    .forge(tracked(vec![issue(1, "t", TicketState::NeedsHuman)]));
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    assert_eq!(
+        page["items"][0]["attention"]["trigger"],
+        "profile_labels_conflict"
+    );
+}
+
+#[tokio::test]
+async fn waits_only_on_the_dependencies_not_merged() {
+    let mut blocked = issue(1, "t", TicketState::Blocked);
+    blocked.depends_on = vec![ticket(2), ticket(3)];
+    blocked.ready_at = Some("2026-12-13T07:00:00Z".parse().unwrap());
+    let ui = Fixture::new(Vec::new())
+        .forge(tracked(vec![blocked, issue(2, "t", TicketState::Running)]))
+        .forge(|forge| forge.set_status(ticket(3), DependencyStatus::Merged));
+
+    let page = ui
+        .body("/api/v1/workspaces/acme/tickets?state=blocked")
+        .await;
+
+    let ticket = &page["items"][0];
+    assert_eq!(ticket["waitsOn"], json!(["github:acme/shop#2"]));
+    assert_eq!(ticket["readyAt"], "2026-12-13T07:00:00Z");
+}
+
+#[tokio::test]
+async fn keeps_the_tickets_that_entered_their_state_since_the_time_asked_for() {
+    let ui = Fixture::new(vec![
+        moved("e1", 1, None, "issue_closed", "2026-12-01T10:00:00Z"),
+        moved("e2", 2, None, "issue_closed", "2026-12-12T10:00:00Z"),
+    ])
+    .forge(|forge| {
+        forge.set_status(ticket(1), DependencyStatus::Merged);
+        forge.set_status(ticket(2), DependencyStatus::Merged);
+    });
+
+    let page = ui
+        .body("/api/v1/workspaces/acme/tickets?state=merged&since=2026-12-06T12:00:00Z")
+        .await;
+
+    assert_eq!(ids(&page, "id"), ["github:acme/shop#2"]);
+}
+
 #[tokio::test]
 async fn shows_a_tickets_pull_request_and_its_ci_from_the_forge() {
     let ui = Fixture::new(Vec::new())

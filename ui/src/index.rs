@@ -14,6 +14,7 @@ pub use event::LoggedEvent;
 const TICKET_OBSERVED: &str = "tech.therealm.fournil.ticket.observed";
 const TICKET_MOVED: &str = "tech.therealm.fournil.ticket.moved";
 const TICKET_ESCALATED: &str = "tech.therealm.fournil.ticket.escalated";
+const TICKET_STUCK: &str = "tech.therealm.fournil.ticket.stuck";
 const TICKET_BUDGET_EXCEEDED: &str = "tech.therealm.fournil.ticket_budget.exceeded";
 const RUN_STARTED: &str = "tech.therealm.fournil.run.started";
 const RUN_ENDED: &str = "tech.therealm.fournil.run.ended";
@@ -121,6 +122,8 @@ pub struct TicketHistory {
     pub state: Option<StateChange>,
     pub questions: Option<(Vec<String>, jiff::Timestamp)>,
     pub escalation: Option<String>,
+    /// Set from the alert that it is blocked for too long until it leaves `blocked`.
+    pub stuck: Option<Stuck>,
     pub branch: Option<String>,
     pub pull_request: Option<u64>,
     pub needed_a_person: bool,
@@ -129,6 +132,12 @@ pub struct TicketHistory {
     /// The issue's title as its latest `run.started` gave it.
     pub title: Option<String>,
     pub last_event_at: Option<jiff::Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stuck {
+    pub blocked_since: Option<jiff::Timestamp>,
+    pub reported_at: jiff::Timestamp,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -163,6 +172,13 @@ impl TicketHistory {
             }
             TICKET_ESCALATED => {
                 self.escalation = event.text("reason").map(str::to_owned);
+                self.needed_a_person = true;
+            }
+            TICKET_STUCK => {
+                self.stuck = Some(Stuck {
+                    blocked_since: event.timestamp("blockedSince"),
+                    reported_at: event.time,
+                });
                 self.needed_a_person = true;
             }
             TICKET_BUDGET_EXCEEDED => self.needed_a_person = true,
@@ -201,10 +217,12 @@ impl TicketHistory {
             }
             _ => {}
         }
-        if self
-            .state
-            .as_ref()
-            .and_then(|s| s.to.as_deref())
+        let state = self.state.as_ref().map(|s| s.to.as_deref());
+        if state.is_some_and(|s| s != Some("blocked")) {
+            self.stuck = None;
+        }
+        if state
+            .flatten()
             .is_some_and(|s| STATES_NEEDING_A_PERSON.contains(&s))
         {
             self.needed_a_person = true;

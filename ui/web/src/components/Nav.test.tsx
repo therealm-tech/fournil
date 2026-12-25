@@ -8,7 +8,7 @@ describe("Nav", () => {
   it("counts the tickets that need a person", async () => {
     renderAt("/w/acme/runs");
 
-    expect(await screen.findByRole("link", { name: "Needs a person 3" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "Needs a person 5" })).toBeInTheDocument();
   });
 
   it("counts the live runs", async () => {
@@ -32,7 +32,7 @@ describe("Nav", () => {
     data.runs = data.runs.map((run) => ({ ...run, end: run.end ?? "finished" }));
     renderAt("/w/acme/history", data);
 
-    await screen.findByRole("link", { name: "Needs a person 3" });
+    await screen.findByRole("link", { name: "Needs a person 5" });
 
     expect(screen.getByRole("link", { name: "Runs" })).toBeInTheDocument();
   });

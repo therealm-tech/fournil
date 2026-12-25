@@ -1,5 +1,6 @@
+use domain::event::EventKind;
 use domain::repo::RepoRef;
-use domain::ticket::{IssueNumber, TicketId};
+use domain::ticket::{IssueNumber, TicketId, TicketState};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -19,6 +20,8 @@ pub struct LoggedEvent {
     pub run_id: Option<String>,
     /// The workspace a run or a broker message was charged to, when the event names one.
     pub workspace: Option<uuid::Uuid>,
+    /// Whether a person must act on it: what the notifier sends, and a pull request left for a
+    /// person to merge.
     pub needs_attention: bool,
 }
 
@@ -46,6 +49,9 @@ impl LoggedEvent {
     pub fn parse(document: Value) -> serde_json::Result<Self> {
         let needs_attention = match domain::event::Event::deserialize(&document) {
             Ok(event) => match event.payload {
+                domain::event::Payload::Known(EventKind::TicketMoved(moved)) => {
+                    moved.to.as_deref() == Some(TicketState::AwaitingMerge.as_str())
+                }
                 domain::event::Payload::Known(kind) => kind.needs_attention(),
                 domain::event::Payload::Unknown { .. } => false,
             },
@@ -131,6 +137,15 @@ mod tests {
         let document = document(
             r#"{"specversion":"1.0","id":"0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a72","source":"/fournil/scheduler","type":"tech.therealm.fournil.ticket.escalated","subject":"ticket/github:acme/shop#1","time":"2026-12-13T10:00:00Z","correlationid":"c","causationid":"c","data":{"forge":"github","repository":"acme/shop","issue":1,"runId":null,"reason":"attempts spent"}}"#,
         );
+
+        let event = LoggedEvent::parse(document).unwrap();
+
+        assert!(event.needs_attention);
+    }
+
+    #[test]
+    fn says_a_pull_request_left_for_a_person_to_merge_needs_one() {
+        let document = serde_json::json!({"specversion": "1.0", "id": "0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a73", "source": "/fournil/scheduler", "type": "tech.therealm.fournil.ticket.moved", "subject": "ticket/github:acme/shop#1", "time": "2026-12-13T10:00:00Z", "correlationid": "c", "causationid": "c", "data": {"forge": "github", "repository": "acme/shop", "issue": 1, "runId": null, "version": 1, "from": "review", "trigger": "approved", "to": "awaiting-merge"}});
 
         let event = LoggedEvent::parse(document).unwrap();
 

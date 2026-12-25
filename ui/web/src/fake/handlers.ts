@@ -782,6 +782,7 @@ export function createHandlers(data: FakeData) {
       const states = oneOf(url, "state");
       const repositories = oneOf(url, "repositoryId");
       const profiles = oneOf(url, "profileName");
+      const since = url.searchParams.get("since");
       const q = url.searchParams.get("q")?.toLowerCase().replace(/^#/, "");
       const tickets = data.tickets.filter(
         (t) =>
@@ -789,6 +790,7 @@ export function createHandlers(data: FakeData) {
           repositories(t.repositoryId) &&
           states(t.state) &&
           profiles(t.profileName ?? "defaults") &&
+          (since === null || (t.since ?? "") >= since) &&
           (!q || (t.title ?? "").toLowerCase().includes(q) || String(t.issue) === q) &&
           (attention === undefined ||
             (t.attention !== null && t.attention !== undefined) === attention),

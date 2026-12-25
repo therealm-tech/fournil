@@ -1715,6 +1715,17 @@ mod running {
     }
 
     #[tokio::test]
+    async fn starts_no_author_beside_a_run_going_since_before_the_last_ready() {
+        let world = running()
+            .runs([run("earlier", Role::Author, -60, None)])
+            .alive("earlier");
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.opened, []);
+    }
+
+    #[tokio::test]
     async fn resumes_the_session_of_a_run_that_died_with_fournil() {
         let world = running().runs([run("a1", Role::Author, 1, None)]);
 
@@ -2148,6 +2159,17 @@ mod review {
             .runs([done_run("a1", 1)])
     }
 
+    fn changes_requested_during_a_review() -> World {
+        let mut pr = pull_request(CiStatus::Green);
+        pr.change_requests = vec![change_request(30, vec![])];
+        let mut world = World::new()
+            .with(with_pull_request(observed(1, TicketState::Review), pr))
+            .runs([done_run("a1", 1), run("r1", Role::Reviewer, 10, None)])
+            .alive("r1");
+        world.active_later = Some(vec![]);
+        world
+    }
+
     #[tokio::test]
     async fn starts_a_review_with_what_is_left_of_the_budget() {
         let world = in_review();
@@ -2161,18 +2183,24 @@ mod review {
     }
 
     #[tokio::test]
-    async fn keeps_a_person_s_change_request_until_the_review_going_ends() {
-        let mut pr = pull_request(CiStatus::Green);
-        pr.change_requests = vec![change_request(30, vec![])];
-        let world = World::new()
-            .with(with_pull_request(observed(1, TicketState::Review), pr))
-            .runs([done_run("a1", 1), run("r1", Role::Reviewer, 10, None)])
-            .alive("r1");
+    async fn stops_the_review_going_when_a_person_requests_changes() {
+        let world = changes_requested_during_a_review();
 
         let calls = world.tick().await;
 
+        assert_eq!(calls.cancelled, [RunId("r1".into())]);
         assert_eq!(calls.labels, []);
-        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.opened, []);
+    }
+
+    #[tokio::test]
+    async fn sends_a_person_s_change_request_to_the_author_the_pass_after_the_review_stopped() {
+        let world = changes_requested_during_a_review();
+
+        let calls = world.ticks(2).await;
+
+        assert_eq!(calls.label(), Some(TicketState::Running));
+        assert_eq!(calls.started_one().role, Role::Author);
     }
 
     #[tokio::test]

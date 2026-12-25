@@ -468,7 +468,7 @@ where
         role: Role,
     ) -> PortResult<Result<Grant, NoRun>> {
         // What that run will have spent by its end is not known: both would get what it has left.
-        if history.is_going() {
+        if !history.going().is_empty() {
             return Ok(Err(NoRun::Wait));
         }
         let plan = tick.plan();

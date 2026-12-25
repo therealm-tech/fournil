@@ -1083,7 +1083,8 @@ where
     }
 
     /// What every state with a pull request checks first: a merge ends the ticket, and a
-    /// person's new change request sends it back to its author. `None` once it has moved.
+    /// person's new change request sends it back to its author, a pass after the review it stops
+    /// if one is going. `None` once it has moved or waits for that pass.
     async fn pull_request<'t>(
         &mut self,
         tick: &mut Tick<'_>,
@@ -1121,6 +1122,13 @@ where
             .iter()
             .any(|c| since.is_none_or(|since| c.submitted_at > since));
         if requested {
+            if !history.going().is_empty() {
+                for run in history.going() {
+                    info!(ticket = %ticket.issue.ticket, run = %run.run, "a person requested changes, stopping the run going");
+                    self.ports.runner.cancel(&run.run).await?;
+                }
+                return Ok(None);
+            }
             let back = Loop {
                 from: state,
                 trigger: |allowance| Trigger::ChangesRequested {

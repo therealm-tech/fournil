@@ -2,7 +2,7 @@ version: 2
 clients: all
 repos:
   - repo: https://github.com/leroyguillaume/skills
-    revision: 1004c4bdc021da2979f9ac5600f0cc93a06cc2c1  # main
+    revision: f1439318a793affcc2c583eb2106703687eb91ba  # main
     skills:
       - path: api-conventions
       - path: architecture-conventions

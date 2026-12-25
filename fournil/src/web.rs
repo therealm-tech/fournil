@@ -4,14 +4,12 @@ use std::error::Error;
 use std::future::Future;
 use std::path::Path;
 
-use artifact_store_local::LocalArtifactStore;
 use domain::config::OperatorConfig;
 use store_postgres::accounts::Accounts;
 
 use crate::{config, standalone};
 
-/// Serves the UI from what `fournil standalone` keeps in the state directory and the accounts
-/// of the database, until `shutdown`.
+/// Serves the UI from what `fournil standalone` keeps in the database, until `shutdown`.
 pub async fn serve_alone(
     config_file: &Path,
     args: ui::Args,
@@ -20,14 +18,7 @@ pub async fn serve_alone(
     let config = config::load(config_file)?;
     let database =
         store_postgres::Database::connect(&config.database, domain::config::Component::Ui).await?;
-    let artifacts_dir = config.state_dir.join("artifacts");
-    let artifacts = LocalArtifactStore::new(&artifacts_dir).map_err(|error| {
-        format!(
-            "cannot open the artifact store {}: {error}",
-            artifacts_dir.display()
-        )
-    })?;
-    serve(config, artifacts, database.accounts(), args, shutdown).await?;
+    serve(config, database.accounts(), args, shutdown).await?;
     Ok(())
 }
 
@@ -38,7 +29,6 @@ pub async fn serve_alone(
 /// What `ui::serve` refuses or fails on.
 pub async fn serve(
     config: OperatorConfig,
-    artifacts: LocalArtifactStore,
     accounts: Accounts,
     args: ui::Args,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -47,7 +37,7 @@ pub async fn serve(
         program: config.runner.local.pi.program.clone(),
         env: standalone::pricing_env(&config),
     };
-    ui::serve(args, config, &catalogue, artifacts, accounts, shutdown).await
+    ui::serve(args, config, &catalogue, accounts, shutdown).await
 }
 
 /// pi's catalogue of Anthropic models, which the model provider pages offer.
@@ -104,7 +94,6 @@ mod tests {
         let Command::Ui(args) = cli.command else {
             panic!("not the ui subcommand: {:?}", cli.command);
         };
-        let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
 
         let ask = async {
@@ -123,7 +112,6 @@ mod tests {
         let (served, answer) = tokio::join!(
             serve(
                 config,
-                artifacts,
                 Accounts::new(as_component(&pool, Component::Ui).await),
                 args,
                 async {

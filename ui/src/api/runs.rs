@@ -2,6 +2,7 @@ use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
 use axum::Json;
 use axum::extract::{Path, Query, State};
+use domain::ports::artifacts::ArtifactStore as _;
 use domain::run::RunId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,8 +14,9 @@ use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::Run;
 use crate::state::AppState;
-use crate::transcript::{self, TranscriptFile};
+use crate::transcript::{self, Transcript};
 use crate::view::{Spent, list, repository_id, ticket_id};
+use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::workspaces::WorkspaceRole;
 
 /// One run of an agent on a ticket.
@@ -225,29 +227,19 @@ async fn get_run(
     }))
 }
 
-/// Where the run's transcript is, once its engine named the session.
-pub async fn transcript_path(state: &AppState, run: &str) -> Option<std::path::PathBuf> {
+/// The run's transcript, once its engine named the session and the store has some of it.
+pub async fn transcript(state: &AppState, run: &str) -> Option<Transcript<PgArtifactStore>> {
     let session = state.manifest(run).await?.session?;
-    let engine = match state.artifacts().engine_state_path(&RunId(run.to_owned())) {
-        Ok(engine) => engine,
+    let run = RunId(run.to_owned());
+    let files = match state.artifacts().state_files(&run).await {
+        Ok(files) => files,
         Err(error) => {
-            tracing::warn!(run, %error, "no engine state for the run");
+            tracing::warn!(%run, %error, "cannot look for the run's transcript");
             return None;
         }
     };
-    let located =
-        tokio::task::spawn_blocking(move || transcript::locate(&engine, &session.0)).await;
-    match located {
-        Ok(Ok(path)) => path,
-        Ok(Err(error)) => {
-            tracing::warn!(run, %error, "cannot look for the run's transcript");
-            None
-        }
-        Err(error) => {
-            tracing::warn!(run, %error, "looking for the run's transcript failed");
-            None
-        }
-    }
+    let file = transcript::locate(files, &session.0)?;
+    Some(Transcript::new(state.artifacts().clone(), run, file))
 }
 
 async fn get_transcript(
@@ -259,21 +251,14 @@ async fn get_transcript(
     seat.require(WorkspaceRole::Member)?;
     page.validate()?;
     let run = visible(&state, &seat, &path.run_id)?;
-    let Some(file) = transcript_path(&state, &run.id).await else {
+    let Some(mut transcript) = transcript(&state, &run.id).await else {
         tracing::debug!(run = run.id, "the run has no transcript");
         return Ok(Json(page.page(Vec::new(), |e| e)));
     };
-    tracing::debug!(run = run.id, path = %file.display(), "reading a transcript");
-    let entries = tokio::task::spawn_blocking(move || TranscriptFile::new(file).read_new())
-        .await
-        .map_err(|error| {
-            tracing::warn!(run = run.id, %error, "reading the transcript failed");
-            ApiError::NotFound(format!("transcript of run {}", run.id))
-        })?
-        .map_err(|error| {
-            tracing::warn!(run = run.id, %error, "cannot read the transcript");
-            ApiError::NotFound(format!("transcript of run {}", run.id))
-        })?;
+    let entries = transcript.read_new().await.map_err(|error| {
+        tracing::warn!(run = run.id, %error, "cannot read the transcript");
+        ApiError::NotFound(format!("transcript of run {}", run.id))
+    })?;
     Ok(Json(page.page(entries, |e| e)))
 }
 

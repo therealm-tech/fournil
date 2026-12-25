@@ -9,6 +9,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use domain::config::{Component, DatabaseConfig, RoleConfig};
 use sqlx::postgres::PgPoolOptions;
@@ -37,6 +38,15 @@ pub async fn as_component(pool: &PgPool, component: Component) -> PgPool {
         .clone()
         .options([("role", role.as_str())]);
     PgPoolOptions::new().connect_with(options).await.unwrap()
+}
+
+/// A pool on no server, for a test that never reaches the database: a query fails at once.
+#[must_use]
+pub fn unreachable() -> PgPool {
+    PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(50))
+        .connect_lazy("postgres://fournil@127.0.0.1:1/fournil")
+        .unwrap()
 }
 
 /// Roles of names no other test uses, since roles span the server the tests share, dropped

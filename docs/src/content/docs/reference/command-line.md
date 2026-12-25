@@ -12,7 +12,7 @@ the option on the command line wins over the variable.
 | --- | --- |
 | `fournil migrate` | Brings the database to the schema of this build and gives each component its role, then exits. See [Deploy Fournil](/operate/deploy/#migrating-the-database). |
 | `fournil standalone` | Runs every component in one process, the web UI included: it reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/operate/deploy/). |
-| `fournil ui` | Serves the web UI and its API alone, from the state directory and the database a `fournil standalone` keeps. See [Serve the web UI](/operate/web-ui/). |
+| `fournil ui` | Serves the web UI and its API alone, from the database a `fournil standalone` keeps. See [Serve the web UI](/operate/web-ui/). |
 | `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/use/tickets-from-your-agent/). |
 | `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, which `fournil standalone` drives. See [the Kubernetes mode](/modes/kubernetes/). |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |

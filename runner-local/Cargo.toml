@@ -17,9 +17,11 @@ tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-artifact-store-local = { path = "../artifact-store-local" }
 domain = { path = "../domain", features = ["mock"] }
+sqlx.workspace = true
+store-postgres = { path = "../store-postgres", features = ["testing"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 uuid.workspace = true
 

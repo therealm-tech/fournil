@@ -355,6 +355,12 @@ impl Accounts {
         crate::event_log::PgEventLog::new(self.pool.clone())
     }
 
+    /// What each run left, on the same database.
+    #[must_use]
+    pub fn artifacts(&self) -> crate::artifacts::PgArtifactStore {
+        crate::artifacts::PgArtifactStore::new(self.pool.clone())
+    }
+
     /// What the forges last said of the tickets, on the same database.
     #[must_use]
     pub fn observations(&self) -> crate::observations::Observations {

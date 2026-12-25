@@ -28,7 +28,7 @@ const MCP_CONFIG: &str = "mcp.json";
 /// The name the broker's MCP server goes by, which prefixes its tools.
 const BROKER_SERVER: &str = "fournil";
 /// The run's broker token, which `mcp.json` reads from the environment so that it never lands
-/// in the artifact store.
+/// on disk.
 const BROKER_TOKEN: &str = "FOURNIL_BROKER_TOKEN";
 /// The models of the run, in its agent directory: its provider, reached through fournil's model
 /// gateway.
@@ -36,7 +36,7 @@ const MODELS_CONFIG: &str = "models.json";
 /// The provider pi knows a workspace's OpenAI-compatible endpoint by.
 const ENDPOINT_PROVIDER: &str = "fournil-endpoint";
 /// The run's gateway token for an endpoint, which `models.json` reads from the environment so
-/// that it never lands in the artifact store.
+/// that it never lands on disk.
 const ENDPOINT_KEY: &str = "FOURNIL_MODEL_API_KEY";
 const ANTHROPIC: &str = "anthropic";
 const ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";

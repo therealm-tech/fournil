@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use artifact_store_local::LocalArtifactStore;
 use bollard::Docker;
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{CreateContainerOptionsBuilder, ListContainersOptionsBuilder};
@@ -26,6 +25,8 @@ use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
 use runner_docker::{Containers, ContainersConfig, ContainersError, DockerRunner, container};
 use runner_local::LocalRunnerConfig;
+use sqlx::PgPool;
+use store_postgres::artifacts::PgArtifactStore;
 
 const INSTANCE: &str = "fournil-test";
 const RUNS: &str = "fournil-runs";
@@ -36,7 +37,7 @@ const CREDENTIAL: &str = "FOURNIL_TEST_CREDENTIAL";
 /// The variable the engine of every test run takes its gateway token from.
 const MODEL_KEY: &str = "FOURNIL_TEST_MODEL_KEY";
 
-type TestRunner = DockerRunner<MockEngine, LocalArtifactStore, MockBroker, MockModelGateway>;
+type TestRunner = DockerRunner<MockEngine, PgArtifactStore, MockBroker, MockModelGateway>;
 
 /// The Docker host at `$FOURNIL_TEST_DOCKER_HOST`, refused unless it holds the networks made
 /// for these tests: they create and remove containers.
@@ -116,6 +117,9 @@ fn engine(script: &str) -> MockEngine {
             stdin: Some("the ticket".into()),
             files: Vec::new(),
         });
+    engine
+        .expect_holds_session()
+        .returning(|path, _| path == Path::new(PROBE));
     engine.expect_reader().returning(|_| {
         let mut reader = MockStreamReader::new();
         reader
@@ -126,15 +130,18 @@ fn engine(script: &str) -> MockEngine {
     engine
 }
 
+/// The file of the engine's state its session is, which the store keeps.
+const PROBE: &str = "probe";
+
 struct Fixture {
     dir: tempfile::TempDir,
     target: PathBuf,
     base: CommitId,
-    artifacts: LocalArtifactStore,
+    artifacts: PgArtifactStore,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(pool: PgPool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("forge/shop");
         std::fs::create_dir_all(&target).unwrap();
@@ -143,7 +150,7 @@ impl Fixture {
         git(&target, &["add", "."]);
         git(&target, &["commit", "--quiet", "--message", "README.md"]);
         let base = CommitId(git(&target, &["rev-parse", "HEAD"]));
-        let artifacts = LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
+        let artifacts = PgArtifactStore::new(pool);
         Self {
             dir,
             target,
@@ -242,25 +249,25 @@ impl Fixture {
 
     /// Runs `script` in a run container; returns what it wrote to `$STATE/probe`.
     async fn probe(&self, run: &str, script: &str) -> String {
-        self.run(run, &format!("{{ {script} ; }} > \"$STATE/probe\" 2>&1"))
-            .await;
-        let state = self
+        self.run(
+            run,
+            &format!("{{ {script} ; }} > \"$STATE/{PROBE}\" 2>&1; echo done"),
+        )
+        .await;
+        let probe = self
             .artifacts
-            .engine_state_dir(&RunId(run.into()))
+            .read_state(&RunId(run.into()), Path::new(PROBE), 0)
             .await
             .unwrap();
-        std::fs::read_to_string(state.join("probe"))
-            .unwrap_or_default()
-            .trim()
-            .to_owned()
+        String::from_utf8_lossy(&probe).trim().to_owned()
     }
 }
 
 /// A shell function `reach <host> <port>` printing `open` or `closed`.
 const REACH: &str = r#"reach() { timeout 3 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null && echo open || echo closed; }"#;
 
-async fn reach(run: &str, host: &str, port: u16) -> String {
-    Fixture::new()
+async fn reach(pool: PgPool, run: &str, host: &str, port: u16) -> String {
+    Fixture::new(pool)
         .probe(run, &format!("{REACH}; reach {host} {port}"))
         .await
 }
@@ -342,10 +349,10 @@ async fn removes_the_containers_a_previous_instance_left() {
     );
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn bundles_the_commits_the_agent_made_in_its_container() {
-    let fx = Fixture::new();
+async fn bundles_the_commits_the_agent_made_in_its_container(pool: PgPool) {
+    let fx = Fixture::new(pool);
     let script = "echo change > f.txt && git add f.txt && git commit --quiet --message change \
                   && echo done";
 
@@ -359,10 +366,10 @@ async fn bundles_the_commits_the_agent_made_in_its_container() {
     assert!(manifest.bundle.is_some_and(|b| b.base == fx.base));
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn removes_the_container_once_the_run_ends() {
-    let fx = Fixture::new();
+async fn removes_the_container_once_the_run_ends(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     fx.run("cleanup", "echo done").await;
 
@@ -370,10 +377,10 @@ async fn removes_the_container_once_the_run_ends() {
     assert!(left.is_empty(), "containers left: {left:?}");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn runs_as_an_unprivileged_user_with_no_capability() {
-    let fx = Fixture::new();
+async fn runs_as_an_unprivileged_user_with_no_capability(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -389,10 +396,10 @@ async fn runs_as_an_unprivileged_user_with_no_capability() {
     );
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn cannot_write_to_its_root_filesystem() {
-    let fx = Fixture::new();
+async fn cannot_write_to_its_root_filesystem(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -404,10 +411,10 @@ async fn cannot_write_to_its_root_filesystem() {
     assert_eq!(probe, "refused");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn mounts_nothing_but_its_own_directories() {
-    let fx = Fixture::new();
+async fn mounts_nothing_but_its_own_directories(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -419,10 +426,10 @@ async fn mounts_nothing_but_its_own_directories() {
     assert_eq!(probe, "/fournil\n/tmp");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn gives_the_engine_its_credential() {
-    let fx = Fixture::new();
+async fn gives_the_engine_its_credential(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -434,10 +441,10 @@ async fn gives_the_engine_its_credential() {
     assert_eq!(probe, "set");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn gives_the_engine_its_gateway_token() {
-    let fx = Fixture::new();
+async fn gives_the_engine_its_gateway_token(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -449,10 +456,10 @@ async fn gives_the_engine_its_gateway_token() {
     assert_eq!(probe, "set");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn resolves_names() {
-    let fx = Fixture::new();
+async fn resolves_names(pool: PgPool) {
+    let fx = Fixture::new(pool);
 
     let probe = fx
         .probe(
@@ -464,52 +471,52 @@ async fn resolves_names() {
     assert_eq!(probe, "resolved");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn reaches_the_internet() {
-    let reached = reach("internet", "example.com", 443).await;
+async fn reaches_the_internet(pool: PgPool) {
+    let reached = reach(pool, "internet", "example.com", 443).await;
 
     assert_eq!(reached, "open");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn reaches_the_broker_on_its_port() {
-    let reached = reach("broker", HOST, 7070).await;
+async fn reaches_the_broker_on_its_port(pool: PgPool) {
+    let reached = reach(pool, "broker", HOST, 7070).await;
 
     assert_eq!(reached, "open");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn reaches_the_model_gateway_on_its_port() {
-    let reached = reach("gateway", HOST, 7080).await;
+async fn reaches_the_model_gateway_on_its_port(pool: PgPool) {
+    let reached = reach(pool, "gateway", HOST, 7080).await;
 
     assert_eq!(reached, "open");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn cannot_reach_the_host_on_another_port() {
-    let reached = reach("host-port", HOST, 7071).await;
+async fn cannot_reach_the_host_on_another_port(pool: PgPool) {
+    let reached = reach(pool, "host-port", HOST, 7071).await;
 
     assert_eq!(reached, "closed");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn cannot_reach_the_docker_api() {
-    let reached = reach("docker-api", HOST, 2375).await;
+async fn cannot_reach_the_docker_api(pool: PgPool) {
+    let reached = reach(pool, "docker-api", HOST, 2375).await;
 
     assert_eq!(reached, "closed");
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn cannot_reach_the_database() {
+async fn cannot_reach_the_database(pool: PgPool) {
     let (ip, port) = database().await;
 
-    let reached = reach("database", &ip, port).await;
+    let reached = reach(pool, "database", &ip, port).await;
 
     assert_eq!(reached, "closed");
 }
@@ -555,12 +562,12 @@ async fn peer() -> String {
     address(name, RUNS).await
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn cannot_reach_another_container_of_its_network() {
+async fn cannot_reach_another_container_of_its_network(pool: PgPool) {
     let ip = peer().await;
 
-    let reached = reach("peer", &ip, 9418).await;
+    let reached = reach(pool, "peer", &ip, 9418).await;
 
     assert_eq!(reached, "closed");
 }

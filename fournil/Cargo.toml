@@ -7,7 +7,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-artifact-store-local = { path = "../artifact-store-local" }
 broker = { path = "../broker" }
 clap.workspace = true
 domain = { path = "../domain" }

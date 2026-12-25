@@ -21,20 +21,21 @@ pages it concerns explain the design it follows from.
   opens every stored model credential and, in the Docker mode, the engine's socket: a flaw in the
   UI or its API that runs code reaches all of them, and the engine is root on the host with a
   rootful Docker. `fournil ui` as a process of its own holds the public key and the configuration,
-  but neither the forge credentials, the engine, the runs' tokens nor the private key; it runs on
-  the machine of `fournil standalone`, whose state directory it reads, so whoever takes that
-  machine reaches the private key and the forge credentials as well. Everything a person reaches goes through a session or an API token, and the listener
+  but neither the forge credentials, the engine, the runs' tokens nor the private key; run on
+  another machine than `fournil standalone`, it keeps whoever takes that machine away from them
+  too. Everything a person reaches goes through a session or an API token, and the listener
   is on the loopback unless `--listen` says otherwise.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
   ticket. The instance lock keeps a second `fournil standalone` on the same database off, from any
-  machine, but not one on another database sharing the state directory. An instance notices it
+  machine, but not one on another database sharing the state directory, where each start removes
+  the workspaces of the runs the other has going. An instance notices it
   lost the lock at its next check, up to six seconds later: if the server ended its session and
   another instance took the lock in that window, both may start a run. An instance that takes
   the lock over from another machine does not see the runs the other left going, and resumes
   their sessions beside them.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
-  workspace, and reads the titles of all their tickets and the event log, their agents' messages and
-  questions included; the scheduler's reads every workspace's sealed model credentials: what keeps
+  workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
+  event log, their agents' messages and questions included; the scheduler's reads every workspace's sealed model credentials: what keeps
   one workspace from another's rows is the code of the component, not the database.
 - **Any role of the database can stop the factory.** PostgreSQL puts no privilege on advisory
   locks: a component taken over, the web UI's included, can keep the event log's lock while its
@@ -45,6 +46,12 @@ pages it concerns explain the design it follows from.
   server's: any role of any of its databases that fills it makes the appends fail alike.
 - **A closed ticket's title stays in the database** while a workspace holds its repository, with
   the rest of what the forge last said of it, unless the forge no longer has the issue.
+- **What a run left is kept until its workspace is deleted.** Its manifest, its bundle, up to
+  512 MiB, and its transcript, up to 256 MiB, stay in the database, which grows with each run, and
+  in its backups: no setting makes them expire, and no quota keeps one workspace's agents from filling
+  the disk that the accounts, the event log and the instance lock need too.
+- **A run in a container or a pod killed with Fournil loses its session.** Its transcript reaches
+  the database when the run ends or Fournil stops; the local runner's, every second.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
   newer `fournil migrate` comes goes on with the schema it started on until it stops.
 - **`fournil standalone` holds two roles.** It runs the web UI and the scheduler in one process,

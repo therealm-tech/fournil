@@ -10,6 +10,7 @@ use axum::response::IntoResponse;
 use axum::response::sse::{Event, Sse};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use store_postgres::artifacts::PgArtifactStore;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
@@ -22,7 +23,7 @@ use crate::access::Seat;
 use crate::error::ApiError;
 use crate::index::Run;
 use crate::state::AppState;
-use crate::transcript::TranscriptFile;
+use crate::transcript::Transcript;
 
 /// One message of the update stream: the SSE event's name is `kind`, its data the JSON of
 /// the rest.
@@ -112,7 +113,7 @@ struct Follower {
     run: Option<String>,
     next: usize,
     cursor: Cursor,
-    transcript: Option<TranscriptFile>,
+    transcript: Option<Transcript<PgArtifactStore>>,
     sender: mpsc::Sender<Result<Event, Infallible>>,
 }
 
@@ -160,29 +161,12 @@ impl Follower {
             return true;
         };
         if self.transcript.is_none() {
-            let Some(path) = runs::transcript_path(&self.state, &run).await else {
-                return true;
-            };
-            tracing::debug!(run, path = %path.display(), "following a transcript");
-            self.transcript = Some(TranscriptFile::new(path));
+            self.transcript = runs::transcript(&self.state, &run).await;
         }
-        let Some(mut file) = self.transcript.take() else {
+        let Some(transcript) = &mut self.transcript else {
             return true;
         };
-        let read = tokio::task::spawn_blocking(move || {
-            let entries = file.read_new();
-            (file, entries)
-        })
-        .await;
-        let (file, entries) = match read {
-            Ok(read) => read,
-            Err(error) => {
-                tracing::warn!(run, %error, "reading the transcript failed");
-                return true;
-            }
-        };
-        self.transcript = Some(file);
-        let entries = match entries {
+        let entries = match transcript.read_new().await {
             Ok(entries) => entries,
             Err(error) => {
                 tracing::warn!(run, %error, "cannot read the transcript");
@@ -265,18 +249,13 @@ impl Follower {
 
 /// How many entries the run's transcript holds now: where a new stream starts it.
 async fn transcript_length(state: &AppState, run: &str) -> u64 {
-    let Some(path) = runs::transcript_path(state, run).await else {
+    let Some(mut transcript) = runs::transcript(state, run).await else {
         return 0;
     };
-    let read = tokio::task::spawn_blocking(move || TranscriptFile::new(path).read_new()).await;
-    match read {
-        Ok(Ok(entries)) => entries.last().map_or(0, |e| e.index + 1),
-        Ok(Err(error)) => {
-            tracing::warn!(run, %error, "cannot read the transcript");
-            0
-        }
+    match transcript.read_new().await {
+        Ok(entries) => entries.last().map_or(0, |e| e.index + 1),
         Err(error) => {
-            tracing::warn!(run, %error, "reading the transcript failed");
+            tracing::warn!(run, %error, "cannot read the transcript");
             0
         }
     }

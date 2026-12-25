@@ -194,7 +194,7 @@ impl<E: Exec, C: Cleanup> ContainerPlace<E, C> {
         Ok(CommitId(tip))
     }
 
-    /// Copies the engine's state from the container into the artifact store, the output
+    /// Copies the engine's state from the container into the run's directory, the output
     /// fournil itself copied kept.
     async fn collect_state(&self) -> Result<usize, String> {
         let archive = self.ready.run_dir.join("engine.tar");

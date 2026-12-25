@@ -7,6 +7,7 @@ pub mod host;
 mod local;
 mod prepare;
 mod process;
+mod session;
 mod tree;
 
 use std::collections::HashMap;
@@ -28,6 +29,7 @@ use domain::run::{Bundle, Manifest, MirrorHead, RunEnd, RunId, RunInput, RunSpec
 use domain::ticket::TicketId;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
+use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
@@ -37,9 +39,21 @@ pub use crate::env::Env;
 pub use crate::git::{Git, GitError};
 use crate::host::{BundleError, Host, Layout, Place, Process, STDOUT_LOG};
 pub use crate::local::{Directory, MiseError, Processes};
+use crate::session::Recorder;
 
 const RUNS: &str = "runs";
 const BUNDLE: &str = "bundle";
+/// The engine's state in a run's directory, gone with it: the store keeps the session.
+const ENGINE: &str = "engine";
+/// How long storing what a run leaves waits before each new try, when the store fails.
+const STORE_RETRIES: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(5),
+    Duration::from_secs(20),
+];
+/// How long one write of what a run leaves may take, its new tries included, and restoring a
+/// session: the scheduler waits for the runs it cancels and for those it starts.
+const STORE_DEADLINE: Duration = Duration::from_secs(90);
 /// How long closing a run's access to its model waits before each new try.
 const CLOSE_RETRIES: [Duration; 2] = [Duration::from_millis(500), Duration::from_secs(2)];
 /// How much of a failing command's output a reason keeps.
@@ -181,6 +195,38 @@ async fn remove_dir(dir: PathBuf) {
         Ok(Err(error)) => warn!(%error, "cannot remove a run directory"),
         Err(error) => warn!(%error, "cannot remove a run directory"),
     }
+}
+
+/// Tries `store` again while it fails for a while, within `STORE_DEADLINE`: what a run leaves
+/// exists nowhere else once its directory is removed.
+async fn insist<T, F>(run: &RunId, store: impl Fn() -> F + Send) -> PortResult<T>
+where
+    T: Send,
+    F: Future<Output = PortResult<T>> + Send,
+{
+    let mut retries = STORE_RETRIES.iter();
+    within_deadline(async {
+        loop {
+            match store().await {
+                Err(PortError::Transient(error)) if let Some(delay) = retries.next() => {
+                    warn!(%run, %error, "cannot store what the run left yet, trying again");
+                    tokio::time::sleep(*delay).await;
+                }
+                stored => return stored,
+            }
+        }
+    })
+    .await
+}
+
+async fn within_deadline<T>(work: impl Future<Output = PortResult<T>>) -> PortResult<T> {
+    tokio::time::timeout(STORE_DEADLINE, work)
+        .await
+        .unwrap_or_else(|_| {
+            Err(PortError::Transient(
+                "the artifact store took too long".into(),
+            ))
+        })
 }
 
 struct Active {
@@ -380,6 +426,18 @@ where
         self.inner.shared.forget(repo).await
     }
 
+    /// Removes the directories of the runs a killed fournil left, their transcripts included. Call
+    /// it before the first run starts.
+    pub async fn discard_left_runs(&self) {
+        let runs = self.inner.shared.config.root.join(RUNS);
+        let Ok(mut left) = tokio::fs::read_dir(&runs).await else {
+            return;
+        };
+        while let Ok(Some(run)) = left.next_entry().await {
+            remove_dir(run.path()).await;
+        }
+    }
+
     /// Stops every engine and waits for them, when fournil stops. Their manifests keep no
     /// end: the next scheduler resumes their sessions.
     pub async fn shutdown(&self) {
@@ -431,7 +489,7 @@ where
         done.send_replace(true);
     }
 
-    /// Gives the new run the files of `session` from the engine state of the run that holds
+    /// Gives the new run the files of `session` that the store keeps of the latest run holding
     /// it, and nothing else that run left there. A run charged to another workspace holds none
     /// it may resume.
     async fn seed(&self, spec: &RunSpec, session: &SessionId, into: &Path) -> PortResult<()> {
@@ -440,54 +498,35 @@ where
             session: session.0.clone(),
         };
         let runs = self.artifacts.manifests(&spec.ticket).await?;
-        let previous = runs
-            .iter()
-            .rev()
-            .find(|m| {
-                m.run != spec.run
-                    && m.session.as_ref() == Some(session)
-                    && m.charge
-                        .as_ref()
-                        .is_none_or(|c| c.workspace == spec.charge.workspace)
-            })
-            .ok_or_else(no_session)?;
-        let from = self.artifacts.engine_state_dir(&previous.run).await?;
-        let listed = blocking({
-            let from = from.clone();
-            move || tree::files(&from)
-        })
-        .await?;
-        let (kept, left): (Vec<_>, Vec<_>) = listed
-            .into_iter()
-            .partition(|file| self.engine.holds_session(file, session));
-        if kept.is_empty() {
-            return Err(no_session().into());
+        let holders = runs.iter().rev().filter(|m| {
+            m.run != spec.run
+                && m.session.as_ref() == Some(session)
+                && m.charge
+                    .as_ref()
+                    .is_none_or(|c| c.workspace == spec.charge.workspace)
+        });
+        // A run killed right after it resumed the session names it, with none of its files.
+        for previous in holders {
+            let mut files = self.artifacts.state_files(&previous.run).await?;
+            files.retain(|file| tree::plain(file) && self.engine.holds_session(file, session));
+            files.truncate(session::MAX_FILES);
+            for file in &files {
+                session::restore(&self.artifacts, &previous.run, file, into).await?;
+            }
+            if !files.is_empty() {
+                debug!(run = %spec.run, from = %previous.run, session = %session.0, "session seeded");
+                return Ok(());
+            }
         }
-        let into = into.to_owned();
-        blocking(move || tree::copy_files(&from, &into, &kept)).await?;
-        debug!(
-            run = %spec.run,
-            from = %previous.run,
-            session = %session.0,
-            left = left.len(),
-            "session seeded"
-        );
-        Ok(())
+        Err(no_session().into())
     }
 
-    /// Whether the engine's state of `run` holds a file of `session`. An engine stopped as it
-    /// started may have named one it never wrote, which no run could resume.
-    async fn keeps_session(&self, run: &RunId, session: &SessionId) -> bool {
-        let Ok(state) = self.artifacts.engine_state_dir(run).await else {
-            return false;
-        };
-        blocking(move || tree::files(&state))
+    /// Whether the engine's state holds a file of `session`. An engine stopped as it started may
+    /// have named one it never wrote, which no run could resume.
+    async fn keeps_session(&self, engine_state: &Path, session: &SessionId) -> bool {
+        session::files(&self.engine, engine_state, session)
             .await
-            .is_ok_and(|files| {
-                files
-                    .iter()
-                    .any(|file| self.engine.holds_session(file, session))
-            })
+            .is_ok_and(|files| !files.is_empty())
     }
 
     /// The run's access to its project's broker within its workspace, when its spec names one.
@@ -507,9 +546,12 @@ where
 
     /// Lays the run out, readies its place in the host, then starts its engine there.
     async fn launch(&self, spec: &RunSpec, run_dir: &Path) -> PortResult<Launched<H::Place>> {
-        let engine_state = self.artifacts.engine_state_dir(&spec.run).await?;
+        let engine_state = run_dir.join(ENGINE);
+        tokio::fs::create_dir_all(&engine_state)
+            .await
+            .map_err(|e| PortError::Other(e.into()))?;
         if let Some(session) = &spec.resume {
-            self.seed(spec, session, &engine_state).await?;
+            within_deadline(self.seed(spec, session, &engine_state)).await?;
         }
         let shared = &self.shared;
         // Only the author commits; the other roles look at the commit they are given.
@@ -611,6 +653,60 @@ where
         }
     }
 
+    /// Stores the run's session and its final manifest, with no end when fournil stopped it, then
+    /// removes its directory.
+    async fn store_what_is_left(
+        &self,
+        mut manifest: Manifest,
+        resumed: Option<SessionId>,
+        end: Option<RunEnd>,
+        run_dir: PathBuf,
+    ) {
+        // Before the manifest says the run ended: the next run may resume the session at once.
+        if self.lost_session(&manifest, &run_dir.join(ENGINE)).await {
+            // No run could resume it, and the ticket would wait for one forever.
+            manifest.session = resumed;
+        }
+        let run = manifest.run.clone();
+        if let Some(end) = end {
+            info!(%run, ticket = %manifest.ticket, ?end, tokens = manifest.usage.tokens.0, cost = ?manifest.usage.cost, "run ended");
+            manifest.end = Some(end);
+            manifest.ended_at = Some(jiff::Timestamp::now());
+        } else {
+            info!(%run, "run stopped with fournil");
+        }
+        if let Err(error) = insist(&run, || self.artifacts.save_manifest(&manifest)).await {
+            warn!(%run, %error, "cannot save the manifest");
+        }
+        remove_dir(run_dir).await;
+    }
+
+    /// Stores the files of the run's session, whole, in place of what was recorded of it while
+    /// the engine ran; nothing else of the engine's state is kept. Returns whether the store is
+    /// left with none of them, or cannot say.
+    async fn lost_session(&self, manifest: &Manifest, engine_state: &Path) -> bool {
+        let Some(session) = &manifest.session else {
+            return false;
+        };
+        let run = &manifest.run;
+        let saved = async {
+            let files = session::files(&self.engine, engine_state, session).await?;
+            if files.is_empty() {
+                return Ok(0);
+            }
+            insist(run, || self.artifacts.save_state(run, engine_state, &files)).await
+        };
+        match saved.await {
+            Ok(0) => debug!(%run, session = %session.0, "the engine left no file of the session"),
+            Ok(_) => return false,
+            Err(error) => warn!(%run, %error, "cannot save the run's session"),
+        }
+        !self.artifacts.state_files(run).await.is_ok_and(|kept| {
+            kept.iter()
+                .any(|file| self.engine.holds_session(file, session))
+        })
+    }
+
     /// Follows the engine until it ends or is stopped, then records how the run ended.
     async fn watch(
         self: Arc<Self>,
@@ -628,6 +724,10 @@ where
         let mut ending = None;
         let mut unreadable = None;
         let mut reader = self.engine.reader(spec.role);
+        let mut recorder =
+            Recorder::new(spec.run.clone(), run_dir.join(ENGINE), spec.resume.clone());
+        let mut recording = tokio::time::interval(session::RECORD_EVERY);
+        recording.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let stop = loop {
             tokio::select! {
                 biased;
@@ -638,6 +738,13 @@ where
                     self.save(&manifest).await;
                     if ending.is_none() && usage.spends(spec.budget) {
                         break Some(Stop::BudgetSpent);
+                    }
+                }
+                _ = recording.tick() => {
+                    let session = manifest.session.as_ref();
+                    tokio::select! {
+                        () = stop.cancelled() => {}
+                        () = recorder.record(&self.engine, &self.artifacts, session) => {}
                     }
                 }
                 // Only the read may be dropped by another branch: a line already read would be
@@ -695,28 +802,17 @@ where
                     .await,
             )
         };
-        // tokio writes a file behind: without this, the run can end before its log is whole.
-        if let Err(error) = output.log.file.flush().await {
-            warn!(%error, "cannot keep the engine's output");
-        }
         place.close().await;
-        // Once closed: a container's state reaches the artifact store then.
+        // Once closed: a container's state reaches the run's directory then.
         if let Some(session) = left_session
-            && self.keeps_session(&spec.run, &session).await
+            && self.keeps_session(&run_dir.join(ENGINE), &session).await
         {
             manifest.session = Some(session);
         }
         manifest.usage = self.close_gateway(&spec.run, manifest.usage).await;
         let end = end.map(|end| charged(end, manifest.usage, spec.budget));
-        if let Some(end) = end {
-            info!(run = %spec.run, ticket = %spec.ticket, ?end, tokens = manifest.usage.tokens.0, cost = ?manifest.usage.cost, "run ended");
-            manifest.end = Some(end);
-            manifest.ended_at = Some(jiff::Timestamp::now());
-        } else {
-            info!(run = %spec.run, "run stopped with fournil");
-        }
-        self.save(&manifest).await;
-        remove_dir(run_dir).await;
+        self.store_what_is_left(manifest, spec.resume, end, run_dir)
+            .await;
         self.unregister(&spec.run, &done);
     }
 
@@ -794,9 +890,7 @@ where
             .bundle(&self.shared.git, &spec.ticket.branch(), base, &path)
             .await
         {
-            Ok(tip) => self
-                .artifacts
-                .save_bundle(&spec.run, &path)
+            Ok(tip) => insist(&spec.run, || self.artifacts.save_bundle(&spec.run, &path))
                 .await
                 .map(|()| tip)
                 .map_err(|e| e.to_string()),

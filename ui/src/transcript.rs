@@ -1,10 +1,12 @@
-//! A run's session as pi writes it in the run's engine state:
+//! A run's session as pi writes it in its engine's state, which the artifact store keeps:
 //! `sessions/<workspace>/<time>_<session>.jsonl`, one JSON entry per line. Everything in it was
 //! written or read by an agent: it is mapped to text, never followed or interpreted.
 
-use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use domain::ports::PortResult;
+use domain::ports::artifacts::ArtifactStore;
+use domain::run::RunId;
 use serde_json::Value;
 
 use crate::api::runs::{TranscriptEntryKind, TranscriptEntryResponse};
@@ -15,87 +17,111 @@ const SUMMARY_CHARS: usize = 200;
 /// The arguments that best say what a tool was called on, most telling first.
 const TOOL_SUBJECTS: &[&str] = &["command", "path", "pattern", "url", "query"];
 
-/// The transcript of `session` in the engine state `engine_dir`, if pi wrote one.
-///
-/// # Errors
-///
-/// The engine state exists but cannot be listed.
-pub fn locate(engine_dir: &Path, session: &str) -> io::Result<Option<PathBuf>> {
+/// The transcript of `session` among `files`, those the store keeps of the engine's state, if pi
+/// wrote one.
+pub fn locate(files: Vec<PathBuf>, session: &str) -> Option<PathBuf> {
     let valid = !session.is_empty()
         && session
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     if !valid {
         tracing::warn!(session, "not a session id, no transcript read");
-        return Ok(None);
+        return None;
     }
     let suffix = format!("_{session}.jsonl");
-    let workspaces = match std::fs::read_dir(engine_dir.join(SESSIONS)) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    for workspace in workspaces {
-        let workspace = workspace?.path();
-        if !workspace.is_dir() {
-            continue;
-        }
-        for file in std::fs::read_dir(&workspace)? {
-            let path = file?.path();
-            let named = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(&suffix));
-            if named && path.is_file() {
-                return Ok(Some(path));
-            }
-        }
-    }
-    Ok(None)
+    files.into_iter().find(|file| {
+        let mut parts = file.iter();
+        let sessions = parts.next().is_some_and(|first| first == SESSIONS);
+        let name = parts.nth(1).and_then(|name| name.to_str());
+        sessions && parts.next().is_none() && name.is_some_and(|name| name.ends_with(&suffix))
+    })
 }
 
-/// A transcript read as it grows: the whole lines appended since the last read.
+/// The longest line parsed: an agent can write any, and a parsed one takes many times its size.
+const MAX_LINE: usize = 8 * 1024 * 1024;
+
+/// A transcript read as it grows: the whole lines the store gained since the last read.
 #[derive(Debug)]
-pub struct TranscriptFile {
-    path: PathBuf,
+pub struct Transcript<A> {
+    artifacts: A,
+    run: RunId,
+    file: PathBuf,
     offset: u64,
+    /// The start of a line whose end the store does not have yet.
+    partial: Vec<u8>,
+    /// Whether that line is past `MAX_LINE`, and skipped to its end.
+    oversized: bool,
+    /// Read, and not returned yet.
+    entries: Vec<TranscriptEntryResponse>,
     reader: EntryReader,
 }
 
-impl TranscriptFile {
+impl<A: ArtifactStore> Transcript<A> {
     #[must_use]
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(artifacts: A, run: RunId, file: PathBuf) -> Self {
         Self {
-            path,
+            artifacts,
+            run,
+            file,
             offset: 0,
+            partial: Vec::new(),
+            oversized: false,
+            entries: Vec::new(),
             reader: EntryReader::default(),
         }
     }
 
+    /// Reads the store a few parts at a time and keeps of each only the line it leaves unfinished,
+    /// since a transcript can be long.
+    ///
     /// # Errors
     ///
-    /// The file cannot be opened or read.
-    pub fn read_new(&mut self) -> io::Result<Vec<TranscriptEntryResponse>> {
-        let mut file = std::fs::File::open(&self.path)?;
-        file.seek(SeekFrom::Start(self.offset))?;
-        let mut reader = BufReader::new(file);
-        let mut entries = Vec::new();
-        let mut line = Vec::new();
+    /// The store cannot be read: the next read goes on from there, and returns what this one had
+    /// read before that too.
+    pub async fn read_new(&mut self) -> PortResult<Vec<TranscriptEntryResponse>> {
         loop {
-            line.clear();
-            let read = reader.read_until(b'\n', &mut line)?;
-            if read == 0 || line.last() != Some(&b'\n') {
-                break;
+            let bytes = self
+                .artifacts
+                .read_state(&self.run, &self.file, self.offset)
+                .await?;
+            if bytes.is_empty() {
+                return Ok(std::mem::take(&mut self.entries));
             }
-            self.offset += read as u64;
+            self.offset += bytes.len() as u64;
+            self.take_lines(&bytes);
+        }
+    }
+
+    fn take_lines(&mut self, bytes: &[u8]) {
+        let mut lines = bytes.split(|byte| *byte == b'\n');
+        let rest = lines.next_back().unwrap_or_default();
+        for end in lines {
+            self.extend_line(end);
+            let line = std::mem::take(&mut self.partial);
+            if std::mem::take(&mut self.oversized) {
+                tracing::warn!(run = %self.run, "skipping a transcript line that is too long");
+                continue;
+            }
+            if line.is_empty() {
+                continue;
+            }
             match serde_json::from_slice::<Value>(&line) {
-                Ok(value) => entries.extend(self.reader.entries(&value)),
+                Ok(value) => self.entries.extend(self.reader.entries(&value)),
                 Err(error) => {
-                    tracing::debug!(path = %self.path.display(), %error, "skipping a transcript line that does not read");
+                    tracing::debug!(run = %self.run, %error, "skipping a transcript line that does not read");
                 }
             }
         }
-        Ok(entries)
+        self.extend_line(rest);
+    }
+
+    fn extend_line(&mut self, bytes: &[u8]) {
+        if self.oversized || self.partial.len() + bytes.len() > MAX_LINE {
+            self.oversized = true;
+            self.partial = Vec::new();
+        } else {
+            self.partial.extend_from_slice(bytes);
+        }
     }
 }
 

@@ -20,7 +20,8 @@ flowchart TB
   reviewer["reviewer"] -->|"review run"| runner
   runner -->|"process, container or pod"| engine["engine: pi"]
   engine -->|"MCP over HTTP, run token"| broker["broker"]
-  engine -->|"bundle, manifest, transcript"| artifacts[("artifact store")]
+  engine -->|"commits, transcript"| runner
+  runner -->|"bundle, manifest, transcript"| artifacts[("artifact store")]
   artifacts -->|"bundle"| publisher
   publisher["publisher"] -->|"push, PR, verdict, merge"| forge
   scheduler -->|"append"| events[("event log")]
@@ -171,7 +172,10 @@ the accounts, the workspaces, their providers, forge connections and profiles, a
 purges of a deleted workspace; the scheduler reads the workspaces, their models and budgets, seals a
 credential again to the current public key, records what a forge says of a connection's credential
 and the alerts it sent for stuck tickets, marks a purge done, and keeps what the puller, which runs
-beside it, read of each ticket, for the UI to show. In `fournil standalone`, the
+beside it, read of each ticket, for the UI to show. As the scheduler's role too, the runner writes
+the [artifact store](/architecture/runs/#artifact-store), the publisher reads its bundles and the
+purger erases runs from it; the UI's role reads the manifests and the transcripts, never the
+bundles. In `fournil standalone`, the
 puller, the publisher and the broker append to the event log as the scheduler's role, and the broker
 and the notifier read it as that role;
 the UI's role only reads it, and `fournil messages` and `fournil events` connect as the UI's. The
@@ -202,6 +206,9 @@ other components' roles reach the schema's version alone:
 | `observation_passes` | SELECT | SELECT, INSERT, UPDATE | |
 | `event_log` | SELECT | SELECT, INSERT (cloudevent) | |
 | `event_cursors` | | SELECT, INSERT, UPDATE (seq) | |
+| `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | |
+| `run_bundles` | | SELECT, INSERT, DELETE | |
+| `run_state` | SELECT | SELECT, INSERT, DELETE | |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the

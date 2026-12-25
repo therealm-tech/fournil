@@ -47,7 +47,7 @@ pub struct Layout {
     pub origin: PathBuf,
     pub workspace: PathBuf,
     pub mirrors: Option<PathBuf>,
-    /// In the artifact store, the files the engine asked for already written in it.
+    /// The files the engine asked for already written in it.
     pub engine_state: PathBuf,
     /// The operator's template of the run's home.
     pub home: Option<PathBuf>,
@@ -147,7 +147,7 @@ pub trait Place: Send + Sync {
         into: &Path,
     ) -> impl Future<Output = Result<CommitId, BundleError>> + Send;
 
-    /// Leaves the engine's state in the artifact store, and takes the place down.
+    /// Leaves the engine's state in the layout's directory, and takes the place down.
     fn close(self) -> impl Future<Output = ()> + Send;
 }
 
@@ -190,7 +190,7 @@ pub async fn drain(process: &mut impl Process) -> Vec<String> {
 }
 
 /// The most of each of the engine's outputs a run's state keeps: past it, the rest is read and
-/// dropped, so that an engine cannot fill the artifact store.
+/// dropped, so that an engine cannot fill the disk.
 pub const MAX_LOG_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Copies `stderr` into `log` as it comes, up to `MAX_LOG_BYTES`, and returns its end once it is

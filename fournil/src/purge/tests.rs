@@ -1,4 +1,3 @@
-use artifact_store_local::LocalArtifactStore;
 use domain::budget::Usage;
 use domain::config::Component;
 use domain::outcome::Role;
@@ -9,6 +8,7 @@ use jiff::{SignedDuration, Timestamp};
 use mockall::predicate::eq;
 use sqlx::PgPool;
 use store_postgres::Database;
+use store_postgres::artifacts::PgArtifactStore;
 use uuid::Uuid;
 
 use super::*;
@@ -60,8 +60,7 @@ struct World {
     database: Database,
     /// The database as the scheduler's role, which the purger runs as, reaches it.
     scheduler: Database,
-    artifacts: LocalArtifactStore,
-    _dir: tempfile::TempDir,
+    artifacts: PgArtifactStore,
 }
 
 impl World {
@@ -88,8 +87,8 @@ impl World {
                 .await
                 .unwrap();
         }
-        let dir = tempfile::tempdir().unwrap();
-        let artifacts = LocalArtifactStore::new(dir.path()).unwrap();
+        let scheduler = store_postgres::testing::as_component(pool, Component::Scheduler).await;
+        let artifacts = PgArtifactStore::new(scheduler.clone());
         for manifest in [
             run("ours", Some(acme), 1),
             run("legacy", None, 1),
@@ -98,15 +97,15 @@ impl World {
             artifacts.save_manifest(&manifest).await.unwrap();
         }
         for id in ALL {
-            let state = artifacts.engine_state_dir(&RunId(id.into())).await.unwrap();
-            std::fs::write(state.join("transcript.jsonl"), "{}").unwrap();
+            artifacts
+                .append_state(&RunId(id.into()), "transcript.jsonl".as_ref(), 0, b"{}")
+                .await
+                .unwrap();
         }
-        let scheduler = store_postgres::testing::as_component(pool, Component::Scheduler).await;
         Self {
             database,
             scheduler: Database::from_pool(scheduler),
             artifacts,
-            _dir: dir,
         }
     }
 
@@ -114,7 +113,7 @@ impl World {
         &self,
         runner: MockRunner,
         copies: MockCopies,
-    ) -> Purger<MockRunner, LocalArtifactStore, MockCopies> {
+    ) -> Purger<MockRunner, PgArtifactStore, MockCopies> {
         Purger::new(
             self.scheduler.purges(),
             self.scheduler.workspaces(),
@@ -125,13 +124,15 @@ impl World {
     }
 
     /// The runs whose transcript is still there.
-    fn kept(&self) -> Vec<&'static str> {
-        ALL.into_iter()
-            .filter(|id| {
-                let state = self.artifacts.engine_state_path(&RunId((*id).into()));
-                state.unwrap().join("transcript.jsonl").exists()
-            })
-            .collect()
+    async fn kept(&self) -> Vec<&'static str> {
+        let mut kept = Vec::new();
+        for id in ALL {
+            let files = self.artifacts.state_files(&RunId(id.into())).await.unwrap();
+            if !files.is_empty() {
+                kept.push(id);
+            }
+        }
+        kept
     }
 }
 
@@ -174,7 +175,7 @@ async fn erases_the_deleted_workspaces_ticket_runs_and_keeps_what_another_made_s
 
     world.purger(idle(), copies(0)).purge(at(5)).await;
 
-    let kept = world.kept();
+    let kept = world.kept().await;
     assert!(
         !kept.contains(&"ours") && !kept.contains(&"legacy"),
         "{kept:?}"
@@ -215,5 +216,5 @@ async fn erases_again_what_an_interrupted_purge_left_without_failing(pool: PgPoo
     world.purger(idle(), copies(1)).purge(at(5)).await;
 
     assert_eq!(world.database.purges().pending().await.unwrap(), []);
-    assert_eq!(world.kept(), ["theirs"]);
+    assert_eq!(world.kept().await, ["theirs"]);
 }

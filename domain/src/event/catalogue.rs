@@ -359,8 +359,8 @@ pub struct RunEnded {
     /// were counted.
     #[serde(default)]
     pub tokens: u64,
-    /// Whether `costUsd` and `tokens` are all the run used: a run that died with fournil
-    /// records only what the model gateway had counted when its manifest was last saved.
+    /// Whether the run ended: false for one that died with fournil, whose `costUsd` and `tokens`
+    /// are what its lease held once the scheduler settled it.
     pub cost_complete: bool,
     pub started_at: jiff::Timestamp,
     pub ended_at: Option<jiff::Timestamp>,

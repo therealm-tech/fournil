@@ -109,6 +109,15 @@ where
         ticket: &TicketObservation,
     ) -> Result<(), Error> {
         let manifests = self.ports.artifacts.manifests(&ticket.issue.ticket).await?;
+        // The pass settled no lease of a run it listed as active: one that ended since with the
+        // database away has a manifest short of what it spent, which the next run would be given.
+        if let Some(run) = manifests
+            .iter()
+            .find(|m| m.end.is_some() && tick.active.contains(&m.run))
+        {
+            debug!(ticket = %ticket.issue.ticket, run = %run.run, "a run ended during this pass, leaving its ticket for the next");
+            return Ok(());
+        }
         // Every run of the ticket, not only those since `ready`: the run a new `ready` cancels
         // started before it.
         self.report_ends(tick, &manifests).await;
@@ -178,16 +187,22 @@ where
         .await
     }
 
-    /// `ready` starts the ticket from scratch: a run of an earlier start is stopped.
+    /// `ready` starts the ticket from scratch: a run of an earlier start is stopped, and the next
+    /// pass, which settles its lease, starts the ticket.
     async fn restart(
         &mut self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
         manifests: &[Manifest],
     ) -> Result<(), Error> {
+        let mut stopped = false;
         for run in manifests.iter().filter(|m| tick.active.contains(&m.run)) {
             info!(ticket = %ticket.issue.ticket, run = %run.run, "ready set again, stopping the earlier run");
             self.ports.runner.cancel(&run.run).await?;
+            stopped = true;
+        }
+        if stopped {
+            return Ok(());
         }
         self.transition(
             tick,
@@ -420,7 +435,7 @@ where
                 }
                 Ok(())
             }
-            Err(NoRun::Capped) => Ok(()),
+            Err(NoRun::Wait) => Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
                 self.needs_human(
                     tick,
@@ -551,7 +566,7 @@ where
             return Ok(());
         }
         match self.allot(tick, history, Role::Author).await? {
-            Err(NoRun::Capped) => return Ok(()),
+            Err(NoRun::Wait) => return Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
                 return self
                     .needs_human(tick, ticket, TicketState::Queued, trigger, &reason, None)
@@ -834,7 +849,7 @@ where
     ) -> Result<(), Error> {
         let grant = match self.allot(tick, history, Role::Reviewer).await? {
             Ok(grant) => grant,
-            Err(NoRun::Capped) => return Ok(()),
+            Err(NoRun::Wait) => return Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
                 return self
                     .needs_human(tick, ticket, TicketState::Review, trigger, &reason, None)
@@ -1068,7 +1083,8 @@ where
     }
 
     /// What every state with a pull request checks first: a merge ends the ticket, and a
-    /// person's new change request sends it back to its author. `None` once it has moved.
+    /// person's new change request sends it back to its author, a pass after the review it stops
+    /// if one is going. `None` once it has moved or waits for that pass.
     async fn pull_request<'t>(
         &mut self,
         tick: &mut Tick<'_>,
@@ -1106,6 +1122,13 @@ where
             .iter()
             .any(|c| since.is_none_or(|since| c.submitted_at > since));
         if requested {
+            if !history.going().is_empty() {
+                for run in history.going() {
+                    info!(ticket = %ticket.issue.ticket, run = %run.run, "a person requested changes, stopping the run going");
+                    self.ports.runner.cancel(&run.run).await?;
+                }
+                return Ok(None);
+            }
             let back = Loop {
                 from: state,
                 trigger: |allowance| Trigger::ChangesRequested {
@@ -1134,7 +1157,7 @@ where
         match allowance {
             Allowance::Left => {
                 match self.allot(tick, history, Role::Author).await? {
-                    Err(NoRun::Capped) => return Ok(()),
+                    Err(NoRun::Wait) => return Ok(()),
                     Err(NoRun::Model(trigger, reason)) => {
                         return self
                             .needs_human(tick, ticket, back.from, trigger, &reason, None)
@@ -1196,7 +1219,7 @@ where
         request: Request,
     ) -> Result<(), Error> {
         match self.start_run(tick, ticket, history, request).await? {
-            Ok(_) | Err(NoRun::Capped) => Ok(()),
+            Ok(_) | Err(NoRun::Wait) => Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
                 self.needs_human(tick, ticket, TicketState::SpecCheck, trigger, &reason, None)
                     .await
@@ -1217,7 +1240,7 @@ where
         request: Request,
     ) -> Result<(), Error> {
         match self.start_run(tick, ticket, history, request).await? {
-            Ok(_) | Err(NoRun::Capped) => Ok(()),
+            Ok(_) | Err(NoRun::Wait) => Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
                 self.needs_human(tick, ticket, TicketState::Running, trigger, &reason, None)
                     .await

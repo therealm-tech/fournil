@@ -33,6 +33,8 @@ pub struct History<'a> {
     runs: Vec<&'a Manifest>,
     /// The runs of `runs` the workspace that holds the repository now made.
     own: Vec<&'a Manifest>,
+    /// The runs of the ticket still going, those started before its last `ready` included.
+    going: Vec<&'a Manifest>,
     active: &'a BTreeSet<RunId>,
 }
 
@@ -52,7 +54,16 @@ impl<'a> History<'a> {
             .collect();
         runs.sort_by_key(|m| m.started_at);
         let own = runs.iter().copied().filter(|m| made_in(m, stay)).collect();
-        Self { runs, own, active }
+        let going = manifests
+            .iter()
+            .filter(|m| status(m, active) == RunStatus::Active)
+            .collect();
+        Self {
+            runs,
+            own,
+            going,
+            active,
+        }
     }
 
     /// The session the next run of `role` continues: its latest run's, unless another workspace
@@ -67,6 +78,12 @@ impl<'a> History<'a> {
     #[must_use]
     pub fn status(&self, run: &'a Manifest) -> RunStatus<'a> {
         status(run, self.active)
+    }
+
+    /// The runs of the ticket still going, whichever role and whichever `ready` started them.
+    #[must_use]
+    pub fn going(&self) -> &[&'a Manifest] {
+        &self.going
     }
 
     #[must_use]

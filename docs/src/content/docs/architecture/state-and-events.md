@@ -60,8 +60,10 @@ every agent run, with the ticket, the role, how the run ended (`finished` with t
 budget is reported with `spentUsd` and `limitUsd`, and a spent day with the workspace, the id and
 the name of its budget too. A run's cost is what
 the model gateway counted when the runner closed it, so `costComplete` is true for every run that
-ended; a run whose lease cannot be closed, and an interrupted run, record what the gateway had
-counted when the runner last read it.
+ended. A run whose lease the runner could not close, and an interrupted run, are reported once the
+scheduler settled the lease, with all they used, `costComplete` staying false for the interrupted
+one; a run cancelled because its ticket is no longer
+tracked is reported at once, with what the runner last read when its lease could not be closed.
 
 ## The event log
 

@@ -148,6 +148,8 @@ struct World {
     snapshot: Snapshot,
     manifests: Vec<Manifest>,
     active: Vec<RunId>,
+    /// The active runs from the second pass on, when they change.
+    active_later: Option<Vec<RunId>>,
     publication: Publication,
     /// What each call to update the pull request gives in turn, the last one from then on.
     updates: Vec<Update>,
@@ -437,9 +439,13 @@ fn config() -> OperatorConfig {
 
 fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRunner, MockArtifactStore) {
     let mut runner = MockRunner::new();
-    let active = world.active.clone();
+    let mut listed = world.active.clone();
+    let mut later = world.active_later.clone();
     runner.expect_list_active().returning(move || {
-        let active = active.clone();
+        let active = listed.clone();
+        if let Some(later) = later.take() {
+            listed = later;
+        }
         Box::pin(async move { Ok(active) })
     });
     let c = calls.clone();
@@ -454,10 +460,17 @@ fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRunner, MockArtifactSt
     });
 
     let mut artifacts = MockArtifactStore::new();
+    let stored = Arc::new(Mutex::new(world.manifests.clone()));
     let c = calls.clone();
     let unwritable = world.manifests_unwritable;
+    let manifests = stored.clone();
     artifacts.expect_save_manifest().returning(move |manifest| {
         c.lock().unwrap().saved.push(manifest.clone());
+        if !unwritable {
+            let mut manifests = manifests.lock().unwrap();
+            manifests.retain(|m| m.run != manifest.run);
+            manifests.push(manifest.clone());
+        }
         Box::pin(async move {
             if unwritable {
                 Err(domain::ports::PortError::Transient(
@@ -468,23 +481,32 @@ fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRunner, MockArtifactSt
             }
         })
     });
-    let manifests = world.manifests.clone();
+    let manifests = stored.clone();
     artifacts.expect_manifests().returning(move |ticket| {
         let found: Vec<_> = manifests
+            .lock()
+            .unwrap()
             .iter()
             .filter(|m| m.ticket == *ticket)
             .cloned()
             .collect();
         Box::pin(async move { Ok(found) })
     });
-    let manifests = world.manifests.clone();
+    let manifests = stored.clone();
     artifacts.expect_manifest().returning(move |run| {
-        let found = manifests.iter().find(|m| m.run == *run).cloned();
+        let found = manifests
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|m| m.run == *run)
+            .cloned();
         Box::pin(async move { Ok(found) })
     });
-    let manifests = world.manifests.clone();
+    let manifests = stored.clone();
     artifacts.expect_manifests_since().returning(move |since| {
         let found: Vec<_> = manifests
+            .lock()
+            .unwrap()
             .iter()
             .filter(|m| m.started_at >= since)
             .cloned()
@@ -676,7 +698,8 @@ fn leases(world: &World, calls: &Arc<Mutex<Calls>>) -> MockModelLeases {
     let unreadable = world.leases_unreadable;
     leases.expect_settle_all_but().returning(move |active| {
         c.lock().unwrap().kept_leases.push(active.to_vec());
-        let left = left.clone();
+        let mut left = left.clone();
+        left.retain(|(run, _)| !active.contains(run));
         Box::pin(async move {
             if unreadable {
                 Err(domain::ports::PortError::Transient(
@@ -730,6 +753,7 @@ impl World {
             },
             manifests: vec![],
             active: vec![],
+            active_later: None,
             publication: Publication::Opened(pull_request(CiStatus::Pending { since: now() })),
             updates: vec![up_to_date("tip")],
             refused_labels: 0,
@@ -970,14 +994,28 @@ mod ready {
     }
 
     #[tokio::test]
-    async fn stops_the_run_of_an_earlier_start_and_starts_from_scratch() {
-        let earlier = run("earlier", Role::Author, -60, None);
+    async fn waits_for_the_next_pass_once_it_stopped_the_run_of_an_earlier_start() {
         let world = World::new()
             .with(observed(1, TicketState::Ready))
-            .runs([earlier])
+            .runs([run("earlier", Role::Author, -60, None)])
             .alive("earlier");
 
         let calls = world.tick().await;
+
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.opened, []);
+    }
+
+    #[tokio::test]
+    async fn stops_the_run_of_an_earlier_start_and_starts_from_scratch() {
+        let earlier = run("earlier", Role::Author, -60, None);
+        let mut world = World::new()
+            .with(observed(1, TicketState::Ready))
+            .runs([earlier])
+            .alive("earlier");
+        world.active_later = Some(vec![]);
+
+        let calls = world.ticks(2).await;
 
         assert_eq!(calls.cancelled, [RunId("earlier".into())]);
         assert_eq!(calls.started_one().role, Role::SpecCheck);
@@ -1568,6 +1606,53 @@ mod queued {
         assert_eq!(calls.forgotten_leases, []);
     }
 
+    /// A queued ticket whose run ended after the pass listed it as active, the database away: its
+    /// manifest holds the $1 last read, and its lease, left open, the $6 it used.
+    fn ended_with_the_database_away() -> World {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Queued))
+            .runs([failed_run("left", 1)])
+            .alive("left");
+        world.active_later = Some(vec![]);
+        let usage = Usage {
+            tokens: Tokens(6_000_000),
+            cost: Some(Usd(6.0)),
+        };
+        let spent = false;
+        world.left_leases = vec![(RunId("left".into()), Some(Metered { usage, spent }))];
+        world
+    }
+
+    #[tokio::test]
+    async fn logs_all_a_run_ended_with_the_database_away_spent() {
+        let world = ended_with_the_database_away();
+
+        let calls = world.ticks(2).await;
+
+        let costs: Vec<_> = calls.ended().iter().map(|e| e.cost_usd).collect();
+        assert_eq!(costs, [Some(6.0)]);
+    }
+
+    #[tokio::test]
+    async fn starts_no_run_in_the_pass_during_which_the_ticket_s_last_one_ended() {
+        let world = ended_with_the_database_away();
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.opened, []);
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn gives_the_next_run_what_one_ended_with_the_database_away_left() {
+        let world = ended_with_the_database_away();
+
+        let calls = world.ticks(2).await;
+
+        assert_eq!(calls.started_one().budget, Some(Usd(4.0)));
+        assert_eq!(calls.forgotten_leases, [RunId("left".into())]);
+    }
+
     #[tokio::test]
     async fn keeps_the_lease_and_holds_back_the_ticket_of_a_run_whose_usage_is_not_saved() {
         let mut world = World::new()
@@ -1627,6 +1712,17 @@ mod running {
 
         assert_eq!(calls.labels, []);
         assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn starts_no_author_beside_a_run_going_since_before_the_last_ready() {
+        let world = running()
+            .runs([run("earlier", Role::Author, -60, None)])
+            .alive("earlier");
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.opened, []);
     }
 
     #[tokio::test]
@@ -2063,6 +2159,17 @@ mod review {
             .runs([done_run("a1", 1)])
     }
 
+    fn changes_requested_during_a_review() -> World {
+        let mut pr = pull_request(CiStatus::Green);
+        pr.change_requests = vec![change_request(30, vec![])];
+        let mut world = World::new()
+            .with(with_pull_request(observed(1, TicketState::Review), pr))
+            .runs([done_run("a1", 1), run("r1", Role::Reviewer, 10, None)])
+            .alive("r1");
+        world.active_later = Some(vec![]);
+        world
+    }
+
     #[tokio::test]
     async fn starts_a_review_with_what_is_left_of_the_budget() {
         let world = in_review();
@@ -2073,6 +2180,27 @@ mod review {
         let (_, budget, mirrors) = &calls.reviews[0];
         assert_eq!(*budget, Some(Usd(9.0)));
         assert_eq!(*mirrors, 1);
+    }
+
+    #[tokio::test]
+    async fn stops_the_review_going_when_a_person_requests_changes() {
+        let world = changes_requested_during_a_review();
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, [RunId("r1".into())]);
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.opened, []);
+    }
+
+    #[tokio::test]
+    async fn sends_a_person_s_change_request_to_the_author_the_pass_after_the_review_stopped() {
+        let world = changes_requested_during_a_review();
+
+        let calls = world.ticks(2).await;
+
+        assert_eq!(calls.label(), Some(TicketState::Running));
+        assert_eq!(calls.started_one().role, Role::Author);
     }
 
     #[tokio::test]

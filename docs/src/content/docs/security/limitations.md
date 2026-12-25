@@ -113,9 +113,6 @@ pages it concerns explain the design it follows from.
 - **An agent can delay the first call of another run**: it can flood the gateway with made-up
   tokens, and a token a replica has not served waits behind them to be looked up, until a 503 that
   pi retries. The calls of the runs a replica already serves do not wait.
-- **A ticket can pass its cap by what one run's last calls used**: when the database is away as a run
-  ends and back within the same pass over the tickets, the ticket's next run is given a budget
-  before the scheduler corrects what the first one used.
 - **A call whose replica died is charged its reservation**, which can be more or less than what the
   provider bills for it.
 - **A run's reservation counts its input by its bytes**: images, documents and a thread's
@@ -145,8 +142,6 @@ pages it concerns explain the design it follows from.
   gateway token included. The spec check and the reviewer run no mise.
 - **The outcome is text the model writes.** No model is held to the outcome's schema: a last
   message without a valid outcome ends the run as crashed, and the attempt counts.
-- **A run that dies with Fournil records what the gateway had counted** when its manifest was
-  last saved, and the budgets and caps count that.
 - **A rotation keeps a leaked private key from nothing already copied.** Every credential a copy
   of the database holds opens with the key it was sealed to: only new credentials at each
   provider undo the leak.

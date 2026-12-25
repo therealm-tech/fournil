@@ -36,6 +36,7 @@ fn issue() -> Issue {
 fn changes() -> Changes {
     Changes {
         base: CommitId("b".repeat(40)),
+        head: CommitId("d".repeat(40)),
         files: vec!["cart.txt".into()],
         lines: 1,
         diff: "+cart\n".into(),
@@ -84,6 +85,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         ended_at: None,
         end,
         bundle: None,
+        reviewed: None,
     }
 }
 
@@ -158,9 +160,10 @@ fn hands_the_change_over_as_a_diff_beside_the_ticket() {
         charge(),
     );
 
-    let RunInput::Review { ticket, diff } = spec.input else {
+    let RunInput::Review { ticket, head, diff } = spec.input else {
         panic!("not a review input: {:?}", spec.input);
     };
+    assert_eq!(head, changes().head);
     assert_eq!(
         (ticket.title.as_str(), ticket.body.as_str(), diff.as_str()),
         ("Add a cart", "Users keep items for later.", "+cart\n")

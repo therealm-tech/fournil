@@ -118,6 +118,7 @@ mod tests {
 
     fn changes(files: &[&str], lines: u32) -> Changes {
         Changes {
+            head: CommitId("abc".into()),
             files: files.iter().map(|&f| f.to_owned()).collect(),
             lines,
         }

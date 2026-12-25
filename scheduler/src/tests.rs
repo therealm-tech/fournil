@@ -140,7 +140,10 @@ struct World {
     manifests: Vec<Manifest>,
     active: Vec<RunId>,
     publication: Publication,
-    update: Update,
+    /// What each call to update the pull request gives in turn, the last one from then on.
+    updates: Vec<Update>,
+    /// How many label changes the forge refuses before it takes one.
+    refused_labels: usize,
     changes: Changes,
     required_check: bool,
     ci_failures: Vec<CiFailure>,
@@ -303,6 +306,12 @@ fn pull_request(ci: CiStatus) -> PullRequest {
     }
 }
 
+fn up_to_date(head: &str) -> Update {
+    Update::UpToDate {
+        head: CommitId(head.into()),
+    }
+}
+
 fn change_request(minute: i64, comments: Vec<ReviewComment>) -> ChangeRequest {
     ChangeRequest {
         author: account("grace", Access::Write),
@@ -330,6 +339,7 @@ fn run(id: &str, role: Role, minute: i64, end: impl Into<Option<RunEnd>>) -> Man
         ended_at: end.as_ref().map(|_| at(minute + 5)),
         end,
         bundle: None,
+        reviewed: None,
     }
 }
 
@@ -368,13 +378,16 @@ fn failed_run(id: &str, minute: i64) -> Manifest {
     )
 }
 
+/// A review of the head `pull_request` has.
 fn reviewed(id: &str, minute: i64, verdict: Verdict) -> Manifest {
-    run(
+    let mut review = run(
         id,
         Role::Reviewer,
         minute,
         Some(finished(Outcome::Reviewer(verdict))),
-    )
+    );
+    review.reviewed = Some(CommitId("tip".into()));
+    review
 }
 
 fn comment(id: u64, author: Account, minute: i64, body: &str) -> Comment {
@@ -458,7 +471,16 @@ fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRunner, MockArtifactSt
 fn ports(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockForge, MockRunner, MockArtifactStore) {
     let mut forge = MockForge::new();
     let c = calls.clone();
+    let mut refused = world.refused_labels;
     forge.expect_set_state().returning(move |ticket, state| {
+        if refused > 0 {
+            refused -= 1;
+            return Box::pin(async {
+                Err(domain::ports::PortError::Transient(
+                    "the forge is down".into(),
+                ))
+            });
+        }
         c.lock().unwrap().labels.push((ticket.clone(), state));
         Box::pin(async { Ok(()) })
     });
@@ -539,9 +561,13 @@ fn components(
         let publication = publication.clone();
         Box::pin(async move { Ok(publication) })
     });
-    let update = world.update.clone();
+    let mut updates = world.updates.clone();
     publisher.expect_update().returning(move |_, _, _| {
-        let update = update.clone();
+        let update = if updates.len() > 1 {
+            updates.remove(0)
+        } else {
+            updates[0].clone()
+        };
         Box::pin(async move { Ok(update) })
     });
     let changes = world.changes.clone();
@@ -641,8 +667,10 @@ impl World {
             manifests: vec![],
             active: vec![],
             publication: Publication::Opened(pull_request(CiStatus::Pending { since: now() })),
-            update: Update::UpToDate,
+            updates: vec![up_to_date("tip")],
+            refused_labels: 0,
             changes: Changes {
+                head: CommitId("tip".into()),
                 files: vec!["src/cart.rs".into()],
                 lines: 40,
             },
@@ -1949,6 +1977,30 @@ mod review {
         assert_eq!(calls.reviews.len(), 1);
         assert_eq!(calls.labels, []);
     }
+
+    #[tokio::test]
+    async fn runs_ci_again_when_the_approval_is_for_an_earlier_head() {
+        let mut world = in_review().runs([reviewed("r1", 10, Verdict::Approve)]);
+        world.changes.head = CommitId("pushed-since".into());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merged, []);
+        assert_eq!(calls.label(), Some(TicketState::Ci));
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_forge_to_show_the_approved_head() {
+        let mut world = in_review().runs([reviewed("r1", 10, Verdict::Approve)]);
+        world.manifests[1].reviewed = Some(CommitId("pushed-since".into()));
+        world.changes.head = CommitId("pushed-since".into());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merged, []);
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.reviews, []);
+    }
 }
 
 mod merging {
@@ -1960,7 +2012,7 @@ mod merging {
                 observed(1, TicketState::Merging),
                 pull_request(CiStatus::Green),
             ))
-            .runs([done_run("a1", 1)])
+            .runs([done_run("a1", 1), reviewed("r1", 10, Verdict::Approve)])
     }
 
     #[tokio::test]
@@ -1975,7 +2027,38 @@ mod merging {
     #[tokio::test]
     async fn runs_ci_again_after_a_clean_rebase() {
         let mut world = merging();
-        world.update = Update::Rebased;
+        world.updates = vec![Update::Rebased];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::Ci));
+    }
+
+    #[tokio::test]
+    async fn runs_ci_again_after_a_rebase_whose_move_failed() {
+        let mut world = merging();
+        world.updates = vec![Update::Rebased, up_to_date("rebased")];
+        world.refused_labels = 1;
+
+        let calls = world.ticks(2).await;
+
+        assert_eq!(calls.labels, [(ticket(1), TicketState::Ci)]);
+    }
+
+    #[tokio::test]
+    async fn runs_ci_again_on_a_head_the_review_did_not_see() {
+        let mut world = merging();
+        world.updates = vec![up_to_date("pushed-since")];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::Ci));
+    }
+
+    #[tokio::test]
+    async fn runs_ci_again_when_the_approval_names_no_head() {
+        let mut world = merging();
+        world.manifests[1].reviewed = None;
 
         let calls = world.tick().await;
 
@@ -1985,9 +2068,9 @@ mod merging {
     #[tokio::test]
     async fn sends_a_rebase_conflict_back_to_the_author() {
         let mut world = merging();
-        world.update = Update::Conflict {
+        world.updates = vec![Update::Conflict {
             files: vec!["src/cart.rs".into()],
-        };
+        }];
 
         let calls = world.tick().await;
 

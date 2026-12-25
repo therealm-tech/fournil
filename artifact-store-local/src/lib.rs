@@ -246,6 +246,7 @@ mod tests {
             ended_at: None,
             end: None,
             bundle: None,
+            reviewed: None,
         }
     }
 

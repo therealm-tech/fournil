@@ -275,6 +275,7 @@ fn hands_the_reviewer_the_diff() {
             title: "Add a --json flag".into(),
             body: "…".into(),
         },
+        head: CommitId("d".repeat(40)),
         diff: "+fn json() {}".into(),
     };
 

@@ -269,6 +269,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
             .map(|_| "2026-12-13T10:24:31Z".parse().unwrap()),
         end,
         bundle: None,
+        reviewed: None,
     }
 }
 

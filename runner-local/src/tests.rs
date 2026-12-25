@@ -335,6 +335,27 @@ const COMMIT: &str = "echo session; echo change > f.txt; git add f.txt; \
 const LONG: &str = "echo session; touch \"$STATE/started\"; sleep 30 & wait";
 
 #[tokio::test]
+async fn records_the_commit_a_review_judges() {
+    let fx = Fixture::new();
+    let runner = fx.runner("echo session");
+    let judged = CommitId("d".repeat(40));
+    let mut spec = fx.spec("r1");
+    spec.role = Role::Reviewer;
+    spec.input = RunInput::Review {
+        ticket: TicketText {
+            title: "Add a file".into(),
+            body: "Add f.txt.".into(),
+        },
+        head: judged.clone(),
+        diff: "+change".into(),
+    };
+
+    let manifest = run_to_end(&runner, &fx.artifacts, spec).await;
+
+    assert_eq!(manifest.reviewed, Some(judged));
+}
+
+#[tokio::test]
 async fn bundles_the_commits_of_an_author_who_is_done() {
     let fx = Fixture::new();
     let runner = fx.runner(COMMIT);

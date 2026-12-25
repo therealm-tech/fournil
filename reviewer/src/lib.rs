@@ -102,6 +102,7 @@ pub fn spec(
                 title: issue.title.clone(),
                 body: issue.body.clone(),
             },
+            head: changes.head,
             diff: changes.diff,
         },
         // The reviewer loads nothing but its base branch: no message reaches it.

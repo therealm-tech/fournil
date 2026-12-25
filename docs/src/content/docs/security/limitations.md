@@ -106,9 +106,16 @@ pages it concerns explain the design it follows from.
 - **A run's reservation counts its input by its bytes**: images, documents and a thread's
   earlier messages cost more tokens than that, so concurrent calls can take a run that much
   further past its budget before the provider's counts arrive.
+- **GitHub's auto-merge outlives the approval it was enabled for**: Fournil never turns it off, and
+  GitHub keeps it on through a push by an account with write access, Fournil's own rebase included.
+  Wherever the ticket goes from `merging`, `needs-human` for a sensitive path included, GitHub
+  merges the new head as soon as its own rules are met. A rule requiring a person's approval,
+  dismissed by new commits, is what holds the merge.
+- **Auto-merge is enabled on the head the forge has at that moment**: a push landing between the
+  scheduler's last check and that call gets it without a review, on GitHub and on GitLab.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a
   repository of the workspace starts tickets that only their attempts stop, and some runs are no
-  attempt: the review each clean rebase of an approved ticket asks for, and the run each trusted
+  attempt: the review each new head of an approved ticket asks for, and the run each trusted
   reply to an agent's questions starts, the issue's author being trusted whatever their access. The
   gateway token of a run without a budget, once leaked, spends until the run is closed, and until
   the gateway restarts when that close keeps failing.

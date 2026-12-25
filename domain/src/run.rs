@@ -262,7 +262,12 @@ pub enum RunInput {
     /// A session resumed, for the spec check or the author.
     FollowUp(Feedback),
     /// A reviewer run, on the base commit.
-    Review { ticket: TicketText, diff: String },
+    Review {
+        ticket: TicketText,
+        /// The commit of the ticket's branch `diff` leads to.
+        head: CommitId,
+        diff: String,
+    },
 }
 
 /// Everything a runner needs to start a run.
@@ -332,6 +337,10 @@ pub struct Manifest {
     pub end: Option<RunEnd>,
     /// Set once an author run ended with `done`.
     pub bundle: Option<Bundle>,
+    /// The commit a reviewer run judges, the only one its verdict holds for. None for another
+    /// role, or in a manifest written before it was recorded.
+    #[serde(default)]
+    pub reviewed: Option<CommitId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

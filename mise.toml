@@ -8,7 +8,7 @@ hadolint = "2.17.0"
 k3d = "5.9.0"
 kubectl = "1.38.0"
 # The agent every run starts; its version is the engine's.
-"npm:@earendil-works/pi-coding-agent" = "1.11.0"
+"npm:@earendil-works/pi-coding-agent" = "1.12.0"
 # The web UI's toolchain; npm ships with it.
 node = "26.15.1"
 pre-commit = "4.7.0"

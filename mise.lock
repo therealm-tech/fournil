@@ -256,10 +256,10 @@ checksum = "sha256:d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37d
 url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip"
 
 [[tools."npm:@earendil-works/pi-coding-agent"]]
-version = "1.11.0"
-aube = { path = ".mise/locks/npm-earendil-works-pi-coding-agent/1.11.0", digest = "sha256:c93892fd69bffbad700c35f47821a73e0e926b96426dc1e3ae8a78db2c511d8f" }
+version = "1.12.0"
+aube = { path = ".mise/locks/npm-earendil-works-pi-coding-agent/1.12.0", digest = "sha256:c2485f758ff45166d50ca08bf89fc3eb80e82e515c2c9726cf2f50bd6683d3b4" }
 backend = "npm:@earendil-works/pi-coding-agent"
-specifiers = ["1.11.0"]
+specifiers = ["1.12.0"]
 
 [tools."npm:@earendil-works/pi-coding-agent".provenance]
 repository = "github.com/earendil-works/pi"

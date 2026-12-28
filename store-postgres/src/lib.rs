@@ -3,7 +3,7 @@
 //! single `fournil standalone` active, the accounts of the people who sign in to `fournil ui`, their
 //! workspaces, each workspace's model providers, defaults and profiles, its forge connections,
 //! the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the forges last
-//! said of each ticket, the event log, what each run left, and the leases of the runs in flight at
+//! said of each ticket and of each repository, the event log, what each run left, and the leases of the runs in flight at
 //! the model gateway.
 
 pub mod accounts;
@@ -20,9 +20,11 @@ pub mod providers;
 pub mod purges;
 pub mod roles;
 pub mod schema;
+pub mod snapshots;
 pub mod stuck_alerts;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod wakeups;
 pub mod workspaces;
 
 use std::path::{Path, PathBuf};
@@ -180,6 +182,11 @@ impl Database {
     #[must_use]
     pub fn observations(&self) -> observations::Observations {
         observations::Observations::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn snapshots(&self) -> snapshots::Snapshots {
+        snapshots::Snapshots::new(self.pool.clone())
     }
 
     #[must_use]

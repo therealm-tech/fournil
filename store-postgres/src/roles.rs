@@ -82,6 +82,7 @@ const SCHEDULER: &[Grant] = &[
     grant("stuck_alerts", "SELECT, INSERT, UPDATE (blocked_since)"),
     grant("ticket_observations", READ_WRITE),
     grant("observation_passes", "SELECT, INSERT, UPDATE"),
+    grant("repository_snapshots", "SELECT, INSERT, DELETE"),
     // Neither `seq` nor `id`: a writer can neither choose its place nor rewrite the past.
     grant("event_log", "SELECT, INSERT (cloudevent)"),
     grant("event_cursors", "SELECT, INSERT, UPDATE (seq)"),

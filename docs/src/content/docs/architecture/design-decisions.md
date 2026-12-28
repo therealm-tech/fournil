@@ -95,6 +95,20 @@ trigger does it, so no writer can leave it out.
 The notifier takes an event before it posts it. The other way round, a database that can be read and
 not written, such as a replica after a failover, would have it post the same alert again and again.
 
+## The puller hands its passes over through the database
+
+The puller and the scheduler run in loops of their own and share nothing but a table, even in one
+process: a hand-over in memory would be a second path, and the one between two processes, seldom
+used, would break unseen. The snapshot is replaced at each pass rather than queued: a scheduler that
+falls behind needs the forges as they are, never the passes it missed.
+
+The scheduler could act on a snapshot read before its own last change, since the two loops overlap.
+It leaves such a pass out whole rather than ticket by ticket, because a step reads more than its
+ticket: the concurrency limit counts the others of the repository. It costs the
+passes that start before a tick on a snapshot ends, or less than two seconds after: one at most,
+unless a tick or those two seconds outlast `timing.poll_interval`. A tick on no snapshot moves no
+ticket, so it leaves no pass out.
+
 ## What a run left is rows, not files
 
 The manifests, the bundles and the transcripts are in PostgreSQL, which Fournil already needs,

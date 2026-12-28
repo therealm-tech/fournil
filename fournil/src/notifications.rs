@@ -2,7 +2,8 @@
 
 use domain::ports::notifier::Notifier;
 use store_postgres::accounts::StoreResult;
-use store_postgres::event_log::{Appends, PgEventLog, StoredEvent};
+use store_postgres::event_log::{PgEventLog, StoredEvent};
+use store_postgres::wakeups::Wakeups;
 use tokio_util::sync::CancellationToken;
 
 /// The notifier's cursor in the log.
@@ -10,7 +11,7 @@ const CONSUMER: &str = "notifier";
 
 pub struct Notifications<N> {
     log: PgEventLog,
-    appends: Appends,
+    appends: Wakeups,
     notifier: N,
 }
 
@@ -42,7 +43,7 @@ impl<N: Notifier> Notifications<N> {
             }
             tokio::select! {
                 () = stop.cancelled() => {}
-                () = self.appends.wait() => {}
+                _ = self.appends.wait() => {}
             }
         }
     }

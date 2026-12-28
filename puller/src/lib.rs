@@ -1,5 +1,6 @@
 //! Reads the forge and turns what it finds into observations.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -21,9 +22,25 @@ use tracing::{debug, warn};
 /// under way: the next pass starts with those left, so that none waits for ever.
 const FOLLOW_UP: Duration = Duration::from_secs(10);
 
-/// Where the puller keeps what it read, for the web UI.
+/// The most text a ticket may hold, its body and the answers to its questions together: far more
+/// than people write, and little enough that no ticket fills the memory or the database.
+const MAX_TEXT: usize = 4 * 1024 * 1024;
+
+/// Longer than any marker fournil writes: past it, a stranger hides text in a made-up one.
+const MAX_MARKER: usize = 256;
+
+/// The most text the changes requested on a pull request may hold together.
+const MAX_REVIEW: usize = 1024 * 1024;
+
+/// Where the puller keeps what it read, for the scheduler and the web UI.
 #[cfg_attr(test, mockall::automock)]
 pub trait Observations: Send + Sync {
+    /// The time on the clock the scheduler compares a pass with.
+    fn now(&self) -> impl Future<Output = PortResult<jiff::Timestamp>> + Send;
+
+    /// Hands `snapshot` to the scheduler, in place of the earlier one.
+    fn publish(&self, snapshot: &Snapshot) -> impl Future<Output = PortResult<()>> + Send;
+
     /// The records of `tracked`, and of every other ticket the forge may still say something
     /// new of: its issue or its pull request is not known to be closed.
     fn known(
@@ -87,9 +104,29 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
         }
     }
 
+    /// One pass over the forges, handed to the scheduler. `None` when the database could not
+    /// date it or take it: the scheduler waits for the next one.
+    pub async fn pass(&mut self) -> Option<Pass> {
+        // Before the first read: the scheduler leaves out a pass that may have read a ticket
+        // before it wrote to it.
+        let now = match self.observations.now().await {
+            Ok(now) => now,
+            Err(error) => {
+                warn!(%error, "cannot date the pass, skipping it");
+                return None;
+            }
+        };
+        let pass = self.pull(now).await;
+        if let Err(error) = self.observations.publish(&pass.snapshot).await {
+            warn!(%error, "cannot hand the pass to the scheduler, which waits for the next");
+            return None;
+        }
+        Some(pass)
+    }
+
     /// One pass over the forges. A repository or a ticket that cannot be read is reported as
     /// such, never as gone.
-    pub async fn pull(&mut self, now: jiff::Timestamp) -> Pass {
+    async fn pull(&mut self, now: jiff::Timestamp) -> Pass {
         let (read, unreachable, rate_limited) = self.read_repositories().await;
         let tracked: BTreeSet<_> = read
             .iter()
@@ -109,6 +146,10 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             for issue in issues {
                 let ticket = issue.ticket.clone();
                 match self.observe(issue, &tracked).await {
+                    Ok(observation) if text_size(&observation) > MAX_TEXT => {
+                        warn!(%ticket, max = MAX_TEXT, "the ticket holds too much text, it waits until some is removed");
+                        unreadable.push(ticket);
+                    }
                     Ok(observation) => tickets.push(observation),
                     Err(error) => {
                         warn!(%ticket, %error, "cannot read the ticket, it waits for the next pass");
@@ -140,7 +181,7 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
     /// Keeps what `pass` read of each ticket, for the web UI, and asks the forge what the
     /// scheduler does not need: where an issue that is no longer tracked stands, and the pull
     /// request of a ticket whose state has none, until both are closed. Called once the
-    /// scheduler is done with the snapshot, so that its tick does not wait for this.
+    /// scheduler has the snapshot, so that it does not wait for this.
     pub async fn keep(&mut self, pass: &Pass) {
         if let Err(error) = self.try_keep(pass).await {
             warn!(%error, "cannot keep what the forges said, the web UI shows the previous pass");
@@ -273,12 +314,14 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             pull_request = pull_request.as_ref().map(|p| p.url.as_str()),
             "observed"
         );
-        Ok(TicketObservation {
+        let mut observed = TicketObservation {
             issue,
             dependencies,
             comments,
             pull_request,
-        })
+        };
+        trim(&mut observed);
+        Ok(observed)
     }
 
     /// A tracked dependency is open by definition.
@@ -402,6 +445,47 @@ impl<F: Tickets + ChangeRequests> Asking<'_, F> {
     }
 }
 
+/// Leaves out of `observed` what the scheduler has no use for, so that nobody fills up a ticket
+/// that is not theirs: of an account whose answers do not count, only fournil's marker stays,
+/// which its own questions are found by. Requested changes are cut short, a maintainer's last,
+/// and never left out: that they were requested counts by itself.
+fn trim(observed: &mut TicketObservation) {
+    let issue = &observed.issue;
+    observed.comments.retain_mut(|comment| {
+        if issue.takes_answers_of(&comment.author) {
+            return true;
+        }
+        let marker = comment
+            .marker()
+            .filter(|marker| marker.len() <= MAX_MARKER)
+            .map(str::to_owned);
+        let kept = marker.is_some();
+        comment.body = marker.unwrap_or_default();
+        kept
+    });
+    let Some(pull_request) = &mut observed.pull_request else {
+        return;
+    };
+    let mut requests: Vec<_> = pull_request.change_requests.iter_mut().collect();
+    requests.sort_by_key(|request| Reverse(request.author.access));
+    let mut left = MAX_REVIEW;
+    let mut cut = false;
+    for comment in requests.into_iter().flat_map(|r| &mut r.comments) {
+        let end = comment.body.floor_char_boundary(left);
+        cut |= end < comment.body.len();
+        comment.body.truncate(end);
+        left -= end;
+    }
+    if cut {
+        warn!(ticket = %issue.ticket, max = MAX_REVIEW, "the requested changes hold too much text, cutting it short");
+    }
+}
+
+fn text_size(observed: &TicketObservation) -> usize {
+    let comments = observed.comments.iter().map(|c| c.body.len());
+    observed.issue.title.len() + observed.issue.body.len() + comments.sum::<usize>()
+}
+
 fn is_closed(status: DependencyStatus) -> bool {
     matches!(
         status,
@@ -426,9 +510,11 @@ mod tests {
 
     use domain::event::{EventId, EventKind};
     use domain::observation::CiRecord;
-    use domain::outcome::Verdict;
+    use domain::outcome::{ReviewComment, Verdict};
     use domain::ports::event_log::MockEventLog;
-    use domain::ports::forge::{CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId};
+    use domain::ports::forge::{
+        ChangeRequest, CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId,
+    };
     use domain::run::{CommitId, GitRemote, RunId};
     use domain::ticket::{Access, Account, Comment, IssueNumber, TicketDraft};
     use mockall::predicate::eq;
@@ -561,6 +647,49 @@ mod tests {
             .expect_append()
             .returning(|_| Box::pin(async { Ok(EventId::generate()) }));
         events
+    }
+
+    #[tokio::test]
+    async fn hands_the_scheduler_a_pass_dated_before_its_first_read() {
+        let mut order = mockall::Sequence::new();
+        let mut observations = MockObservations::new();
+        observations
+            .expect_now()
+            .times(1)
+            .in_sequence(&mut order)
+            .returning(|| Box::pin(async { Ok(now()) }));
+        let mut forge = MockForge::new();
+        forge
+            .expect_tracked_issues()
+            .times(3)
+            .in_sequence(&mut order)
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        observations
+            .expect_publish()
+            .withf(|snapshot| snapshot.taken_at == now() && snapshot.repositories.len() == 3)
+            .times(1)
+            .in_sequence(&mut order)
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+
+        let pass = puller.pass().await;
+
+        assert!(pass.is_some());
+    }
+
+    #[tokio::test]
+    async fn asks_the_forges_nothing_when_it_cannot_date_the_pass() {
+        let mut observations = MockObservations::new();
+        observations
+            .expect_now()
+            .returning(|| Box::pin(async { Err(unavailable()) }));
+        let mut forge = MockForge::new();
+        forge.expect_tracked_issues().never();
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+
+        let pass = puller.pass().await;
+
+        assert!(pass.is_none());
     }
 
     /// Observations that know no ticket and keep whatever they are given.
@@ -752,6 +881,94 @@ mod tests {
         assert_eq!(comments, [vec![reply], vec![]]);
     }
 
+    fn comment(login: &str, access: Access, body: &str) -> Comment {
+        Comment {
+            id: 1,
+            author: account(login, access),
+            body: body.into(),
+            created_at: now(),
+        }
+    }
+
+    fn account(login: &str, access: Access) -> Account {
+        Account {
+            login: login.into(),
+            access,
+        }
+    }
+
+    fn observed(comments: Vec<Comment>, change_requests: Vec<ChangeRequest>) -> TicketObservation {
+        let issue = issue(shop(), 1, TicketState::WaitingUser);
+        let pull_request = PullRequest {
+            change_requests,
+            ..pull_request(&issue.ticket)
+        };
+        TicketObservation {
+            issue,
+            dependencies: vec![],
+            comments,
+            pull_request: Some(pull_request),
+        }
+    }
+
+    fn change_request(access: Access, body: String) -> ChangeRequest {
+        ChangeRequest {
+            author: account("someone", access),
+            comments: vec![ReviewComment {
+                path: None,
+                line: None,
+                body,
+            }],
+            submitted_at: now(),
+        }
+    }
+
+    #[test]
+    fn keeps_the_answers_that_count_whatever_strangers_post() {
+        let answer = comment("maintainer", Access::Triage, "In euros.");
+        let flood = comment("stranger", Access::Read, &"a".repeat(MAX_TEXT));
+        let mut ticket = observed(vec![flood, answer.clone()], vec![]);
+
+        trim(&mut ticket);
+
+        assert_eq!(ticket.comments, [answer]);
+    }
+
+    #[test]
+    fn leaves_out_a_made_up_marker_that_hides_text() {
+        let hidden = format!("<!-- fournil:{} -->", "a".repeat(MAX_MARKER));
+        let flood = comment("stranger", Access::Read, &hidden);
+        let mut ticket = observed(vec![flood], vec![]);
+
+        trim(&mut ticket);
+
+        assert_eq!(ticket.comments, []);
+    }
+
+    #[test]
+    fn keeps_the_marker_alone_of_a_question_posted_without_access() {
+        let marker = "<!-- fournil:question run=1 -->";
+        let question = comment("fournil[bot]", Access::None, &format!("Which?\n{marker}"));
+        let mut ticket = observed(vec![question], vec![]);
+
+        trim(&mut ticket);
+
+        assert_eq!(ticket.comments[0].body, marker);
+    }
+
+    #[test]
+    fn cuts_short_what_a_stranger_requests_before_what_a_maintainer_does() {
+        let flood = change_request(Access::Read, "é".repeat(MAX_REVIEW));
+        let asked = change_request(Access::Write, "Rename it.".into());
+        let mut ticket = observed(vec![], vec![flood, asked.clone()]);
+
+        trim(&mut ticket);
+
+        let requests = ticket.pull_request.unwrap().change_requests;
+        assert_eq!(requests[1], asked);
+        assert!(requests[0].comments[0].body.len() <= MAX_REVIEW - "Rename it.".len());
+    }
+
     #[tokio::test]
     async fn reads_the_pull_request_of_a_ticket_past_its_author_only() {
         let states = [
@@ -802,6 +1019,20 @@ mod tests {
         let repo = snapshot.repository(&shop()).unwrap();
         assert_eq!(repo.unreadable, [ticket(shop(), 1)]);
         assert!(snapshot.tracks(&ticket(shop(), 1)));
+        assert!(snapshot.ticket(&ticket(shop(), 2)).is_some());
+    }
+
+    #[tokio::test]
+    async fn leaves_a_ticket_holding_too_much_text_unreadable() {
+        let mut flooded = issue(shop(), 1, TicketState::Ready);
+        flooded.body = "a".repeat(MAX_TEXT);
+        let forge = forge_with(vec![flooded, issue(shop(), 2, TicketState::Ready)]);
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+
+        let snapshot = puller.pull(now()).await.snapshot;
+
+        let repo = snapshot.repository(&shop()).unwrap();
+        assert_eq!(repo.unreadable, [ticket(shop(), 1)]);
         assert!(snapshot.ticket(&ticket(shop(), 2)).is_some());
     }
 

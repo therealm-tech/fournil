@@ -11,17 +11,13 @@ use domain::ports::event_log::{EventHistory, EventLog, Position};
 use domain::ports::{BoxError, PortError, PortResult};
 use serde_json::Value;
 use sqlx::PgPool;
-use sqlx::postgres::PgListener;
 
 use crate::accounts::StoreResult;
 use crate::storable;
+use crate::wakeups::Wakeups;
 
 /// The channel the table's trigger notifies.
 const CHANNEL: &str = "fournil_event_log";
-
-/// How long a reader waits before it looks at the table again without a notification, which a
-/// lost connection swallows.
-const POLL: Duration = Duration::from_secs(5);
 
 /// How long one attempt to append may take, the wait for the other writers included.
 const APPEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -103,11 +99,8 @@ impl PgEventLog {
     /// # Errors
     ///
     /// The database's.
-    pub async fn appends(&self) -> StoreResult<Appends> {
-        Ok(Appends {
-            listener: Some(listen(&self.pool).await?),
-            pool: self.pool.clone(),
-        })
+    pub async fn appends(&self) -> StoreResult<Wakeups> {
+        Ok(Wakeups::listen(&self.pool, CHANNEL).await?)
     }
 
     /// Where `consumer` stands in the log: at its end the first time it is asked, so that a new
@@ -216,56 +209,4 @@ impl EventHistory for PgEventLog {
         let events = rows.iter().filter_map(StoredEvent::event).collect();
         Ok((events, position))
     }
-}
-
-/// Tells a reader when to look at the log again.
-#[derive(Debug)]
-pub struct Appends {
-    pool: PgPool,
-    /// `None` once its connection is lost, until the next wait opens another.
-    listener: Option<PgListener>,
-}
-
-impl Appends {
-    /// Completes when an event may have been appended since the last call, and after five
-    /// seconds at most, ten while its connection is lost: a wake-up is a reason to read the log, not a promise of an event.
-    pub async fn wait(&mut self) {
-        let Some(listener) = &mut self.listener else {
-            tokio::time::sleep(POLL).await;
-            let listening = tokio::time::timeout(POLL, listen(&self.pool)).await;
-            match listening
-                .map_err(BoxError::from)
-                .and_then(|l| l.map_err(BoxError::from))
-            {
-                Ok(listener) => {
-                    tracing::info!("listening to the event log again");
-                    self.listener = Some(listener);
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "cannot listen to the event log, looking at it every {POLL:?}");
-                }
-            }
-            return;
-        };
-        match tokio::time::timeout(POLL, listener.try_recv()).await {
-            Err(_) => {}
-            Ok(Ok(Some(_))) => while listener.next_buffered().is_some() {},
-            Ok(Ok(None)) => {
-                tracing::warn!("lost the connection that listens to the event log");
-                self.listener = None;
-            }
-            Ok(Err(error)) => {
-                tracing::warn!(%error, "lost the connection that listens to the event log");
-                self.listener = None;
-            }
-        }
-    }
-}
-
-async fn listen(pool: &PgPool) -> Result<PgListener, sqlx::Error> {
-    let mut listener = PgListener::connect_with(pool).await?;
-    // Reconnecting is `Appends::wait`'s, which has the log read again afterwards.
-    listener.eager_reconnect(false);
-    listener.listen(CHANNEL).await?;
-    Ok(listener)
 }

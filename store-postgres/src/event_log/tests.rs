@@ -6,6 +6,7 @@ use sqlx::Connection as _;
 
 use super::*;
 use crate::testing::as_component;
+use crate::wakeups::POLL;
 
 fn escalated_for(issue: u64, reason: &str) -> NewEvent {
     let ticket = TicketId {
@@ -77,7 +78,9 @@ async fn follow(log: PgEventLog, count: usize) -> Vec<String> {
         let events = log.after(position).await.unwrap();
         match events.last() {
             Some(last) => position = last.position,
-            None => appends.wait().await,
+            None => {
+                appends.wait().await;
+            }
         }
         read.extend(ids(&events));
     }

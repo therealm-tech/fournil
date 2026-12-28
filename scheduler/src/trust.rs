@@ -55,7 +55,7 @@ pub fn trusted_replies(
     comments
         .iter()
         .filter(|c| c.created_at > after)
-        .filter(|c| c.author.login == issue.author.login || c.author.access.is_maintainer())
+        .filter(|c| issue.takes_answers_of(&c.author))
         .filter(|c| !comments::is_fournils(c))
         .cloned()
         .collect()

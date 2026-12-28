@@ -56,6 +56,15 @@ impl Lease {
         *self.0.borrow()
     }
 
+    /// Whether the lock was lost since the last call, taken again or not: another instance may
+    /// have held it.
+    pub fn was_lost(&mut self) -> bool {
+        // A closed channel is a lock released.
+        let changed = self.0.has_changed().unwrap_or(true);
+        self.0.mark_unchanged();
+        changed
+    }
+
     /// Completes once the lock is held, at once when it is, and never once it is released.
     pub async fn held(&mut self) {
         if self.0.wait_for(|held| *held).await.is_err() {

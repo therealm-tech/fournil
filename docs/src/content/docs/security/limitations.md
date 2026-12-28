@@ -35,7 +35,7 @@ pages it concerns explain the design it follows from.
   their sessions beside them.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
   workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
-  event log, their agents' messages and questions included; the scheduler's reads every workspace's sealed model credentials: what keeps
+  event log, their agents' messages and questions included; the scheduler's reads every workspace's sealed model credentials and the bodies and comments of its tracked issues: what keeps
   one workspace from another's rows is the code of the component, not the database.
 - **Any role of the database can stop the factory.** PostgreSQL puts no privilege on advisory
   locks: a component taken over, the web UI's included, can keep the event log's lock while its
@@ -43,9 +43,13 @@ pages it concerns explain the design it follows from.
   still advance, slowly and with no history, while the broker refuses its messages, starts no run
   that has some to read, and no alert goes out. It can also wake the readers for nothing; it can
   neither read nor change an event its grants leave out. The queue of notifications is the
-  server's: any role of any of its databases that fills it makes the appends fail alike.
+  server's: any role of any of its databases that fills it makes the appends fail alike, and the scheduler
+  sees each pass of the puller up to a `timing.poll_interval` later.
 - **A closed ticket's title stays in the database** while a workspace holds its repository, with
   the rest of what the forge last said of it, unless the forge no longer has the issue.
+- **A ticket or a repository that holds too much text waits**, with a warning in the logs alone: a
+  ticket over 4 MiB, of its body and of the answers of its author and the maintainers, and a
+  repository over 200 MiB in all. The comments of anyone else do not count.
 - **What a run left is kept until its workspace is deleted.** Its manifest, its bundle, up to
   512 MiB, and its transcript, up to 256 MiB, stay in the database, which grows with each run, and
   in its backups: no setting makes them expire, and no quota keeps one workspace's agents from filling

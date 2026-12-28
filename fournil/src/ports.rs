@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use domain::event::Cause;
-use domain::observation::TicketRecord;
+use domain::observation::{Snapshot, TicketRecord};
 use domain::outcome::Verdict;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
@@ -22,6 +22,7 @@ use runner_local::host::Host;
 use scheduler::ports::{Changes, Publication, Update};
 use store_postgres::Lease;
 use store_postgres::accounts::StoreError;
+use store_postgres::snapshots::Snapshots;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the instance lock is lost: another instance may hold it")]
@@ -66,12 +67,24 @@ impl<L: ModelLeases> ModelLeases for Leased<L> {
     }
 }
 
-/// The puller's observations, kept in the database.
-pub struct Observations(pub store_postgres::observations::Observations);
+/// The puller's observations, kept in the database: a snapshot for the scheduler, and a record
+/// of each ticket for the web UI.
+pub struct Observations {
+    pub records: store_postgres::observations::Observations,
+    pub snapshots: Snapshots,
+}
 
 impl puller::Observations for Observations {
+    async fn now(&self) -> PortResult<jiff::Timestamp> {
+        self.snapshots.now().await.map_err(unavailable)
+    }
+
+    async fn publish(&self, snapshot: &Snapshot) -> PortResult<()> {
+        self.snapshots.keep(snapshot).await.map_err(unavailable)
+    }
+
     async fn known(&self, tracked: &[TicketId]) -> PortResult<Vec<TicketRecord>> {
-        self.0.known(tracked).await.map_err(unavailable)
+        self.records.known(tracked).await.map_err(unavailable)
     }
 
     async fn record(
@@ -80,7 +93,10 @@ impl puller::Observations for Observations {
         records: &[TicketRecord],
         gone: &[TicketId],
     ) -> PortResult<()> {
-        self.0.record(at, records, gone).await.map_err(unavailable)
+        self.records
+            .record(at, records, gone)
+            .await
+            .map_err(unavailable)
     }
 }
 

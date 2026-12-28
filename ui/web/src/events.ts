@@ -137,6 +137,8 @@ export function summarize(event: EventResponse): EventSummary {
       };
     case "auto_merge.enabled":
       return { name, label: `Auto-merge on for${prLabel}` };
+    case "auto_merge.disabled":
+      return { name, label: `Auto-merge off for${prLabel}` };
     case "ci.restarted":
       return { name, label: `CI restarted on${prLabel}` };
     case "daily_budget.exceeded":
@@ -174,6 +176,7 @@ export const EVENT_CATEGORIES = {
       "pull_request.opened",
       "verdict.posted",
       "auto_merge.enabled",
+      "auto_merge.disabled",
       "ci.restarted",
     ],
   },

@@ -52,7 +52,12 @@ mockall::mock! {
         fn enable_auto_merge(
             &self,
             pull_request: &PullRequestId,
+            head: &CommitId,
         ) -> impl Future<Output = PortResult<()>> + Send;
+        fn disable_auto_merge(
+            &self,
+            pull_request: &PullRequestId,
+        ) -> impl Future<Output = PortResult<bool>> + Send;
     }
 
     impl Repositories for Forge {

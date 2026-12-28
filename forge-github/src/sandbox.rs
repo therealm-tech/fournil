@@ -449,15 +449,48 @@ async fn sandbox_posts_the_verdict_of_a_run_once_and_hides_its_marker() {
 
 #[tokio::test]
 #[ignore = "calls GitHub: task test:sandbox:github"]
-async fn sandbox_enables_auto_merge_on_a_pull_request_waiting_for_its_checks() {
+async fn sandbox_turns_auto_merge_on_and_off_while_a_pull_request_waits_for_its_checks() {
     run(|s| async move {
         let ticket = s.ticket().await;
         let pull = s.pull_request(&ticket).await;
 
-        s.forge.enable_auto_merge(&pull.id).await.unwrap();
+        s.forge
+            .enable_auto_merge(&pull.id, &pull.head)
+            .await
+            .unwrap();
+        let on = s.forge.pull_request(&ticket).await.unwrap().unwrap();
+        s.forge.disable_auto_merge(&pull.id).await.unwrap();
 
+        let off = s.forge.pull_request(&ticket).await.unwrap().unwrap();
+        assert_eq!((on.auto_merge, off.auto_merge), (true, false));
+    })
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "calls GitHub: task test:sandbox:github"]
+async fn sandbox_refuses_auto_merge_on_an_unexpected_head() {
+    run(|s| async move {
+        let ticket = s.ticket().await;
+        let pull = s.pull_request(&ticket).await;
+        let base = s.default_head().await;
+        let node = s.forge.pull(&s.at, pull.id.number).await.unwrap().node_id;
+
+        // Past the adapter's own check, to see GitHub's.
+        let response = s
+            .forge
+            .api
+            .graphql::<serde_json::Value>(
+                &s.at.owner,
+                crate::change_requests::ENABLE_AUTO_MERGE,
+                json!({ "id": node, "method": "SQUASH", "head": base }),
+            )
+            .await
+            .unwrap();
+
+        assert!(!response.errors.is_empty());
         let pull = s.forge.pull_request(&ticket).await.unwrap().unwrap();
-        assert!(pull.auto_merge);
+        assert!(!pull.auto_merge);
     })
     .await;
 }

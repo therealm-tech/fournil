@@ -315,9 +315,16 @@ async fn follows_a_merge_request_to_its_red_ci_and_its_failing_logs() {
 
         assert_posts_each_verdict_once(&sandbox, &pull_request.id).await;
 
-        forge.enable_auto_merge(&pull_request.id).await.unwrap();
+        let head = &pull_request.head;
+        forge
+            .enable_auto_merge(&pull_request.id, head)
+            .await
+            .unwrap();
         let armed = forge.pull_request(&ticket).await.unwrap().unwrap();
         assert!(armed.auto_merge);
+        assert!(forge.disable_auto_merge(&pull_request.id).await.unwrap());
+        let disarmed = forge.pull_request(&ticket).await.unwrap().unwrap();
+        assert!(!disarmed.auto_merge);
 
         let deadline = std::time::Instant::now() + CI_DEADLINE;
         let mut red = armed;

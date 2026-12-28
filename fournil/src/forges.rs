@@ -12,7 +12,7 @@ use domain::ports::forge::{
 };
 use domain::ports::{PortError, PortResult};
 use domain::repo::{ForgeId, RepoRef};
-use domain::run::{GitRemote, RunId};
+use domain::run::{CommitId, GitRemote, RunId};
 use domain::ticket::{Comment, DependencyStatus, Issue, TicketDraft, TicketId, TicketState};
 use forge_github::{GithubError, GithubForge};
 use forge_gitlab::GitlabForge;
@@ -177,9 +177,18 @@ impl ChangeRequests for Forges {
         ))
     }
 
-    async fn enable_auto_merge(&self, pull_request: &PullRequestId) -> PortResult<()> {
+    async fn enable_auto_merge(
+        &self,
+        pull_request: &PullRequestId,
+        head: &CommitId,
+    ) -> PortResult<()> {
         route!(self, &pull_request.repo.forge, |f| f
-            .enable_auto_merge(pull_request))
+            .enable_auto_merge(pull_request, head))
+    }
+
+    async fn disable_auto_merge(&self, pull_request: &PullRequestId) -> PortResult<bool> {
+        route!(self, &pull_request.repo.forge, |f| f
+            .disable_auto_merge(pull_request))
     }
 }
 

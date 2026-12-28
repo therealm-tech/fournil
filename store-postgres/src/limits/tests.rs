@@ -49,19 +49,17 @@ async fn refuses_past_the_limit_and_says_when_the_oldest_attempt_leaves(pool: Pg
     assert!((200..=300).contains(&wait.as_secs()), "{wait}");
 }
 
-#[sqlx::test]
-async fn lets_no_more_than_the_limit_through_when_two_replicas_count_at_once(pool: PgPool) {
-    let (one, other) = (replica(&pool).await, replica(&pool).await);
+/// How many of twenty attempts made at once by two replicas pass a limit of five.
+async fn passed_at_once(one: Limits, other: Limits) -> usize {
     let counting: Vec<_> = (0..20)
         .map(|n| {
             let limits = if n % 2 == 0 { &one } else { &other }.clone();
-            // Named in another order by each half, which must not have them wait for each other.
+            // Named in another order by each third, which must not have them wait for each other.
             let mut counts = vec![of(1, 5), of(2, 50), of(3, 20)];
             counts.rotate_left(n % 3);
             tokio::spawn(async move { limits.count(counts, WINDOW).await })
         })
         .collect();
-
     let mut passed = 0;
     for attempt in counting {
         match attempt.await.unwrap() {
@@ -70,6 +68,14 @@ async fn lets_no_more_than_the_limit_through_when_two_replicas_count_at_once(poo
             Err(error) => panic!("{error:?}"),
         }
     }
+    passed
+}
+
+#[sqlx::test]
+async fn lets_no_more_than_the_limit_through_when_two_replicas_count_at_once(pool: PgPool) {
+    let (one, other) = (replica(&pool).await, replica(&pool).await);
+
+    let passed = passed_at_once(one, other).await;
 
     assert_eq!(passed, 5);
 }
@@ -101,14 +107,17 @@ async fn keeps_two_connections_at_most_for_attempts_whose_callers_gave_up(pool: 
         assert!(given_up.is_err(), "{given_up:?}");
     }
 
-    while waiting(&pool).await < 2 {
+    for _ in 0..100 {
+        if waiting(&pool).await >= 2 {
+            break;
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert_eq!(waiting(&pool).await, 2);
 }
 
 #[sqlx::test]
-async fn reads_what_the_last_holder_committed_whatever_the_default_isolation(pool: PgPool) {
+async fn holds_the_limit_whatever_the_default_isolation_of_the_database(pool: PgPool) {
     let options = (*pool.connect_options())
         .clone()
         .options([("default_transaction_isolation", "repeatable read")]);
@@ -117,13 +126,9 @@ async fn reads_what_the_last_holder_committed_whatever_the_default_isolation(poo
         .await
         .unwrap();
 
-    let mut tx = turns::begin(&strict).await.unwrap();
-    let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
+    let passed = passed_at_once(Limits::new(strict.clone()), Limits::new(strict)).await;
 
-    assert_eq!(isolation, "read committed");
+    assert_eq!(passed, 5);
 }
 
 #[sqlx::test]
@@ -136,9 +141,10 @@ async fn counts_again_once_the_transaction_of_a_silent_holder_is_ended(pool: PgP
         .await
         .unwrap();
 
-    let next = limits.count(vec![of(1, 5)], WINDOW).await;
+    let attempt = limits.count(vec![of(1, 5)], WINDOW);
+    let next = tokio::time::timeout(Duration::from_secs(30), attempt).await;
 
-    assert!(next.is_ok(), "{next:?}");
+    assert!(matches!(next, Ok(Ok(_))), "{next:?}");
 }
 
 #[sqlx::test]

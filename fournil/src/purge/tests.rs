@@ -2,7 +2,7 @@ use domain::budget::Usage;
 use domain::config::Component;
 use domain::event::{Cause, RunStarted};
 use domain::outcome::Role;
-use domain::ports::runner::{FiledRun, MockRuns};
+use domain::ports::runner::{FiledRun, MockRuns, Stopping};
 use domain::repository::Usage as Attached;
 use domain::run::{Charge, CommitId, Model, RunId};
 use domain::ticket::{IssueNumber, TicketId};
@@ -175,7 +175,7 @@ fn starting(id: &str, workspace: Uuid) -> FiledRun {
         ticket,
         started_at: None,
         announced: false,
-        cancelling: false,
+        stopping: None,
         ended: false,
         failure: None,
     }
@@ -210,7 +210,7 @@ async fn erases_nothing_while_a_run_of_another_repository_may_copy_the_mirror(po
     let world = World::new(&pool, true).await;
     let mut going = starting("ours", world.acme);
     going.ticket.repo = RepoRef::new("github.com", "acme/billing");
-    going.cancelling = true;
+    going.stopping = Some(Stopping::Cancelled);
 
     world
         .purger(asked(vec![going]), copies(0))
@@ -224,7 +224,7 @@ async fn erases_nothing_while_a_run_of_another_repository_may_copy_the_mirror(po
 async fn erases_nothing_while_a_run_of_the_deleted_workspace_goes(pool: PgPool) {
     let world = World::new(&pool, true).await;
     let mut going = starting("ours", world.acme);
-    going.cancelling = true;
+    going.stopping = Some(Stopping::Cancelled);
 
     world
         .purger(asked(vec![going]), copies(0))

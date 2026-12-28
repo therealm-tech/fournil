@@ -75,6 +75,9 @@ pub fn review(manifest: &Manifest) -> Review {
         Some(RunEnd::Cancelled) => Review::NoVerdict {
             reason: "the run was cancelled".into(),
         },
+        Some(RunEnd::ConnectionUnusable) => Review::NoVerdict {
+            reason: "the workspace no longer reached the repository".into(),
+        },
         Some(RunEnd::Crashed { reason }) => Review::NoVerdict {
             reason: reason.clone(),
         },

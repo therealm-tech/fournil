@@ -21,7 +21,7 @@ use tracing::{info, warn};
 
 use crate::connections::ConnectionWatch;
 use crate::feed::{Feed, SETTLE, schedule};
-use crate::forges::{Forges, keyring};
+use crate::forges::{Forges, Refusals, keyring};
 use crate::listing::{LOOK_EVERY, Listing};
 use crate::notifications::Notifications;
 use crate::purge::{Copies, Purger};
@@ -119,6 +119,7 @@ pub struct Scheduling {
     keyring: Option<Keyring>,
     connection_check: ui::HttpConnectionCheck,
     notifier: WebhookNotifier,
+    refusals: Refusals,
 }
 
 impl Scheduling {
@@ -137,7 +138,13 @@ impl Scheduling {
             connection_check: ui::HttpConnectionCheck::new()
                 .map_err(SchedulingError::ConnectionCheck)?,
             notifier: WebhookNotifier::load(&config.webhooks)?,
+            refusals: Refusals::default(),
         })
+    }
+
+    /// Where the roles beside it note the connections a forge refuses, for it to check.
+    pub fn refusals(&self) -> Refusals {
+        self.refusals.clone()
     }
 
     pub fn engine(&self) -> &Pi {
@@ -178,7 +185,8 @@ impl Scheduling {
     }
 
     /// Reconciles while `lock` is held, until `shutdown`. Before each tick, it purges what deleted
-    /// workspaces left, and checks their forge connections, whose repositories it lists beside.
+    /// workspaces left, and replaces the forge connections that no longer serve. It checks them and lists
+    /// their repositories beside.
     ///
     /// # Errors
     ///
@@ -206,11 +214,13 @@ impl Scheduling {
             database,
             self.keyring.as_ref(),
             self.connection_check,
+            &self.refusals,
         );
         let forges = Forges::new(
             database.clone(),
             self.keyring.clone(),
             config.allowed_hosts.clone(),
+            self.refusals,
         );
         let guarded = ports::Leased::new(asked.clone(), lock.lease());
         let ports = Ports {
@@ -257,7 +267,10 @@ impl Scheduling {
         // In a task of its own, so that a slow webhook holds back no tick; stopped after the last.
         let stop = CancellationToken::new();
         let notifying = tokio::spawn(notifications.run(stop.clone()));
-        tokio::join!(ticks, keep_listing(&listing, shutdown, lock.lease()));
+        tokio::join!(
+            ticks,
+            keep_asking(&listing, &watch, shutdown, [lock.lease(), lock.lease()])
+        );
         stop.cancel();
         if let Err(error) = notifying.await {
             warn!(%error, "the notifier's task failed");
@@ -295,6 +308,7 @@ fn connection_loops(
     database: &Database,
     keyring: Option<&Keyring>,
     check: ui::HttpConnectionCheck,
+    refusals: &Refusals,
 ) -> (
     Listing<ui::HttpConnectionCheck>,
     ConnectionWatch<ui::HttpConnectionCheck, PgEventLog>,
@@ -311,16 +325,31 @@ fn connection_loops(
         config.allowed_hosts.clone(),
         check,
         database.event_log(),
+        refusals.clone(),
     );
     (listing, watch)
 }
 
-/// Lists what the forge connections reach, beside the ticks: a slow forge delays neither.
-async fn keep_listing(
+/// Asks the forges what the connections reach and whether they still serve, beside the ticks: a slow
+/// forge delays none.
+async fn keep_asking(
     listing: &Listing<ui::HttpConnectionCheck>,
+    watch: &ConnectionWatch<ui::HttpConnectionCheck, PgEventLog>,
     shutdown: &CancellationToken,
-    mut lease: Lease,
+    [lists, checks]: [Lease; 2],
 ) {
+    tokio::join!(
+        keep(async || listing.pass().await, shutdown, lists),
+        keep(
+            async || watch.check(jiff::Timestamp::now()).await,
+            shutdown,
+            checks
+        ),
+    );
+}
+
+/// Does `pass` every [`LOOK_EVERY`], until `shutdown` is cancelled.
+async fn keep(pass: impl AsyncFn(), shutdown: &CancellationToken, mut lease: Lease) {
     reconcile(
         shutdown,
         async || lease.held().await,
@@ -328,7 +357,7 @@ async fn keep_listing(
             tokio::select! {
                 biased;
                 () = shutdown.cancelled() => {}
-                () = listing.pass() => {}
+                () = pass() => {}
             }
         },
         async || tokio::time::sleep(LOOK_EVERY).await,

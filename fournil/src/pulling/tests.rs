@@ -76,7 +76,12 @@ async fn started(pool: &PgPool) -> (CancellationToken, tokio::task::JoinHandle<(
     let stop = shutdown.clone();
     let task = tokio::task::spawn_local(async move {
         let config = config();
-        let holdings = Forges::new(database.clone(), None, config.allowed_hosts.clone());
+        let holdings = Forges::new(
+            database.clone(),
+            None,
+            config.allowed_hosts.clone(),
+            Refusals::default(),
+        );
         serve(&database, forge, holdings, &config, &stop)
             .await
             .unwrap();

@@ -1,14 +1,16 @@
 SELECT
-    workspace_id,
-    connection_id,
-    forge,
-    repository_path,
-    repository_usage,
-    attached_at,
-    concurrency,
-    auto_merge,
-    allowed_authors,
-    sensitive_paths
-FROM workspace_repositories
-WHERE detached_at IS NULL
-ORDER BY workspace_id, forge, repository_path
+    r.workspace_id,
+    r.connection_id,
+    r.forge,
+    r.repository_path,
+    r.repository_usage,
+    r.attached_at,
+    r.concurrency,
+    r.auto_merge,
+    r.allowed_authors,
+    r.sensitive_paths,
+    c.unusable_reason IS NULL AS connected
+FROM workspace_repositories AS r
+INNER JOIN forge_connections AS c ON r.connection_id = c.id
+WHERE r.detached_at IS NULL
+ORDER BY r.workspace_id, r.forge, r.repository_path

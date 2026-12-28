@@ -23,7 +23,7 @@ use domain::ports::forge::{
     PullRequestId, PullRequestState, Repositories, RepositoryInfo, Tickets,
 };
 use domain::ports::gateway::{GatewayAccess, Metered, MockModelLeases, Opening, SharedDay};
-use domain::ports::runner::{FiledRun, MockRuns};
+use domain::ports::runner::{FiledRun, MockRuns, Stopping};
 use domain::repo::RepoRef;
 use domain::repository::RepositorySettings;
 use domain::run::{
@@ -94,6 +94,7 @@ struct Calls {
     /// The runs over whose row was deleted.
     forgotten: Vec<RunId>,
     cancelled: Vec<RunId>,
+    disconnected: Vec<RunId>,
     /// The repositories resolved for a run, and the workspace they were read for.
     read: Vec<(Uuid, RepoRef)>,
     events: Vec<EventKind>,
@@ -261,6 +262,7 @@ fn managed_by(workspace: Uuid) -> Managed {
             workspace,
             since: ready_at() - jiff::SignedDuration::from_hours(24),
         },
+        connected: true,
         settings: RepositorySettings::default(),
     }
 }
@@ -504,7 +506,7 @@ fn going(run: &RunId, manifests: &[Manifest]) -> FiledRun {
         ticket: of,
         started_at: Some(at(1)),
         announced: true,
-        cancelling: false,
+        stopping: None,
         ended: false,
         failure: None,
     }
@@ -561,6 +563,12 @@ fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRuns, MockArtifactStor
     let c = calls.clone();
     runner.expect_cancel().returning(move |run| {
         c.lock().unwrap().cancelled.push(run.clone());
+        Box::pin(async { Ok(()) })
+    });
+
+    let c = calls.clone();
+    runner.expect_disconnect().returning(move |run| {
+        c.lock().unwrap().disconnected.push(run.clone());
         Box::pin(async { Ok(()) })
     });
 
@@ -3120,6 +3128,83 @@ mod cancellation {
     }
 
     #[tokio::test]
+    async fn stops_the_run_of_a_repository_no_connection_reaches_any_more() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs([run("a1", Role::Author, -10, None)])
+            .alive("a1");
+        let shop = world.directory.repositories.get_mut(&shop());
+        shop.unwrap().connected = false;
+
+        let calls = world.ticks(2).await;
+
+        assert_eq!(calls.disconnected.first(), Some(&RunId("a1".into())));
+        assert_eq!(calls.cancelled, []);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_run_going_when_its_connection_is_lost_for_one_tick() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs([run("a1", Role::Author, -10, None)])
+            .alive("a1");
+        let shop = world.directory.repositories.get_mut(&shop());
+        shop.unwrap().connected = false;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.disconnected, []);
+    }
+
+    #[tokio::test]
+    async fn starts_no_run_of_a_repository_no_connection_reaches() {
+        let mut world = World::new().with(observed(1, TicketState::Running));
+        let shop = world.directory.repositories.get_mut(&shop());
+        shop.unwrap().connected = false;
+
+        let calls = world.tick().await;
+
+        assert_eq!((calls.started.len(), calls.labels.len()), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn records_that_a_run_it_stopped_had_lost_its_connection() {
+        let mut world = World::new().runs([run("a1", Role::Author, 1, RunEnd::Cancelled)]);
+        let ended = over(going(&RunId("a1".into()), &world.manifests), None);
+        world.asked = vec![FiledRun {
+            stopping: Some(Stopping::ConnectionLost),
+            ..ended
+        }];
+
+        let calls = world.tick().await;
+
+        let saved: Vec<_> = calls.saved.iter().map(|m| m.end.clone()).collect();
+        assert_eq!(saved, [Some(RunEnd::ConnectionUnusable)]);
+        let ends: Vec<_> = calls.ended().iter().map(|e| e.end.as_str()).collect();
+        assert_eq!(ends, ["connection_unusable"]);
+    }
+
+    #[tokio::test]
+    async fn counts_no_attempt_for_the_reviews_that_lost_their_connection() {
+        let lost = |id, minute| run(id, Role::Reviewer, minute, RunEnd::ConnectionUnusable);
+        let review = with_pull_request(
+            observed(1, TicketState::Review),
+            pull_request(CiStatus::Green),
+        );
+        let world = World::new().with(review).runs([
+            done_run("a1", 1),
+            lost("r1", 2),
+            lost("r2", 3),
+            lost("r3", 4),
+        ]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.started_one().role, Role::Reviewer);
+    }
+
+    #[tokio::test]
     async fn cancels_the_run_of_an_untracked_ticket_before_it_starts() {
         let mut world = World::new();
         world.asked = vec![starting("a1", 1)];
@@ -3133,7 +3218,7 @@ mod cancellation {
     async fn asks_once_for_a_run_to_stop() {
         let mut world = World::new();
         world.asked = vec![FiledRun {
-            cancelling: true,
+            stopping: Some(Stopping::Cancelled),
             ..starting("a1", 1)
         }];
 
@@ -3915,7 +4000,7 @@ mod run_queue {
     async fn counts_an_author_still_stopping_whose_ticket_lost_its_label() {
         let mut world = World::new().with(observed(2, TicketState::Queued));
         world.asked = vec![FiledRun {
-            cancelling: true,
+            stopping: Some(Stopping::Cancelled),
             ..starting("a1", 1)
         }];
 

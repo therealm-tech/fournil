@@ -14,7 +14,12 @@ fn shop() -> RepoRef {
 
 fn forges(pool: &PgPool, keyring: Option<Keyring>, hosts: &[&str]) -> Forges {
     let hosts = AllowedHosts(hosts.iter().map(|host| (*host).to_owned()).collect());
-    Forges::new(Database::from_pool(pool.clone()), keyring, hosts)
+    Forges::new(
+        Database::from_pool(pool.clone()),
+        keyring,
+        hosts,
+        Refusals::default(),
+    )
 }
 
 /// Attaches `acme/shop` to a workspace of its own, through a connection holding `token`.
@@ -175,4 +180,33 @@ async fn routes_the_repositories_with_the_publisher_s_role(pool: PgPool) {
     let pinned = forges.pinned().await.unwrap();
 
     assert_eq!(token(&pinned).await.unwrap(), "acme-token");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn serves_no_repository_through_a_connection_its_forge_refused(pool: PgPool) {
+    attached(&pool, "acme", "acme-token", Usage::Managed).await;
+    sqlx::query("UPDATE forge_connections SET unusable_reason = 'revoked'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let forges = forges(&pool, Some(keyring()), &["gitlab.example"]);
+
+    let held = forges.refresh().await.unwrap();
+
+    let remote = token(&forges).await;
+    assert!(!held[0].connected);
+    assert!(matches!(remote, Err(PortError::Denied(_))), "{remote:?}");
+}
+
+#[test]
+fn notes_once_the_connections_a_forge_refuses() {
+    let refusals = Refusals::default();
+    let [refused, down] = [1, 2].map(Uuid::from_u128);
+    refusals.note::<()>(refused, &Err(PortError::Denied("401".into())));
+    refusals.note::<()>(refused, &Err(PortError::Denied("401".into())));
+    refusals.note::<()>(down, &Err(PortError::Transient("502".into())));
+
+    let taken = [refusals.take(), refusals.take()];
+
+    assert_eq!(taken, [vec![refused], vec![]]);
 }

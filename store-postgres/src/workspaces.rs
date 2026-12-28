@@ -418,6 +418,13 @@ impl Workspaces {
     /// The database's.
     pub async fn delete(&self, id: Uuid, now: Timestamp) -> StoreResult<()> {
         let mut tx = self.pool.begin().await?;
+        // In the order a switch between connections takes them, or the two would block each other.
+        for lock in [
+            include_str!("../queries/repositories/lock_workspace.sql"),
+            include_str!("../queries/workspaces/lock_connections.sql"),
+        ] {
+            sqlx::query(lock).bind(id).execute(&mut *tx).await?;
+        }
         sqlx::query(include_str!("../queries/workspaces/request_purges.sql"))
             .bind(id)
             .bind(offset(now))

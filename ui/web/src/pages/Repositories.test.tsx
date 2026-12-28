@@ -23,13 +23,27 @@ async function attachForm(data = sampleData()) {
 }
 
 describe("Repositories", () => {
+  it("says a repository's connection no longer serves", async () => {
+    const data = sampleData();
+    for (const connection of Object.values(data.forgeConnections).flat()) {
+      connection.unusableReason = "GitHub refused this token";
+    }
+    renderAt(REPOSITORIES, data);
+
+    const api = await row("acme/api");
+
+    expect(await api.findByRole("cell", { name: "github Unusable" })).toBeInTheDocument();
+  });
+
   it("lists the attached repositories with their settings", async () => {
     renderAt(REPOSITORIES);
 
     const api = await row("acme/api");
 
+    await api.findByRole("cell", { name: "github" });
     expect(api.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
       "Managed",
+      "github",
       "3",
       "On",
       "EditDetach",

@@ -2,6 +2,7 @@
 UPDATE runs
 SET
     cancel_asked_at = clock_timestamp(),
+    connection_lost = $2,
     ended_at = CASE WHEN claimed_at IS NULL THEN clock_timestamp() END,
     failure = CASE WHEN claimed_at IS NULL THEN 'cancelled before it started' END,
     encapsulated_key = NULL,

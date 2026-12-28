@@ -137,6 +137,7 @@ impl scheduler::ports::Workspaces for Workspaces {
                             workspace: holding.workspace_id,
                             since: holding.attached_at,
                         },
+                        connected: holding.connected,
                         settings: holding.settings,
                     };
                     directory.repositories.insert(holding.repo, managed);
@@ -284,6 +285,7 @@ mod tests {
     use domain::config::{AllowedHosts, Component};
 
     use super::*;
+    use crate::forges::Refusals;
 
     const HASH: &str =
         "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";
@@ -363,7 +365,12 @@ mod tests {
     async fn workspaces(database: Database, keyring: Option<Keyring>) -> Workspaces {
         let pool = store_postgres::testing::as_component(database.pool(), Component::Scheduler);
         let database = Database::from_pool(pool.await);
-        let forges = Forges::new(database.clone(), keyring.clone(), AllowedHosts::default());
+        let forges = Forges::new(
+            database.clone(),
+            keyring.clone(),
+            AllowedHosts::default(),
+            Refusals::default(),
+        );
         Workspaces::new(database, forges, keyring, Pi::new("pi"))
     }
 

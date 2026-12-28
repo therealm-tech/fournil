@@ -393,6 +393,8 @@ pub enum RunEnd {
     /// The run's budget was spent before the engine gave an outcome.
     BudgetSpent,
     Cancelled,
+    /// It was stopped because its workspace no longer reached the ticket's repository.
+    ConnectionUnusable,
     /// The engine stopped with no outcome.
     Crashed {
         reason: String,

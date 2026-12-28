@@ -18,7 +18,7 @@ use store_postgres::{Database, DatabaseError};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::forges::{Forges, keyring};
+use crate::forges::{Forges, Refusals, keyring};
 use crate::ports;
 use crate::ticking::reconcile;
 
@@ -46,7 +46,12 @@ pub async fn puller(
 ) -> Result<(), PullingError> {
     let keyring = keyring(&config.model_providers)?;
     let database = Database::connect(&config.database, Component::Puller).await?;
-    let forges = Forges::new(database.clone(), keyring, config.allowed_hosts.clone());
+    let forges = Forges::new(
+        database.clone(),
+        keyring,
+        config.allowed_hosts.clone(),
+        Refusals::default(),
+    );
     serve(&database, forges.clone(), forges, config, &shutdown).await
 }
 

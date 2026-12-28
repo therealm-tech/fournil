@@ -129,7 +129,10 @@ async fn no_longer_wants_a_claimed_run_once_cancelled(pool: PgPool) {
 
     assert_eq!(runs.wanted(&[r1()]).await.unwrap(), []);
     let listed = asked.list().await.unwrap();
-    assert!(listed[0].cancelling && !listed[0].ended, "{listed:?}");
+    assert!(
+        listed[0].stopping.is_some() && !listed[0].ended,
+        "{listed:?}"
+    );
 }
 
 #[sqlx::test]
@@ -209,4 +212,20 @@ async fn claims_first_the_run_of_the_workspace_served_the_longest_ago(pool: PgPo
     let claimed = runs.claim(&key, &[], &[second, first]).await.unwrap();
 
     assert_eq!(claimed.unwrap().run, RunId("r2".into()));
+}
+
+#[sqlx::test]
+async fn tells_a_run_that_lost_its_connection_from_one_cancelled(pool: PgPool) {
+    let (_, asked, _) = queue(&pool).await;
+    ask(&asked, &run_spec("r1", 7)).await.unwrap();
+    ask(&asked, &run_spec("r2", 8)).await.unwrap();
+
+    asked.cancel(&r1()).await.unwrap();
+    asked.disconnect(&RunId("r2".into())).await.unwrap();
+
+    let stopping = asked.list().await.unwrap().into_iter();
+    assert_eq!(
+        stopping.map(|run| run.stopping).collect::<Vec<_>>(),
+        [Some(Stopping::Cancelled), Some(Stopping::ConnectionLost)]
+    );
 }

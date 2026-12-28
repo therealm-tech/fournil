@@ -73,8 +73,11 @@ GitHub fine-grained token, or a GitLab token with the `api` scope and its instan
 [`allowed_hosts`](/reference/configuration/#allowed_hosts) names. Fournil asks the forge whose token it is before saving it, shows the account, its scopes and when it expires, and
 says on the board when a token expires within 14 days or no longer serves. *Edit* renames a
 connection or takes a renewed token; the token itself is never shown again. How tokens are checked,
-sealed and watched is in [Forge connections](/workflow/forge-connections/). Deleting a connection
-detaches the repositories attached through it, once confirmed.
+sealed and watched is in [Forge connections](/workflow/forge-connections/). When a
+connection stops working, its repositories
+[switch to another one](/workflow/forge-connections/#switching-to-another-connection) of the workspace
+that reaches them. Deleting a connection does the same, and detaches the repositories no other reaches,
+once confirmed.
 
 How a workspace bounds what each person and each run reads is in
 [Workspaces](/workflow/workspaces/).

@@ -6,6 +6,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
+
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
 use aide::transform::TransformOperation;
@@ -98,6 +100,9 @@ pub struct ForgeConnectionResponse {
     pub listed_at: Option<Time>,
     /// Why the forge refused the credential when last asked; absent while it serves.
     pub unusable_reason: Option<String>,
+    /// How many of its attached repositories go to another connection of the workspace when it is
+    /// deleted; the others are detached.
+    pub switchable_repositories: u32,
     /// Absent once that account is gone.
     pub creator_id: Option<String>,
     pub created_at: Time,
@@ -105,9 +110,10 @@ pub struct ForgeConnectionResponse {
 }
 
 impl ForgeConnectionResponse {
-    fn new(connection: Connection, now: jiff::Timestamp) -> Self {
+    fn new(connection: Connection, switchable: &BTreeMap<Uuid, u32>, now: jiff::Timestamp) -> Self {
         let install_url = install_url(&connection);
         Self {
+            switchable_repositories: switchable.get(&connection.id).copied().unwrap_or_default(),
             id: connection.id.to_string(),
             name: connection.name,
             kind: connection.kind.into(),
@@ -397,8 +403,9 @@ async fn list_connections(
         .connections(seat.workspace.id, page.window())
         .await?;
     let now = jiff::Timestamp::now();
+    let switchable = switchable(&state, &seat, now).await?;
     Ok(Json(page.answer(connections, |c| {
-        ForgeConnectionResponse::new(c, now)
+        ForgeConnectionResponse::new(c, &switchable, now)
     })))
 }
 
@@ -482,10 +489,7 @@ async fn create_connection(
     );
     Ok((
         StatusCode::CREATED,
-        Json(ForgeConnectionResponse::new(
-            connection,
-            jiff::Timestamp::now(),
-        )),
+        Json(described(&state, &seat, connection).await?),
     ))
 }
 
@@ -499,6 +503,25 @@ async fn connection(state: &AppState, seat: &Seat, id: Uuid) -> Result<Connectio
         .ok_or_else(|| ApiError::NotFound("forge connection".into()))
 }
 
+async fn switchable(
+    state: &AppState,
+    seat: &Seat,
+    now: jiff::Timestamp,
+) -> Result<BTreeMap<Uuid, u32>, ApiError> {
+    let connections = state.auth()?.accounts().connections();
+    Ok(connections.switchable(seat.workspace.id, now).await?)
+}
+
+async fn described(
+    state: &AppState,
+    seat: &Seat,
+    connection: Connection,
+) -> Result<ForgeConnectionResponse, ApiError> {
+    let now = jiff::Timestamp::now();
+    let switchable = switchable(state, seat, now).await?;
+    Ok(ForgeConnectionResponse::new(connection, &switchable, now))
+}
+
 async fn get_connection(
     State(state): State<AppState>,
     seat: Seat,
@@ -506,10 +529,7 @@ async fn get_connection(
 ) -> Result<Json<ForgeConnectionResponse>, ApiError> {
     seat.require(WorkspaceRole::Admin)?;
     let connection = connection(&state, &seat, path.connection_id).await?;
-    Ok(Json(ForgeConnectionResponse::new(
-        connection,
-        jiff::Timestamp::now(),
-    )))
+    Ok(Json(described(&state, &seat, connection).await?))
 }
 
 async fn update_connection(
@@ -572,10 +592,7 @@ async fn update_connection(
         credential_replaced = credential.is_some(),
         "changed a forge connection"
     );
-    Ok(Json(ForgeConnectionResponse::new(
-        connection,
-        jiff::Timestamp::now(),
-    )))
+    Ok(Json(described(&state, &seat, connection).await?))
 }
 
 async fn delete_connection(
@@ -587,10 +604,19 @@ async fn delete_connection(
     seat.may_change(WorkspaceRole::Admin)?;
     let auth = from_ui(&state, &headers)?;
     let now = auth.accounts().repositories().now().await?;
-    auth.accounts()
-        .connections()
+    let connections = auth.accounts().connections();
+    let switches = connections
         .delete(seat.workspace.id, path.connection_id, now)
         .await?;
+    for switch in switches {
+        tracing::info!(
+            workspace = %seat.workspace.id,
+            from = %switch.from,
+            to = %switch.to,
+            repositories = switch.repositories.len(),
+            "switched to another forge connection"
+        );
+    }
     tracing::info!(
         user = %seat.caller.user.id,
         workspace = %seat.workspace.id,
@@ -710,8 +736,9 @@ pub fn routes() -> ApiRouter<AppState> {
                     op.tag(TAG_FORGE_CONNECTIONS)
                         .summary("Delete a forge connection")
                         .description(
-                            "Owners and admins. Its credential goes with it, and its \
-                             repositories are detached. 204 for one gone already.",
+                            "Owners and admins. Its credential goes with it. The repositories \
+                             another connection of the workspace reaches switch to it, and the \
+                             others are detached. 204 for one gone already.",
                         )
                         .security_requirement(SCHEME_SESSION)
                         .response::<204, ()>(),

@@ -142,6 +142,11 @@ impl<R: Runs> Runs for Leased<R> {
         self.guarded.cancel(run).await
     }
 
+    async fn disconnect(&self, run: &RunId) -> PortResult<()> {
+        self.check()?;
+        self.guarded.disconnect(run).await
+    }
+
     async fn list(&self) -> PortResult<Vec<FiledRun>> {
         self.guarded.list().await
     }

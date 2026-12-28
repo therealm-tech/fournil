@@ -11,6 +11,7 @@ use reqwest::header::ACCEPT;
 use serde::Deserialize;
 
 use super::bounded_json;
+use crate::api::rate_limited;
 use crate::auth::AppKey;
 
 /// What the adapter does on a repository: what the app's manifest asks, and what a check
@@ -119,7 +120,9 @@ pub async fn check_app(
         status if status.is_success() => bounded_json(response).await.ok_or_else(|| {
             CheckFailure::Unreachable("the API does not answer as GitHub does".to_owned())
         })?,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => {
+        status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND)
+            if !rate_limited(status, response.headers()) =>
+        {
             return Err(CheckFailure::Refused(
                 "GitHub refused this app's key".to_owned(),
             ));
@@ -187,6 +190,29 @@ mod tests {
             .mount(&server)
             .await;
         server
+    }
+
+    #[tokio::test]
+    async fn refuses_no_key_when_github_says_it_is_asked_too_much() {
+        let server = MockServer::start().await;
+        let limited = ResponseTemplate::new(403).insert_header("retry-after", "60");
+        Mock::given(method("GET"))
+            .respond_with(limited)
+            .mount(&server)
+            .await;
+
+        let facts = check_app(
+            &reqwest::Client::new(),
+            &server.uri(),
+            7,
+            &test_private_key(),
+        )
+        .await;
+
+        assert!(
+            matches!(facts, Err(CheckFailure::Unreachable(_))),
+            "{facts:?}"
+        );
     }
 
     #[tokio::test]

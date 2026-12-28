@@ -6,8 +6,8 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use domain::config::{AllowedHosts, ModelProvidersConfig};
 use domain::connection::ConnectionKind;
@@ -61,10 +61,35 @@ struct Connected {
     adapter: Option<Arc<Adapter>>,
 }
 
+/// The connections whose forge refused a call, whose credential is then checked before its turn.
+#[derive(Debug, Clone, Default)]
+pub struct Refusals(Arc<Mutex<BTreeSet<Uuid>>>);
+
+impl Refusals {
+    fn note<T>(&self, connection: Uuid, answer: &PortResult<T>) {
+        if matches!(answer, Err(PortError::Denied(_))) {
+            self.add(connection);
+        }
+    }
+
+    pub fn add(&self, connection: Uuid) {
+        let mut refused = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        refused.insert(connection);
+    }
+
+    /// Those noted since the last call.
+    pub fn take(&self) -> Vec<Uuid> {
+        let mut refused = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *refused).into_iter().collect()
+    }
+}
+
 /// The connection a repository is read or written through, and the workspace it belongs to.
 #[derive(Clone)]
 struct Route {
     workspace: Uuid,
+    connection: Uuid,
+    /// `None` when the connection does not serve.
     adapter: Option<Arc<Adapter>>,
 }
 
@@ -83,15 +108,22 @@ pub struct Forges {
     /// `None` without `[model_providers] private_key_file`: no credential opens.
     keyring: Option<Keyring>,
     hosts: AllowedHosts,
+    refusals: Refusals,
     routes: Arc<RwLock<Routes>>,
 }
 
 impl Forges {
-    pub fn new(database: Database, keyring: Option<Keyring>, hosts: AllowedHosts) -> Self {
+    pub fn new(
+        database: Database,
+        keyring: Option<Keyring>,
+        hosts: AllowedHosts,
+        refusals: Refusals,
+    ) -> Self {
         Self {
             database,
             keyring,
             hosts,
+            refusals,
             routes: Arc::default(),
         }
     }
@@ -148,10 +180,11 @@ impl Forges {
             let adapter = routes
                 .connected
                 .get(&holding.connection_id)
-                .filter(|_| own)
+                .filter(|_| own && holding.connected)
                 .and_then(|connected| connected.adapter.clone());
             let route = Route {
                 workspace: holding.workspace_id,
+                connection: holding.connection_id,
                 adapter,
             };
             match holding.usage {
@@ -182,11 +215,13 @@ impl Forges {
                 .or_else(|| routes.context.get(&(workspace, repo.clone())))
                 .cloned()
         });
-        let adapter = serving(route, repo)?;
-        let (info, remote) = match &*adapter {
-            Adapter::Github(forge) => (forge.repository(repo).await?, forge.remote(repo).await?),
-            Adapter::Gitlab(forge) => (forge.repository(repo).await?, forge.remote(repo).await?),
+        let (connection, adapter) = serving(route, repo)?;
+        let read = match &*adapter {
+            Adapter::Github(forge) => read(&**forge, repo).await,
+            Adapter::Gitlab(forge) => read(forge, repo).await,
         };
+        self.refusals.note(connection, &read);
+        let (info, remote) = read?;
         Ok(MirrorSpec {
             repo: repo.clone(),
             remote,
@@ -240,7 +275,7 @@ impl Forges {
         read(&self.routes.read().unwrap_or_else(PoisonError::into_inner))
     }
 
-    fn managed(&self, repo: &RepoRef) -> PortResult<Arc<Adapter>> {
+    fn managed(&self, repo: &RepoRef) -> PortResult<(Uuid, Arc<Adapter>)> {
         serving(self.read(|routes| routes.managed.get(repo).cloned()), repo)
     }
 }
@@ -281,11 +316,19 @@ pub fn allows(hosts: &AllowedHosts, url: &str) -> bool {
     })
 }
 
-fn serving(route: Option<Route>, repo: &RepoRef) -> PortResult<Arc<Adapter>> {
+fn serving(route: Option<Route>, repo: &RepoRef) -> PortResult<(Uuid, Arc<Adapter>)> {
     let route = route.ok_or_else(|| PortError::Denied(format!("{repo} is not attached")))?;
-    route
-        .adapter
-        .ok_or_else(|| PortError::Denied(format!("the forge connection of {repo} does not serve")))
+    let adapter = route.adapter.ok_or_else(|| {
+        PortError::Denied(format!("the forge connection of {repo} does not serve"))
+    })?;
+    Ok((route.connection, adapter))
+}
+
+async fn read(
+    forge: &(impl Repositories + ChangeRequests),
+    repo: &RepoRef,
+) -> PortResult<(RepositoryInfo, GitRemote)> {
+    Ok((forge.repository(repo).await?, forge.remote(repo).await?))
 }
 
 fn port(error: impl std::error::Error + Send + Sync + 'static) -> PortError {
@@ -294,12 +337,15 @@ fn port(error: impl std::error::Error + Send + Sync + 'static) -> PortError {
 
 /// Calls `$call` on the adapter `$repo` is managed through, whichever kind it is.
 macro_rules! route {
-    ($self:ident, $repo:expr, |$adapter:ident| $call:expr) => {
-        match &*$self.managed($repo)? {
+    ($self:ident, $repo:expr, |$adapter:ident| $call:expr) => {{
+        let (connection, adapter) = $self.managed($repo)?;
+        let answer = match &*adapter {
             Adapter::Github($adapter) => $call.await,
             Adapter::Gitlab($adapter) => $call.await,
-        }
-    };
+        };
+        $self.refusals.note(connection, &answer);
+        answer
+    }};
 }
 
 impl puller::Holdings for Forges {

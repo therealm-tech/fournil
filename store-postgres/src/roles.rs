@@ -28,7 +28,7 @@ const READ_WRITE: &str = "SELECT, INSERT, UPDATE, DELETE";
 
 /// What reaches a forge through a connection, of `forge_connections`.
 const SERVING: &str = "SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, \
-                       encapsulated_key, ciphertext)";
+                       encapsulated_key, ciphertext, unusable_reason)";
 
 const UI: &[Grant] = &[
     SCHEMA_VERSION,
@@ -72,7 +72,7 @@ const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
     grant("projects", "SELECT"),
-    grant("workspace_repositories", "SELECT"),
+    grant("workspace_repositories", "SELECT, UPDATE (connection_id)"),
     grant("connection_repositories", "SELECT, INSERT, DELETE"),
     grant("budgets", "SELECT"),
     grant("profiles", "SELECT"),
@@ -103,7 +103,7 @@ const SCHEDULER: &[Grant] = &[
     grant(
         "runs",
         "SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, \
-         announced_at, cancel_asked_at, ended_at, failure)",
+         announced_at, cancel_asked_at, connection_lost, ended_at, failure)",
     ),
     // Neither `seq` nor `id`: a writer can neither choose its place nor rewrite the past.
     grant("event_log", "SELECT, INSERT (cloudevent)"),

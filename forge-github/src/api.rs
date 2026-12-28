@@ -427,6 +427,17 @@ async fn check(response: Response, url: &str) -> PortResult<Response> {
     ))
 }
 
+/// Whether GitHub answers that its caller asks too much, which it also says with a 403.
+pub(crate) fn rate_limited(status: StatusCode, headers: &HeaderMap) -> bool {
+    let spent = || {
+        headers
+            .get("x-ratelimit-remaining")
+            .is_some_and(|left| left == "0")
+    };
+    status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::FORBIDDEN && (headers.contains_key("retry-after") || spent()))
+}
+
 /// Sorts a GitHub error answer by what the caller can do about it.
 fn status_error(
     status: StatusCode,
@@ -441,10 +452,7 @@ fn status_error(
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<i64>().ok())
     };
-    let limited = status == StatusCode::TOO_MANY_REQUESTS
-        || (status == StatusCode::FORBIDDEN
-            && (header("retry-after").is_some() || header("x-ratelimit-remaining") == Some(0)));
-    if limited {
+    if rate_limited(status, headers) {
         let retry_after = header("retry-after")
             .or_else(|| header("x-ratelimit-reset").map(|reset| reset - now.as_second()))
             .map(|secs| Duration::from_secs(secs.max(0).unsigned_abs()));

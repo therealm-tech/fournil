@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::forges::{Forges, keyring};
+use crate::forges::{Forges, Refusals, keyring};
 use crate::ticking::chain;
 
 /// How many commands one publisher works on at once, each holding a connection to the database.
@@ -80,7 +80,12 @@ pub async fn publisher(
 ) -> Result<(), PublishingError> {
     let database = Database::connect(&config.database, Component::Publisher).await?;
     let keyring = keyring(&config.model_providers)?;
-    let forges = Forges::new(database.clone(), keyring, config.allowed_hosts.clone());
+    let forges = Forges::new(
+        database.clone(),
+        keyring,
+        config.allowed_hosts.clone(),
+        Refusals::default(),
+    );
     serve(&database, forges, &config.state_dir, &shutdown).await
 }
 

@@ -29,7 +29,8 @@ function holders({ usedByDefaults, profileNames }: BudgetResponse): string[] {
 function NotPicked({ linked }: { linked: boolean }) {
   return linked ? (
     <span className="meta">
-      Limits nothing until <WorkspaceLink to="/profiles">a profile</WorkspaceLink> picks it
+      Limits nothing until <WorkspaceLink to="/profiles">the defaults or a profile</WorkspaceLink>{" "}
+      pick it
     </span>
   ) : (
     <span className="meta">None</span>

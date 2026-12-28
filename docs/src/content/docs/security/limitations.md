@@ -70,8 +70,8 @@ pages it concerns explain the design it follows from.
   run or a day has spent, which lifts their budgets, or close the lease of every run.
 - **An outage of the database interrupts the runs.** A runner stops them after 15 seconds without an
   answer, and when the database is still away half a minute later, the session of a run in a container or a pod
-  is lost whole. The local runner's is recorded as it goes, and the next run
-  resumes from what was.
+  is lost whole. The local runner's is recorded as it goes, unless the run resumed one: that one stays as
+  the run before left it.
 - **A `runner.stop_grace` over ten seconds can have two agents on a ticket.** A runner cut off from the
   database begins to stop its runs 16 seconds after the last answer, and the scheduler has them resumed
   after 30.

@@ -40,7 +40,8 @@ const ANSWER: Duration = Duration::from_secs(5);
 /// How long a run goes on without that answer: past it, this runner stops the run, which takes
 /// `stop_grace` more, before the scheduler takes it for abandoned and resumes its session elsewhere.
 const LET_GO: Duration = PATIENCE.checked_div(2).expect("two is not zero");
-/// How often a run held for too long without an answer is looked for.
+/// How often a run held for too long without an answer is looked for, and how soon the database is
+/// asked again after it gave none.
 const LOOK: Duration = Duration::from_secs(1);
 
 /// How often the containers and the mirrors nobody needs are looked for.
@@ -265,16 +266,20 @@ async fn answered<T>(question: impl Future<Output = StoreResult<T>>) -> Result<T
 /// longer wanted, or no longer this runner's.
 async fn hold(runs: &HeldRuns, following: &Following, woken: &Notify) -> Infallible {
     loop {
+        let mut next = BEAT;
         let asked = following.runs();
         if !asked.is_empty() {
             let at = Instant::now();
             match answered(runs.renew(&asked)).await {
                 Ok(held) => following.renewed(&asked, &held, at),
-                Err(error) => warn!(error, "cannot show that the runs are still followed"),
+                Err(error) => {
+                    warn!(error, "cannot show that the runs are still followed");
+                    next = LOOK;
+                }
             }
         }
         tokio::select! {
-            () = tokio::time::sleep(BEAT) => {}
+            () = tokio::time::sleep(next) => {}
             () = woken.notified() => {}
         }
     }

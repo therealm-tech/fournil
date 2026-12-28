@@ -177,7 +177,7 @@ async fn log_in(
     let request = body(request)?;
     let now = Timestamp::now();
     let user = auth
-        .log_in(request.email.trim(), &request.password, ip, now)
+        .log_in(request.email.trim(), &request.password, ip)
         .await
         .map_err(|error| match error {
             LoginError::Wrong => ApiError::WrongCredentials,
@@ -203,7 +203,7 @@ async fn log_out(
         return Err(ApiError::CrossSite);
     }
     if let Some(session) = caller.as_ref().and_then(|c| c.session.as_ref()) {
-        auth.end_session(session);
+        auth.end_session(session).await?;
     }
     let mut cleared = HeaderMap::new();
     cookie::clear(&mut cleared, auth.site().session_scope());

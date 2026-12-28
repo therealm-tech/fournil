@@ -13,9 +13,16 @@ pages it concerns explain the design it follows from.
   read it, whatever that member's own rights on the forge.
 - **Fournil sends no mail.** Invitation and reset links reach a person through an admin, and an
   email proves nothing about who holds it.
-- **Login failures and logouts are counted in memory**, per process: a restart forgets them,
-  and several UI processes behind one address each count their own. The epoch, in the database,
-  is what drops sessions everywhere.
+- **An open update stream outlives a logout by five minutes at most**: the session is checked again
+  when the stream ends and the browser reconnects.
+- **Nobody signs in while the database is away**, nor logs out: the login limits and the logouts are
+  there, and a login the UI cannot count is refused.
+- **Someone who floods the login page slows every login down.** A replica counts two logins at once,
+  which keeps the rest of its connections for the people signed in, and those for one account take
+  turns across the replicas. A login that waits ten seconds for one of its
+  counts, held by another, is refused with a 503; the queue before it has no limit.
+- **The login limits' digests can be guessed from a copy of the database**: an email or an address
+  that failed to sign in is kept as a plain SHA-256, until logins counted after its window erase it.
 - **`fournil standalone` serves the web UI beside the engine's socket.** The UI listens in the
   process that holds the run tokens, the key that opens the credentials of the runs in flight, the private key that
   opens every stored model credential and, in the Docker mode, the engine's socket: a flaw in the

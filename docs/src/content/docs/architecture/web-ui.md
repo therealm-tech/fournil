@@ -75,6 +75,27 @@ followed. A pass that was already reading when the label moved may bring the ear
 until the one after it. When every puller stops, the UI goes on showing
 its last pass.
 
+## Several replicas
+
+A replica of the UI keeps nothing another one needs. The index and what the forges said are copies
+of the database, which each replica reads for itself, so two of them may show an event or a pass a
+second apart; an update stream resumes on any of them, since its position names an event of the log.
+A session is a cookie each checks with the same key, against the account and the logouts in the
+database. The limits on failed logins and on credential checks are
+[counted there too](/architecture/design-decisions/#the-uis-limits-are-counted-in-the-database).
+No replica calls the forges to show the tickets: more of them cost none of the forges' quota.
+
+A replica holds, beside its role's password in the database:
+
+- the public key credentials are sealed to, never the private one;
+- the session key;
+- the login providers' client secrets;
+- the super admin's password, whose file it reads as it starts and drops once the account is written.
+
+The configuration may name files a replica does not have, such as the private key: it opens none of
+them. What the configuration itself holds, [`runner.env`](/reference/configuration/) included, is in
+its memory: a secret does not go there.
+
 ## Transcripts and updates
 
 A transcript is read from the [artifact store](/architecture/runs/#artifact-store), the file

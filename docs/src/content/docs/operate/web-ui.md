@@ -33,4 +33,20 @@ Replacing the session key logs everyone out. Five wrong passwords for one accoun
 address, fifty for one account, or twenty from one address refuse more tries for 15 minutes:
 behind a reverse proxy, set `--client-ip-header`, or every person counts as the proxy's address.
 
+## Run several replicas
+
+Any number of `fournil ui` serve one database behind a load balancer, with no sticky session: a
+login, a logout and the limits on failed logins hold on all of them. Give each the same
+configuration and options:
+
+1. the same `--session-key-file`: without it, each draws its own key, and a person signed in on one
+   is a stranger to the others;
+2. the same `--public-url`, the address of the load balancer;
+3. `--client-ip-header`, the header the load balancer writes the client's address in;
+4. the same `auth.super_admin`: a replica started with another password replaces it and drops the
+   super admin's sessions, and one started with another email takes the role from the first.
+
+They need no private key and no forge credential:
+[what a replica holds](/architecture/web-ui/#several-replicas) says which files to mount.
+
 Who signs in, and how, is next: [Accounts and sign-in](/operate/accounts/).

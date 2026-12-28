@@ -33,7 +33,7 @@ neither passes the allowlist nor links a provider. Emails compare with their ASC
 lowercased and nothing else, in the database's unique index, its lookups and the login limits
 alike, so that no Unicode case folding makes two spellings one account in one place and two in
 another. The super admin is the configuration's `auth.super_admin`, written at every start of
-the web UI: the account of that email becomes the one super admin, the role leaving any other
+the web UI, one replica at a time: the account of that email becomes the one super admin, the role leaving any other
 account, and its password is the file's. A file whose password still verifies against the stored
 hash leaves it alone; any other content replaces it and drops the super admin's sessions. An
 account that had the email without being the super admin, which anyone holding an invitation
@@ -71,9 +71,11 @@ time tells which accounts exist. Five failures for one email from one address, f
 email, or twenty from one address, an IPv6 /64 counting as one, make the next try wait until the
 oldest failure leaves a 15-minute window: 429 with `Retry-After`, the password not even checked.
 One address alone thus cannot lock a person out, and a guesser spread over many addresses still
-meets the account's limit. A login counts as a failure from the moment it is let through, under
-the same lock that checked the counts, so that logins arriving at once cannot all go past it; a
-success then takes its own count back and clears its email's failures from that address. The
+meets the account's limit. A login counts as a failure from the moment it is let through, in
+the transaction that checked the counts, so that logins arriving at once cannot all go past it; a
+success then takes its own count back and clears its email's failures from that address. The counts
+are in the database, on its clock, under the SHA-256 of the email and the address: every replica of
+the UI adds to the same ones, and a restart forgets none. The
 address is the last entry of `--client-ip-header`, which the reverse proxy in front appends, or
 the connection's when the request has no such header.
 
@@ -140,8 +142,8 @@ subdomain, which could otherwise sign a person in as someone else. Over plain `h
 derived with HKDF-SHA256 from the session key: the `--session-key-file`, at least 32 bytes, or 32
 bytes drawn from the operating system at start-up, so that a restart then logs everyone out. A
 tampered, foreign or expired cookie proves nothing. `DELETE /api/v1/session` drops the cookie and
-revokes its id in memory until the cookie would have expired, so that a copy of it proves nothing
-either.
+revokes its id in the database until the cookie would have expired, so that a copy of it proves
+nothing either, on any replica.
 
 ## API tokens
 

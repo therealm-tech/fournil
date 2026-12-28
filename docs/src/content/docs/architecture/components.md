@@ -320,7 +320,7 @@ one transaction, it:
 its runner share, as the UI and, when its runs are processes or containers of its host, as the model
 gateway; `fournil controller` connects as the scheduler alone, `fournil scheduler` too, `fournil ui` as
 the UI, `fournil gateway` as the gateway, `fournil puller` as the puller, and `fournil
-publisher` as the publisher. The UI writes the accounts, the workspaces, their providers, forge
+publisher` as the publisher. The UI writes the accounts, what its replicas count and the sessions logged out of, the workspaces, their providers, forge
 connections and profiles, and requests the purges of a deleted workspace; the scheduler reads the
 workspaces, their models and budgets, seals a credential again to the current public key, records
 what a forge says of a connection's credential, the repositories it reaches and the alerts it sent
@@ -347,6 +347,8 @@ reach the schema's version alone:
 | `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | | | | |
 | `invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | |
 | `password_resets` | SELECT, INSERT, UPDATE, DELETE | | | | | |
+| `revoked_sessions` | SELECT, INSERT, DELETE | | | | | |
+| `counted_attempts` | SELECT, INSERT, DELETE, UPDATE (expires_at) | | | | | |
 | `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
 | `workspace_slugs` | SELECT, INSERT, UPDATE | | | | | |
 | `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | | |

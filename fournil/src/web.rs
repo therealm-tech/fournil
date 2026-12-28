@@ -154,4 +154,107 @@ mod tests {
             "{error:?}"
         );
     }
+
+    const PUBLIC_URL: &str = "https://fournil.acme.example";
+
+    /// A replica of `fournil ui` at `address`, on a configuration that names the private key of
+    /// the credentials in a file it does not have.
+    async fn replica(
+        accounts: Accounts,
+        dir: &Path,
+        address: std::net::SocketAddr,
+        stop: tokio_util::sync::CancellationToken,
+    ) -> Result<(), ui::ServeError> {
+        let mut config = testing::parse(&testing::minimal_config(
+            dir,
+            "postgres://fournil@localhost/fournil",
+        ));
+        config.model_providers.private_key_file = Some(dir.join("not-mounted.pem"));
+        config.auth.super_admin = Some(domain::config::SuperAdmin {
+            email: "root@acme.example".into(),
+            password_file: dir.join("admin.password"),
+        });
+        let session_key = dir.join("session.key");
+        let cli = Cli::try_parse_from([
+            "fournil",
+            "ui",
+            "--listen",
+            &address.to_string(),
+            "--public-url",
+            PUBLIC_URL,
+            "--session-key-file",
+            session_key.to_str().unwrap(),
+        ])
+        .unwrap();
+        let Command::Ui(args) = cli.command else {
+            panic!("not the ui subcommand: {:?}", cli.command);
+        };
+        serve(config, accounts, args, stop.cancelled_owned()).await
+    }
+
+    async fn listens(address: std::net::SocketAddr) {
+        for _ in 0..200 {
+            if tokio::net::TcpStream::connect(address).await.is_ok() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("nothing listens on {address}");
+    }
+
+    async fn log_in(address: std::net::SocketAddr, password: &str) -> reqwest::Response {
+        reqwest::Client::new()
+            .post(format!("http://{address}/api/v1/session"))
+            .header("origin", PUBLIC_URL)
+            .json(&serde_json::json!({"email": "root@acme.example", "password": password}))
+            .send()
+            .await
+            .unwrap()
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn two_replicas_started_at_once_share_the_sessions_and_the_login_limit(
+        pool: sqlx::PgPool,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let password = uuid::Uuid::now_v7().to_string();
+        std::fs::write(dir.path().join("admin.password"), &password).unwrap();
+        std::fs::write(dir.path().join("session.key"), [7; 32]).unwrap();
+        let accounts = (
+            Accounts::new(as_component(&pool, Component::Ui).await),
+            Accounts::new(as_component(&pool, Component::Ui).await),
+        );
+        let free = [(); 2].map(|()| std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+        let [one, other] = free.map(|listener| listener.local_addr().unwrap());
+        let stop = tokio_util::sync::CancellationToken::new();
+
+        let ask = async {
+            let _stops_both = stop.clone().drop_guard();
+            tokio::join!(listens(one), listens(other));
+            let signed_in = log_in(one, &password).await;
+            let cookie = signed_in.headers()["set-cookie"].to_str().unwrap();
+            let read = reqwest::Client::new()
+                .get(format!("http://{other}/api/v1/workspaces"))
+                .header("cookie", cookie.split(';').next().unwrap())
+                .send()
+                .await
+                .unwrap()
+                .status();
+            let mut logins = Vec::new();
+            let wrong = uuid::Uuid::now_v7().to_string();
+            for address in [one, other, one, other, one, other] {
+                logins.push(log_in(address, &wrong).await.status().as_u16());
+            }
+            (read, logins)
+        };
+        let (first, second, (read, logins)) = tokio::join!(
+            replica(accounts.0, dir.path(), one, stop.clone()),
+            replica(accounts.1, dir.path(), other, stop.clone()),
+            ask
+        );
+
+        assert!(first.is_ok() && second.is_ok(), "{first:?} {second:?}");
+        assert_eq!(read, reqwest::StatusCode::OK);
+        assert_eq!(logins, [401, 401, 401, 401, 401, 429]);
+    }
 }

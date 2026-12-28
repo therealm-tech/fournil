@@ -19,6 +19,7 @@ use domain::secret::Secret;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use store_postgres::credentials::{CredentialError, SealingKey};
+use store_postgres::limits::CountError;
 use store_postgres::providers::{
     DeclaredModel, NewProvider, Provider, ProviderChange, ProviderError, ProviderKind,
 };
@@ -255,12 +256,14 @@ async fn prove(
 ) -> Result<(), ApiError> {
     let (user, workspace) = (seat.caller.user.id, seat.workspace.id);
     state
-        .models()
-        .checks
-        .check(user, workspace, jiff::Timestamp::now())
-        .map_err(|wait| {
-            tracing::info!(%user, %workspace, "refused a model provider check: too many");
-            ApiError::TooManyChecks(wait)
+        .checks()?
+        .check(user, workspace)
+        .await
+        .map_err(|error| {
+            if matches!(error, CountError::Full(_)) {
+                tracing::info!(%user, %workspace, "refused a model provider check: too many");
+            }
+            ApiError::from(error)
         })?;
     match state.models().checker.check(probe).await {
         Ok(()) => Ok(()),
@@ -584,7 +587,7 @@ fn too_many_checks() -> String {
         "`too-many-checks`, with `Retry-After` in seconds: the account asked for \
          {CHECKS_PER_ACCOUNT} checks in {} minutes, or the workspace's admins for \
          {CHECKS_PER_WORKSPACE}.",
-        CHECK_WINDOW.as_mins()
+        CHECK_WINDOW.as_secs() / 60
     )
 }
 

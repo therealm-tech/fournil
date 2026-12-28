@@ -57,6 +57,8 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | linked identities | one identity on two accounts | unique per provider and subject |
 | session cookies | forgery or tampering | HMAC-SHA256 under a key derived for cookies only |
 | session cookies | theft | `HttpOnly`, `Secure` and `__Host-` over https, eight hours, logout revocation, the epoch |
+| passwords | a guesser spreading logins over the UI's replicas, or restarting the count with one of them | the failures counted in the database, each login let through by one transaction that locks its counts |
+| session cookies | a copy of a cookie replayed on a replica other than the one logged out of | the logout revocation read from the database with the account, on every request |
 | session cookies | another site acting as the person | `SameSite=Lax`, the origin check on every change, a CSP with no inline script |
 | workspace content | a stranger guessing slugs | 404 alike for a missing workspace and one the caller is not a member of, before any redirect |
 | workspace content | a removed member's session or API token | the membership read on every request and before every batch of an open update stream; their tokens for the workspace deleted |
@@ -75,7 +77,7 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | workspace content | a copy of the database, or of its backups, through the artifact store | the transcripts and the bundles of every run are there in the clear until the workspace is deleted: the ticket's text, the code the agent read and wrote, what its commands printed, a secret among them included; protect the backups as the repositories themselves, and connect with `sslmode=verify-full` |
 | workspace content | a copy of the database, through the event log | what its tickets went through is there in the clear and stays after the workspace's deletion ([Limitations](/security/limitations/)): the titles, the agents' questions and messages, who replied, why a ticket was handed to a person, which may quote the end of what the engine printed, the costs, the names of its workspaces, profiles and budgets, and its forge connections with their URL and account; no event has a field for a credential |
 | event log | a component's role rewriting or erasing the history | no component's role may update or delete a row, nor choose an event's place; the scheduler's, the publisher's and the puller's alone append, events of any type; the scheduler's can move the notifier's cursor, so skip its alerts |
-| forge credentials | a compromised `fournil ui` | it seals those it is given and opens none: what the forges say reaches it through the database, which its role only reads; served by `fournil standalone`, it runs beside them ([Limitations](/security/limitations/)) |
+| forge credentials | a compromised `fournil ui` | it seals those it is given and holds no key that opens one: what the forges say reaches it through the database, which its role only reads; served by `fournil standalone`, it runs beside them ([Limitations](/security/limitations/)) |
 | workspace content | a former or a later holder of a repository | the log read inside the workspace's stays alone, and what the forges said only of what it holds now, and only since it holds it |
 | what agents wrote | a viewer | withheld by the API, not only hidden by the UI |
 | member invitations | a copy of the database, or of the logs | only their SHA-256 is stored |
@@ -140,8 +142,5 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 What it does not stop: a run's agent reads its gateway token, and another run that gets it
 spends the first one's budget while it lasts, or without a limit when it has none; a
 person who holds an admin's session invites anyone while it lasts; a
-stolen cookie works until it expires, the account's epoch changes, or the person logs out on that
-instance, and what it created in the meantime, an API token or a linked identity, stays until
-its owner removes it or an admin resets the account. The
-failure counts and the logout revocations live in each process's memory, so a restart forgets
-them, and several instances of the UI each count their own.
+stolen cookie works until it expires, the account's epoch changes, or the person logs out, and what it created in the meantime, an API token or a linked identity, stays until
+its owner removes it or an admin resets the account.

@@ -41,7 +41,7 @@ provider's models, which costs nothing: `GET /v1/models` on the Anthropic API, w
 or, for a subscription token, a bearer and the `oauth-2025-04-20` beta, and `GET {base URL}/models`
 for an endpoint. The call follows no redirect and gives up after ten seconds; a refusal is a 422
 on the field to fix, and nothing is saved. Each check is a call from the server's address with
-a key someone typed, so the UI's limiter counts them as it counts failed logins, in memory: 10 per
+a key someone typed, so the UI's limiter counts them as it counts failed logins, across its replicas: 10 per
 account and 20 per workspace in 10 minutes, past which a creation or a change waits with a 429
 `too-many-checks` and its `Retry-After`. An endpoint's base URL is refused before any request
 unless it is `https://`, carries no user, query or fragment, and its host and port match

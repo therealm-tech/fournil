@@ -23,6 +23,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use store_postgres::connections::{Connection, ConnectionError, NewConnection, Replacement};
 use store_postgres::credentials::SealingKey;
+use store_postgres::limits::CountError;
 use store_postgres::repositories::Candidate;
 use store_postgres::workspaces::WorkspaceRole;
 use uuid::Uuid;
@@ -278,28 +279,32 @@ fn forge_url(
 }
 
 /// Counts a GitHub App manifest's conversion as a check, and against the instance's.
-fn convert(state: &AppState, seat: &Seat) -> Result<(), ApiError> {
+async fn convert(state: &AppState, seat: &Seat) -> Result<(), ApiError> {
     let (user, workspace) = (seat.caller.user.id, seat.workspace.id);
     state
-        .models()
-        .checks
-        .convert(user, workspace, jiff::Timestamp::now())
-        .map_err(|wait| {
-            tracing::info!(%user, %workspace, "refused a GitHub App manifest conversion: too many");
-            ApiError::TooManyChecks(wait)
+        .checks()?
+        .convert(user, workspace)
+        .await
+        .map_err(|error| {
+            if matches!(error, CountError::Full(_)) {
+                tracing::info!(%user, %workspace, "refused a GitHub App manifest conversion: too many");
+            }
+            ApiError::from(error)
         })
 }
 
 /// Counts a call to a forge against what the account and the workspace may ask.
-fn count_check(state: &AppState, seat: &Seat) -> Result<(), ApiError> {
+async fn count_check(state: &AppState, seat: &Seat) -> Result<(), ApiError> {
     let (user, workspace) = (seat.caller.user.id, seat.workspace.id);
     state
-        .models()
-        .checks
-        .check(user, workspace, jiff::Timestamp::now())
-        .map_err(|wait| {
-            tracing::info!(%user, %workspace, "refused a forge credential check: too many");
-            ApiError::TooManyChecks(wait)
+        .checks()?
+        .check(user, workspace)
+        .await
+        .map_err(|error| {
+            if matches!(error, CountError::Full(_)) {
+                tracing::info!(%user, %workspace, "refused a forge credential check: too many");
+            }
+            ApiError::from(error)
         })
 }
 
@@ -432,7 +437,7 @@ async fn create_connection(
             {
                 return Err(ApiError::NameTaken);
             }
-            convert(&state, &seat)?;
+            convert(&state, &seat).await?;
             created_app(&state, &seat, &url, &code).await?
         }
         (ConnectionKind::GithubApp, _, _) => {
@@ -443,7 +448,7 @@ async fn create_connection(
         }
         (_, Some(credential), None) => {
             let credential = Secret::new(credential.trim());
-            count_check(&state, &seat)?;
+            count_check(&state, &seat).await?;
             let facts = ask(&state, &seat, kind, &url, None, &credential).await?;
             Proven {
                 app: None,
@@ -550,7 +555,7 @@ async fn update_connection(
             if current.kind == ConnectionKind::GitlabToken {
                 forge_url(&state, current.kind, Some(&current.url))?;
             }
-            count_check(&state, &seat)?;
+            count_check(&state, &seat).await?;
             Some(
                 ask(
                     &state,
@@ -664,7 +669,7 @@ fn too_many_checks() -> String {
         "`too-many-checks`, with `Retry-After` in seconds: the account asked for \
          {CHECKS_PER_ACCOUNT} credential checks in {} minutes, or the workspace's admins for \
          {CHECKS_PER_WORKSPACE}, model providers included.",
-        CHECK_WINDOW.as_mins()
+        CHECK_WINDOW.as_secs() / 60
     )
 }
 

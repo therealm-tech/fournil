@@ -881,3 +881,42 @@ async fn creates_no_token_for_a_workspace_the_account_is_not_in(pool: PgPool) {
 
     assert_eq!(token, None);
 }
+
+#[sqlx::test]
+async fn writes_one_super_admin_when_replicas_start_at_once(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let starting: Vec<_> = (0..8)
+        .map(|_| {
+            let accounts = accounts.clone();
+            tokio::spawn(async move {
+                accounts
+                    .make_super_admin("root@acme.example", "a hash", true)
+                    .await
+            })
+        })
+        .collect();
+
+    let mut written = std::collections::BTreeSet::new();
+    for start in starting {
+        written.insert(start.await.unwrap().unwrap().user.id);
+    }
+
+    assert_eq!(written.len(), 1);
+}
+
+#[sqlx::test]
+async fn forgets_a_revoked_session_only_well_after_its_cookie_expired(pool: PgPool) {
+    let accounts = Accounts::new(pool.clone());
+    let ago = |minutes| Timestamp::now() - jiff::SignedDuration::from_mins(minutes);
+    accounts.revoke_session("long gone", ago(61)).await.unwrap();
+    accounts.revoke_session("just gone", ago(10)).await.unwrap();
+
+    accounts.revoke_session("live", ago(-60)).await.unwrap();
+
+    let kept: Vec<String> =
+        sqlx::query_scalar("SELECT session_id FROM revoked_sessions ORDER BY session_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(kept, ["just gone", "live"]);
+}

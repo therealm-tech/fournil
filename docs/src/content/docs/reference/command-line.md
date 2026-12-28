@@ -16,7 +16,7 @@ the option on the command line wins over the variable.
 | `fournil puller` | Reads the forges and keeps what they say in the database, until stopped: one or several, which share the workspaces. See [the puller](/architecture/components/#puller). |
 | `fournil scheduler` | Decides each ticket's next step, until stopped: one instance at a time, the others wait for their turn. It runs no agent. See [the scheduler](/architecture/components/#scheduler). |
 | `fournil publisher` | Does what the scheduler asks of the forges, from the queue it fills, until stopped: one or several, beside the publisher `fournil standalone` or `fournil controller` runs. See [the publisher's queue](/architecture/components/#the-publishers-queue). |
-| `fournil ui` | Serves the web UI and its API alone, from the database a `fournil standalone` keeps. See [Serve the web UI](/operate/web-ui/). |
+| `fournil ui` | Serves the web UI and its API alone, from the database a `fournil standalone` keeps, one replica or several. See [Serve the web UI](/operate/web-ui/). |
 | `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, one replica or several on the same database. See [the Kubernetes mode](/modes/kubernetes/). |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
 | `fournil events` | Exports the event log as JSONL. See [State and events](/architecture/state-and-events/#the-event-log). |
@@ -100,7 +100,7 @@ database to the schema of its build.
 | --- | --- | --- | --- |
 | `FOURNIL_UI_LISTEN` | `--listen` | `127.0.0.1:8080` | The address it listens on. |
 | `FOURNIL_UI_PUBLIC_URL` | `--public-url` | `http://` and the listen address, on a loopback address only | The URL people reach it at, which login providers send them back to and the links it creates point at. Required on any other address. |
-| `FOURNIL_UI_SESSION_KEY_FILE` | `--session-key-file` | a key drawn at start-up | The key that signs session cookies, at least 32 random bytes. Without it, a restart logs everyone out. |
+| `FOURNIL_UI_SESSION_KEY_FILE` | `--session-key-file` | a key drawn at start-up | The key that signs session cookies, at least 32 random bytes. Without it, a restart logs everyone out. [Several replicas](/operate/web-ui/#run-several-replicas) need the same one. |
 | `FOURNIL_UI_ALLOWED_ORIGINS` | `--allowed-origin` | none | Origins, such as `https://dash.example.com`, whose pages may read the API with the person's session. The option repeats; the variable separates them with commas. |
 | `FOURNIL_UI_CLIENT_IP_HEADER` | `--client-ip-header` | the connection's address | The header the reverse proxy in front writes the client's address in, such as `X-Forwarded-For`, its last entry read. The failed-login limits count per address. |
 

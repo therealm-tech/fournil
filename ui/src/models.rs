@@ -12,7 +12,6 @@ use domain::secret::Secret;
 use store_postgres::credentials::SealingKey;
 use url::Url;
 
-use crate::auth::limiter::ProviderChecks;
 use crate::connections::{ForgeChecker, HttpConnectionCheck};
 
 const ANTHROPIC_API: &str = "https://api.anthropic.com";
@@ -192,8 +191,7 @@ impl ProviderCheck for Checker {
     }
 }
 
-/// The model providers' runtime: the public key, the checks and how often they run, the Anthropic
-/// catalogue.
+/// The model providers' runtime: the public key, the checks, the Anthropic catalogue.
 #[derive(Debug)]
 pub struct Models {
     /// `None` without `model_providers.public_key_file`: no provider can then be created or
@@ -202,7 +200,6 @@ pub struct Models {
     pub checker: Checker,
     /// What a forge says of a connection's credential.
     pub forges: ForgeChecker,
-    pub checks: ProviderChecks,
     pub anthropic: Vec<CatalogueModel>,
 }
 
@@ -220,7 +217,6 @@ impl Models {
             key,
             checker: Checker::Http(HttpCheck::new(ANTHROPIC_API)?),
             forges: ForgeChecker::Http(HttpConnectionCheck::new()?),
-            checks: ProviderChecks::default(),
             anthropic,
         })
     }
@@ -248,7 +244,6 @@ impl Models {
             key,
             checker: Checker::Mock(check),
             forges: ForgeChecker::Mock(domain::connection::MockConnectionCheck::new()),
-            checks: ProviderChecks::default(),
             anthropic,
         }
     }

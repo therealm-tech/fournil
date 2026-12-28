@@ -135,6 +135,7 @@ flowchart TB
 | `fournil scheduler` | one works, the others wait for the [instance lock](/architecture/components/#the-instance-lock) | the private key of `[model_providers]`, the webhooks, pi |
 | `fournil publisher` | share the tickets | the private key of `[model_providers]`, a `state_dir` of its own |
 | `fournil controller` | as each of the three | all of these |
+| `fournil ui` | [each serves everyone](/architecture/web-ui/#several-replicas) | the public key of `[model_providers]`, the session key, the login providers' secrets, the super admin's password, pi |
 
 None of them runs an agent: only `fournil standalone` has a runner, and it starts runs while it holds
 the instance lock itself. A `fournil puller` or a `fournil publisher` beside it takes a part of its work; a

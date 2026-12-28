@@ -2,6 +2,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use schemars::JsonSchema;
 use serde::Serialize;
+use store_postgres::limits::CountError;
 
 /// Every failure of the API, answered as `application/problem+json` (RFC 9457).
 #[derive(Debug, thiserror::Error)]
@@ -98,6 +99,16 @@ pub struct ProblemResponse {
     pub status: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+impl From<CountError> for ApiError {
+    /// What refuses a check of a credential, or keeps the UI from counting it.
+    fn from(error: CountError) -> Self {
+        match error {
+            CountError::Full(wait) => Self::TooManyChecks(wait),
+            CountError::Store(error) => error.into(),
+        }
+    }
 }
 
 impl ApiError {

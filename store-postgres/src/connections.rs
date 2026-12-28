@@ -5,15 +5,18 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use domain::connection::{ConnectionKind, CredentialFacts};
 use domain::secret::Secret;
 use jiff::Timestamp;
-use sqlx::PgPool;
 use sqlx::types::time::OffsetDateTime;
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::accounts::{Page, StoreError, StoreResult, Window, offset, timestamp, violates};
 use crate::credentials::{ConnectionBinding, CredentialError, Keyring, Sealed, SealingKey};
+use crate::repositories::LIST_HOLDS;
 
 fn kind_str(kind: ConnectionKind) -> &'static str {
     match kind {
@@ -269,6 +272,44 @@ struct ExpiringRow {
     warned_days: Option<i32>,
 }
 
+/// Repositories of a workspace that go from one of its connections to another, which reaches them
+/// too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switch {
+    pub workspace_id: Uuid,
+    pub workspace_slug: String,
+    /// The forge's web address.
+    pub url: String,
+    pub from: Uuid,
+    pub from_name: String,
+    pub to: Uuid,
+    pub to_name: String,
+    pub repositories: Vec<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct SubstituteRow {
+    repository_id: Uuid,
+    repository_path: String,
+    workspace_id: Uuid,
+    workspace_slug: String,
+    forge_url: String,
+    from_id: Uuid,
+    from_name: String,
+    to_id: Uuid,
+    to_name: String,
+}
+
+/// Which connections are to be checked, by when each was last.
+#[derive(Debug, Clone, Copy)]
+pub struct CheckBefore<'a> {
+    pub any: Timestamp,
+    /// One of `refused`, that a forge refused a call since, or one that does not serve and that
+    /// repositories wait for.
+    pub awaited: Timestamp,
+    pub refused: &'a [Uuid],
+}
+
 /// The forge connections, on the pool of the database.
 #[derive(Debug, Clone)]
 pub struct ForgeConnections {
@@ -430,19 +471,33 @@ impl ForgeConnections {
         Ok(self.connection(workspace, id).await?)
     }
 
-    /// Detaches at `now` the repositories attached through the connection, and deletes it with its
-    /// credential; one the workspace does not have changes nothing.
+    /// Deletes the connection with its credential, and says what switched. Its repositories go to another connection of the
+    /// workspace that reaches them, and the others are detached at `now`. One the workspace does not
+    /// have changes nothing.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn delete(&self, workspace: Uuid, id: Uuid, now: Timestamp) -> StoreResult<()> {
+    pub async fn delete(
+        &self,
+        workspace: Uuid,
+        id: Uuid,
+        now: Timestamp,
+    ) -> StoreResult<Vec<Switch>> {
         let mut tx = self.pool.begin().await?;
+        // Two deletions at once would each count on the other's connection.
+        sqlx::query(include_str!("../queries/repositories/lock_workspace.sql"))
+            .bind(workspace)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(include_str!("../queries/connections/lock_connection.sql"))
             .bind(workspace)
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        let mut found = substitutes(&mut tx, Some(workspace), now, Leaving::Any).await?;
+        found.retain(|row| row.from_id == id);
+        let switches = switch(&mut tx, found).await?;
         sqlx::query(include_str!(
             "../queries/repositories/detach_connection.sql"
         ))
@@ -457,7 +512,60 @@ impl ForgeConnections {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(switches)
+    }
+
+    /// The workspaces with repositories that [`Self::switch_unusable`] would switch at `now`.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn to_switch(&self, now: Timestamp) -> StoreResult<BTreeSet<Uuid>> {
+        let mut tx = self.pool.begin().await?;
+        let found = substitutes(&mut tx, None, now, Leaving::Unusable).await?;
+        Ok(found.iter().map(|row| row.workspace_id).collect())
+    }
+
+    /// Switches, at `now`, the repositories of the workspace's connections that no longer serve to
+    /// another of its connections that reaches them, and says which.
+    ///
+    /// # Errors
+    ///
+    /// The database's: nothing is switched.
+    pub async fn switch_unusable(
+        &self,
+        workspace: Uuid,
+        now: Timestamp,
+    ) -> StoreResult<Vec<Switch>> {
+        let mut tx = self.pool.begin().await?;
+        // One deleted or renewed meanwhile would make the choice below wrong.
+        sqlx::query(include_str!("../queries/connections/lock_connections.sql"))
+            .bind(workspace)
+            .execute(&mut *tx)
+            .await?;
+        let found = substitutes(&mut tx, Some(workspace), now, Leaving::Unusable).await?;
+        let switches = switch(&mut tx, found).await?;
+        tx.commit().await?;
+        Ok(switches)
+    }
+
+    /// How many repositories of each connection of the workspace would go to another at `now`, were
+    /// it deleted. One none would leave is absent.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn switchable(
+        &self,
+        workspace: Uuid,
+        now: Timestamp,
+    ) -> StoreResult<BTreeMap<Uuid, u32>> {
+        let mut tx = self.pool.begin().await?;
+        let mut switchable = BTreeMap::new();
+        for row in substitutes(&mut tx, Some(workspace), now, Leaving::Any).await? {
+            *switchable.entry(row.from_id).or_default() += 1;
+        }
+        Ok(switchable)
     }
 
     /// Up to `limit` connections of every workspace whose repositories are to be listed at
@@ -510,15 +618,16 @@ impl ForgeConnections {
         Ok(rows.into_iter().map(Due::from).collect())
     }
 
-    /// Up to `limit` connections of every workspace last checked before `before`, the longest
-    /// waiting first.
+    /// Up to `limit` connections of every workspace to check again, the longest waiting first.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn due(&self, before: Timestamp, limit: i64) -> StoreResult<Vec<Due>> {
+    pub async fn due(&self, before: CheckBefore<'_>, limit: i64) -> StoreResult<Vec<Due>> {
         let rows = sqlx::query_as::<_, DueRow>(include_str!("../queries/connections/due.sql"))
-            .bind(offset(before))
+            .bind(offset(before.any))
+            .bind(offset(before.awaited))
+            .bind(before.refused)
             .bind(limit)
             .fetch_all(&self.pool)
             .await?;
@@ -671,4 +780,70 @@ impl ForgeConnections {
             .await?;
         Ok(())
     }
+}
+
+/// Which connections the repositories would leave.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leaving {
+    Any,
+    /// Those that no longer serve.
+    Unusable,
+}
+
+/// What could take over from the connections of `workspace`, or of every one.
+async fn substitutes(
+    tx: &mut Transaction<'static, Postgres>,
+    workspace: Option<Uuid>,
+    now: Timestamp,
+    leaving: Leaving,
+) -> StoreResult<Vec<SubstituteRow>> {
+    let rows = sqlx::query_as(include_str!("../queries/repositories/substitutes.sql"))
+        .bind(workspace)
+        .bind(offset(now))
+        .bind(offset(now - LIST_HOLDS))
+        .bind(leaving == Leaving::Any)
+        .fetch_all(&mut **tx)
+        .await?;
+    Ok(rows)
+}
+
+async fn switch(
+    tx: &mut Transaction<'static, Postgres>,
+    substitutes: Vec<SubstituteRow>,
+) -> StoreResult<Vec<Switch>> {
+    if substitutes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = |id: fn(&SubstituteRow) -> Uuid| substitutes.iter().map(id).collect::<Vec<_>>();
+    let switched: Vec<Uuid> =
+        sqlx::query_scalar(include_str!("../queries/repositories/switch.sql"))
+            .bind(ids(|row| row.repository_id))
+            .bind(ids(|row| row.from_id))
+            .bind(ids(|row| row.to_id))
+            .fetch_all(&mut **tx)
+            .await?;
+    let mut by_pair: BTreeMap<(Uuid, Uuid), Switch> = BTreeMap::new();
+    for row in substitutes {
+        if !switched.contains(&row.repository_id) {
+            continue;
+        }
+        let switch = by_pair
+            .entry((row.from_id, row.to_id))
+            .or_insert_with(|| Switch {
+                workspace_id: row.workspace_id,
+                workspace_slug: row.workspace_slug,
+                url: row.forge_url,
+                from: row.from_id,
+                from_name: row.from_name,
+                to: row.to_id,
+                to_name: row.to_name,
+                repositories: Vec::new(),
+            });
+        switch.repositories.push(row.repository_path);
+    }
+    let mut all: Vec<_> = by_pair.into_values().collect();
+    for switch in &mut all {
+        switch.repositories.sort();
+    }
+    Ok(all)
 }

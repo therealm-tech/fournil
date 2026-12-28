@@ -1,5 +1,6 @@
 import { type FormEvent, useId, useState } from "react";
-import type { RepositoryResponse, RepositorySettings } from "../api/types";
+import { useForgeConnections } from "../api/connections";
+import type { ForgeConnectionResponse, RepositoryResponse, RepositorySettings } from "../api/types";
 import {
   useAttachedRepositories,
   useDetachRepository,
@@ -126,9 +127,12 @@ function SettingsForm({
 
 function RepositoryRow({
   repository,
+  connection,
   onEdit,
 }: {
   repository: RepositoryResponse;
+  /** The connection it is reached through, once read. */
+  connection?: ForgeConnectionResponse | undefined;
   /** Absent for those who may only read. */
   onEdit?: () => void;
 }) {
@@ -143,6 +147,15 @@ function RepositoryRow({
         {detach.error ? <Failure error={detach.error} /> : null}
       </th>
       <td>{repository.usage === "managed" ? "Managed" : "Context"}</td>
+      <td>
+        {connection?.name ?? "—"}
+        {connection?.unusableReason ? (
+          <>
+            {" "}
+            <span className="badge alert">Unusable</span>
+          </>
+        ) : null}
+      </td>
       <td className="num">{settings ? settings.concurrency : "—"}</td>
       <td>{settings ? (settings.autoMerge ? "On" : "Off") : "—"}</td>
       {onEdit ? (
@@ -187,6 +200,7 @@ function RepositoryTable({
   /** Absent for those who may only read. */
   onEdit?: (repository: RepositoryResponse) => void;
 }) {
+  const connections = useForgeConnections().data ?? [];
   if (repositories.length === 0) return <Empty>No repository attached.</Empty>;
   return (
     <section className="section" aria-label="Attached repositories">
@@ -196,6 +210,7 @@ function RepositoryTable({
             <tr>
               <th scope="col">Repository</th>
               <th scope="col">Use</th>
+              <th scope="col">Connection</th>
               <th scope="col">Runs at once</th>
               <th scope="col">Auto-merge</th>
               {onEdit ? (
@@ -210,6 +225,7 @@ function RepositoryTable({
               <RepositoryRow
                 key={repository.id}
                 repository={repository}
+                connection={connections.find(({ id }) => id === repository.connectionId)}
                 {...(onEdit ? { onEdit: () => onEdit(repository) } : {})}
               />
             ))}

@@ -256,7 +256,12 @@ where
                 .await
             }
             RunStatus::Interrupted
-            | RunStatus::Ended(RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent) => {
+            | RunStatus::Ended(
+                RunEnd::Crashed { .. }
+                | RunEnd::Cancelled
+                | RunEnd::ConnectionUnusable
+                | RunEnd::BudgetSpent,
+            ) => {
                 let request = Request::fresh(Role::SpecCheck, ticket);
                 self.start_spec_check(tick, ticket, history, request).await
             }
@@ -561,7 +566,7 @@ where
             debug!(ticket = %ticket.issue.ticket, running, limit, "no free slot");
             return Ok(());
         }
-        match self.allot(tick, history, Role::Author).await? {
+        match self.allot(tick, repo, history, Role::Author).await? {
             Err(NoRun::Wait) => return Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
                 return self
@@ -593,7 +598,10 @@ where
                 self.budget_spent(tick, ticket, history, TicketState::Running)
                     .await
             }
-            RunStatus::Interrupted | RunStatus::Ended(RunEnd::Cancelled | RunEnd::BudgetSpent) => {
+            RunStatus::Interrupted
+            | RunStatus::Ended(
+                RunEnd::Cancelled | RunEnd::ConnectionUnusable | RunEnd::BudgetSpent,
+            ) => {
                 info!(ticket = %ticket.issue.ticket, run = %run.run, "resuming a run stopped before its end");
                 let feedback = Feedback::Retry {
                     reason: "the previous run was interrupted".into(),
@@ -830,9 +838,12 @@ where
                 .await
             }
             RunStatus::Interrupted
-            | RunStatus::Ended(RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent) => {
-                self.start_review(tick, ticket, history, pull_request).await
-            }
+            | RunStatus::Ended(
+                RunEnd::Crashed { .. }
+                | RunEnd::Cancelled
+                | RunEnd::ConnectionUnusable
+                | RunEnd::BudgetSpent,
+            ) => self.start_review(tick, ticket, history, pull_request).await,
             RunStatus::Ended(RunEnd::Finished {
                 outcome: Outcome::Reviewer(verdict),
             }) => {
@@ -853,7 +864,10 @@ where
         history: &History<'_>,
         pull_request: &PullRequest,
     ) -> Result<(), Error> {
-        let grant = match self.allot(tick, history, Role::Reviewer).await? {
+        let grant = match self
+            .allot(tick, &ticket.issue.ticket.repo, history, Role::Reviewer)
+            .await?
+        {
             Ok(grant) => grant,
             Err(NoRun::Wait) => return Ok(()),
             Err(NoRun::Model(trigger, reason)) => {
@@ -1219,7 +1233,10 @@ where
     ) -> Result<(), Error> {
         let allowance = history.allowance(tick.plan().per_ticket(), tick.plan().attempts);
         let allotted = match allowance {
-            Allowance::Left => Some(self.allot(tick, history, Role::Author).await),
+            Allowance::Left => Some(
+                self.allot(tick, &ticket.issue.ticket.repo, history, Role::Author)
+                    .await,
+            ),
             Allowance::AttemptsSpent | Allowance::BudgetSpent => None,
         };
         let waits = matches!(allotted, Some(Ok(Err(NoRun::Wait))));
@@ -1415,7 +1432,10 @@ where
         history: &History<'_>,
         request: Request,
     ) -> Result<Result<RunId, NoRun>, Error> {
-        let grant = match self.allot(tick, history, request.role).await? {
+        let grant = match self
+            .allot(tick, &ticket.issue.ticket.repo, history, request.role)
+            .await?
+        {
             Ok(grant) => grant,
             Err(no) => return Ok(Err(no)),
         };

@@ -43,6 +43,8 @@ pub struct Holding {
     pub settings: RepositorySettings,
     /// When the workspace's current stay of the repository began.
     pub attached_at: Timestamp,
+    /// Whether that connection serves, as far as its forge last said.
+    pub connected: bool,
 }
 
 /// A repository a connection reaches, as its workspace sees it before attaching it.
@@ -79,7 +81,7 @@ pub enum AttachError {
 /// copied for every run.
 pub const MAX_ATTACHED: i64 = 200;
 /// How old the list of what a connection reaches may be for an attachment to believe it.
-const LIST_HOLDS: SignedDuration = SignedDuration::from_hours(1);
+pub(crate) const LIST_HOLDS: SignedDuration = SignedDuration::from_hours(1);
 
 fn usage_str(usage: Usage) -> &'static str {
     match usage {
@@ -132,6 +134,7 @@ struct StayRow {
 
 #[derive(sqlx::FromRow)]
 struct HoldingRow {
+    connected: bool,
     workspace_id: Uuid,
     connection_id: Uuid,
     forge: String,
@@ -358,6 +361,7 @@ impl Repositories {
         Ok(rows
             .into_iter()
             .map(|row| Holding {
+                connected: row.connected,
                 workspace_id: row.workspace_id,
                 connection_id: row.connection_id,
                 repo: RepoRef::new(&row.forge, &row.repository_path),

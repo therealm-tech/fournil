@@ -201,6 +201,24 @@ describe("Connections", () => {
     expect(await (await row("corp-gitlab")).findByText("No expiry")).toBeInTheDocument();
   });
 
+  it("says how many repositories deleting a connection switches and detaches", async () => {
+    const user = userEvent.setup();
+    const data = sampleDataAs("admin");
+    for (const connection of Object.values(data.forgeConnections).flat()) {
+      connection.switchableRepositories = 1;
+    }
+    renderAt(CONNECTIONS, data);
+    const github = await row("github");
+
+    await user.click(github.getByRole("button", { name: "Delete" }));
+
+    expect(
+      await github.findByText(
+        /^1\srepository switches to another connection\. Detaches \d+\srepositor(y|ies) and cancels their runs\.$/,
+      ),
+    ).toBeInTheDocument();
+  });
+
   it("deletes a connection", async () => {
     const user = userEvent.setup();
     renderAt(CONNECTIONS);

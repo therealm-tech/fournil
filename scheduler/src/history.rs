@@ -126,7 +126,8 @@ impl<'a> History<'a> {
     }
 
     /// How many of the latest runs, all of `role`, ended with no outcome: crashed, or stopped by
-    /// their budget. A run that died with an earlier fournil neither counts nor ends the row.
+    /// their budget. A run that died with an earlier fournil, or that lost its connection, neither
+    /// counts nor ends the row.
     #[must_use]
     pub fn failures_in_a_row(&self, role: Role) -> u32 {
         let failures = self
@@ -135,6 +136,7 @@ impl<'a> History<'a> {
             .rev()
             .take_while(|m| m.role == role)
             .filter_map(|m| m.end.as_ref())
+            .filter(|end| !matches!(end, RunEnd::ConnectionUnusable))
             .take_while(|end| {
                 matches!(
                     end,
@@ -310,6 +312,22 @@ mod tests {
 
         assert_eq!(history.last().map(|m| m.run.0.as_str()), Some("new"));
         assert_eq!(history.usage().cost, Some(Usd(1.0)));
+    }
+
+    #[test]
+    fn counts_no_attempt_for_a_run_that_lost_its_connection() {
+        let lost = || Some(RunEnd::ConnectionUnusable);
+        let manifests = [
+            run("a1", Role::Author, 9, lost(), 0.0),
+            run("a2", Role::Author, 10, lost(), 0.0),
+            run("a3", Role::Author, 11, None, 0.0),
+        ];
+        let active = BTreeSet::new();
+
+        let history = History::new(&manifests, None, ever(), &active);
+
+        assert_eq!(history.attempts(), 1);
+        assert_eq!(history.failures_in_a_row(Role::Author), 0);
     }
 
     #[test]

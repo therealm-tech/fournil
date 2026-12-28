@@ -55,6 +55,8 @@ pub enum RunEndResponse {
     Finished,
     BudgetSpent,
     Cancelled,
+    /// Its workspace no longer reached the repository.
+    ConnectionUnusable,
     /// The engine stopped with no outcome.
     Crashed,
     /// It died with fournil.
@@ -135,6 +137,7 @@ fn end(end: &str) -> Option<RunEndResponse> {
         "finished" => Some(RunEndResponse::Finished),
         "budget_spent" => Some(RunEndResponse::BudgetSpent),
         "cancelled" => Some(RunEndResponse::Cancelled),
+        "connection_unusable" => Some(RunEndResponse::ConnectionUnusable),
         "crashed" => Some(RunEndResponse::Crashed),
         "interrupted" => Some(RunEndResponse::Interrupted),
         _ => None,

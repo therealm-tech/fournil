@@ -41,12 +41,14 @@ pub async fn controller(
     let database = Database::connect(&config.database, Component::Scheduler).await?;
     // On a pool of its own, which each command holds a connection of while it is done.
     let publisher_database = Database::connect(&config.database, Component::Scheduler).await?;
+    let refusals = scheduling.refusals();
     // Each role's own: the routes of one never change under another's work.
     let forges = |database: &Database| {
         Forges::new(
             database.clone(),
             keyring.clone(),
             config.allowed_hosts.clone(),
+            refusals.clone(),
         )
     };
     let publishing = publishing::serve(

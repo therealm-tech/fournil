@@ -417,6 +417,7 @@ export const zRunEndResponse = z.union([
     z.literal('budget_spent'),
     z.literal('cancelled'),
     z.literal('finished'),
+    z.literal('connection_unusable'),
     z.literal('crashed'),
     z.literal('interrupted')
 ]);
@@ -556,6 +557,7 @@ export const zForgeConnectionResponse = z.object({
     listedAt: zTime.nullish(),
     name: z.string(),
     scopes: z.array(z.string()),
+    switchableRepositories: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     unusableReason: z.string().nullish(),
     updatedAt: zTime,
     url: z.string()

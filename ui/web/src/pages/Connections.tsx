@@ -353,6 +353,24 @@ export function ConnectionHealth({ connection }: { connection: ForgeConnectionRe
   );
 }
 
+/** What deleting a connection does to the repositories attached through it. */
+function deletionConsequence(attached: number, switchable: number) {
+  const switched = Math.min(attached, switchable);
+  const detached = attached - switched;
+  const parts: string[] = [];
+  if (switched > 0) {
+    parts.push(
+      `${plural(switched, "repository switches", "repositories switch")} to another connection.`,
+    );
+  }
+  if (detached > 0) {
+    parts.push(
+      `Detaches ${plural(detached, "repository", "repositories")} and cancels their runs.`,
+    );
+  }
+  return parts.length > 0 ? parts.join(" ") : "Its token goes with it.";
+}
+
 function ConnectionRow({
   connection,
   onEdit,
@@ -403,9 +421,7 @@ function ConnectionRow({
             onConfirm={() => remove.mutate(connection.id)}
           >
             <p className="meta">
-              {attached && attached.length > 0
-                ? `Detaches ${plural(attached.length, "repository", "repositories")} and cancels their runs.`
-                : "Its token goes with it."}
+              {deletionConsequence(attached?.length ?? 0, connection.switchableRepositories)}
             </p>
           </Confirm>
         </span>

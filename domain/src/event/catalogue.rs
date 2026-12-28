@@ -77,6 +77,7 @@ catalogue! {
     MessagePosted(MessagePosted) = "tech.therealm.fournil.message.posted",
     MessageRead(MessageRead) = "tech.therealm.fournil.message.read",
     ConnectionExpiring(ConnectionExpiring) = "tech.therealm.fournil.connection.expiring",
+    ConnectionReplaced(ConnectionReplaced) = "tech.therealm.fournil.connection.replaced",
 }
 
 impl EventKind {
@@ -105,7 +106,8 @@ impl EventKind {
             Self::DailyBudgetExceeded(DailyBudgetExceeded { day, .. }) => {
                 format!("budget/daily/{day}")
             }
-            Self::ConnectionExpiring(ConnectionExpiring { connection_id, .. }) => {
+            Self::ConnectionExpiring(ConnectionExpiring { connection_id, .. })
+            | Self::ConnectionReplaced(ConnectionReplaced { connection_id, .. }) => {
                 format!("connection/{connection_id}")
             }
         }
@@ -122,6 +124,7 @@ impl EventKind {
                 | Self::TicketBudgetExceeded(_)
                 | Self::DailyBudgetExceeded(_)
                 | Self::ConnectionExpiring(_)
+                | Self::ConnectionReplaced(_)
         )
     }
 }
@@ -395,6 +398,7 @@ fn end_names(end: Option<&RunEnd>) -> (&'static str, Option<&'static str>) {
         Some(RunEnd::Finished { outcome }) => ("finished", Some(outcome_name(outcome))),
         Some(RunEnd::BudgetSpent) => ("budget_spent", None),
         Some(RunEnd::Cancelled) => ("cancelled", None),
+        Some(RunEnd::ConnectionUnusable) => ("connection_unusable", None),
         Some(RunEnd::Crashed { .. }) => ("crashed", None),
         None => ("interrupted", None),
     }
@@ -532,6 +536,25 @@ pub struct ConnectionExpiring {
     pub expires_at: jiff::Timestamp,
     /// 14, then 3.
     pub days: u8,
+}
+
+/// A workspace's forge connection no longer serves, and Fournil reaches its repositories through
+/// another of the workspace's, whose account then acts on them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionReplaced {
+    pub workspace_id: Uuid,
+    /// As the workspace was named then.
+    pub workspace_slug: String,
+    /// The connection that no longer serves.
+    pub connection_id: Uuid,
+    pub connection_name: String,
+    pub substitute_id: Uuid,
+    pub substitute_name: String,
+    /// The forge's web address.
+    pub forge_url: String,
+    /// The paths of the repositories that changed connection.
+    pub repositories: Vec<String>,
 }
 
 /// The day's runs, in UTC, spent the daily amount of a budget: no ticket that counts against it

@@ -6,7 +6,7 @@
 mod tests;
 
 use domain::event::{Cause, RunStarted};
-use domain::ports::runner::FiledRun;
+use domain::ports::runner::{FiledRun, Stopping};
 use domain::ports::{PortError, PortResult, runner};
 use domain::repo::RepoRef;
 use domain::run::{RunId, RunSpec};
@@ -59,9 +59,10 @@ struct FiledRow {
     cause: Value,
     started_at: Option<OffsetDateTime>,
     announced: bool,
-    cancelling: bool,
     ended: bool,
     failure: Option<String>,
+    /// `None` for a run not asked to stop.
+    connection_lost: Option<bool>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -226,6 +227,17 @@ impl Runs {
 }
 
 impl SealedRuns {
+    async fn stop(&self, run: &RunId, connection_lost: bool) -> PortResult<()> {
+        sqlx::query(include_str!("../queries/runs/cancel.sql"))
+            .bind(&run.0)
+            .bind(connection_lost)
+            .execute(&self.runs.pool)
+            .await
+            .map_err(unavailable)?;
+        self.runs.notify().await;
+        Ok(())
+    }
+
     /// Ends every run asked of a runner of another key, which only the holder of the instance lock
     /// may do: the instance that asked for them is gone, or stops them on finding them ended.
     ///
@@ -281,13 +293,11 @@ impl runner::Runs for SealedRuns {
     }
 
     async fn cancel(&self, run: &RunId) -> PortResult<()> {
-        sqlx::query(include_str!("../queries/runs/cancel.sql"))
-            .bind(&run.0)
-            .execute(&self.runs.pool)
-            .await
-            .map_err(unavailable)?;
-        self.runs.notify().await;
-        Ok(())
+        self.stop(run, false).await
+    }
+
+    async fn disconnect(&self, run: &RunId) -> PortResult<()> {
+        self.stop(run, true).await
     }
 
     async fn list(&self) -> PortResult<Vec<FiledRun>> {
@@ -373,9 +383,15 @@ fn filed(row: FiledRow) -> PortResult<FiledRun> {
         announcement,
         started_at: row.started_at.map(timestamp),
         announced: row.announced,
-        cancelling: row.cancelling,
         ended: row.ended,
         failure: row.failure,
+        stopping: row.connection_lost.map(|lost| {
+            if lost {
+                Stopping::ConnectionLost
+            } else {
+                Stopping::Cancelled
+            }
+        }),
     })
 }
 

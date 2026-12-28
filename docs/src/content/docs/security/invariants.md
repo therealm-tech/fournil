@@ -121,7 +121,8 @@ whatever the test suite says.
   the run, its token's digest, the provider's kind and its base URL, and deleted when the run
   closes.
 - **A forge connection's token never leaves the API it entered.** It is sealed in the database;
-  no answer, log, error or event carries it, and `connection.expiring` names the connection and
+  no answer, log, error or event carries it; `connection.replaced` names two connections and their
+  repositories, and `connection.expiring` names the connection and
   its account, never the token.
 - **What a run is charged rests on nothing the run writes.** The model gateway counts it from
   the provider's answers, and the runner records what the gateway counted; no engine reports a

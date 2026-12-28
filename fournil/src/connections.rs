@@ -1,6 +1,7 @@
-//! Asks the forges again, before each tick, what the workspaces' connection credentials are,
-//! once sealed again to the current public key, and warns 14 then 3 days before one expires
-//! with a `connection.expiring` event.
+//! Asks the forges again, beside the ticks, what the workspaces' connection credentials are. Before
+//! each tick, seals them again to the current public key, and gives the repositories of one that no
+//! longer serves to another connection of the workspace, with a `connection.replaced` event. A
+//! `connection.expiring` one warns 14 then 3 days before one expires.
 
 #[cfg(test)]
 mod tests;
@@ -11,20 +12,23 @@ use std::time::Duration;
 
 use domain::config::AllowedHosts;
 use domain::connection::{CheckFailure, ConnectionCheck, ConnectionKind, WARNINGS, warning_due};
-use domain::event::{Cause, ConnectionExpiring, NewEvent, Source};
+use domain::event::{Cause, ConnectionExpiring, ConnectionReplaced, NewEvent, Source};
 use domain::ports::event_log::EventLog;
 use futures_util::future::join_all;
-use store_postgres::connections::{Due, Expiring, ForgeConnections};
+use store_postgres::connections::{CheckBefore, Due, Expiring, ForgeConnections, Switch};
 use store_postgres::credentials::Keyring;
 use tracing::{info, warn};
 
-use crate::forges::allows;
+use crate::forges::{Refusals, allows};
 
 /// How long a check holds before the forge is asked again.
 pub const CHECK_EVERY: Duration = Duration::from_hours(1);
-/// The most connections one tick asks about, all at once: the others wait for the next.
-const CHECKS_PER_TICK: i64 = 20;
-/// How long a check may take, GitLab's two requests included, before the tick goes on without
+/// The same for a connection whose forge refused a call, though some refuse one about a repository
+/// without refusing the credential, and for one that does not serve and that repositories wait for.
+const AWAITED_EVERY: Duration = Duration::from_mins(5);
+/// The most connections one pass asks about, all at once: the others wait for the next.
+const CHECKS_PER_PASS: i64 = 20;
+/// How long a check may take, GitLab's two requests included, before the pass goes on without
 /// it and the connection waits its turn again.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -35,6 +39,7 @@ pub struct ConnectionWatch<C, L> {
     hosts: AllowedHosts,
     check: C,
     log: L,
+    refusals: Refusals,
     timeout: Duration,
     /// The connections whose credential did not seal again, already reported.
     reported: Mutex<HashSet<uuid::Uuid>>,
@@ -47,6 +52,7 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
         hosts: AllowedHosts,
         check: C,
         log: L,
+        refusals: Refusals,
     ) -> Self {
         Self {
             connections,
@@ -54,6 +60,7 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
             hosts,
             check,
             log,
+            refusals,
             timeout: CHECK_TIMEOUT,
             reported: Mutex::default(),
         }
@@ -64,14 +71,59 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
         Self { timeout, ..self }
     }
 
-    /// Seals the credentials again to the current public key, checks those whose turn it is,
-    /// then gives the warnings due.
+    #[cfg(test)]
+    async fn pass(&self, now: jiff::Timestamp) {
+        self.check(now).await;
+        self.watch(now).await;
+    }
+
+    /// Asks the forges about the credentials whose turn it is, beside the ticks.
+    pub async fn check(&self, now: jiff::Timestamp) {
+        if let Some(keyring) = &self.keyring {
+            self.check_due(keyring, now).await;
+        }
+    }
+
+    /// Seals the credentials again to the current public key, replaces the connections that no
+    /// longer serve, then gives the warnings due. It asks nothing of a forge.
     pub async fn watch(&self, now: jiff::Timestamp) {
         if let Some(keyring) = &self.keyring {
             self.reseal(keyring).await;
-            self.check_due(keyring, now).await;
         }
+        self.replace_unusable(now).await;
         self.warn(now).await;
+    }
+
+    async fn replace_unusable(&self, now: jiff::Timestamp) {
+        let workspaces = match self.connections.to_switch(now).await {
+            Ok(workspaces) => workspaces,
+            Err(error) => {
+                warn!(%error, "cannot read which repositories are to change connection");
+                return;
+            }
+        };
+        let mut switches = Vec::new();
+        for workspace in workspaces {
+            match self.connections.switch_unusable(workspace, now).await {
+                Ok(done) => switches.extend(done),
+                Err(error) => {
+                    warn!(%workspace, %error, "cannot switch the repositories of a connection that no longer serves");
+                }
+            }
+        }
+        for switch in switches {
+            info!(
+                workspace = %switch.workspace_id,
+                from = %switch.from,
+                to = %switch.to,
+                repositories = switch.repositories.len(),
+                "switched to another forge connection"
+            );
+            let event = NewEvent::new(Source::Puller, now, &Cause::start(), replaced(switch));
+            if let Err(error) = self.log.append(&event).await {
+                warn!(%error, "cannot record that a forge connection was replaced");
+            }
+        }
     }
 
     /// Seals again to the current public key what a previous key sealed, so that a rotation
@@ -104,8 +156,13 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
     }
 
     async fn check_due(&self, keyring: &Keyring, now: jiff::Timestamp) {
-        let before = now - jiff::SignedDuration::try_from(CHECK_EVERY).unwrap_or_default();
-        let due = match self.connections.due(before, CHECKS_PER_TICK).await {
+        let ago = |every| now - jiff::SignedDuration::try_from(every).unwrap_or_default();
+        let before = CheckBefore {
+            any: ago(CHECK_EVERY),
+            awaited: ago(AWAITED_EVERY),
+            refused: &self.refusals.take(),
+        };
+        let due = match self.connections.due(before, CHECKS_PER_PASS).await {
             Ok(due) => due,
             Err(error) => {
                 warn!(%error, "cannot read the forge connections due for a check");
@@ -226,5 +283,18 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
         {
             warn!(connection = %connection.id, %error, "cannot record the warning given");
         }
+    }
+}
+
+fn replaced(switch: Switch) -> ConnectionReplaced {
+    ConnectionReplaced {
+        workspace_id: switch.workspace_id,
+        workspace_slug: switch.workspace_slug,
+        connection_id: switch.from,
+        connection_name: switch.from_name,
+        substitute_id: switch.to,
+        substitute_name: switch.to_name,
+        forge_url: switch.url,
+        repositories: switch.repositories,
     }
 }

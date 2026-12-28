@@ -27,7 +27,7 @@ flowchart TB
 
 The puller and the scheduler each read these routes from the database as their pass starts, and keep
 them until it ends: a repository attached or detached, or a token renewed, counts from the next pass,
-without a restart. A connection whose credential does not open, or whose GitLab instance
+without a restart. A connection marked unusable, whose credential does not open, or whose GitLab instance
 [`allowed_hosts`](/reference/configuration/#allowed_hosts) does not name, serves no repository, and
 Fournil logs why. The publisher reads the routes before each command, and keeps them until the
 command ends.

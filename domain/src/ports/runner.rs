@@ -25,6 +25,15 @@ pub trait Runner: Send + Sync {
     fn shutdown(&self) -> impl Future<Output = ()> + Send;
 }
 
+/// Why a run is asked to stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopping {
+    /// With [`Runs::cancel`].
+    Cancelled,
+    /// With [`Runs::disconnect`].
+    ConnectionLost,
+}
+
 /// A run the scheduler asked for, until it forgets it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FiledRun {
@@ -37,7 +46,8 @@ pub struct FiledRun {
     /// `None` until its engine runs: it has no manifest before.
     pub started_at: Option<jiff::Timestamp>,
     pub announced: bool,
-    pub cancelling: bool,
+    /// Why it was asked to stop; `None` while it goes on.
+    pub stopping: Option<Stopping>,
     pub ended: bool,
     /// Why it ended without having started.
     pub failure: Option<String>,
@@ -57,6 +67,9 @@ pub trait Runs: Send + Sync {
     /// Asks for the end of `run`, which goes on until [`Runs::list`] says it ended. Asked twice,
     /// it changes nothing.
     fn cancel(&self, run: &RunId) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// [`Runs::cancel`], for a run whose workspace no longer reaches its repository.
+    fn disconnect(&self, run: &RunId) -> impl Future<Output = PortResult<()>> + Send;
 
     /// Every run asked for and not forgotten, the oldest first.
     fn list(&self) -> impl Future<Output = PortResult<Vec<FiledRun>>> + Send;

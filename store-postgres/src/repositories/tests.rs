@@ -2,9 +2,10 @@ use domain::config::Component;
 use jiff::SignedDuration;
 
 use super::*;
-use crate::connections::ForgeConnections;
+use crate::connections::{CheckBefore, ForgeConnections, Switch};
 use crate::providers::tests::workspace;
 use crate::testing::{as_component, attach, connection_to};
+use crate::workspaces::Workspaces;
 
 const WINDOW: Window = Window {
     limit: 50,
@@ -13,6 +14,11 @@ const WINDOW: Window = Window {
 
 fn at(hour: i64) -> Timestamp {
     "2026-12-20T00:00:00Z".parse::<Timestamp>().unwrap() + SignedDuration::from_hours(hour)
+}
+
+/// Past the database's clock, which may run ahead of this one.
+fn soon() -> Timestamp {
+    Timestamp::now() + SignedDuration::from_mins(1)
 }
 
 fn shop() -> RepoRef {
@@ -32,7 +38,7 @@ async fn repositories(pool: &PgPool) -> Repositories {
 async fn list(pool: &PgPool, listed: &[(&str, bool)]) {
     let pool = as_component(pool, Component::Scheduler).await;
     let due = ForgeConnections::new(pool.clone())
-        .list_due(Timestamp::now(), 10)
+        .list_due(soon(), 10)
         .await
         .unwrap();
     let listed: Vec<_> = listed
@@ -384,7 +390,7 @@ async fn drops_a_listing_made_with_a_replaced_credential(pool: PgPool) {
     let (acme, _) = workspace(&pool, "acme").await;
     let connection = connection_to(&pool, acme, &shop()).await;
     let due = ForgeConnections::new(pool.clone())
-        .list_due(Timestamp::now(), 1)
+        .list_due(soon(), 1)
         .await
         .unwrap()
         .remove(0);
@@ -412,7 +418,7 @@ async fn attaches_nothing_from_a_list_the_forge_refuses_to_give_again(pool: PgPo
     let (acme, _) = workspace(&pool, "acme").await;
     let connection = connection_to(&pool, acme, &shop()).await;
     let scheduler = ForgeConnections::new(as_component(&pool, Component::Scheduler).await);
-    let due = scheduler.list_due(Timestamp::now(), 1).await.unwrap();
+    let due = scheduler.list_due(soon(), 1).await.unwrap();
     scheduler
         .postpone_listing(&due[0], at(1), true)
         .await
@@ -498,4 +504,233 @@ async fn begins_a_stay_no_earlier_than_the_last_one_ended(pool: PgPool) {
         repositories.stays(globex).await.unwrap()[0].attached_at,
         at(3)
     );
+}
+
+/// Another connection of the workspace to the shop's forge, listed at noon, which reaches the shop.
+async fn second(pool: &PgPool, workspace: Uuid, name: &str, app: bool, administered: bool) -> Uuid {
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO forge_connections (id, workspace_id, display_name, connection_kind, web_url, \
+         app_id, recipient, encapsulated_key, ciphertext, account_name, checked_at, listed_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, '', '', '', 'bot', now(), $7)",
+    )
+    .bind(id)
+    .bind(workspace)
+    .bind(name)
+    .bind(if app { "github_app" } else { "github_token" })
+    .bind(shop().forge.web_url())
+    .bind(app.then_some(1_i64))
+    .bind(offset(at(0)))
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO connection_repositories VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(shop().path)
+        .bind(administered)
+        .execute(pool)
+        .await
+        .unwrap();
+    id
+}
+
+/// A workspace that manages the shop through a connection its forge refused since.
+async fn refused(pool: &PgPool) -> (Uuid, Uuid) {
+    let (acme, _) = workspace(pool, "acme").await;
+    attach(pool, acme, &shop(), Usage::Managed, at(0)).await;
+    let connection = connection_to(pool, acme, &shop()).await;
+    refuse(pool, connection).await;
+    (acme, connection)
+}
+
+async fn refuse(pool: &PgPool, connection: Uuid) {
+    sqlx::query("UPDATE forge_connections SET unusable_reason = 'revoked' WHERE id = $1")
+        .bind(connection)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Switches as the scheduler's role does, and returns the connection of each repository held then.
+async fn switched(pool: &PgPool) -> (Vec<Switch>, Vec<Uuid>) {
+    let pool = as_component(pool, Component::Scheduler).await;
+    let connections = ForgeConnections::new(pool.clone());
+    let mut switches = Vec::new();
+    for workspace in connections.to_switch(at(0)).await.unwrap() {
+        let done = connections.switch_unusable(workspace, at(0)).await;
+        switches.extend(done.unwrap());
+    }
+    let holdings = Repositories::new(pool).holdings().await.unwrap();
+    (switches, holdings.iter().map(|h| h.connection_id).collect())
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn switches_a_repository_to_the_app_that_reaches_it_too(pool: PgPool) {
+    let (acme, lost) = refused(&pool).await;
+    second(&pool, acme, "token", false, true).await;
+    let app = second(&pool, acme, "app", true, true).await;
+
+    let (switches, connections) = switched(&pool).await;
+
+    assert_eq!(connections, [app]);
+    let [switch] = &switches[..] else {
+        panic!("{switches:?}")
+    };
+    assert_eq!((switch.from, switch.to), (lost, app));
+    assert_eq!(switch.repositories, [shop().path]);
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn keeps_the_connection_that_serves(pool: PgPool) {
+    let (acme, _) = workspace(&pool, "acme").await;
+    attach(&pool, acme, &shop(), Usage::Managed, at(0)).await;
+    let own = connection_to(&pool, acme, &shop()).await;
+    second(&pool, acme, "app", true, true).await;
+
+    let switched = switched(&pool).await;
+
+    assert_eq!(switched, (vec![], vec![own]));
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn never_switches_to_the_connection_of_another_workspace(pool: PgPool) {
+    let (_, lost) = refused(&pool).await;
+    let (labs, _) = workspace(&pool, "labs").await;
+    second(&pool, labs, "app", true, true).await;
+
+    let switched = switched(&pool).await;
+
+    assert_eq!(switched, (vec![], vec![lost]));
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn manages_no_repository_through_an_account_that_does_not_administer_it(pool: PgPool) {
+    let (acme, lost) = refused(&pool).await;
+    second(&pool, acme, "token", false, false).await;
+
+    let switched = switched(&pool).await;
+
+    assert_eq!(switched, (vec![], vec![lost]));
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn switches_to_no_connection_that_may_not_serve(pool: PgPool) {
+    let (acme, lost) = refused(&pool).await;
+    let unusable = second(&pool, acme, "refused", false, true).await;
+    refuse(&pool, unusable).await;
+    let expired = second(&pool, acme, "expired", false, true).await;
+    let stale = second(&pool, acme, "stale", false, true).await;
+    let elsewhere = second(&pool, acme, "elsewhere", false, true).await;
+    for (change, connection) in [
+        ("expires_at = '2000-01-01Z'", expired),
+        ("listed_at = '2000-01-01Z'", stale),
+        ("web_url = 'https://other.example'", elsewhere),
+    ] {
+        let change = format!("UPDATE forge_connections SET {change} WHERE id = $1");
+        sqlx::query(sqlx::AssertSqlSafe(change))
+            .bind(connection)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    let switched = switched(&pool).await;
+
+    assert_eq!(switched, (vec![], vec![lost]));
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn hands_the_repositories_of_a_deleted_connection_to_another_that_reaches_them(pool: PgPool) {
+    let (acme, _) = workspace(&pool, "acme").await;
+    attach(&pool, acme, &shop(), Usage::Managed, at(0)).await;
+    let own = connection_to(&pool, acme, &shop()).await;
+    let app = second(&pool, acme, "app", true, true).await;
+    let ui = as_component(&pool, Component::Ui).await;
+
+    let connections = ForgeConnections::new(ui.clone());
+    connections.delete(acme, own, at(0)).await.unwrap();
+
+    let stays = Repositories::new(ui).stays(acme).await.unwrap();
+    assert_eq!(
+        (stays[0].connection_id, stays[0].detached_at),
+        (Some(app), None)
+    );
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn counts_what_another_connection_would_take_over(pool: PgPool) {
+    let (acme, _) = workspace(&pool, "acme").await;
+    attach(&pool, acme, &shop(), Usage::Managed, at(0)).await;
+    let own = connection_to(&pool, acme, &shop()).await;
+    second(&pool, acme, "app", true, true).await;
+    let connections = ForgeConnections::new(as_component(&pool, Component::Ui).await);
+
+    let switchable = connections.switchable(acme, at(0)).await.unwrap();
+
+    assert_eq!(switchable, [(own, 1)].into());
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn checks_sooner_a_connection_its_repositories_wait_for(pool: PgPool) {
+    let (acme, lost) = refused(&pool).await;
+    let idle = second(&pool, acme, "idle", false, true).await;
+    refuse(&pool, idle).await;
+    let before = CheckBefore {
+        any: at(-24 * 365),
+        awaited: soon(),
+        refused: &[],
+    };
+    let connections = ForgeConnections::new(as_component(&pool, Component::Scheduler).await);
+
+    let due = connections.due(before, 10).await.unwrap();
+
+    let due: Vec<_> = due.iter().map(|due| due.id).collect();
+    assert_eq!(due, [lost]);
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn switches_or_leaves_a_repository_whose_substitute_is_deleted_meanwhile(pool: PgPool) {
+    let (acme, lost) = refused(&pool).await;
+    let scheduler = ForgeConnections::new(as_component(&pool, Component::Scheduler).await);
+    let ui = ForgeConnections::new(as_component(&pool, Component::Ui).await);
+    for round in 0..10 {
+        let app = second(&pool, acme, "app", true, true).await;
+
+        let (switched, deleted) = tokio::join!(
+            scheduler.switch_unusable(acme, at(0)),
+            ui.delete(acme, app, at(0))
+        );
+
+        assert!(
+            switched.is_ok() && deleted.is_ok(),
+            "{round}: {switched:?} {deleted:?}"
+        );
+        sqlx::query("UPDATE workspace_repositories SET connection_id = $1, detached_at = NULL")
+            .bind(lost)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn switches_and_deletes_a_workspace_without_blocking_each_other(pool: PgPool) {
+    let scheduler = ForgeConnections::new(as_component(&pool, Component::Scheduler).await);
+    let ui = Workspaces::new(as_component(&pool, Component::Ui).await);
+    for round in 0..10 {
+        let (acme, _) = workspace(&pool, &format!("acme-{round}")).await;
+        attach(&pool, acme, &shop(), Usage::Managed, at(0)).await;
+        refuse(&pool, connection_to(&pool, acme, &shop()).await).await;
+        second(&pool, acme, "app", true, true).await;
+
+        let (switched, deleted) = tokio::join!(
+            scheduler.switch_unusable(acme, at(0)),
+            ui.delete(acme, at(0))
+        );
+
+        assert!(
+            switched.is_ok() && deleted.is_ok(),
+            "{round}: {switched:?} {deleted:?}"
+        );
+    }
 }

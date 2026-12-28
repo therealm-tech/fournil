@@ -371,6 +371,7 @@ export function createHandlers(data: FakeData) {
         checkedAt: now,
         listedAt: now,
         unusableReason: null,
+        switchableRepositories: 0,
         creatorId: me(),
         createdAt: now,
         updatedAt: now,

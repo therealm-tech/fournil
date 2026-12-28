@@ -93,7 +93,7 @@ impl<R: Runs, A: ArtifactStore, C: Copies> Purger<R, A, C> {
                 continue;
             }
             going = true;
-            if !filed.cancelling {
+            if filed.stopping.is_none() {
                 info!(run = %filed.run, %repo, "the run's workspace is deleted, cancelling it");
                 self.asked.cancel(&filed.run).await?;
             }

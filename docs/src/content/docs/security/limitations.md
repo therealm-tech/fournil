@@ -260,8 +260,22 @@ pages it concerns explain the design it follows from.
 - **A GitHub App is managed on GitHub by whoever owns it.** Removing a person from the
   workspace leaves them the owner of an app they created on their own account: they can still
   generate its keys, change its permissions or add a webhook there.
-- **A forge connection is checked once an hour.** A token revoked at the forge serves nothing,
-  but the UI shows the connection usable until its next check.
+- **A forge connection is checked once an hour, or after a call its forge refuses.** A token revoked
+  at the forge serves nothing, but the UI shows the connection usable until then. Only the calls of
+  the process whose scheduler is at work bring a check forward, not those of a puller, a publisher or a
+  waiting controller beside it.
+- **A connection that no longer reaches a repository is not replaced** while its credential works.
+  After a GitHub App is uninstalled from an account, the calls about its repositories fail until they
+  are detached or the app is installed again.
+- **A forge that refuses a working token stops the runs it serves**, when the workspace has no other
+  connection for the repository: they start again from the last pushed work once a check passes. A run
+  stopped this way uses up no attempt, so with a connection that comes and goes only the budgets bound
+  what such runs cost.
+- **An unusable connection holds back its whole workspace.** No run starts there while a repository it
+  attaches, a context included, has no connection that serves it.
+- **A switch changes who Fournil is on the forge.** The pull requests it opens and the comments it
+  posts from then on come from the other connection's account, with that account's rights, which can
+  be a person's.
 - **A run that ends just as its ticket stops being tracked can have no `run.ended`**: the
   scheduler reports the ends of the runs of the tickets it advances and of the runs it cancels,
   and a run that ended before the tick that found its ticket untracked is neither.

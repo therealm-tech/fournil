@@ -29,11 +29,11 @@ use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, Repositories, Tickets};
 use domain::ports::gateway::{ModelLeases, Opening, SharedDay};
-use domain::ports::runner::{FiledRun, Runs};
+use domain::ports::runner::{FiledRun, Runs, Stopping};
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::repository::RepositorySettings;
-use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel, Usd};
+use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunEnd, RunId, RunModel, Usd};
 use domain::ticket::{TicketId, TicketState};
 use domain::workspace::{Directory, Managed, Stay, Workspace};
 use futures_util::stream::{self, StreamExt, TryStreamExt};
@@ -86,6 +86,10 @@ struct Memory {
     reported_stuck: BTreeMap<TicketId, jiff::Timestamp>,
     /// The repositories no workspace can work in, reported once until one can.
     reported_idle: BTreeSet<RepoRef>,
+    /// The repositories no connection reached at the first tick after the last switch.
+    unreached: BTreeSet<RepoRef>,
+    /// Whether a switch to other connections was tried since the last tick.
+    switched: bool,
     /// The budgets whose spent day is reported already, so each is reported once.
     reported_days: BTreeSet<(Uuid, jiff::civil::Date)>,
     /// The reviewer runs whose verdict is on the pull request already.
@@ -166,7 +170,7 @@ impl<'s> Tick<'s> {
                 .map(|filed| filed.ticket.clone())
                 .collect(),
             cancelling: going()
-                .filter(|filed| filed.cancelling)
+                .filter(|filed| filed.stopping.is_some())
                 .map(|filed| filed.run.clone())
                 .collect(),
             plan: None,
@@ -228,8 +232,8 @@ enum NoRun {
     /// The budget's amount per ticket is spent, or a run of the ticket has no price to count in
     /// it: the ticket needs a human.
     Ticket,
-    /// Another run of the ticket is going, no runner takes any, or the budget's day is spent: the
-    /// ticket waits.
+    /// Another run of the ticket is going, no runner takes any, the budget's day is spent, or no
+    /// connection reaches the repository: the ticket waits.
     Wait,
     /// The workspace cannot give the run its model: the ticket needs a human, told why.
     Model(Trigger, String),
@@ -272,6 +276,12 @@ where
         }
     }
 
+    /// Tells that the repositories of the connections that no longer serve were switched to others,
+    /// or that it was tried. Several ticks may follow.
+    pub fn switched(&mut self) {
+        self.memory.switched = true;
+    }
+
     /// For a scheduler no runner stands beside: a ticket whose next step is a run waits, in the
     /// state it is in.
     #[must_use]
@@ -306,6 +316,9 @@ where
         let unlogged = self.announce(&filed_runs).await;
         let unsettled = self.settle_leases(&tick).await;
         self.cancel_untracked(&tick, &filed_runs).await;
+        if std::mem::take(&mut self.memory.switched) {
+            self.disconnect_unreached(&tick, &filed_runs).await;
+        }
         self.cancel_capped(&mut tick).await;
         let unsettled = match unsettled {
             Ok(unsettled) => unsettled,
@@ -314,7 +327,8 @@ where
                 return;
             }
         };
-        self.close_runs(&tick, &filed_runs, &unsettled, &unlogged)
+        let unsettled = self
+            .close_runs(&tick, &filed_runs, unsettled, &unlogged)
             .await;
         self.report_idle(&directory, snapshot);
         let filed = match self.ports.publisher.tickets().await {
@@ -475,23 +489,40 @@ where
 
     /// Reports how each run that is over ended, even one whose ticket is no longer tracked, then
     /// forgets it. One whose start is not logged, or whose usage or manifest cannot be read, waits for the next tick.
+    /// Returns the `unsettled` tickets, with those whose run lost its connection and could not be
+    /// recorded so: it would count as an attempt.
     async fn close_runs(
         &mut self,
         tick: &Tick<'_>,
         filed: &[FiledRun],
-        unsettled: &BTreeSet<TicketId>,
+        mut unsettled: BTreeSet<TicketId>,
         unlogged: &BTreeSet<RunId>,
-    ) {
+    ) -> BTreeSet<TicketId> {
         for filed in filed.iter().filter(|filed| filed.ended) {
             let run = &filed.run;
-            if unsettled.contains(&filed.ticket) || unlogged.contains(run) {
+            let lost = filed.stopping == Some(Stopping::ConnectionLost);
+            if unsettled.contains(&filed.ticket) {
+                continue;
+            }
+            if unlogged.contains(run) {
+                if lost {
+                    unsettled.insert(filed.ticket.clone());
+                }
                 continue;
             }
             if let Some(failure) = &filed.failure {
                 warn!(ticket = %filed.ticket, %run, failure, "the run did not start");
             }
             match self.ports.artifacts.manifest(run).await {
-                Ok(Some(manifest)) => {
+                Ok(Some(mut manifest)) => {
+                    if lost && manifest.end == Some(RunEnd::Cancelled) {
+                        manifest.end = Some(RunEnd::ConnectionUnusable);
+                        if let Err(error) = self.ports.artifacts.save_manifest(&manifest).await {
+                            warn!(%run, %error, "cannot record that the run lost its connection");
+                            unsettled.insert(filed.ticket.clone());
+                            continue;
+                        }
+                    }
                     self.report_ends(tick, &[manifest]).await;
                     let reported = self.memory.reported_ends.get(&filed.ticket);
                     if !reported.is_some_and(|reported| reported.contains(run)) {
@@ -501,6 +532,9 @@ where
                 Ok(None) => {}
                 Err(error) => {
                     warn!(%run, %error, "cannot read the run's manifest");
+                    if lost {
+                        unsettled.insert(filed.ticket.clone());
+                    }
                     continue;
                 }
             }
@@ -508,6 +542,7 @@ where
                 warn!(%run, %error, "cannot forget the run, trying again at the next tick");
             }
         }
+        unsettled
     }
 
     /// Removing the `fournil::*` label, closing the issue, or detaching the repository from the
@@ -515,7 +550,7 @@ where
     async fn cancel_untracked(&mut self, tick: &Tick<'_>, filed: &[FiledRun]) {
         for filed in filed
             .iter()
-            .filter(|filed| !filed.ended && !filed.cancelling)
+            .filter(|filed| !filed.ended && filed.stopping.is_none())
         {
             let FiledRun { run, ticket, .. } = filed;
             let managed = tick.directory.manages(filed.workspace, &ticket.repo);
@@ -539,6 +574,32 @@ where
                     Next::Untracked,
                 );
                 self.log(tick, moved).await;
+            }
+        }
+    }
+
+    /// Stops the runs of the repositories no connection reaches, whose work could not be published,
+    /// once two switches in a row left them so: one may have failed.
+    async fn disconnect_unreached(&mut self, tick: &Tick<'_>, filed: &[FiledRun]) {
+        let unreached: BTreeSet<_> = tick
+            .directory
+            .repositories
+            .iter()
+            .filter(|(_, managed)| !managed.connected)
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        let before = std::mem::replace(&mut self.memory.unreached, unreached);
+        for FiledRun { run, ticket, .. } in filed
+            .iter()
+            .filter(|filed| !filed.ended && filed.stopping.is_none())
+            .filter(|filed| tick.directory.manages(filed.workspace, &filed.ticket.repo))
+        {
+            if !before.contains(&ticket.repo) || !self.memory.unreached.contains(&ticket.repo) {
+                continue;
+            }
+            info!(%ticket, %run, "no connection reaches the repository any more, stopping its run");
+            if let Err(error) = self.ports.runs.disconnect(run).await {
+                warn!(%ticket, %run, %error, "cannot stop the run");
             }
         }
     }
@@ -659,9 +720,13 @@ where
     async fn allot(
         &mut self,
         tick: &mut Tick<'_>,
+        repo: &RepoRef,
         history: &History<'_>,
         role: Role,
     ) -> PortResult<Result<Grant, NoRun>> {
+        if !tick.managed(repo).connected {
+            return Ok(Err(NoRun::Wait));
+        }
         // What that run will have spent by its end is not known: both would get what it has left.
         if !history.going().is_empty() {
             return Ok(Err(NoRun::Wait));

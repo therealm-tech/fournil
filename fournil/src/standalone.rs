@@ -210,6 +210,7 @@ impl Started<'_> {
         // The key pair of the runs lives as long as this process, which starts them itself.
         let run_key = OpeningKey::generate();
         let runs = database.runs();
+        let refusals = scheduling.refusals();
         let hands = Hands {
             asked: runs.sealed_to(run_key.sealing_key().clone()),
             leases,
@@ -223,6 +224,7 @@ impl Started<'_> {
                 database.clone(),
                 keyring.clone(),
                 config.allowed_hosts.clone(),
+                refusals.clone(),
             )
         };
         let publishing = publishing::serve(

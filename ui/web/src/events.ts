@@ -76,6 +76,7 @@ const ENDS: Record<string, string> = {
   needs_human: "ended",
   budget_spent: "stopped, budget spent",
   cancelled: "cancelled",
+  connection_unusable: "stopped, connection lost",
   crashed: "crashed",
   interrupted: "interrupted",
 };
@@ -186,6 +187,11 @@ export function summarize(event: EventResponse): EventSummary {
       return {
         name,
         label: `Forge connection ${text(data, "connectionName") ?? ""} expires in ${plural(number(data, "days") ?? 0, "day")}`,
+      };
+    case "connection.replaced":
+      return {
+        name,
+        label: `Forge connection ${text(data, "connectionName") ?? ""} replaced by ${text(data, "substituteName") ?? ""}`,
       };
     case "daily_budget.exceeded":
       return {

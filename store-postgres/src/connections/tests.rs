@@ -60,10 +60,19 @@ async fn gitlab(
         .unwrap()
 }
 
+/// Those last checked before `any`, whatever their state.
+fn before(any: Timestamp) -> CheckBefore<'static> {
+    CheckBefore {
+        any,
+        awaited: any,
+        refused: &[],
+    }
+}
+
 /// The one connection due, as the hourly check reads it.
 async fn read_due(connections: &ForgeConnections) -> Due {
     connections
-        .due(at("2030-01-01T00:00:00Z"), 1)
+        .due(before(at("2030-01-01T00:00:00Z")), 1)
         .await
         .unwrap()
         .remove(0)
@@ -145,7 +154,7 @@ async fn opens_a_due_credential_only_for_the_row_it_was_sealed_for(pool: PgPool)
     .unwrap();
 
     let due = connections
-        .due(at("2026-12-21T00:00:00Z"), 10)
+        .due(before(at("2026-12-21T00:00:00Z")), 10)
         .await
         .unwrap();
 
@@ -163,7 +172,7 @@ async fn lists_as_due_only_the_connections_checked_before(pool: PgPool) {
     gitlab(&connections, workspace, owner, None).await;
 
     let due = connections
-        .due(at("2026-12-20T10:00:00Z"), 10)
+        .due(before(at("2026-12-20T10:00:00Z")), 10)
         .await
         .unwrap();
 
@@ -474,4 +483,23 @@ async fn refuses_a_github_app_without_its_id(pool: PgPool) {
         .await;
 
     assert!(matches!(created, Err(ConnectionError::Store(_))));
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn checks_before_its_turn_a_connection_whose_forge_refused_a_call(pool: PgPool) {
+    let (workspace, owner) = workspace(&pool, "acme").await;
+    let (labs, other) = crate::providers::tests::workspace(&pool, "labs").await;
+    let connections = ForgeConnections::new(pool);
+    let refused = gitlab(&connections, workspace, owner, None).await.id;
+    gitlab(&connections, labs, other, None).await;
+    let before = CheckBefore {
+        any: at("2026-12-20T09:00:00Z"),
+        awaited: at("2026-12-20T10:00:01Z"),
+        refused: &[refused],
+    };
+
+    let due = connections.due(before, 10).await.unwrap();
+
+    let due: Vec<_> = due.iter().map(|due| due.id).collect();
+    assert_eq!(due, [refused]);
 }

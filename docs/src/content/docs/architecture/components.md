@@ -250,7 +250,7 @@ manifest, and the publisher posts it.
 ## Notifier
 
 Subscribes to the events a person must act on (an agent's questions, a ticket handed to a human, a
-ticket blocked for too long, a spent budget, a forge connection about to expire) and posts them to chat webhooks: a text message to
+ticket blocked for too long, a spent budget, a forge connection about to expire or replaced by another) and posts them to chat webhooks: a text message to
 Slack and Discord, an Adaptive Card to a Teams Workflows webhook, each with a link to the issue. It
 only sends: answers come back through the issue. A webhook URL is a credential, read from a file,
 `https` only, never logged; the notifier follows no redirect. Questions and reasons come from
@@ -349,7 +349,7 @@ reach the schema's version alone:
 | `workspace_slugs` | SELECT, INSERT, UPDATE | | | | | |
 | `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | | |
 | `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | |
-| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | | SELECT | SELECT | |
+| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT, UPDATE (connection_id) | | SELECT | SELECT | |
 | `projects` | SELECT, INSERT | SELECT | | | | |
 | `connection_repositories` | SELECT | SELECT, INSERT, DELETE | | | | |
 | `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | | | |
@@ -357,7 +357,7 @@ reach the schema's version alone:
 | `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
 | `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
 | `profile_models` | SELECT, INSERT, DELETE | SELECT | | | | |
-| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext) | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext) | |
+| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext, unusable_reason) | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext, unusable_reason) | |
 | `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | | | |
 | `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | | | |
 | `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | |
@@ -366,7 +366,7 @@ reach the schema's version alone:
 | `pullers` | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | | SELECT, INSERT, DELETE, UPDATE (seen_at) | |
 | `puller_workspaces` | | SELECT, INSERT, DELETE | | | SELECT, INSERT, DELETE | |
 | `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | | |
-| `runs` | | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, ended_at, failure) | | | | |
+| `runs` | | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure) | | | | |
 | `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | SELECT (id), INSERT (cloudevent) | |
 | `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | | |
 | `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | | |

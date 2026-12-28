@@ -11,6 +11,8 @@ use reqwest::header::{ACCEPT, HeaderMap};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
+use crate::api::rate_limited;
+
 const FINE_GRAINED: &str = "github_pat_";
 const EXPIRATION: &str = "github-authentication-token-expiration";
 
@@ -58,9 +60,13 @@ pub async fn check_token(
             }
             .bounded()
         }
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(CheckFailure::Refused(
-            "GitHub refused this token".to_owned(),
-        )),
+        status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+            if !rate_limited(status, response.headers()) =>
+        {
+            Err(CheckFailure::Refused(
+                "GitHub refused this token".to_owned(),
+            ))
+        }
         status => {
             tracing::info!(%status, "GitHub failed a token check");
             Err(CheckFailure::Unreachable(format!(
@@ -179,6 +185,23 @@ mod tests {
         let facts = check(&server, "ghp_classic").await;
 
         assert!(matches!(facts, Err(CheckFailure::Refused(_))), "{facts:?}");
+    }
+
+    #[tokio::test]
+    async fn refuses_no_token_when_github_says_it_is_asked_too_much() {
+        let server = MockServer::start().await;
+        let limited = ResponseTemplate::new(403).insert_header("x-ratelimit-remaining", "0");
+        Mock::given(method("GET"))
+            .respond_with(limited)
+            .mount(&server)
+            .await;
+
+        let facts = check(&server, TOKEN).await;
+
+        assert!(
+            matches!(facts, Err(CheckFailure::Unreachable(_))),
+            "{facts:?}"
+        );
     }
 
     #[tokio::test]

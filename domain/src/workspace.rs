@@ -78,6 +78,8 @@ pub struct Stay {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Managed {
     pub stay: Stay,
+    /// Whether the connection it is reached through serves.
+    pub connected: bool,
     pub settings: RepositorySettings,
 }
 

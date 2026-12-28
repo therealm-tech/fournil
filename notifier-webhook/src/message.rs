@@ -2,8 +2,8 @@ use std::fmt::Write;
 
 use domain::config::ChatKind;
 use domain::event::{
-    ConnectionExpiring, DailyBudgetExceeded, EventKind, QuestionsPosted, Spending, Ticket,
-    TicketBudgetExceeded, TicketEscalated, TicketStuck,
+    ConnectionExpiring, ConnectionReplaced, DailyBudgetExceeded, EventKind, QuestionsPosted,
+    Spending, Ticket, TicketBudgetExceeded, TicketEscalated, TicketStuck,
 };
 use serde_json::{Value, json};
 
@@ -75,6 +75,7 @@ impl Message {
                 link: None,
             },
             EventKind::ConnectionExpiring(expiring) => Self::expiring(expiring),
+            EventKind::ConnectionReplaced(replaced) => Self::replaced(replaced),
             // Listed rather than matched with `_`, so a new event a person must act on cannot
             // go unannounced: it fails to compile here until it has a message.
             EventKind::TicketObserved(_)
@@ -113,6 +114,25 @@ impl Message {
                 "{account} on {forge_url}, until {}: give it a new credential before then",
                 expires_at.strftime("%Y-%m-%d %H:%M UTC")
             )],
+            link: None,
+        }
+    }
+
+    fn replaced(replaced: &ConnectionReplaced) -> Self {
+        let ConnectionReplaced {
+            workspace_slug,
+            connection_name,
+            substitute_name,
+            forge_url,
+            repositories,
+            ..
+        } = replaced;
+        Self {
+            headline: format!(
+                "The forge connection {connection_name} of workspace {workspace_slug} no longer \
+                 serves: {substitute_name} takes over"
+            ),
+            details: vec![format!("On {forge_url}: {}", repositories.join(", "))],
             link: None,
         }
     }
@@ -392,6 +412,33 @@ mod tests {
                      it a new credential before then"
                         .into()
                 ],
+                link: None,
+            }
+        );
+    }
+
+    #[test]
+    fn says_which_connection_took_over_from_one_that_no_longer_serves() {
+        let kind = ConnectionReplaced {
+            workspace_id: uuid::Uuid::nil(),
+            workspace_slug: "acme".into(),
+            connection_id: uuid::Uuid::nil(),
+            connection_name: "App".into(),
+            substitute_id: uuid::Uuid::nil(),
+            substitute_name: "Token".into(),
+            forge_url: "https://github.com".into(),
+            repositories: vec!["acme/shop".into(), "acme/auth".into()],
+        };
+
+        let message = message(kind);
+
+        assert_eq!(
+            message,
+            Message {
+                headline: "The forge connection App of workspace acme no longer serves: Token \
+                           takes over"
+                    .into(),
+                details: vec!["On https://github.com: acme/shop, acme/auth".into()],
                 link: None,
             }
         );

@@ -363,7 +363,7 @@ reach the schema's version alone:
 | `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | |
 | `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | | SELECT, INSERT, UPDATE | |
 | `repository_snapshots` | | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | |
-| `pullers` | | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | |
+| `pullers` | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | | SELECT, INSERT, DELETE, UPDATE (seen_at) | |
 | `puller_workspaces` | | SELECT, INSERT, DELETE | | | SELECT, INSERT, DELETE | |
 | `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | | |
 | `runs` | | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, ended_at, failure) | | | | |

@@ -53,8 +53,8 @@ whatever the test suite says.
 - **An approval moves a ticket forward only for the commit the reviewer read.** With
   [another head](/architecture/runs/#every-loop-resumes-the-author), a ticket in `review` or
   `merging` goes back to `ci`, then to a new review.
-- **A workspace is read by one puller at a time**, and what a puller read of a workspace it no longer holds
-  is dropped.
+- **A workspace is held by one puller at a time**, and neither the scheduler nor the UI is given what a
+  puller read of a workspace it no longer holds.
 - **The publisher decides nothing.** Its role can neither file a command nor start a run: it does what
   the scheduler asked, one command at a time per ticket.
 - **Auto-merge follows the approval.** Fournil enables it on the approved commit alone, which the

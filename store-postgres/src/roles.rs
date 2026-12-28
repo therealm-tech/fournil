@@ -92,7 +92,7 @@ const SCHEDULER: &[Grant] = &[
     grant("ticket_observations", READ_WRITE),
     grant("observation_passes", "SELECT, INSERT, UPDATE"),
     grant("repository_snapshots", READ_WRITE),
-    grant("pullers", READ_WRITE),
+    grant("pullers", "SELECT, INSERT, DELETE, UPDATE (seen_at)"),
     grant("puller_workspaces", "SELECT, INSERT, DELETE"),
     // The scheduler files and deletes them; the publisher beside it does them.
     grant(
@@ -137,7 +137,7 @@ const PULLER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspace_repositories", "SELECT"),
     grant("forge_connections", SERVING),
-    grant("pullers", READ_WRITE),
+    grant("pullers", "SELECT, INSERT, DELETE, UPDATE (seen_at)"),
     grant("puller_workspaces", "SELECT, INSERT, DELETE"),
     grant("ticket_observations", READ_WRITE),
     grant("observation_passes", "SELECT, INSERT, UPDATE"),

@@ -93,15 +93,46 @@ async fn refuses_each_role_a_statement_outside_its_grants(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = false)]
-async fn gives_the_broker_and_the_gateway_no_table_of_the_others(pool: PgPool) {
+async fn lets_the_roles_apart_from_the_scheduler_reach_no_other_table(pool: PgPool) {
     let roles = Roles::new();
     migrate_with(&pool, &roles.config(&pool)).await.unwrap();
 
     let own = [
-        (Component::Broker, &[][..]),
+        (Component::Broker, &["_sqlx_migrations"][..]),
         (
             Component::Gateway,
-            &["gateway_calls", "gateway_days", "gateway_leases"],
+            &[
+                "_sqlx_migrations",
+                "gateway_calls",
+                "gateway_days",
+                "gateway_leases",
+            ],
+        ),
+        (
+            Component::Puller,
+            &[
+                "_sqlx_migrations",
+                "event_log",
+                "forge_connections",
+                "observation_passes",
+                "puller_workspaces",
+                "pullers",
+                "repository_snapshots",
+                "ticket_observations",
+                "workspace_repositories",
+            ],
+        ),
+        (
+            Component::Publisher,
+            &[
+                "_sqlx_migrations",
+                "event_log",
+                "forge_connections",
+                "publisher_commands",
+                "run_bundles",
+                "run_manifests",
+                "workspace_repositories",
+            ],
         ),
     ];
     for (component, tables) in own {
@@ -109,8 +140,9 @@ async fn gives_the_broker_and_the_gateway_no_table_of_the_others(pool: PgPool) {
             "SELECT c.relname::text FROM pg_class AS c \
              INNER JOIN pg_namespace AS n ON c.relnamespace = n.oid \
              WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'S') \
-             AND has_table_privilege($1, c.oid, \
-             'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER') ORDER BY 1",
+             AND (has_table_privilege($1, c.oid, 'DELETE, TRUNCATE, TRIGGER') \
+             OR has_any_column_privilege($1, c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')) \
+             ORDER BY 1",
         )
         .bind(roles.user(component))
         .fetch_all(&pool)

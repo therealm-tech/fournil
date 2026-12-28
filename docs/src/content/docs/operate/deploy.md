@@ -112,15 +112,15 @@ for role in scheduler ui gateway; do openssl rand -base64 -out "/run/secrets/pos
 ### Rotating the credentials key pair
 
 1. Write a new key pair with `fournil key-pair`.
-2. Give each `fournil puller` and `fournil publisher` that runs alone the new private key in
-   `model_providers.private_key_file`, the former one in `previous_private_key_files`, and restart
-   them. They come first: one that lacks the new key opens nothing that step 3 seals again.
-3. Give `fournil standalone`, and each `fournil controller` and `fournil scheduler`, those waiting for
-   their turn included, the new pair in `model_providers.public_key_file` and
-   `private_key_file`, the former private key in `previous_private_key_files`, and restart them.
-   Before each tick, the one at work seals every credential again to the new public key, and logs how many.
-4. Give a `fournil ui` of its own, if one runs, the new public key, and restart it.
-5. Once a tick has passed since, with no warning in its log that it cannot
+2. Add the new private key to `model_providers.previous_private_key_files` of every `fournil
+   standalone`, `controller`, `scheduler`, `puller` and `publisher`, those waiting for their turn
+   included, and restart them. Go on once all have: one that lacks the new key opens nothing that the
+   next step seals to it.
+3. Give them the new private key in `private_key_file` and the former one in
+   `previous_private_key_files`, give every `fournil standalone` and `fournil ui` the new public key in
+   `public_key_file`, and restart them all. Before each tick, the scheduler at work seals every
+   credential again to its current public key, and logs how many.
+4. Once a tick has passed since, with no warning in its log that it cannot
    seal a credential again, remove the former key from `previous_private_key_files`, restart
    them all, and destroy the former private key.
 

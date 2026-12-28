@@ -334,8 +334,8 @@ pub enum RunInput {
     Ticket(TicketText),
     /// A session resumed, for the spec check or the author.
     FollowUp(Feedback),
-    /// A conversation started over, whose session read what this run may not: what was said on
-    /// the forge comes with the ticket.
+    /// A conversation started over, whose session read what this run may not: what sends the
+    /// ticket back comes with it.
     Restart {
         ticket: TicketText,
         /// Those `feedback` answers, if it does.

@@ -192,7 +192,8 @@ fn restart_text(ticket: &TicketText, questions: &[String], feedback: &str) -> St
     let mut text = ticket_text(ticket);
     text.push_str(
         "\n# Where it stands\n\nYou worked on this ticket in an earlier conversation, which you no \
-         longer have. What it committed is on the branch.\n",
+         longer have. The working directory shows what is left of that work, if anything: the \
+         rest is gone.\n",
     );
     if !questions.is_empty() {
         text.push_str("\nYou asked:\n\n");

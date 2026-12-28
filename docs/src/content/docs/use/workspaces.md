@@ -57,8 +57,8 @@ the ones it is in, several if need be: agents working on it then read them all.
 A repository leaves a project only while no run is in progress on it, and a project is deleted under
 the same condition for each of its repositories. A ticket not started that depends on another it
 no longer shares a project with waits for a person, and one in progress whose agent read a repository it
-no longer shares a project with goes on in a new conversation, from the issue, the answers it was given and
-the changes requested. What a project bounds is in
+no longer shares a project with goes on in a new conversation, from the issue and the last answers or changes
+requested. When its run was stopped before its end, it has the issue alone. What a project bounds is in
 [Workspaces](/workflow/workspaces/#projects).
 
 ## Members

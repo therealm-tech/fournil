@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use domain::config::{Component, OperatorConfig};
 use domain::observation::Snapshot;
 use engine_pi::{BinaryError, CatalogueError, Pi};
@@ -251,6 +253,7 @@ impl Scheduling {
             .map_err(SchedulingError::Snapshots)?;
         let interval = config.timing.poll_interval;
         info!(poll_interval = ?interval, "scheduling");
+        let switched = AtomicBool::new(false);
         let ticks = schedule(
             &mut feed,
             &mut wakeups,
@@ -261,8 +264,14 @@ impl Scheduling {
                 give_up_the_others(&asked).await;
                 purger.purge(jiff::Timestamp::now()).await;
                 watch.watch(jiff::Timestamp::now()).await;
+                switched.store(true, Ordering::Relaxed);
             },
-            async |snapshot: &Snapshot| scheduler.tick(snapshot).await,
+            async |snapshot: &Snapshot| {
+                if switched.swap(false, Ordering::Relaxed) {
+                    scheduler.switched();
+                }
+                scheduler.tick(snapshot).await;
+            },
         );
         // In a task of its own, so that a slow webhook holds back no tick; stopped after the last.
         let stop = CancellationToken::new();

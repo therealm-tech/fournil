@@ -261,8 +261,9 @@ pages it concerns explain the design it follows from.
   workspace leaves them the owner of an app they created on their own account: they can still
   generate its keys, change its permissions or add a webhook there.
 - **A forge connection is checked once an hour, or after a call its forge refuses.** A token revoked
-  at the forge serves nothing, but the UI shows the connection usable until then. A call that a
-  puller or a publisher run as its own process makes brings no check forward.
+  at the forge serves nothing, but the UI shows the connection usable until then. Only the calls of
+  the process whose scheduler is at work bring a check forward, not those of a puller, a publisher or a
+  waiting controller beside it.
 - **A connection that no longer reaches a repository is not replaced** while its credential works.
   After a GitHub App is uninstalled from an account, the calls about its repositories fail until they
   are detached or the app is installed again.

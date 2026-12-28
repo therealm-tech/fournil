@@ -86,8 +86,10 @@ struct Memory {
     reported_stuck: BTreeMap<TicketId, jiff::Timestamp>,
     /// The repositories no workspace can work in, reported once until one can.
     reported_idle: BTreeSet<RepoRef>,
-    /// The repositories no connection reached at the last tick.
+    /// The repositories no connection reached at the first tick after the last switch.
     unreached: BTreeSet<RepoRef>,
+    /// Whether a switch to other connections was tried since the last tick.
+    switched: bool,
     /// The budgets whose spent day is reported already, so each is reported once.
     reported_days: BTreeSet<(Uuid, jiff::civil::Date)>,
     /// The reviewer runs whose verdict is on the pull request already.
@@ -274,6 +276,12 @@ where
         }
     }
 
+    /// Tells that the repositories of the connections that no longer serve were switched to others,
+    /// or that it was tried. Several ticks may follow.
+    pub fn switched(&mut self) {
+        self.memory.switched = true;
+    }
+
     /// For a scheduler no runner stands beside: a ticket whose next step is a run waits, in the
     /// state it is in.
     #[must_use]
@@ -308,12 +316,9 @@ where
         let unlogged = self.announce(&filed_runs).await;
         let unsettled = self.settle_leases(&tick).await;
         self.cancel_untracked(&tick, &filed_runs).await;
-        self.memory.unreached = directory
-            .repositories
-            .iter()
-            .filter(|(_, managed)| !managed.connected)
-            .map(|(repo, _)| repo.clone())
-            .collect();
+        if std::mem::take(&mut self.memory.switched) {
+            self.disconnect_unreached(&tick, &filed_runs).await;
+        }
         self.cancel_capped(&mut tick).await;
         let unsettled = match unsettled {
             Ok(unsettled) => unsettled,
@@ -541,9 +546,7 @@ where
     }
 
     /// Removing the `fournil::*` label, closing the issue, or detaching the repository from the
-    /// workspace the run counts against cancels the ticket's run. So does the loss of the only
-    /// connection that reached the repository, as a run whose work could not be published, once it
-    /// lasted two ticks: the switch to another connection may have failed before the first.
+    /// workspace the run counts against cancels the ticket's run.
     async fn cancel_untracked(&mut self, tick: &Tick<'_>, filed: &[FiledRun]) {
         for filed in filed
             .iter()
@@ -553,14 +556,6 @@ where
             let managed = tick.directory.manages(filed.workspace, &ticket.repo);
             let tracked = !tick.snapshot.observed(&ticket.repo) || tick.snapshot.tracks(ticket);
             if managed && tracked {
-                if !tick.managed(&ticket.repo).connected
-                    && self.memory.unreached.contains(&ticket.repo)
-                {
-                    info!(%ticket, %run, "no connection reaches the repository any more, stopping its run");
-                    if let Err(error) = self.ports.runs.disconnect(run).await {
-                        warn!(%ticket, %run, %error, "cannot stop the run");
-                    }
-                }
                 continue;
             }
             info!(%ticket, %run, managed, "the ticket is no longer tracked, cancelling its run");
@@ -579,6 +574,32 @@ where
                     Next::Untracked,
                 );
                 self.log(tick, moved).await;
+            }
+        }
+    }
+
+    /// Stops the runs of the repositories no connection reaches, whose work could not be published,
+    /// once two switches in a row left them so: one may have failed.
+    async fn disconnect_unreached(&mut self, tick: &Tick<'_>, filed: &[FiledRun]) {
+        let unreached: BTreeSet<_> = tick
+            .directory
+            .repositories
+            .iter()
+            .filter(|(_, managed)| !managed.connected)
+            .map(|(repo, _)| repo.clone())
+            .collect();
+        let before = std::mem::replace(&mut self.memory.unreached, unreached);
+        for FiledRun { run, ticket, .. } in filed
+            .iter()
+            .filter(|filed| !filed.ended && filed.stopping.is_none())
+            .filter(|filed| tick.directory.manages(filed.workspace, &filed.ticket.repo))
+        {
+            if !before.contains(&ticket.repo) || !self.memory.unreached.contains(&ticket.repo) {
+                continue;
+            }
+            info!(%ticket, %run, "no connection reaches the repository any more, stopping its run");
+            if let Err(error) = self.ports.runs.disconnect(run).await {
+                warn!(%ticket, %run, %error, "cannot stop the run");
             }
         }
     }

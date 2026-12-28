@@ -150,7 +150,7 @@ are unusable or expire within 14 days.
 ## Switching to another connection
 
 An attached repository uses one connection. When that connection becomes unusable, Fournil switches
-the repository, before the same tick starts, to another connection of the same workspace. The other
+the repository, before the next tick, to another connection of the same workspace. The other
 connection must:
 
 - be on the same forge, usable and not expired;
@@ -172,7 +172,7 @@ flowchart TD
   stopped -->|"a renewed token, or a connection that reaches it"| again["its tickets go on,<br/>with the attempts they had"]
 ```
 
-With no other connection for two ticks in a row, Fournil stops the runs of the repository's tickets,
+When two attempts to switch in a row find no other connection, Fournil stops the runs of the repository's tickets,
 since nothing could publish what they do. They end as `connection_unusable`, which uses up no attempt, though what they
 cost still counts in their budget.
 

@@ -1041,6 +1041,7 @@ impl World {
         let snapshot = self.snapshot.clone();
         let (mut scheduler, calls) = self.scheduler();
         for _ in 0..count {
+            scheduler.switched();
             Box::pin(scheduler.tick(&snapshot)).await;
         }
         drop(scheduler);
@@ -3143,7 +3144,7 @@ mod cancellation {
     }
 
     #[tokio::test]
-    async fn leaves_a_run_going_when_its_connection_is_lost_for_one_tick() {
+    async fn leaves_a_run_going_when_one_switch_left_it_with_no_connection() {
         let mut world = World::new()
             .with(observed(1, TicketState::Running))
             .runs([run("a1", Role::Author, -10, None)])
@@ -3154,6 +3155,25 @@ mod cancellation {
         let calls = world.tick().await;
 
         assert_eq!(calls.disconnected, []);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_run_going_while_no_other_switch_was_tried() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs([run("a1", Role::Author, -10, None)])
+            .alive("a1");
+        let shop = world.directory.repositories.get_mut(&shop());
+        shop.unwrap().connected = false;
+        let snapshot = world.snapshot.clone();
+        let (mut scheduler, calls) = world.scheduler();
+
+        scheduler.switched();
+        for _ in 0..3 {
+            Box::pin(scheduler.tick(&snapshot)).await;
+        }
+
+        assert_eq!(calls.lock().unwrap().disconnected, []);
     }
 
     #[tokio::test]

@@ -49,11 +49,11 @@ impl Wakeups {
                     self.listener = Some(listener);
                 }
                 Err(error) => {
-                    tracing::warn!(channel, %error, "cannot listen to the database, looking at it every {POLL:?}");
+                    tracing::warn!(channel, %error, "cannot listen to the database, trying again in {POLL:?}");
                     self.retry_at = Instant::now() + POLL;
                 }
             }
-            return true;
+            return self.listener.is_some();
         };
         match tokio::time::timeout(POLL, listener.try_recv()).await {
             Err(_) => return false,

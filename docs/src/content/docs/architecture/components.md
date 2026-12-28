@@ -5,10 +5,12 @@ sidebar:
   order: 2
 ---
 
-`fournil standalone` serves the [web UI](/architecture/web-ui/) and runs two loops: in one the puller reads the
-forges, in the other the scheduler decides and the other components act on what it decided. The
-puller hands what it read to the scheduler through the database; the others talk only through events
-and ports, so any of them can move to a process of its own without touching the others. The runner and the engine, which
+`fournil standalone` serves the [web UI](/architecture/web-ui/) and runs three loops: in one the puller
+reads the forges, in the second the scheduler decides, and in the third the publisher does on the forges
+what the scheduler decided. The
+puller hands what it read to the scheduler through the database, and the scheduler asks the publisher
+through a queue there; the others talk only through events and ports, so any of them can move to a
+process of its own without touching the others. The runner and the engine, which
 start the agents, have a page of their own: [Runs](/architecture/runs/); so do the
 [forge adapters](/architecture/forges/), the [broker](/architecture/broker/) and the
 [web UI](/architecture/web-ui/).
@@ -19,7 +21,9 @@ flowchart TB
   puller -->|"snapshot"| db[("PostgreSQL")]
   db -->|"snapshot"| scheduler["scheduler"]
   scheduler -->|"start, resume, cancel"| runner["runner"]
-  reviewer["reviewer"] -->|"review run"| runner
+  scheduler -->|"command"| queue[("publisher's queue")]
+  queue -->|"report"| scheduler
+  queue <-->|"command, report"| publisher
   runner -->|"process, container or pod"| engine["engine: pi"]
   engine -->|"MCP over HTTP, run token"| broker["broker"]
   engine -->|"commits, transcript"| runner
@@ -52,8 +56,12 @@ sequenceDiagram
   S->>R: list the runs still alive
   S->>F: set each ticket's next label
   S->>R: start, resume or cancel runs
-  S->>P: publish, post a verdict, merge
+  S->>D: file a command: publish, post a verdict, merge
   S->>L: append what it did
+  D-->>P: notification
+  P->>F: push, comment, turn auto-merge on or off
+  P->>D: report
+  D-->>Pu: notification, for an early pass
   N->>L: read what was appended
   N->>N: post to Slack, Discord or Teams
 ```
@@ -93,8 +101,8 @@ transition of each ticket and performs it, within the concurrency limit of each 
 one scheduler is active at a time: the one whose `fournil standalone` holds the [instance
 lock](#the-instance-lock). It keeps no ticket's state of its own: each tick, that state is the ticket's label,
 its runs are the manifests in the artifact store since the ticket was last set `ready`, and the runs
-alive are the runner's. It drives the publisher and the reviewer through ports of its own, and
-records what it does in the event log, which the notifier reads from. A run's end and cost go there
+alive are the runner's. It starts the author's runs and the [reviewer's](#reviewer), asks the
+publisher [through a queue](#the-publishers-queue), and records what it does in the event log, which the notifier reads from. A run's end and cost go there
 too: the scheduler reports them from the run's manifest once the runner no longer lists the run, for
 every run of each ticket it advances and for a run it cancels.
 
@@ -114,17 +122,59 @@ it against the run's manifest, rebases it on the default branch, pushes the bran
 that fell behind its default branch, and enables native auto-merge once the scheduler finds every
 gate passing. It turns auto-merge off before each push to an open pull request, and when the
 scheduler asks. It measures each pull request (files and lines changed) for the scheduler's gates.
-Every one of these steps is idempotent: a rebase replays the commits with their author dates as
+It replaces the head it started from and no other: a push that
+came meanwhile fails its own, which the scheduler asks for again. These steps can be done again: a rebase replays the commits with their author dates as
 committer dates, so publishing the same run onto the same base pushes the same commits, and a
 verdict comment carries the id of its review run in a hidden marker, so posting that run's verdict
 again posts nothing.
 
+It runs inside `fournil standalone`, and alone as [`fournil
+publisher`](/reference/command-line/#fournil-publisher), one or several, on machines of their own: a
+publisher needs the database, the operator's configuration with the forges' credentials, and a state
+directory no other publisher uses, which it locks. Every minute, it erases its clones of the
+repositories no workspace holds.
+
+### The publisher's queue
+
+The scheduler never waits for the publisher. A step that needs it files a command in
+`publisher_commands`, and stops there; the tick that finds the command done takes the step again from
+its start, reads the report and goes on. The commands are `publish`, `update`, `changes`, `review`,
+`post_verdict`, `enable_auto_merge`, `disable_auto_merge` and `rerun_ci`. `review` starts nothing: it
+gives the diff the [reviewer](#reviewer) reads, and the scheduler starts the run, so that no publisher
+has the means to.
+
+- **One command at a time per ticket.** A publisher claims the oldest unfinished command of a ticket
+  with `SELECT … FOR UPDATE SKIP LOCKED`, and works on up to four tickets at once, two of a
+  repository at most for what uses its clone, so that a remote that hangs leaves room for the others
+  and for turning auto-merge off. A ticket's commands are
+  done in the order they were filed.
+- **A command belongs to a publisher as long as its transaction lasts.** The publisher shows it every
+  five seconds that it is still there. When its connection ends, or after 30 seconds of silence, the
+  command is another publisher's to do again, which leaves the forge as doing it once, but for a CI run
+  again. A publisher that finds its connection lost drops the work. One that is stopped ends its
+  commands first. A git transfer that stalls fails after a minute, a TLS handshake after five, and
+  any command after ten.
+- **A command is filed once.** Its key names the run or the head of the pull request it is about, so
+  a report about one head never answers a question about another.
+- **No report outlives its question.** When a step ends, the scheduler deletes all its ticket's
+  commands but those a waiting step asked for, and those of a ticket it no longer works on, or of
+  a repository the configuration no longer names. A failed
+  command is deleted too, and filed again at the next tick. A command under way is left to end.
+- **The label waits for auto-merge to be off.** A step that sends an approved change back moves the
+  label once the publisher reported auto-merge off, and `enable_auto_merge` is not filed while the
+  ticket has a `disable_auto_merge` in the queue.
+
+A command that succeeds has the puller read the forges without waiting for the end of
+`timing.poll_interval`, ten seconds after its last pass at the soonest. What a waiting ticket asks at
+every pass does not: the checks of a ticket in `merging`, or turning auto-merge off again while a
+change request waits for the next day's budget.
+
 ## Reviewer
 
-Runs the reviewer role through the runner, in a fresh session sharing nothing with
-the author's, with read-only tools, in a workspace at the head of the base branch, with the diff
-as input. It runs once CI is green; the scheduler reads its verdict in the run's manifest, and
-the publisher posts it.
+A run of the reviewer role, which the scheduler starts through the runner once CI is green, in a fresh
+session sharing nothing with the author's, with read-only tools, in a workspace at the head of the
+base branch, with the diff the publisher read as input. The scheduler reads its verdict in the run's
+manifest, and the publisher posts it.
 
 ## Notifier
 
@@ -168,6 +218,7 @@ flowchart TB
   migrate["fournil migrate"] -->|"owner: migrations, roles, GRANT"| db[("PostgreSQL")]
   standalone["fournil standalone"] -->|"scheduler's role, UI's role"| db
   ui["fournil ui, messages, events"] -->|"UI's role"| db
+  publisher["fournil publisher"] -->|"publisher's role"| db
 ```
 
 Each component connects as a role of its own, `database.roles.<component>` in the
@@ -190,59 +241,61 @@ one transaction, it:
 - takes back every privilege each role holds on the schema's tables and sequences, then grants it
   those its component needs, and nothing else.
 
-`fournil standalone` holds a pool for each component it runs that reads the database: the
-scheduler's, which its purger and its runner share, the UI's and, when its runs are processes or
-containers of its host, the model gateway's; `fournil ui` holds the UI's alone, and `fournil
-gateway` the gateway's. The UI writes the accounts, the workspaces, their providers, forge
+`fournil standalone` connects as the scheduler, whose role its puller, its publisher, its purger and
+its runner share, as the UI and, when its runs are processes or containers of its host, as the model
+gateway; `fournil ui` connects as the UI alone, `fournil gateway` as the gateway, and `fournil
+publisher` as the publisher. The UI writes the accounts, the workspaces, their providers, forge
 connections and profiles, and requests the purges of a deleted workspace; the scheduler reads the
 workspaces, their models and budgets, seals a credential again to the current public key, records
 what a forge says of a connection's credential and the alerts it sent for stuck tickets, marks a
-purge done, keeps what the puller, which runs beside it, read of each ticket, for the UI to show,
+purge done, files and deletes the publisher's commands, keeps what the puller, which runs beside it, read of each ticket, for the UI to show,
 and opens and closes the runs' leases, whose counts the gateway keeps. As the scheduler's role
-too, the runner writes the [artifact store](/architecture/runs/#artifact-store), the publisher reads
-its bundles and the purger erases runs from it; the UI's role reads the manifests and the
+too, the runner writes the [artifact store](/architecture/runs/#artifact-store) and the purger erases runs from it; the UI's role reads the manifests and the
 transcripts, never the bundles. In `fournil standalone`, the
 puller, the publisher and the broker append to the event log as the scheduler's role, and the broker
 and the notifier read it as that role; the UI's role only reads it, and `fournil messages` and
-`fournil events` connect as the UI's. The other components' roles reach the schema's version alone:
+`fournil events` connect as the UI's. The publisher's role does the commands of the queue and can file
+none, reads the manifests and the bundles, and appends to the event log. The other components' roles
+reach the schema's version alone:
 
-| Table | `ui` | `scheduler` | `gateway` | `puller`, `publisher`, `runner`, `broker` |
-| --- | --- | --- | --- | --- |
-| `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
-| `users` | SELECT, INSERT, UPDATE | | | |
-| `identities` | SELECT, INSERT, UPDATE, DELETE | | | |
-| `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | | |
-| `invitations` | SELECT, INSERT, UPDATE, DELETE | | | |
-| `password_resets` | SELECT, INSERT, UPDATE, DELETE | | | |
-| `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | | |
-| `workspace_slugs` | SELECT, INSERT, UPDATE | | | |
-| `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | |
-| `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | |
-| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | | |
-| `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | |
-| `provider_models` | SELECT, INSERT, DELETE | SELECT | | |
-| `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | | |
-| `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | |
-| `profile_models` | SELECT, INSERT, DELETE | SELECT | | |
-| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | | |
-| `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | |
-| `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | |
-| `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | |
-| `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | |
-| `repository_snapshots` | | SELECT, INSERT, DELETE | | |
-| `event_log` | SELECT | SELECT, INSERT (cloudevent) | | |
-| `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | |
-| `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | |
-| `run_bundles` | | SELECT, INSERT, DELETE | | |
-| `run_state` | SELECT | SELECT, INSERT, DELETE | | |
-| `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | |
-| `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | |
-| `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | |
+| Table | `ui` | `scheduler` | `gateway` | `publisher` | `puller`, `runner`, `broker` |
+| --- | --- | --- | --- | --- | --- |
+| `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
+| `users` | SELECT, INSERT, UPDATE | | | | |
+| `identities` | SELECT, INSERT, UPDATE, DELETE | | | | |
+| `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | | | |
+| `invitations` | SELECT, INSERT, UPDATE, DELETE | | | | |
+| `password_resets` | SELECT, INSERT, UPDATE, DELETE | | | | |
+| `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | |
+| `workspace_slugs` | SELECT, INSERT, UPDATE | | | | |
+| `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | |
+| `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | |
+| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | | SELECT (forge, repository_path, detached_at) | |
+| `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | | |
+| `provider_models` | SELECT, INSERT, DELETE | SELECT | | | |
+| `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | |
+| `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | |
+| `profile_models` | SELECT, INSERT, DELETE | SELECT | | | |
+| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | | | |
+| `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | | |
+| `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | | |
+| `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | | |
+| `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | | |
+| `repository_snapshots` | | SELECT, INSERT, DELETE | | | |
+| `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | |
+| `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | |
+| `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | |
+| `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | |
+| `run_bundles` | | SELECT, INSERT, DELETE | | SELECT | |
+| `run_state` | SELECT | SELECT, INSERT, DELETE | | | |
+| `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | | |
+| `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | | |
+| `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | | |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the
-schema is granted to no component. The tests of the UI and of the scheduler reach the database as
-their component's role, so a query outside its grants fails there as it would in production.
+schema is granted to no component. The tests of the UI, of the scheduler and of the publisher's queue reach the
+database as their component's role, so a query outside its grants fails there as it would in production.
 
 ## The instance lock
 

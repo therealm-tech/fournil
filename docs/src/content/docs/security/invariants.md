@@ -46,6 +46,8 @@ whatever the test suite says.
 - **An approval moves a ticket forward only for the commit the reviewer read.** With
   [another head](/architecture/runs/#every-loop-resumes-the-author), a ticket in `review` or
   `merging` goes back to `ci`, then to a new review.
+- **The publisher decides nothing.** Its role can neither file a command nor start a run: it does what
+  the scheduler asked, one command at a time per ticket.
 - **Auto-merge follows the approval.** Fournil enables it on the approved commit alone, which the
   forge checks, and turns it off before it pushes to the pull request, before it moves a ticket
   out of `merging`, and while a person's change request waits for the budget. A forge that refuses

@@ -81,6 +81,9 @@ impl Clone {
             .env("GIT_COMMITTER_NAME", "fournil")
             .env("GIT_COMMITTER_EMAIL", "fournil@localhost")
             .args(["-c", "core.hooksPath=/dev/null"])
+            // A transfer that stalls fails after a minute. A TLS handshake that does takes the
+            // five minutes of curl, which git has no setting for.
+            .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"])
             .kill_on_drop(true);
         if let Some(remote) = remote {
             command
@@ -148,9 +151,11 @@ impl Clone {
     ) -> PortResult<Option<CommitId>> {
         let local = format!("refs/remotes/origin/{branch}");
         let refspec = format!("+refs/heads/{branch}:{local}");
+        // In full: a bare name also matches the branches it ends, such as `someone/<branch>`.
+        let head = format!("refs/heads/{branch}");
         let listed = self
             .output(
-                ["ls-remote", "--heads", remote.url.as_str(), branch],
+                ["ls-remote", remote.url.as_str(), head.as_str()],
                 Some(remote),
             )
             .await
@@ -254,20 +259,24 @@ impl Clone {
         Ok(Rebased::Conflict(files))
     }
 
-    /// Pushes `commit` to the remote's `branch`, replacing what it held: fournil owns its
-    /// branches.
+    /// Pushes `commit` to the remote's `branch` in place of `replaced`, the head this command
+    /// read, `None` for no branch: fournil owns its branches, but a push that comes while a command
+    /// works, a person's or another publisher's, is not overwritten.
     pub async fn push(
         &self,
         remote: &GitRemote,
         commit: &CommitId,
         branch: &str,
+        replaced: Option<&CommitId>,
     ) -> PortResult<()> {
+        let expected = replaced.map_or("", |head| head.0.as_str());
+        let lease = format!("--force-with-lease=refs/heads/{branch}:{expected}");
         let refspec = format!("{}:refs/heads/{branch}", commit.0);
         self.output(
             [
                 "push",
                 "--quiet",
-                "--force",
+                lease.as_str(),
                 remote.url.as_str(),
                 refspec.as_str(),
             ],

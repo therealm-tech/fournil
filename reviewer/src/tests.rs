@@ -1,14 +1,14 @@
 use domain::budget::{Tokens, Usage};
+use domain::command::UnderReview;
 use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
 use domain::ports::gateway::GatewayAccess;
 use domain::repo::RepoRef;
 use domain::run::{
     Allotment, Charge, CommitId, GitRemote, LeasedModel, Manifest, MirrorSpec, Model, ModelApi,
-    RunEnd, RunId, RunInput, SessionId, Usd,
+    RunEnd, RunId, RunInput, SessionId, TargetSpec, Usd,
 };
 use domain::secret::Secret;
 use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
-use publisher::Changes;
 
 use crate::{Review, review, spec};
 
@@ -34,12 +34,9 @@ fn issue() -> Issue {
     }
 }
 
-fn changes() -> Changes {
-    Changes {
-        base: CommitId("b".repeat(40)),
+fn under_review() -> UnderReview {
+    UnderReview {
         head: CommitId("d".repeat(40)),
-        files: vec!["cart.txt".into()],
-        lines: 1,
         diff: "+cart\n".into(),
     }
 }
@@ -49,6 +46,15 @@ fn remote() -> GitRemote {
         url: "https://github.com/acme/shop.git".into(),
         username: "x-access-token".into(),
         token: Secret::new("unused"),
+    }
+}
+
+fn target() -> TargetSpec {
+    TargetSpec {
+        repo: issue().ticket.repo,
+        remote: remote(),
+        base: CommitId("b".repeat(40)),
+        checkout: "b".repeat(40),
     }
 }
 
@@ -79,7 +85,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         role: Role::Reviewer,
         charge: None,
         model: model().id,
-        base: changes().base,
+        base: target().base,
         mirrors: Vec::new(),
         session: Some(SessionId("s2".into())),
         usage: Usage {
@@ -107,8 +113,8 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
     let spec = spec(
         RunId("r2".into()),
         &issue(),
-        changes(),
-        remote(),
+        under_review(),
+        target(),
         &mirrors,
         Allotment {
             model: model(),
@@ -127,7 +133,7 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
         ),
         (Role::Reviewer, &model(), None, Some(Usd(3.0)), &charge())
     );
-    assert_eq!(spec.workspace.target.base, changes().base);
+    assert_eq!(spec.workspace.target.base, target().base);
     assert_eq!(spec.workspace.target.checkout, "b".repeat(40));
     assert_eq!(spec.workspace.mirrors, mirrors);
 }
@@ -137,8 +143,8 @@ fn never_reaches_the_broker() {
     let spec = spec(
         RunId("r2".into()),
         &issue(),
-        changes(),
-        remote(),
+        under_review(),
+        target(),
         &[],
         Allotment {
             model: model(),
@@ -155,8 +161,8 @@ fn hands_the_change_over_as_a_diff_beside_the_ticket() {
     let spec = spec(
         RunId("r2".into()),
         &issue(),
-        changes(),
-        remote(),
+        under_review(),
+        target(),
         &[],
         Allotment {
             model: model(),
@@ -168,7 +174,7 @@ fn hands_the_change_over_as_a_diff_beside_the_ticket() {
     let RunInput::Review { ticket, head, diff } = spec.input else {
         panic!("not a review input: {:?}", spec.input);
     };
-    assert_eq!(head, changes().head);
+    assert_eq!(head, under_review().head);
     assert_eq!(
         (ticket.title.as_str(), ticket.body.as_str(), diff.as_str()),
         ("Add a cart", "Users keep items for later.", "+cart\n")

@@ -109,6 +109,24 @@ passes that start before a tick on a snapshot ends, or less than two seconds aft
 unless a tick or those two seconds outlast `timing.poll_interval`. A tick on no snapshot moves no
 ticket, so it leaves no pass out.
 
+## The scheduler asks, and reads the answer later
+
+The scheduler could call the publisher and wait. Two processes would then need an API between them,
+with its authentication and its retries, and a push that hangs would hold back every ticket. A queue
+in the database gives both processes a place they already share, a claim that dies with the
+connection of who made it, and roles that say who may ask and who may only answer.
+
+A step that waits is taken again from its start rather than resumed: nothing records how far it had
+got, so nothing can disagree with the forge. The answers it already has are in the queue, and what it
+does on its own before the last answer can be done twice.
+
+The price is time: a step that asks for something ends at a later pass. A report therefore calls for a
+pass early, and a step files together the commands that do not depend on one another. A failure calls
+for none: a forge that is down would have the passes follow one another.
+
+In one process the publisher goes through the same queue, for the reason the puller goes through the
+database.
+
 ## What a run left is rows, not files
 
 The manifests, the bundles and the transcripts are in PostgreSQL, which Fournil already needs,

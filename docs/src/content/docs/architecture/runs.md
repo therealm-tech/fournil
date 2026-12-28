@@ -194,7 +194,6 @@ sequenceDiagram
   participant R as runner + engine
   participant A as artifact store
   participant P as publisher
-  participant V as reviewer
 
   S->>F: label running
   S->>R: start author run at base commit
@@ -205,10 +204,12 @@ sequenceDiagram
   P->>A: fetch bundle
   P->>F: push branch fournil/N, open pull request
   F-->>S: CI green
-  S->>V: review
-  V->>R: reviewer run on the base branch, diff as input
-  R-->>V: approve
-  V-->>P: verdict
+  S->>P: review
+  P->>F: fetch the branch
+  P-->>S: diff
+  S->>R: start reviewer run on the base branch, diff as input
+  R-->>S: approve
+  S->>P: post the verdict, enable auto-merge
   P->>F: review comment, enable native auto-merge
   F-->>S: merged, issue closed
 ```
@@ -242,6 +243,6 @@ commits instead of trusting that each rebase was recorded: the rebase is pushed 
 moves, and Fournil can stop between the two.
 
 The forge must not merge what the scheduler sends back. Auto-merge is therefore enabled on the
-approved commit alone, and turned off as soon as the scheduler sees another head on a ticket in
-`merging`. It is also turned off before every push and before the label moves, never after:
+approved commit alone, and turned off as soon as the scheduler sees it on for another head in
+`review`, or at all in `ci`, and on any other head in `merging`. It is also turned off before every push and before the label moves, never after:
 stopping in between leaves an approved change waiting, not an unreviewed one free to merge.

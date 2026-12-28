@@ -2,7 +2,6 @@
 //! web UI, then reconciles the forges on every tick until a signal stops them all.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use broker::MessageBroker;
@@ -23,6 +22,7 @@ use store_postgres::accounts::{Accounts, StoreError};
 use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey, SealingKey};
 use store_postgres::event_log::PgEventLog;
+use store_postgres::wakeups::Wakeups;
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -32,11 +32,19 @@ use crate::connections::ConnectionWatch;
 use crate::feed::{Feed, schedule};
 use crate::forges::{Forges, ForgesError};
 use crate::notifications::Notifications;
+use crate::publishing::{self, PublishingError};
 use crate::purge::Purger;
 use crate::{ports, web, workspaces};
 
+/// The shortest time between two passes, when the publisher's reports call for one early.
+const EARLIEST: Duration = Duration::from_secs(10);
+
 #[derive(Debug, thiserror::Error)]
 pub enum StandaloneError {
+    #[error(transparent)]
+    Publishing(#[from] PublishingError),
+    #[error("cannot listen to the publisher's reports")]
+    Reports(#[source] StoreError),
     #[error(
         "`runner.kubernetes.gateway.public_key_file` holds the key of `[model_providers]`: the gateway would open every stored credential, give it a key pair of its own"
     )]
@@ -242,30 +250,27 @@ impl Started<'_> {
             events.clone(),
         );
         let guarded = ports::Leased::new(runner.clone(), lock.lease());
-        let publisher = Arc::new(publisher::Publisher::new(
-            forges.clone(),
-            artifacts.clone(),
-            events.clone(),
-            state_dir,
-        ));
+        // On a pool of its own, which each command holds a connection of while it is done.
+        let publisher_database = Database::connect(&config.database, Component::Scheduler).await?;
+        let commands = database.commands();
+        let mut reports = commands
+            .reported()
+            .await
+            .map_err(StandaloneError::Reports)?;
         let purger = Purger::new(
             database.purges(),
             database.workspaces(),
             guarded.clone(),
             artifacts.clone(),
-            ports::Copies {
-                runner: runner.clone(),
-                publisher: Arc::clone(&publisher),
-            },
+            runner.clone(),
         );
         let mut scheduler = Scheduler::new(
             Ports {
                 forge: forges.clone(),
-                runner: guarded.clone(),
+                runner: guarded,
                 artifacts,
                 events: events.clone(),
-                publisher: ports::Publisher(Arc::clone(&publisher)),
-                reviewer: ports::Reviewer(reviewer::Reviewer::new(publisher, guarded)),
+                publisher: ports::Leased::new(commands, lock.lease()),
                 workspaces: workspaces::Workspaces::new(database.clone(), keyring, engine),
                 stuck_alerts: ports::StuckAlerts(database.stuck_alerts()),
                 leases: ports::Leased::new(leases, lock.lease()),
@@ -283,7 +288,7 @@ impl Started<'_> {
             .map_err(StandaloneError::Snapshots)?;
         // Before the first pass starts, which the first tick would leave out otherwise.
         let mut feed = Feed::start(snapshots, lock.lease()).await;
-        let mut puller = Puller::new(forges, events, observations, config);
+        let mut puller = Puller::new(forges.clone(), events, observations, config);
 
         info!(
             state_dir = %state_dir.display(),
@@ -292,7 +297,7 @@ impl Started<'_> {
             "reconciling"
         );
         let interval = config.timing.poll_interval;
-        let pulls = pull(&mut puller, interval, shutdown, lock.lease());
+        let pulls = pull(&mut puller, interval, &mut reports, shutdown, lock.lease());
         let ticks = schedule(
             &mut feed,
             &mut wakeups,
@@ -305,17 +310,25 @@ impl Started<'_> {
             },
             async |snapshot: &Snapshot| scheduler.tick(snapshot).await,
         );
-        tokio::join!(pulls, ticks);
+        let publishing_loop = async {
+            // A factory that publishes nothing is stopped, like one nobody can see.
+            let _stops_the_loops = shutdown.clone().drop_guard();
+            publishing::serve(&publisher_database, forges, state_dir, shutdown).await
+        };
+        let (published, (), ()) = tokio::join!(publishing_loop, pulls, ticks);
         info!("stopping the runs still going");
         runner.shutdown().await;
-        finished(web).await
+        finished(web).await?;
+        Ok(published?)
     }
 }
 
-/// Reads the forges at once, then `interval` after each pass, until `shutdown` is cancelled.
+/// Reads the forges at once, then `interval` after each pass, or as soon as a ticket waits for it
+/// to go on from what the publisher did, until `shutdown` is cancelled.
 async fn pull<F: Tickets + ChangeRequests, L: EventLog>(
     puller: &mut Puller<F, L, ports::Observations>,
     interval: Duration,
+    reports: &mut Wakeups,
     shutdown: &CancellationToken,
     mut lease: Lease,
 ) {
@@ -332,7 +345,17 @@ async fn pull<F: Tickets + ChangeRequests, L: EventLog>(
                 () = puller.keep(&pass) => {}
             }
         },
-        async || tokio::time::sleep(interval).await,
+        async || {
+            let earliest = interval.min(EARLIEST);
+            tokio::time::sleep(earliest).await;
+            let reported = async { while !reports.wait().await {} };
+            if tokio::time::timeout(interval.saturating_sub(earliest), reported)
+                .await
+                .is_ok()
+            {
+                tracing::debug!("the publisher reported, reading the forges early");
+            }
+        },
     )
     .await;
 }

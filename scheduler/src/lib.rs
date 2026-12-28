@@ -5,6 +5,7 @@ mod gates;
 mod history;
 mod plan;
 pub mod ports;
+mod publishing;
 mod states;
 mod trust;
 mod workspace;
@@ -16,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use domain::budget::{Budget, Usage};
+use domain::command::Command;
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::event::{
     DailyBudgetExceeded, EventKind, NewEvent, RunEnded, Source, Spending, TicketMoved,
@@ -35,21 +37,20 @@ use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel, Usd}
 use domain::ticket::{TicketId, TicketState};
 use domain::workspace::{Directory, Stay, Workspace};
 use futures_util::future::join_all;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::history::{History, RunStatus};
 use crate::plan::Plan;
-use crate::ports::{Publisher, Reviewer, StuckAlerts, Unavailable, Workspaces};
+use crate::ports::{Publisher, StuckAlerts, Unavailable, Workspaces};
 
 /// Everything the scheduler reads and acts through.
-pub struct Ports<F, R, A, L, P, V, W, S, G> {
+pub struct Ports<F, R, A, L, P, W, S, G> {
     pub forge: F,
     pub runner: R,
     pub artifacts: A,
     pub events: L,
     pub publisher: P,
-    pub reviewer: V,
     pub workspaces: W,
     pub stuck_alerts: S,
     pub leases: G,
@@ -61,6 +62,9 @@ enum Error {
     Port(#[from] PortError),
     #[error(transparent)]
     Lifecycle(#[from] InvalidTransition),
+    /// Not a failure: the step goes on at a later tick.
+    #[error("the step waits, for the publisher or for the next day's budget")]
+    Waiting,
 }
 
 /// What the scheduler remembers between ticks. Losing it in a restart only repeats a
@@ -101,6 +105,8 @@ struct Tick<'s> {
     running: BTreeMap<RepoRef, u32>,
     /// The repositories each project reads, by workspace and project.
     projects: BTreeMap<(Uuid, String), Vec<MirrorSpec>>,
+    /// What the step of the ticket being advanced asked of the publisher.
+    asked: Vec<Command>,
 }
 
 impl<'s> Tick<'s> {
@@ -138,26 +144,25 @@ struct Grant {
 }
 
 /// The scheduler: exactly one is active at a time.
-pub struct Scheduler<F, R, A, L, P, V, W, S, G> {
-    ports: Ports<F, R, A, L, P, V, W, S, G>,
+pub struct Scheduler<F, R, A, L, P, W, S, G> {
+    ports: Ports<F, R, A, L, P, W, S, G>,
     config: OperatorConfig,
     memory: Memory,
 }
 
-impl<F, R, A, L, P, V, W, S, G> Scheduler<F, R, A, L, P, V, W, S, G>
+impl<F, R, A, L, P, W, S, G> Scheduler<F, R, A, L, P, W, S, G>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runner,
     A: ArtifactStore,
     L: EventLog,
     P: Publisher,
-    V: Reviewer,
     W: Workspaces,
     S: StuckAlerts,
     G: ModelLeases,
 {
     #[must_use]
-    pub fn new(ports: Ports<F, R, A, L, P, V, W, S, G>, config: OperatorConfig) -> Self {
+    pub fn new(ports: Ports<F, R, A, L, P, W, S, G>, config: OperatorConfig) -> Self {
         Self {
             ports,
             config,
@@ -195,6 +200,7 @@ where
             models: BTreeMap::new(),
             running: BTreeMap::new(),
             projects: BTreeMap::new(),
+            asked: Vec::new(),
         };
         let unsettled = self.settle_leases(&tick).await;
         self.cancel_untracked(&tick).await;
@@ -207,6 +213,14 @@ where
             }
         };
         self.report_idle(&directory, snapshot);
+        let filed = match self.ports.publisher.tickets().await {
+            Ok(filed) => filed,
+            Err(error) => {
+                warn!(%error, "cannot read the publisher's queue, taking no ticket further this tick");
+                return;
+            }
+        };
+        self.withdraw(&tick, &filed).await;
 
         let mut tickets: Vec<_> = snapshot
             .tickets()
@@ -226,7 +240,15 @@ where
                 warn!(ticket = %ticket.issue.ticket, "cannot count all the ticket used, leaving it for the next tick");
                 continue;
             }
-            if let Err(error) = self.advance(&mut tick, ticket).await {
+            let advanced = self.advance(&mut tick, ticket).await;
+            let asked = std::mem::take(&mut tick.asked);
+            let waiting = matches!(advanced, Err(Error::Waiting));
+            if !asked.is_empty() || filed.contains(&ticket.issue.ticket) {
+                self.settle(&ticket.issue.ticket, waiting, &asked).await;
+            }
+            if waiting {
+                debug!(ticket = %ticket.issue.ticket, state = %ticket.issue.state, "the step waits, with what it asked of the publisher");
+            } else if let Err(error) = advanced {
                 warn!(
                     ticket = %ticket.issue.ticket,
                     state = %ticket.issue.state,
@@ -381,7 +403,7 @@ where
     }
 
     fn forget_untracked(&mut self, snapshot: &Snapshot) {
-        let gone = |ticket: &TicketId| snapshot.observed(&ticket.repo) && !snapshot.tracks(ticket);
+        let gone = |ticket: &TicketId| publishing::gone(snapshot, ticket);
         self.memory.entered.retain(|t, _| !gone(t));
         self.memory.reported_ineligible.retain(|t| !gone(t));
         self.memory.reported_stuck.retain(|t, _| !gone(t));

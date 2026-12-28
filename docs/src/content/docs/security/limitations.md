@@ -58,6 +58,28 @@ pages it concerns explain the design it follows from.
   the database when the run ends or Fournil stops; the local runner's, every second while the store keeps up.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
   newer `fournil migrate` comes goes on with the schema it started on until it stops.
+- **The scheduler believes the publisher.** The gates check the files and the size of a change, and the
+  reviewer reads its diff, as the publisher reports them; and a ticket goes back to its author once
+  the publisher says that auto-merge is off. Its database role alone is enough to lie on each. It
+  also reads the manifests and the bundles of every workspace, and appends any event, a message to
+  the agents of a project included, which the broker delivers as another run's. A publisher taken
+  over holds the forges' credentials besides, whose own rules, branch protection and required checks,
+  are what it still meets.
+- **Two publishers may do one command at once for some ten seconds**, when the first loses the
+  database in the middle of it: the second starts it again at once, the first notices at its next
+  sign of life. The ticket's next commands wait for the second alone, so a request the first had
+  already sent may reach the forge after them. A push then fails, the branch having moved; auto-merge
+  can come back on, for the approved commit alone, after it was turned off. Fournil turns it off again
+  when it sees it in `ci` or `review`, but not while the author works on a change a person requested:
+  the forge may then merge the commit the reviewer approved.
+- **Two repositories whose remotes hang can hold the publisher for ten minutes**: their commands take
+  its four places, and every other one waits, turning auto-merge off included.
+- **A publication replaces what a person pushed to the ticket's branch while its author worked.** Only
+  a push that comes during the publication itself makes it fail.
+- **A change whose diff exceeds 64 MiB stays in `review`**, with a warning in the logs at each try:
+  the queue does not hold it, and no person is told.
+- **Stopping Fournil can take ten minutes**, the time a command of the publisher may last. What
+  supervises it may kill it sooner: the next start does the command again.
 - **`fournil standalone` holds several roles.** It runs the web UI, the scheduler and, unless its
   runs are pods, the model gateway in one process, so it connects as each of them, and a takeover
   of its web UI reaches the others' tables too.
@@ -134,7 +156,8 @@ pages it concerns explain the design it follows from.
   meets the repository's rules before that pass, or while `fournil standalone` is stopped, GitHub
   merges it without a review. A rule requiring a person's approval, dismissed by new commits, is
   what holds the merge. GitLab cancels auto-merge itself on a push.
-- **Fournil watches auto-merge only on a ticket in `merging`**, and turns it off when a ticket
+- **Fournil watches auto-merge only on a ticket in `ci`, `review` or `merging`**, where it turns off
+  what covers a head the reviewer has not approved, a person's auto-merge included, and when a ticket
   leaves `review` for any state but `merging`. Auto-merge a person enables in another state stays
   on until Fournil next pushes to the pull request. So does Fournil's own on a ticket it stops
   working on in `merging`: its label changed or its issue closed by a person, its author no longer

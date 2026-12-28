@@ -6,7 +6,8 @@ sidebar:
 ---
 
 Fournil is one binary with several commands. `fournil standalone` runs every component in one
-process, the web UI included, and is the only command that acts on the work; `fournil ui` serves the
+process, the web UI included, and is the only command that decides the work; `fournil publisher` does on the
+forges what it decided, beside its own publisher; `fournil ui` serves the
 web UI alone, `fournil gateway` serves the model gateway to the run pods, `fournil mcp` serves
 ticket creation to a person's agent, `fournil messages` prints the broker's messages from the event
 log, `fournil events` exports that log, `fournil migrate` prepares the database, and `fournil

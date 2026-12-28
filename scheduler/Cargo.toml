@@ -14,6 +14,7 @@ domain = { path = "../domain" }
 futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 jiff.workspace = true
 mockall = { workspace = true, optional = true }
+reviewer = { path = "../reviewer" }
 thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true

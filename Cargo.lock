@@ -1150,7 +1150,6 @@ dependencies = [
  "publisher",
  "puller",
  "reqwest",
- "reviewer",
  "runner-container",
  "runner-docker",
  "runner-kubernetes",
@@ -2988,13 +2987,6 @@ name = "reviewer"
 version = "0.0.0"
 dependencies = [
  "domain",
- "jiff 1.1.1",
- "mockall",
- "publisher",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
  "uuid",
 ]
 
@@ -3266,6 +3258,7 @@ dependencies = [
  "futures-util",
  "jiff 1.1.1",
  "mockall",
+ "reviewer",
  "serde_json",
  "thiserror",
  "tokio",

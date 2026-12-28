@@ -13,8 +13,8 @@ use store_postgres::purges::{Purge, Purges};
 use store_postgres::workspaces::Workspaces;
 use tracing::{info, warn};
 
-/// fournil's own copies of a repository, outside any run: the runner's mirror and the
-/// publisher's clone.
+/// The runner's own copy of a repository, outside any run: its mirror. The publisher erases its
+/// clones by itself.
 #[cfg_attr(test, mockall::automock)]
 pub trait Copies: Send + Sync {
     fn forget(&self, repo: &RepoRef) -> impl Future<Output = PortResult<()>> + Send;

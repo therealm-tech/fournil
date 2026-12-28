@@ -10,6 +10,7 @@ mod mcp;
 mod messages;
 mod notifications;
 mod ports;
+mod publishing;
 mod purge;
 mod standalone;
 #[cfg(test)]
@@ -66,6 +67,9 @@ struct Cli {
 enum Command {
     /// Run every component in this one process, the web UI included, until stopped
     Standalone(ui::Args),
+    /// Do what the scheduler asks of the forges: push branches, open pull requests, post reviews
+    /// and turn auto-merge on or off
+    Publisher,
     /// Serve ticket creation to your own agent over MCP, on stdio
     Mcp,
     /// Print what agents shared through the broker, and who read it, from the event log
@@ -116,6 +120,10 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Standalone(args) => {
             let config = config::load(&cli.config_file)?;
             standalone::standalone(config, args, standalone::stop_on_signal()).await?;
+        }
+        Command::Publisher => {
+            let config = config::load(&cli.config_file)?;
+            publishing::publisher(&config, standalone::stop_on_signal()).await?;
         }
         Command::Mcp => mcp::serve(&config::load(&cli.config_file)?).await?,
         Command::Messages(args) => {
@@ -219,6 +227,13 @@ mod tests {
             panic!("not the standalone subcommand: {:?}", cli.command);
         };
         assert_eq!(ui.listen.port(), 9000);
+    }
+
+    #[test]
+    fn parses_the_publisher_subcommand() {
+        let cli = Cli::try_parse_from(["fournil", "publisher"]).unwrap();
+
+        assert!(matches!(cli.command, Command::Publisher));
     }
 
     #[test]

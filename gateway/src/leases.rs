@@ -28,8 +28,10 @@ const TOKEN_PREFIX: &str = "fournil-";
 const REREAD: Duration = Duration::from_secs(5);
 /// How long a failed connection to the notifications waits before the next.
 const RELISTEN: Duration = Duration::from_secs(5);
-/// The connections the leases share, one of them listening.
-const CONNECTIONS: u32 = 6;
+/// The connections a meter's reads share, one of them listening.
+const METER_CONNECTIONS: u32 = 6;
+/// The connections the leases share.
+const CONNECTIONS: u32 = 2;
 /// How long the server lets one of their statements run or wait for a row.
 const STATEMENT: Duration = Duration::from_secs(10);
 /// How often closing a run looks whether its calls under way ended.
@@ -92,39 +94,44 @@ fn provider(access: &ModelAccess) -> (ProviderKind, Option<String>, Option<Secre
 
 type Followed = Mutex<HashMap<RunId, watch::Sender<Option<Metered>>>>;
 
-struct Inner {
+/// The runs' leases, as the scheduler opens them, and closes those no runner did. Cloning them
+/// shares them.
+#[derive(Clone)]
+pub struct RunLeases {
     store: Leases,
     /// The gateway's public key: fournil seals the credentials, only the gateway opens them.
     key: SealingKey,
     base_url: String,
+}
+
+struct Inner {
+    store: Leases,
     drain: Duration,
     /// The runs whose usage is waited for, with what was last read.
     followed: Followed,
     changed: Notify,
 }
 
-/// The runs' leases. Cloning them shares them.
+/// What the gateway counts of each run, as a runner follows it, and closes its run's lease: it
+/// opens none, and holds no key. Cloning it shares it.
 #[derive(Clone)]
-pub struct RunLeases {
+pub struct RunMeter {
     inner: Arc<Inner>,
     _follows: Arc<DropGuard>,
 }
 
-impl RunLeases {
-    /// The leases in `store`, for a gateway whose credentials are sealed to `key` and that the
-    /// runs reach at `url`, following their usage in tasks of its own.
+impl RunMeter {
+    /// What is counted in `store`, read in tasks of its own.
     #[must_use]
-    pub fn new(store: &Leases, key: SealingKey, url: &str) -> Self {
-        Self::draining(store, key, url, DRAIN)
+    pub fn new(store: &Leases) -> Self {
+        Self::draining(store, DRAIN)
     }
 
     /// The same, closing a run waiting `drain` for its calls under way: for tests.
     #[must_use]
-    pub fn draining(store: &Leases, key: SealingKey, url: &str, drain: Duration) -> Self {
+    pub fn draining(store: &Leases, drain: Duration) -> Self {
         let inner = Arc::new(Inner {
-            store: store.apart(CONNECTIONS, STATEMENT),
-            key,
-            base_url: format!("{}{PATH}", url.trim_end_matches('/')),
+            store: store.apart(METER_CONNECTIONS, STATEMENT),
             drain,
             followed: Mutex::default(),
             changed: Notify::new(),
@@ -201,7 +208,31 @@ impl Inner {
         }
     }
 
-    async fn open(&self, opening: &Opening) -> Result<GatewayAccess, LeaseError> {
+    /// Waits for the calls of the closed `run` under way, as long as a close may.
+    async fn drained(&self, run: &RunId) -> PortResult<()> {
+        let deadline = tokio::time::Instant::now() + self.drain;
+        while self.store.calls(&run.0).await.map_err(unavailable)? > 0
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(DRAIN_POLL.min(self.drain)).await;
+        }
+        Ok(())
+    }
+}
+
+impl RunLeases {
+    /// The leases in `store`, for a gateway whose credentials are sealed to `key` and that the
+    /// runs reach at `url`.
+    #[must_use]
+    pub fn new(store: &Leases, key: SealingKey, url: &str) -> Self {
+        Self {
+            store: store.apart(CONNECTIONS, STATEMENT),
+            key,
+            base_url: format!("{}{PATH}", url.trim_end_matches('/')),
+        }
+    }
+
+    async fn open_lease(&self, opening: &Opening) -> Result<GatewayAccess, LeaseError> {
         let run = &opening.run;
         let model = &opening.model;
         let (prefix, path) = match model.access.api() {
@@ -248,22 +279,11 @@ impl Inner {
             token,
         })
     }
-
-    /// Waits for the calls of the closed `run` under way, as long as a close may.
-    async fn drained(&self, run: &RunId) -> PortResult<()> {
-        let deadline = tokio::time::Instant::now() + self.drain;
-        while self.store.calls(&run.0).await.map_err(unavailable)? > 0
-            && tokio::time::Instant::now() < deadline
-        {
-            tokio::time::sleep(DRAIN_POLL.min(self.drain)).await;
-        }
-        Ok(())
-    }
 }
 
 impl ModelLeases for RunLeases {
     async fn open(&self, opening: &Opening) -> PortResult<GatewayAccess> {
-        self.inner.open(opening).await.map_err(|error| match error {
+        self.open_lease(opening).await.map_err(|error| match error {
             LeaseError::Open(_, OpenError::Store(_)) => PortError::Transient(Box::new(error)),
             _ => PortError::Other(Box::new(error)),
         })
@@ -271,7 +291,7 @@ impl ModelLeases for RunLeases {
 
     async fn settle_all_but(&self, active: &[RunId]) -> PortResult<Vec<(RunId, Option<Metered>)>> {
         let active: Vec<String> = active.iter().map(|run| run.0.clone()).collect();
-        let settled = self.inner.store.settle_all_but(&active).await;
+        let settled = self.store.settle_all_but(&active).await;
         Ok(settled
             .map_err(unavailable)?
             .into_iter()
@@ -280,11 +300,11 @@ impl ModelLeases for RunLeases {
     }
 
     async fn forget(&self, run: &RunId) -> PortResult<()> {
-        self.inner.store.delete(&run.0).await.map_err(unavailable)
+        self.store.delete(&run.0).await.map_err(unavailable)
     }
 }
 
-impl ModelGateway for RunLeases {
+impl ModelGateway for RunMeter {
     async fn used(&self, run: &RunId, known: Metered) -> Metered {
         let mut metered = {
             let mut followed = self.inner.lock_followed();
@@ -322,6 +342,6 @@ impl ModelGateway for RunLeases {
     }
 
     async fn forget(&self, run: &RunId) -> PortResult<()> {
-        ModelLeases::forget(self, run).await
+        self.inner.store.delete(&run.0).await.map_err(unavailable)
     }
 }

@@ -108,7 +108,7 @@ From a clone of the repository:
    `fournil/fournil`.
 
 :::note[What Fournil checks]
-`fournil standalone` refuses to start when no NetworkPolicy of the namespace isolates the run pods, or
+A runner refuses to start when no NetworkPolicy of the namespace isolates the run pods, or
 when a run pod it starts there reaches the API server, its node or a cloud's metadata endpoint.
-A run namespace serves one Fournil instance: each deletes, at start, the run pods it finds there.
+A run namespace serves one Fournil instance: its runners delete the run pods there that none of them follows.
 :::

@@ -1,6 +1,7 @@
 //! Laying a run's directory out on the operator side before anything runs in it: the ticket's
 //! repository checked out, and the mirrors with their catalogue.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -8,11 +9,11 @@ use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{CommitId, GitRemote, MirrorSpec, TargetSpec};
 use serde::Serialize;
-use tracing::debug;
+use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::Shared;
 use crate::tree;
+use crate::{Shared, blocking};
 
 pub const CATALOGUE: &str = "catalogue.json";
 const CACHE: &str = "cache";
@@ -68,16 +69,27 @@ impl Shared {
         tree::repo_dir(&base, repo)
     }
 
-    /// Erases the cache `workspace` has of `repo`, waiting for a fetch of it under way.
-    pub async fn forget(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<()> {
-        let cache = self.cache(workspace, repo)?;
-        let _turn = self.turn(&cache).await;
-        let removing = cache.clone();
-        tokio::task::spawn_blocking(move || tree::remove(&removing))
-            .await
-            .map_err(|e| PortError::Other(e.into()))?
-            .map_err(|e| PortError::Other(e.into()))?;
-        debug!(%repo, cache = %cache.display(), "mirror erased");
+    /// Erases every cache but those of the repositories `attached` to each workspace, waiting for
+    /// a fetch of one under way. One that cannot be erased is left for the next time.
+    pub async fn keep_only(&self, attached: &BTreeSet<(Uuid, RepoRef)>) -> PortResult<()> {
+        let kept: BTreeSet<_> = attached
+            .iter()
+            .filter_map(|(workspace, repo)| self.cache(*workspace, repo).ok())
+            .collect();
+        let root = self.config.root.join(CACHE);
+        for cache in blocking(move || tree::repositories(&root)).await? {
+            if kept.contains(&cache) {
+                continue;
+            }
+            let _turn = self.turn(&cache).await;
+            let removing = cache.clone();
+            match blocking(move || tree::remove(&removing)).await {
+                Ok(()) => {
+                    info!(cache = %cache.display(), "no workspace attaches the repository, its mirror is erased");
+                }
+                Err(error) => warn!(cache = %cache.display(), %error, "cannot erase the mirror"),
+            }
+        }
         Ok(())
     }
 

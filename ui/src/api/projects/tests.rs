@@ -52,8 +52,9 @@ async fn two_projects(ui: &Instance) -> (Browser, String, String) {
 async fn run_on_the_shop(ui: &Instance) {
     sqlx::query(
         "INSERT INTO runs (run_id, workspace_id, forge, repository_path, issue, recipient, \
-         announcement, cause, claimed_at) \
-         SELECT 'r1', id, 'github.com', 'acme/shop', 1, '', '{}', '{}', now() FROM workspaces",
+         announcement, cause, claimed_at, runner_id, renewed_at) \
+         SELECT 'r1', id, 'github.com', 'acme/shop', 1, '', '{}', '{}', now(), gen_random_uuid(), now() \
+         FROM workspaces",
     )
     .execute(&ui.pool)
     .await

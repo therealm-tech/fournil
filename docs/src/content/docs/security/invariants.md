@@ -85,14 +85,14 @@ whatever the test suite says.
   credential, and neither two repositories nor two workspaces share a mirror. Under the local runner, the
   agent can still read the runner's other mirrors on disk; a run pod or container holds its own alone.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing
-  of the cluster but DNS, the broker's port and the model gateway's; `fournil standalone` starts no run
+  of the cluster but DNS, the broker's port and the model gateway's; a runner starts no run
   in a namespace whose run pods reach the API server, their node or a metadata endpoint.
 - **A run container mounts nothing of the host and reaches neither the host nor another
   container**, but the broker's port and the model gateway's; no run starts in a container that
   reaches the host, the database, a metadata endpoint or, at start-up, another container of its
   network.
 - **The broker serves the pod network only from inside the cluster**, where a NetworkPolicy guards it:
-  `fournil standalone` starts run pods in no cluster but its own.
+  a runner starts run pods in no cluster but its own.
 - **Only `fournil migrate` connects as the database's owner.** Every other command connects as
   its component's role, granted the tables its component needs and nothing else; the broker's
   role reaches no table but the schema's version, only views of the runs in flight and of their
@@ -105,11 +105,16 @@ whatever the test suite says.
   component refuse to start until `fournil migrate` has applied every migration of their build, and
   none other.
 - **No run is asked for without the instance lock**: the start is refused while the lock is lost, even
-  in the middle of a tick, and the instance that takes the lock over ends every run asked for
-  before it.
+  in the middle of a tick.
+- **A run has one runner at a time.** No runner changes the row of a run another claimed, and one the
+  database has not answered for 15 seconds starts to stop its runs, before the scheduler, at 30, has their
+  sessions resumed elsewhere.
 - **What a run starts from is readable by its runner alone.** Its git tokens and its gateway token
   cross the database sealed, for that run, its workspace and its ticket, to a key the database never
   holds, and are erased from the row once a runner claims it.
+- **A runner opens no stored credential.** `fournil runner` is given the key of the runs and no other, the
+  scheduler refuses to seal the runs to the key of the stored credentials or of the model gateway, and the
+  runner's database role reads no credential of a provider, of a forge connection nor of a lease.
 - **Only the scheduler's loop, in `fournil standalone`, `fournil controller` or `fournil scheduler`, opens a
   model credential.** The puller and the publisher open the forge connections' credentials alone: their
   database roles read no model provider, though the [private key is the

@@ -14,6 +14,8 @@ mod ports;
 mod publishing;
 mod pulling;
 mod purge;
+mod run_keys;
+mod runner;
 mod running;
 mod scheduling;
 mod standalone;
@@ -82,6 +84,9 @@ enum Command {
     /// Do what the scheduler asks of the forges: push branches, open pull requests, post reviews
     /// and turn auto-merge on or off
     Publisher,
+    /// Start the runs the scheduler asks for, in Kubernetes pods or in containers: one or several,
+    /// which share the runs
+    Runner,
     /// Print what agents shared through the broker, and who read it, from the event log
     Messages(messages::Args),
     /// Export the event log to standard output, one CloudEvents document per line
@@ -93,7 +98,7 @@ enum Command {
     Gateway(gateway::Args),
     /// Serve the broker the runs share facts through: one replica, or several on the same database
     Broker(broker::Args),
-    /// Write a new key pair, for the model providers' credentials or for the model gateway
+    /// Write a new key pair, for the model providers' credentials, the model gateway or the runners
     KeyPair(key_pair::Args),
     /// Apply the database migrations as the owner, then give each component its role and
     /// grant it its tables, and exit
@@ -148,6 +153,10 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
         Command::Publisher => {
             let config = config::load(&cli.config_file)?;
             publishing::publisher(&config, ticking::stop_on_signal()).await?;
+        }
+        Command::Runner => {
+            let config = config::load(&cli.config_file)?;
+            Box::pin(runner::runner(&config, ticking::stop_on_signal())).await?;
         }
         Command::Messages(args) => {
             let text = messages::run(&event_log(&cli.config_file).await?, &args).await?;
@@ -267,6 +276,13 @@ mod tests {
             panic!("not the broker subcommand: {:?}", cli.command);
         };
         assert_eq!(broker.listen.port(), 7171);
+    }
+
+    #[test]
+    fn parses_the_runner_subcommand() {
+        let cli = Cli::try_parse_from(["fournil", "runner"]).unwrap();
+
+        assert!(matches!(cli.command, Command::Runner));
     }
 
     #[test]

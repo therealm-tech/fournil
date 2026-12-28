@@ -30,8 +30,8 @@ async fn acme(pool: &PgPool) -> (Projects, Uuid, Uuid, Uuid) {
 async fn run_on_the_shop(pool: &PgPool, workspace: Uuid) {
     sqlx::query(
         "INSERT INTO runs (run_id, workspace_id, forge, repository_path, issue, recipient, \
-         announcement, cause, claimed_at) \
-         VALUES ('r1', $1, 'github.com', 'acme/shop', 1, '', '{}', '{}', now())",
+         announcement, cause, claimed_at, runner_id, renewed_at) \
+         VALUES ('r1', $1, 'github.com', 'acme/shop', 1, '', '{}', '{}', now(), gen_random_uuid(), now())",
     )
     .bind(workspace)
     .execute(pool)

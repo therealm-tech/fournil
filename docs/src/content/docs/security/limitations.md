@@ -37,20 +37,26 @@ pages it concerns explain the design it follows from.
   machine. One on another database cannot share its state directory: on one machine, it waits for the first to
   stop; over a network file system, that depends on its file locks. An instance notices it
   lost the lock at its next check, up to six seconds later: if the server ended its session and
-  another instance took the lock in that window, both may start a run. An instance that takes
-  the lock over from another machine ends the runs the other left going in the database and resumes
-  their sessions at once, while the other stops them within five seconds, or once it reaches the
-  database again. Until then, what such a run writes when it ends can outlive the deletion of its
-  workspace. An instance that lost the lock without knowing it yet can also end the runs of the one that
-  took it, which resumes them, a spec check or a review so stopped counting as an attempt.
+  another instance took the lock in that window, both may start a run. The runs another instance left going stay its runner's while it renews them.
 - **A scheduler with no runner can take the lock.** `fournil scheduler` or `fournil controller` started
   beside `fournil standalone` waits for its turn, and gets it when `fournil standalone` restarts or loses
-  the lock: the runs going are then stopped, and none starts until it stops itself. A warning in its logs says
+  the lock: without `runner.public_key_file`, no run starts until it stops itself. A warning in its logs says
   so.
-- **A deleted workspace's mirrors are erased on one machine alone**, that of the `fournil standalone` at work when
-  the purge runs. Those another one made on its own machine stay there, with the code of the
-  repositories, and so do all of them when a scheduler with no runner runs the purge: erase the
-  `runner/cache` directory of its state directory, once it is stopped.
+- **A stopped runner keeps its mirrors.** Each runner erases those of the repositories no workspace
+  attaches any more, a deleted workspace's included, within a minute, but one that never starts
+  again erases none: erase the `runner/cache` directory of its state directory.
+- **A dead runner's run may go on for a while.** Its pod or container is removed by the next sweep of
+  another runner, up to a minute and a half after the death, and its session may be resumed in the
+  meantime: the first one can still call its model, within its budget, until its lease is closed, but its
+  outcome is read by no one. With no other runner, it goes on until one starts, or until the
+  `deadline` of its pod or container.
+- **A run cut off can write after its workspace is deleted.** What a runner that lost the database writes
+  of its runs once it reaches it again can outlive the purge.
+- **The runs of `fournil runner` have no broker**: their agents neither read nor post the messages of
+  their projects. `fournil standalone` serves them to its own runs alone.
+- **The runner's role is believed about every run.** Whoever holds it can end the runs of every workspace, write
+  a run's manifest and its commits, and read the transcripts and the bundles of all of them: what keeps
+  one runner to its own runs is its code, not the database. The gates of a pull request still stand.
 - **A puller that reaches no forge keeps its workspaces.** It shows it is alive, so the others do not
   take them: their repositories stay unreachable until it is stopped.
 - **A run that never starts is asked for without end**, and costs no attempt. A ticket that was answered

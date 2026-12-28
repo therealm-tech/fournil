@@ -4,11 +4,11 @@
 pub mod container;
 mod exec;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bollard::Docker;
 use bollard::query_parameters::{
@@ -25,6 +25,7 @@ use runner_local::{Env, Git, HostRunner};
 use tokio::net::TcpListener;
 use tokio::task::AbortHandle;
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 pub use crate::exec::DockerExec;
 
@@ -38,7 +39,7 @@ pub type DockerProcess = ContainerProcess<DockerExec>;
 /// Where and how the run containers start.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainersConfig {
-    /// The instance of fournil the containers belong to, which removes those it left.
+    /// The instance of fournil the containers belong to, whose runners remove those left there.
     pub instance: String,
     /// The network of the run containers, which the operator filters.
     pub network: String,
@@ -231,6 +232,25 @@ impl Drop for Canary {
     }
 }
 
+/// What the run ids of the isolation check's containers start with.
+const CHECKING: &str = "isolation-";
+/// How long a container of an isolation check is left alone: another runner may be checking.
+const CHECK_LIMIT: Duration = Duration::from_mins(10);
+
+/// A run id for a container of the isolation check, its own among the runners of the host.
+fn checking(what: &str) -> RunId {
+    RunId(format!("{CHECKING}{what}-{}", Uuid::now_v7().simple()))
+}
+
+/// The run of a container labelled `labels` and created at `created`, in seconds since the epoch;
+/// `None` for one an isolation check may still use.
+fn run_of(labels: &HashMap<String, String>, created: i64, now: SystemTime) -> Option<RunId> {
+    let run = labels.get(container::RUN_LABEL)?;
+    let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let age = now.saturating_sub(Duration::from_secs(u64::try_from(created).unwrap_or(0)));
+    (!run.starts_with(CHECKING) || age > CHECK_LIMIT).then(|| RunId(run.clone()))
+}
+
 /// Removed, or gone already.
 fn gone(removed: Result<(), bollard::errors::Error>) -> Result<(), bollard::errors::Error> {
     match removed {
@@ -361,9 +381,8 @@ pub struct Containers {
 impl Containers {
     /// The run containers of `config`'s instance, in the newest API version both `docker` and
     /// its engine know, once two containers started on its network prove that it keeps a run off
-    /// the Docker host, the other runs, the clouds' metadata and what `config` forbids; the
-    /// containers a previous fournil of the instance left are removed first. fournil runs on the
-    /// Docker host, whose addresses it probes as its own.
+    /// the Docker host, the other runs, the clouds' metadata and what `config` forbids. fournil
+    /// runs on the Docker host, whose addresses it probes as its own.
     ///
     /// # Errors
     ///
@@ -386,7 +405,6 @@ impl Containers {
             hosts,
             canary: Arc::new(Canary::open().await?),
         };
-        containers.remove_leftovers().await?;
         Box::pin(containers.check_isolation()).await?;
         Ok(containers)
     }
@@ -402,34 +420,13 @@ impl Containers {
         }
     }
 
-    /// Removes the run containers a previous fournil of the instance left: their runs died
-    /// with it.
-    async fn remove_leftovers(&self) -> Result<(), ContainersError> {
-        let options = ListContainersOptionsBuilder::default()
-            .all(true)
-            .filters(&container::filters(&self.config.instance))
-            .build();
-        let leftovers = self.docker.list_containers(Some(options)).await?;
-        if !leftovers.is_empty() {
-            info!(
-                containers = leftovers.len(),
-                "removing the runs a previous fournil left"
-            );
-        }
-        for id in leftovers.iter().filter_map(|c| c.id.as_deref()) {
-            remove(&self.docker, id).await?;
-        }
-        Ok(())
-    }
-
     /// Starts two run containers, the second listening, and removes them: fails when the
     /// first reaches the second, the Docker host, a metadata endpoint or what the
     /// configuration forbids, or has an IPv6 address.
     async fn check_isolation(&self) -> Result<(), ContainersError> {
         let (probe, probe_removal) =
-            Box::pin(self.start(&RunId("isolation-check".to_owned()), BTreeMap::new())).await?;
-        let (peer, peer_removal) =
-            Box::pin(self.start(&RunId("isolation-peer".to_owned()), BTreeMap::new())).await?;
+            Box::pin(self.start(&checking("check"), BTreeMap::new())).await?;
+        let (peer, peer_removal) = Box::pin(self.start(&checking("peer"), BTreeMap::new())).await?;
         let check = |shell: &Shell<DockerExec>| {
             let container = shell.container().to_owned();
             move |source| ContainersError::Check { container, source }
@@ -554,6 +551,25 @@ impl Host for Containers {
             .await
             .map_err(|e| PortError::Other(Box::new(e)))
     }
+
+    async fn places(&self) -> PortResult<Vec<RunId>> {
+        let options = ListContainersOptionsBuilder::default()
+            .all(true)
+            .filters(&container::filters(&self.config.instance))
+            .build();
+        let listed = self.docker.list_containers(Some(options)).await;
+        let now = SystemTime::now();
+        Ok(listed
+            .map_err(ContainersError::from)?
+            .into_iter()
+            .filter_map(|c| run_of(&c.labels?, c.created.unwrap_or_default(), now))
+            .collect())
+    }
+
+    async fn discard(&self, run: &RunId) -> PortResult<()> {
+        let removed = remove(&self.docker, &container::name(&self.config.instance, run)).await;
+        Ok(removed.map_err(ContainersError::from)?)
+    }
 }
 
 #[cfg(test)]
@@ -562,6 +578,25 @@ mod tests {
 
     fn has(targets: &[(String, String)], host: &str, port: &str) -> bool {
         targets.contains(&(host.to_owned(), port.to_owned()))
+    }
+
+    /// Whether a container of `run` created `age` ago is that of a run.
+    fn is_of_a_run(run: &str, age: Duration) -> bool {
+        let labels = HashMap::from([(container::RUN_LABEL.to_owned(), run.to_owned())]);
+        let now = UNIX_EPOCH + Duration::from_hours(24);
+        let created = Duration::from_hours(24).saturating_sub(age).as_secs();
+        run_of(&labels, created.try_into().unwrap(), now).is_some()
+    }
+
+    #[test]
+    fn leaves_alone_the_isolation_check_another_runner_may_be_making() {
+        let peer = checking("peer").0;
+
+        let young = is_of_a_run(&peer, Duration::from_mins(1));
+
+        assert!(!young);
+        assert!(is_of_a_run(&peer, CHECK_LIMIT * 2));
+        assert!(is_of_a_run("r1", Duration::ZERO));
     }
 
     #[test]

@@ -188,6 +188,11 @@ pub enum ConfigError {
     )]
     InstanceName(String),
     #[error(
+        "`runner.docker.gateway` takes either `listen`, for the gateway inside `fournil \
+         standalone`, or `public_key_file`, the key of a `fournil gateway` apart"
+    )]
+    DockerGateway,
+    #[error(
         "`{0}` in `database.roles` is no role name: lowercase letters, digits and `_`, from a \
          letter or `_`, 63 at most"
     )]
@@ -307,6 +312,14 @@ pub struct RunnerConfig {
     #[serde(default = "stop_grace", with = "humantime_serde")]
     #[cfg_attr(test, schemars(with = "String"))]
     pub stop_grace: Duration,
+    /// The X25519 public key of the runners apart, in PEM, which the scheduler seals each run's
+    /// credentials to. Without it, a scheduler with no runner in its process starts no run.
+    #[serde(default)]
+    pub public_key_file: Option<PathBuf>,
+    /// The X25519 private key of `public_key_file`, in PEM (PKCS#8), which every `fournil runner`
+    /// has, and nothing else.
+    #[serde(default)]
+    pub private_key_file: Option<PathBuf>,
     /// The local runner, which runs the agents as processes of fournil's own host.
     #[serde(default)]
     pub local: LocalRunnerSettings,
@@ -334,6 +347,8 @@ impl Default for RunnerConfig {
             env: BTreeMap::new(),
             identity: GitIdentity::default(),
             stop_grace: stop_grace(),
+            public_key_file: None,
+            private_key_file: None,
             local: LocalRunnerSettings::default(),
             kubernetes: None,
             docker: None,
@@ -473,8 +488,8 @@ pub struct DockerConfig {
     /// The Unix socket of the engine's API: a rootless Docker's or Podman's, preferably.
     #[serde(default = "docker_socket")]
     pub socket: PathBuf,
-    /// The name of this instance of fournil on the host, which labels its containers: it
-    /// removes those its previous run left, and no other's.
+    /// The name of this instance of fournil on the host, which labels its containers: its runners
+    /// remove those of the runs nobody follows any more, and no other's.
     #[serde(default = "docker_instance")]
     pub instance: String,
     /// The network of the run containers, which the operator creates and filters.
@@ -504,9 +519,25 @@ pub struct DockerConfig {
     /// Where the run containers reach the broker: an address of the host on the runs'
     /// network, which its firewall lets them reach.
     pub broker: BrokerEndpoint,
-    /// Where the model gateway listens for the run containers: an address of the host on the
-    /// runs' network, which its firewall lets them reach.
-    pub gateway: Endpoint,
+    /// The model gateway of the run containers.
+    pub gateway: DockerGateway,
+}
+
+/// The model gateway of the run containers, inside `fournil standalone` or apart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct DockerGateway {
+    /// The URL the run containers reach it at, which their network's firewall lets through.
+    pub url: String,
+    /// Where the gateway inside `fournil standalone` listens: an address of the host on the runs'
+    /// network. Refused with `public_key_file`.
+    #[serde(default)]
+    pub listen: Option<SocketAddr>,
+    /// The file holding the public key of a `fournil gateway` apart, in PEM, which fournil seals
+    /// the credentials of the runs in flight to.
+    #[serde(default)]
+    pub public_key_file: Option<PathBuf>,
 }
 
 impl DockerConfig {
@@ -519,11 +550,13 @@ impl DockerConfig {
                 .chars()
                 .next()
                 .is_some_and(|c| c.is_ascii_alphanumeric());
-        if valid {
-            Ok(())
-        } else {
-            Err(ConfigError::InstanceName(instance.clone()))
+        if !valid {
+            return Err(ConfigError::InstanceName(instance.clone()));
         }
+        if self.gateway.listen.is_some() == self.gateway.public_key_file.is_some() {
+            return Err(ConfigError::DockerGateway);
+        }
+        Ok(())
     }
 }
 
@@ -1112,6 +1145,30 @@ mod tests {
         let mut json = minimal();
         json["runner"] = serde_json::json!({ "docker": docker });
         serde_json::from_value(json).unwrap()
+    }
+
+    #[test]
+    fn refuses_a_docker_gateway_that_is_neither_inside_nor_apart_or_both() {
+        let mut config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
+        let inside = config.runner.docker.clone().unwrap().gateway;
+        let key = Some(PathBuf::from("/run/secrets/fournil-gateway.pub"));
+        let neither = DockerGateway {
+            listen: None,
+            ..inside.clone()
+        };
+        let both = DockerGateway {
+            public_key_file: key,
+            ..inside
+        };
+
+        for (gateway, what) in [(neither, "neither"), (both, "both")] {
+            config.runner.docker.as_mut().unwrap().gateway = gateway;
+            let validated = config.validate();
+            assert!(
+                matches!(validated, Err(ConfigError::DockerGateway)),
+                "{what}: {validated:?}"
+            );
+        }
     }
 
     #[test]

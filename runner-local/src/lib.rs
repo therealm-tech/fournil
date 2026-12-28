@@ -10,7 +10,7 @@ mod process;
 mod session;
 mod tree;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -230,6 +230,8 @@ async fn within_deadline<T>(work: impl Future<Output = PortResult<T>>) -> PortRe
 
 struct Active {
     stop: CancellationToken,
+    /// Its manifest keeps no end.
+    interrupted: bool,
     done: watch::Receiver<bool>,
 }
 
@@ -408,16 +410,6 @@ where
         }
     }
 
-    /// Erases the runner's mirror of `repo` for `workspace`, waiting for a fetch of it under way; the next
-    /// run on it fetches it whole again.
-    ///
-    /// # Errors
-    ///
-    /// A repository whose name cannot be a directory, or a mirror that cannot be removed.
-    pub async fn forget_repository(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<()> {
-        self.inner.shared.forget(workspace, repo).await
-    }
-
     /// Removes the directories of the runs a killed fournil left, their transcripts included. Call
     /// it before the first run starts.
     pub async fn discard_left_runs(&self) {
@@ -464,6 +456,7 @@ where
             run.clone(),
             Active {
                 stop: stop.clone(),
+                interrupted: false,
                 done,
             },
         );
@@ -650,6 +643,15 @@ where
         })
     }
 
+    /// Whether `run` is stopped for its session to be resumed elsewhere.
+    fn interrupted(&self, run: &RunId) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+            || self
+                .lock_active()
+                .get(run)
+                .is_some_and(|active| active.interrupted)
+    }
+
     /// Follows the engine until it ends or is stopped, then records how the run ended.
     async fn watch(
         self: Arc<Self>,
@@ -727,9 +729,7 @@ where
                     info!(run = %spec.run, budget = ?spec.budget, "the run spent its budget, stopping it");
                     Some(RunEnd::BudgetSpent)
                 }
-                Stop::Cancelled => {
-                    (!self.stopping.load(Ordering::SeqCst)).then_some(RunEnd::Cancelled)
-                }
+                Stop::Cancelled => (!self.interrupted(&spec.run)).then_some(RunEnd::Cancelled),
             }
         } else {
             let (status, stderr) = output.process.wait().await;
@@ -787,7 +787,7 @@ where
             manifest.end = Some(end);
             manifest.ended_at = Some(jiff::Timestamp::now());
         } else {
-            info!(run = %spec.run, "run stopped with fournil");
+            info!(run = %spec.run, "run interrupted");
         }
         let saved = insist(&spec.run, || self.artifacts.save_manifest(&manifest)).await;
         if let Err(error) = &saved {
@@ -970,6 +970,32 @@ where
         let _ = done.wait_for(|done| *done).await;
         info!(%run, "run cancelled");
         Ok(())
+    }
+
+    async fn interrupt(&self, run: &RunId) {
+        let stop = self.inner.lock_active().get_mut(run).map(|active| {
+            active.interrupted = true;
+            active.stop.clone()
+        });
+        if let Some(stop) = stop {
+            stop.cancel();
+            self.ended(run).await;
+        }
+    }
+
+    async fn unfollowed(&self) -> PortResult<Vec<RunId>> {
+        let mut runs = self.inner.host.places().await?;
+        let active = self.inner.lock_active();
+        runs.retain(|run| !active.contains_key(run));
+        Ok(runs)
+    }
+
+    async fn discard(&self, run: &RunId) -> PortResult<()> {
+        self.inner.host.discard(run).await
+    }
+
+    async fn keep_mirrors(&self, attached: &BTreeSet<(Uuid, RepoRef)>) -> PortResult<()> {
+        self.inner.shared.keep_only(attached).await
     }
 
     async fn shutdown(&self) {

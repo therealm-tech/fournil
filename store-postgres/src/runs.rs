@@ -5,6 +5,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::time::Duration;
+
 use domain::event::{Cause, RunStarted};
 use domain::ports::runner::{FiledRun, Stopping};
 use domain::ports::{PortError, PortResult, runner};
@@ -25,6 +27,12 @@ use crate::wakeups::Wakeups;
 
 const CHANGED: &str = "fournil_runs";
 
+/// How often a runner shows it still follows its runs.
+pub const BEAT: Duration = Duration::from_secs(5);
+
+/// How long a runner may be silent on a run before the run is ended without it.
+pub const PATIENCE: Duration = Duration::from_secs(30);
+
 #[derive(Debug, thiserror::Error)]
 enum SpecError {
     #[error(transparent)]
@@ -35,10 +43,27 @@ enum SpecError {
     Secrets { expected: usize, found: usize },
 }
 
-/// The runs, as the runners reach them.
+/// The runs, which the scheduler asks for as [`SealedRuns`] and a runner claims as [`HeldRuns`].
 #[derive(Debug, Clone)]
 pub struct Runs {
     pool: PgPool,
+}
+
+/// The runs, as one runner reaches them: it claims those sealed to its key, and changes none that
+/// another claimed.
+#[derive(Debug, Clone)]
+pub struct HeldRuns {
+    pool: PgPool,
+    key: OpeningKey,
+    runner: Uuid,
+}
+
+/// A run its runner still holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldRun {
+    pub run: RunId,
+    /// `false` once it was asked to stop.
+    pub wanted: bool,
 }
 
 /// The runs, as the scheduler asks for them: what each needs is sealed to the runners' key.
@@ -106,22 +131,39 @@ impl Runs {
         }
     }
 
-    /// The oldest run asked of the runners of `key` that none has claimed, those of the workspaces
-    /// `but_of` left aside, and those of the workspaces `after` taken last, in that order. It is this runner's alone from then on, and what it starts from is erased from the database.
+    /// The runs, as a new runner that holds the private key `key`, alone or shared with others.
+    #[must_use]
+    pub fn held_with(&self, key: OpeningKey) -> HeldRuns {
+        HeldRuns {
+            pool: self.pool.clone(),
+            key,
+            runner: Uuid::now_v7(),
+        }
+    }
+
+    /// Wakes the runners, which look by themselves too, only later.
+    async fn notify(&self) {
+        let statement = include_str!("../queries/runs/notify.sql");
+        if let Err(error) = sqlx::query(statement).execute(&self.pool).await {
+            tracing::warn!(%error, "cannot wake the runners");
+        }
+    }
+}
+
+impl HeldRuns {
+    /// The oldest run asked of the runners of this key that none has claimed, those of the
+    /// workspaces `but_of` left aside, and those of the workspaces `after` taken last, in that
+    /// order. It is this runner's alone from then on, as long as it renews it, and what it starts
+    /// from is erased from the database.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn claim(
-        &self,
-        key: &OpeningKey,
-        but_of: &[Uuid],
-        after: &[Uuid],
-    ) -> StoreResult<Option<RunSpec>> {
+    pub async fn claim(&self, but_of: &[Uuid], after: &[Uuid]) -> StoreResult<Option<RunSpec>> {
         loop {
             let mut tx = self.pool.begin().await?;
             let row: Option<ClaimedRow> = sqlx::query_as(include_str!("../queries/runs/claim.sql"))
-                .bind(key.sealing_key().to_bytes())
+                .bind(self.key.sealing_key().to_bytes())
                 .bind(but_of)
                 .bind(after)
                 .fetch_optional(&mut *tx)
@@ -129,12 +171,16 @@ impl Runs {
             let Some(row) = row else { return Ok(None) };
             sqlx::query(include_str!("../queries/runs/claimed.sql"))
                 .bind(&row.run_id)
+                .bind(self.runner)
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
             let run = RunId(row.run_id.clone());
-            match open(key, row) {
-                Ok(spec) => return Ok(Some(spec)),
+            match open(&self.key, row) {
+                Ok(spec) => {
+                    tracing::debug!(%run, runner = %self.runner, "run claimed");
+                    return Ok(Some(spec));
+                }
                 Err(error) => {
                     tracing::warn!(%run, %error, "cannot open what the run starts from");
                     self.ended(
@@ -147,6 +193,27 @@ impl Runs {
         }
     }
 
+    /// Shows that this runner still follows `runs`, and returns those it holds: it is to stop the
+    /// others, which were ended without it.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn renew(&self, runs: &[RunId]) -> StoreResult<Vec<HeldRun>> {
+        let held: Vec<(String, bool)> = sqlx::query_as(include_str!("../queries/runs/renew.sql"))
+            .bind(ids(runs))
+            .bind(self.runner)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(held
+            .into_iter()
+            .map(|(run, wanted)| HeldRun {
+                run: RunId(run),
+                wanted,
+            })
+            .collect())
+    }
+
     /// Records that the engine of `run` runs.
     ///
     /// # Errors
@@ -155,6 +222,7 @@ impl Runs {
     pub async fn started(&self, run: &RunId) -> StoreResult<()> {
         sqlx::query(include_str!("../queries/runs/started.sql"))
             .bind(&run.0)
+            .bind(self.runner)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -168,45 +236,24 @@ impl Runs {
     pub async fn ended(&self, run: &RunId, failure: Option<&str>) -> StoreResult<()> {
         sqlx::query(include_str!("../queries/runs/ended.sql"))
             .bind(&run.0)
+            .bind(self.runner)
             .bind(failure.map(|failure| failure.replace('\0', "\u{FFFD}")))
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
-    /// Those of `runs` that are to go on: the others were cancelled, or given up by another
-    /// instance that took this one's place.
+    /// Those of `runs` that a runner holds, this one or another.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn wanted(&self, runs: &[RunId]) -> StoreResult<Vec<RunId>> {
-        let ids: Vec<_> = runs.iter().map(|run| run.0.as_str()).collect();
-        let wanted: Vec<String> = sqlx::query_scalar(include_str!("../queries/runs/wanted.sql"))
-            .bind(ids)
+    pub async fn live(&self, runs: &[RunId]) -> StoreResult<Vec<RunId>> {
+        let live: Vec<String> = sqlx::query_scalar(include_str!("../queries/runs/live.sql"))
+            .bind(ids(runs))
             .fetch_all(&self.pool)
             .await?;
-        Ok(wanted.into_iter().map(RunId).collect())
-    }
-
-    /// Ends the runs the runner of `key` claimed that are not among `going`, those it follows: the
-    /// answer to a claim can be lost with the connection, once the claim is made.
-    ///
-    /// # Errors
-    ///
-    /// The database's.
-    pub async fn end_lost(&self, key: &OpeningKey, going: &[RunId]) -> StoreResult<()> {
-        let ids: Vec<_> = going.iter().map(|run| run.0.as_str()).collect();
-        let lost = sqlx::query(include_str!("../queries/runs/end_lost.sql"))
-            .bind(key.sealing_key().to_bytes())
-            .bind(ids)
-            .execute(&self.pool)
-            .await?
-            .rows_affected();
-        if lost > 0 {
-            tracing::warn!(runs = lost, "ended the runs claimed and never followed");
-        }
-        Ok(())
+        Ok(live.into_iter().map(RunId).collect())
     }
 
     /// Listens for the runs asked for or cancelled from now on.
@@ -217,14 +264,10 @@ impl Runs {
     pub async fn changed(&self) -> StoreResult<Wakeups> {
         Ok(Wakeups::listen(&self.pool, CHANGED).await?)
     }
+}
 
-    /// Wakes the runners, which look by themselves too, only later.
-    async fn notify(&self) {
-        let statement = include_str!("../queries/runs/notify.sql");
-        if let Err(error) = sqlx::query(statement).execute(&self.pool).await {
-            tracing::warn!(%error, "cannot wake the runners");
-        }
-    }
+fn ids(runs: &[RunId]) -> Vec<&str> {
+    runs.iter().map(|run| run.0.as_str()).collect()
 }
 
 impl SealedRuns {
@@ -239,20 +282,22 @@ impl SealedRuns {
         Ok(())
     }
 
-    /// Ends every run asked of a runner of another key, which only the holder of the instance lock
-    /// may do: the instance that asked for them is gone, or stops them on finding them ended.
+    /// Ends the runs nobody follows, which only the holder of the instance lock may do: those a
+    /// runner claimed and has been silent on for [`PATIENCE`], and those no runner of this key can
+    /// claim.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn abandon_others(&self) -> StoreResult<()> {
-        let abandoned = sqlx::query(include_str!("../queries/runs/abandon_others.sql"))
+    pub async fn end_abandoned(&self) -> StoreResult<()> {
+        let abandoned = sqlx::query(include_str!("../queries/runs/end_abandoned.sql"))
             .bind(self.key.to_bytes())
+            .bind(PATIENCE.as_secs_f64())
             .execute(&self.runs.pool)
             .await?
             .rows_affected();
         if abandoned > 0 {
-            tracing::info!(runs = abandoned, "gave up the runs another fournil left");
+            tracing::warn!(runs = abandoned, "ended the runs no runner follows");
         }
         Ok(())
     }

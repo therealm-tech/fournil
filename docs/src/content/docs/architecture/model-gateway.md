@@ -184,7 +184,8 @@ flowchart TB
 Runs on Fournil's host reach a gateway inside `fournil standalone`, on a free port of the loopback. Run
 containers reach that same gateway at the address of the Docker host on their network,
 [`runner.docker.gateway`](/reference/configuration/#runnerdocker), whose port their firewall lets
-them reach. Run pods reach [`fournil gateway`](/reference/command-line/#fournil-gateway), a
+them reach, or a `fournil gateway` when that section names its public key, as the runs of
+[`fournil runner`](/architecture/components/#the-runners) always do. Run pods reach [`fournil gateway`](/reference/command-line/#fournil-gateway), a
 process of its own in the cluster, behind a Service: as many replicas as the operator runs, whose
 pods hold the gateway's private key and its database role's password, no forge credential and not
 the private key of the workspaces' credentials. A NetworkPolicy admits the run pods alone on its
@@ -192,8 +193,9 @@ port.
 
 The gateway inside `fournil standalone` draws its key pair at start-up and keeps it in memory: the
 runs it serves end with that process. `fournil gateway` reads its private key from a file, the
-same in every replica, and `fournil standalone` seals to the public key that
-[`runner.kubernetes.gateway`](/reference/configuration/#runnerkubernetes) names. A run in flight
+same in every replica, and the scheduler seals to the public key that
+[`runner.kubernetes.gateway`](/reference/configuration/#runnerkubernetes) or
+[`runner.docker.gateway`](/reference/configuration/#runnerdocker) names. A run in flight
 whose lease is sealed to another key loses its model: change the pair while no run is going.
 
 Both connect to the database as the [gateway's role](/architecture/components/#database-roles),

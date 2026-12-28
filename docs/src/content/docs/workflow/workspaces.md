@@ -172,11 +172,11 @@ Deleting a workspace records, in the transaction that deletes it, one row of `re
 stay of a repository in it: the repository, and when the stay began and ended. The scheduler
 takes the pending purges before each tick
 ([fournil/src/purge.rs](https://github.com/therealm-tech/fournil/blob/main/fournil/src/purge.rs)):
-it cancels the workspace's runs still going, on any repository since each may copy the mirror of
-this one, and leaves the rest to a later pass until they ended; then it erases from the database each
-run the workspace made there, manifest, bundle and transcript, and the runner's mirror it kept for
-the workspace; then it marks the purge done. Each publisher erases by itself, within a minute, its
-clone of a repository the workspace no longer manages. A run's manifest records the workspace its budget counts against, which is how a purge
+it cancels the workspace's runs still going, on any repository, and leaves the rest to a later pass
+until they ended; then it erases from the database each
+run the workspace made there, manifest, bundle and transcript; then it marks the purge done. Each
+publisher and each runner erases by itself, within a minute, its clone or its mirror of a repository
+the workspace no longer attaches. A run's manifest records the workspace its budget counts against, which is how a purge
 tells the deleted workspace's runs from those another workspace made since. A run that recorded no
 workspace counts as the deleted workspace's when it started on the repository during the stay. A
 purge that fails is taken again on the next pass, and erasing what is already gone changes nothing.

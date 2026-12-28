@@ -21,7 +21,7 @@ use domain::run::{
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
 use engine_pi::{Pi, PiReader};
-use gateway::{Gateway, RunLeases, Upkeep};
+use gateway::{Gateway, RunLeases, RunMeter, Upkeep};
 use sqlx::ConnectOptions as _;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use store_postgres::credentials::OpeningKey;
@@ -64,6 +64,7 @@ fn pi() -> Pi {
 /// own, reaching Anthropic's API at `anthropic`.
 struct Served {
     leases: RunLeases,
+    meter: RunMeter,
     runtime: tokio::runtime::Runtime,
     database: String,
 }
@@ -92,7 +93,7 @@ fn served_with(anthropic: &str) -> Served {
         .build()
         .unwrap();
     let name = format!("fournil_pi_{}", uuid::Uuid::now_v7().simple());
-    let leases = runtime.block_on(async {
+    let (leases, meter) = runtime.block_on(async {
         administer(format!("CREATE DATABASE {name}")).await;
         let pool = PgPoolOptions::new()
             .max_connections(4)
@@ -115,10 +116,11 @@ fn served_with(anthropic: &str) -> Served {
             gateway,
             std::future::pending(),
         ));
-        leases
+        (leases, RunMeter::new(&store))
     });
     Served {
         leases,
+        meter,
         runtime,
         database: name,
     }
@@ -159,7 +161,7 @@ impl Served {
     }
 
     fn close(&self, run: &RunId) -> Usage {
-        let closed = self.runtime.block_on(self.leases.close(run));
+        let closed = self.runtime.block_on(self.meter.close(run));
         closed.unwrap().usage
     }
 

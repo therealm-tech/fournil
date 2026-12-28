@@ -5,7 +5,7 @@ mod exec;
 mod place;
 pub mod pod;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use domain::ports::engine::Invocation;
@@ -13,6 +13,8 @@ use domain::ports::{PortError, PortResult};
 use domain::run::{RunDirs, RunId};
 use k8s_openapi::api::core::v1::{Pod, Secret};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use k8s_openapi::jiff::Timestamp;
 use kube::api::{DeleteParams, ListParams, PostParams};
 use kube::runtime::wait::await_condition;
 use kube::{Api, Client};
@@ -21,6 +23,7 @@ use runner_container::{ContainerPlace, ContainerProcess};
 use runner_local::host::{Host, Layout};
 use runner_local::{Env, Git, HostRunner};
 use tracing::{debug, info};
+use uuid::Uuid;
 
 use crate::exec::PodExec;
 
@@ -115,6 +118,24 @@ pub fn client() -> Result<Client, PodsError> {
 const API_SERVER: &str =
     r#"set -- "$KUBERNETES_SERVICE_HOST" "${KUBERNETES_SERVICE_PORT:-443}" "$@""#;
 
+/// What the run ids of the isolation check's pods start with.
+const CHECKING: &str = "isolation-check-";
+/// How long the pod of an isolation check is left alone once it had the time to start: another
+/// runner may be checking.
+const CHECK_LIMIT: Duration = Duration::from_mins(10);
+
+/// The run of a pod or a Secret described by `meta`; `None` for one an isolation check may still
+/// use, as it does for `checked_within`.
+fn run_of(meta: &ObjectMeta, checked_within: Duration, now: Timestamp) -> Option<RunId> {
+    let run = meta.labels.as_ref()?.get(pod::RUN_LABEL)?;
+    let checking = run.starts_with(CHECKING)
+        && meta
+            .creation_timestamp
+            .as_ref()
+            .is_some_and(|created| now.duration_since(created.0).unsigned_abs() < checked_within);
+    (!checking).then(|| RunId(run.clone()))
+}
+
 /// Deleted, or gone already.
 fn gone(deleted: Result<(), kube::Error>) -> Result<(), kube::Error> {
     match deleted {
@@ -154,8 +175,7 @@ pub struct Pods {
 
 impl Pods {
     /// The run pods of `config`'s namespace, once a network policy there isolates them and a
-    /// pod started there proves it; the pods and Secrets a previous fournil left there are
-    /// deleted.
+    /// pod started there proves it.
     ///
     /// # Errors
     ///
@@ -173,14 +193,13 @@ impl Pods {
             secrets: Api::namespaced(client, namespace),
             config,
         };
-        pods.delete_leftovers().await?;
         Box::pin(pods.check_isolation()).await?;
         Ok(pods)
     }
 
     /// Starts a run pod and deletes it: `start` fails when the pod is not isolated.
     async fn check_isolation(&self) -> Result<(), PodsError> {
-        let run = RunId("isolation-check".to_owned());
+        let run = RunId(format!("{CHECKING}{}", Uuid::now_v7().simple()));
         let (_, cleanup, _) = Box::pin(self.start(&run, BTreeMap::new())).await?;
         runner_container::Cleanup::delete(cleanup).await;
         info!(namespace = %self.config.namespace, "the run pods are isolated");
@@ -239,32 +258,6 @@ impl Pods {
         Ok((shell, cleanup, started))
     }
 
-    /// Deletes the run pods and Secrets a previous fournil left: their runs died with it.
-    async fn delete_leftovers(&self) -> Result<(), PodsError> {
-        let selected = ListParams::default().labels(&pod::selector());
-        let pods = self.api.list_metadata(&selected).await?;
-        let secrets = self.secrets.list_metadata(&selected).await?;
-        if !pods.items.is_empty() || !secrets.items.is_empty() {
-            info!(
-                pods = pods.items.len(),
-                secrets = secrets.items.len(),
-                "deleting the runs a previous fournil left"
-            );
-        }
-        let now = DeleteParams::default().grace_period(0);
-        for name in pods.items.iter().filter_map(|p| p.metadata.name.as_ref()) {
-            gone(self.api.delete(name, &now).await.map(drop))?;
-        }
-        for name in secrets
-            .items
-            .iter()
-            .filter_map(|s| s.metadata.name.as_ref())
-        {
-            gone(self.secrets.delete(name, &now).await.map(drop))?;
-        }
-        Ok(())
-    }
-
     /// Waits until the pod's container runs, or cannot; returns the pod then.
     async fn started(&self, name: &str) -> Result<Pod, PodsError> {
         let not_started = |reason: String| PodsError::NotStarted {
@@ -310,12 +303,36 @@ impl Host for Pods {
             .await
             .map_err(|e| PortError::Other(Box::new(e)))
     }
+
+    async fn places(&self) -> PortResult<Vec<RunId>> {
+        let selected = ListParams::default().labels(&pod::selector());
+        let pods = self.api.list_metadata(&selected).await;
+        let secrets = self.secrets.list_metadata(&selected).await;
+        let pods = pods.map_err(PodsError::from)?.items;
+        let secrets = secrets.map_err(PodsError::from)?.items;
+        let checked_within = self.config.start_timeout + CHECK_LIMIT;
+        let now = Timestamp::now();
+        let metas = pods.iter().map(|pod| &pod.metadata);
+        let runs: BTreeSet<_> = metas
+            .chain(secrets.iter().map(|secret| &secret.metadata))
+            .filter_map(|meta| run_of(meta, checked_within, now))
+            .collect();
+        Ok(runs.into_iter().collect())
+    }
+
+    async fn discard(&self, run: &RunId) -> PortResult<()> {
+        let name = pod::name(run);
+        let now = DeleteParams::default().grace_period(0);
+        gone(self.api.delete(&name, &now).await.map(drop)).map_err(PodsError::from)?;
+        gone(self.secrets.delete(&name, &now).await.map(drop)).map_err(PodsError::from)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use k8s_openapi::api::networking::v1::NetworkPolicySpec;
-    use k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector;
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, Time};
 
     use super::*;
 
@@ -336,6 +353,31 @@ mod tests {
             }),
             ..NetworkPolicy::default()
         }
+    }
+
+    #[test]
+    fn leaves_alone_the_isolation_check_another_runner_may_be_making() {
+        let now = Timestamp::now();
+        let aged = |run: &str, seconds: i64| ObjectMeta {
+            labels: Some([(pod::RUN_LABEL.to_owned(), run.to_owned())].into()),
+            creation_timestamp: Some(Time(
+                Timestamp::from_second(now.as_second() - seconds).unwrap(),
+            )),
+            ..ObjectMeta::default()
+        };
+
+        let runs = [
+            ("isolation-check-1", 60),
+            ("isolation-check-2", 1200),
+            ("r1", 0),
+        ]
+        .map(|(run, age)| run_of(&aged(run, age), CHECK_LIMIT, now));
+
+        let found = runs.map(|run| run.map(|run| run.0));
+        assert_eq!(
+            found,
+            [None, Some("isolation-check-2".into()), Some("r1".into())]
+        );
     }
 
     #[test]

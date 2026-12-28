@@ -6,8 +6,8 @@ sidebar:
 ---
 
 Fournil is one binary with several commands. `fournil standalone` runs every component in one
-process, the web UI included, and is the only command that runs agents; `fournil controller`, `fournil
-puller`, `fournil scheduler` and `fournil publisher` run [some of its roles](#the-roles-apart); `fournil ui` serves the
+process, the web UI included; `fournil controller`, `fournil
+puller`, `fournil scheduler`, `fournil runner` and `fournil publisher` run [some of its roles](#the-roles-apart); `fournil ui` serves the
 web UI alone, `fournil gateway` serves the model gateway to the run pods, `fournil messages` prints
 the broker's messages from the event log, `fournil events` exports that log, `fournil migrate`
 prepares the database, and `fournil key-pair` writes the key pair that seals the workspaces'
@@ -110,8 +110,8 @@ runner gives a run.
 
 ## The roles apart
 
-The puller, the scheduler and the publisher talk through PostgreSQL alone, in one process or in
-several. `fournil controller` groups the three, with the reviewer, the purger and the notifier the scheduler
+The puller, the scheduler, the publisher and the runner talk through PostgreSQL alone, in one process or in
+several. `fournil controller` groups the first three, with the reviewer, the purger and the notifier the scheduler
 carries.
 
 ```mermaid
@@ -122,11 +122,15 @@ flowchart TB
     scheduler["fournil scheduler<br/>one at a time, the others wait"]
     publisher["fournil publisher<br/>several, one command per ticket at a time"]
   end
+  runner["fournil runner<br/>several, one per run"]
+  runs["run pods or containers"]
   db[("PostgreSQL")]
   forges -->|"poll"| puller
   puller -->|"snapshots"| db
   db <-->|"snapshots, commands, runs"| scheduler
   db <-->|"commands, reports"| publisher
+  db <-->|"runs, artifacts"| runner
+  runner -->|"create, exec"| runs
   scheduler -->|"labels, comments"| forges
   publisher -->|"push, merge"| forges
 ```
@@ -136,10 +140,16 @@ flowchart TB
 | `fournil puller` | share the workspaces | the private key of `[model_providers]` |
 | `fournil scheduler` | one works, the others wait for the [instance lock](/architecture/components/#the-instance-lock) | the private key of `[model_providers]`, the webhooks, pi |
 | `fournil publisher` | share the tickets | the private key of `[model_providers]`, a `state_dir` of its own |
-| `fournil controller` | as each of the three | all of these |
+| `fournil runner` | share the runs | its own [private key](/reference/configuration/#runner), the engine's socket or the service account that starts the pods, a `state_dir` of its own |
+| `fournil controller` | as each of the first three | all of these |
 | `fournil ui` | [each serves everyone](/architecture/web-ui/#several-replicas) | the public key of `[model_providers]`, the session key, the login providers' secrets, the super admin's password, pi |
 
-None of them runs an agent: only `fournil standalone` has a runner, and it starts runs while it holds
-the instance lock itself. A `fournil puller` or a `fournil publisher` beside it takes a part of its work; a
-`fournil scheduler` or a `fournil controller` that takes the lock before it leaves the tickets that need a
-run waiting.
+`fournil runner` alone runs agents, in pods or containers, for the scheduler whose
+[`runner.public_key_file`](/reference/configuration/#runner) is its key's, and those runs call their model
+through [`fournil gateway`](/architecture/model-gateway/). They have no [broker](/architecture/broker/), which
+`fournil standalone` serves to its own runs.
+
+A `fournil puller` or a `fournil publisher` beside a `fournil standalone` takes a part of its work. A
+`fournil runner` takes none: `fournil standalone` asks for its runs with a key it keeps in memory. A
+`fournil scheduler` or a `fournil controller` that takes the lock before it asks the runners apart, and
+without them leaves the tickets that need a run waiting.

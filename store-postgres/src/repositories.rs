@@ -417,6 +417,22 @@ impl Repositories {
         Ok(guards.collect())
     }
 
+    /// Every repository a workspace manages or reads now, with that workspace.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn attached(&self) -> StoreResult<BTreeSet<(Uuid, RepoRef)>> {
+        let rows: Vec<(Uuid, String, String)> =
+            sqlx::query_as(include_str!("../queries/repositories/attached.sql"))
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(workspace, forge, path)| (workspace, RepoRef::new(&forge, &path)))
+            .collect())
+    }
+
     /// The repositories the workspace's connection reaches whose path holds `needle`, case
     /// ignored, by path; `None` for a connection the workspace does not have.
     ///

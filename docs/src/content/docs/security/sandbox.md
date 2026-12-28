@@ -66,15 +66,15 @@ sets, under the runtime the operator names, a sandboxing one such as gVisor's `r
 a network of the operator's, which [runner-docker/firewall.sh](https://github.com/therealm-tech/fournil/blob/main/runner-docker/firewall.sh)
 filters: a run reaches DNS, the model gateway and the broker on their ports, and the internet
 outside the private, carrier-grade NAT, link-local and reserved ranges, and neither the host nor
-another container of the network. `fournil standalone` refuses to start when the image or the network is missing, when the
+another container of the network. A runner refuses to start when the image or the network is missing, when the
 network has IPv6 addresses, which the firewall does not filter, or when a container it starts
 there has one, or reaches a port Fournil opens on every address of its host, the host's SSH,
 Docker API or database ports, the database, a cloud's metadata endpoint, or a second container
 it starts listening beside it; every run's container passes the same check before anything is
 copied in, so a firewall lost while Fournil runs fails the runs instead of exposing the host. A
 run container writes no log on the host. Every container carries the
-labels of its run and of the instance the operator names, and Fournil removes those of its
-instance a previous run of it left, so instances sharing a host each name their own.
+labels of its run and of the instance the operator names, and the runners remove those of their
+instance whose run none of them follows, so instances sharing a host each name their own.
 
 ```mermaid
 flowchart TB

@@ -7,21 +7,17 @@ use domain::command::{Answer, Command};
 use domain::event::{Cause, RunStarted};
 use domain::observation::{Snapshot, TicketRecord};
 use domain::outcome::Verdict;
-use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::{BrokerAccess, BrokerAccesses, Grant};
-use domain::ports::engine::Engine;
 use domain::ports::forge::{
     ChangeRequests, CiFailure, PullRequest, PullRequestDraft, PullRequestId, Repositories,
     RepositoryInfo, Tickets,
 };
-use domain::ports::gateway::{GatewayAccess, Metered, ModelGateway, ModelLeases, Opening};
+use domain::ports::gateway::{GatewayAccess, Metered, ModelLeases, Opening};
 use domain::ports::runner::{FiledRun, Runs};
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{CommitId, GitRemote, RunId, RunSpec};
 use domain::ticket::{Comment, DependencyStatus, Issue, TicketDraft, TicketId, TicketState};
-use runner_local::HostRunner;
-use runner_local::host::Host;
 use store_postgres::Lease;
 use store_postgres::accounts::StoreError;
 use store_postgres::commands::Commands;
@@ -201,18 +197,6 @@ impl scheduler::ports::Publisher for Leased<Commands> {
 
     async fn tickets(&self) -> PortResult<Vec<(Uuid, TicketId)>> {
         self.guarded.tickets().await
-    }
-}
-
-impl<E, A, G, H> crate::purge::Copies for HostRunner<E, A, G, H>
-where
-    E: Engine + 'static,
-    A: ArtifactStore + 'static,
-    G: ModelGateway + 'static,
-    H: Host,
-{
-    async fn forget(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<()> {
-        self.forget_repository(workspace, repo).await
     }
 }
 

@@ -127,6 +127,12 @@ pub trait Host: Send + Sync + 'static {
         invocation: Invocation,
         env: Env,
     ) -> impl Future<Output = PortResult<Self::Place>> + Send;
+
+    /// The runs with a place in the host, whichever runner started it.
+    fn places(&self) -> impl Future<Output = PortResult<Vec<RunId>>> + Send;
+
+    /// Takes down the place of a run whose runner is gone; one already gone is no error.
+    fn discard(&self, run: &RunId) -> impl Future<Output = PortResult<()>> + Send;
 }
 
 /// One run's place in a host.

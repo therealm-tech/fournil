@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
 use std::future::Future;
 
 use uuid::Uuid;
 
 use super::PortResult;
 use crate::event::{Cause, RunStarted};
+use crate::repo::RepoRef;
 use crate::run::{RunId, RunSpec};
 use crate::ticket::TicketId;
 
@@ -19,6 +21,36 @@ pub trait Runner: Send + Sync {
 
     /// Stops `run`, whether it goes or starts, and waits for its end.
     fn cancel(&self, run: &RunId) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// Stops `run` as [`Runner::shutdown`] does, and waits for its end: its manifest keeps no
+    /// end, for its session to be resumed elsewhere.
+    fn interrupt(&self, run: &RunId) -> impl Future<Output = ()> + Send;
+
+    /// The runs whose container or pod is there without this runner following them: those of
+    /// another runner, or of one that died.
+    ///
+    /// # Errors
+    ///
+    /// The containers or the pods cannot be listed.
+    fn unfollowed(&self) -> impl Future<Output = PortResult<Vec<RunId>>> + Send;
+
+    /// Removes the container or the pod of a run nobody follows any more; one already gone is no
+    /// error.
+    ///
+    /// # Errors
+    ///
+    /// It cannot be removed.
+    fn discard(&self, run: &RunId) -> impl Future<Output = PortResult<()>> + Send;
+
+    /// Erases the runner's mirrors but those of the repositories `attached` to each workspace.
+    ///
+    /// # Errors
+    ///
+    /// The mirrors cannot be listed.
+    fn keep_mirrors(
+        &self,
+        attached: &BTreeSet<(Uuid, RepoRef)>,
+    ) -> impl Future<Output = PortResult<()>> + Send;
 
     /// Stops every run and waits for them, when fournil stops: their manifests keep no end, and
     /// the next scheduler resumes their sessions. None starts from then on.

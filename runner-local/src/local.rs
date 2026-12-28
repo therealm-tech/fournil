@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
-use domain::run::{CommitId, RunDirs};
+use domain::run::{CommitId, RunDirs, RunId};
 use tokio::process::Command;
 use tracing::debug;
 
@@ -148,6 +148,15 @@ impl Host for Processes {
             workspace: layout.workspace.clone(),
             engine_state: layout.engine_state.clone(),
         })
+    }
+
+    /// None: a place is a run's directory, which the next runner of this one's root removes.
+    fn places(&self) -> impl Future<Output = PortResult<Vec<RunId>>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    fn discard(&self, _: &RunId) -> impl Future<Output = PortResult<()>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 

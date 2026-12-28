@@ -288,6 +288,21 @@ nothing there. Run containers reach it there too, as they reach the broker: `fou
 their host, which their firewall keeps them from but for those two ports, and a process more
 would draw no boundary the firewall does not already draw.
 
+## The runner is the process that holds the least it can
+
+Whoever starts containers or pods holds a powerful right: a Docker socket is close to root on its host. `fournil runner` puts that right in a
+process that nothing calls, no agent reaches, and that has no key of a stored credential: taken over, it gives the tokens of
+its runs, not the forges nor the models of every workspace. It takes its work from the database, as the
+other components do, so nothing has to find it, and adding a runner is starting one.
+
+A lease per run, rather than a lock per runner, lets several runners share the runs and one that dies
+lose only its own. The scheduler judges the silence, on the database's clock, because it alone may ask
+for the run that resumes the session. A runner that cannot renew stops first, at half that time, so that two agents do not work on the ticket at once.
+
+A runner shares no volume with another: the mirrors are caches each makes for itself, and a session is in the
+artifact store. Sharing them would tie the runners to one machine, or to a file system whose locks
+cannot be trusted.
+
 ## The gateway's leases are in the database
 
 Every run depends on the gateway for each of its calls, so an operator runs several replicas of it

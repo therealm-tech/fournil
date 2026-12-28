@@ -13,6 +13,8 @@ use store_postgres::Database;
 use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::testing::attach;
 
+use uuid::Uuid;
+
 use super::*;
 
 const HASH: &str =
@@ -117,17 +119,8 @@ impl World {
         }
     }
 
-    fn purger(
-        &self,
-        runner: MockRuns,
-        copies: MockCopies,
-    ) -> Purger<MockRuns, PgArtifactStore, MockCopies> {
-        Purger::new(
-            self.scheduler.purges(),
-            runner,
-            self.artifacts.clone(),
-            copies,
-        )
+    fn purger(&self, runner: MockRuns) -> Purger<MockRuns, PgArtifactStore> {
+        Purger::new(self.scheduler.purges(), runner, self.artifacts.clone())
     }
 
     /// The runs whose transcript is still there.
@@ -149,15 +142,6 @@ fn idle() -> MockRuns {
         .expect_list()
         .returning(|| Box::pin(async { Ok(vec![]) }));
     runner
-}
-
-fn copies(forgotten: usize) -> MockCopies {
-    let mut copies = MockCopies::new();
-    copies
-        .expect_forget()
-        .times(forgotten)
-        .returning(|_, _| Box::pin(async { Ok(()) }));
-    copies
 }
 
 /// A run of `workspace` whose engine has not started.
@@ -212,20 +196,17 @@ async fn cancels_the_runs_the_deleted_workspace_has_going_even_before_they_start
         .times(1)
         .returning(|_| Box::pin(async { Ok(()) }));
 
-    world.purger(runs, copies(0)).purge(at(5)).await;
+    world.purger(runs).purge(at(5)).await;
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn erases_nothing_while_a_run_of_another_repository_may_copy_the_mirror(pool: PgPool) {
+async fn erases_nothing_while_a_run_of_another_repository_goes(pool: PgPool) {
     let world = World::new(&pool, true).await;
     let mut going = starting("ours", world.acme);
     going.ticket.repo = RepoRef::new("github.com", "acme/billing");
     going.stopping = Some(Stopping::Cancelled);
 
-    world
-        .purger(asked(vec![going]), copies(0))
-        .purge(at(5))
-        .await;
+    world.purger(asked(vec![going])).purge(at(5)).await;
 
     assert_eq!(world.kept().await, ALL);
 }
@@ -236,10 +217,7 @@ async fn erases_nothing_while_a_run_of_the_deleted_workspace_goes(pool: PgPool) 
     let mut going = starting("ours", world.acme);
     going.stopping = Some(Stopping::Cancelled);
 
-    world
-        .purger(asked(vec![going]), copies(0))
-        .purge(at(5))
-        .await;
+    world.purger(asked(vec![going])).purge(at(5)).await;
 
     assert_eq!(world.kept().await, ALL);
     assert_eq!(world.database.purges().pending().await.unwrap().len(), 1);
@@ -249,7 +227,7 @@ async fn erases_nothing_while_a_run_of_the_deleted_workspace_goes(pool: PgPool) 
 async fn erases_the_deleted_workspaces_ticket_runs_and_keeps_what_another_made_since(pool: PgPool) {
     let world = World::new(&pool, true).await;
 
-    world.purger(idle(), copies(1)).purge(at(5)).await;
+    world.purger(idle()).purge(at(5)).await;
 
     let kept = world.kept().await;
     assert!(
@@ -260,27 +238,13 @@ async fn erases_the_deleted_workspaces_ticket_runs_and_keeps_what_another_made_s
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn erases_only_the_deleted_workspace_s_mirror_and_clone(pool: PgPool) {
-    let world = World::new(&pool, true).await;
-    let acme = world.database.purges().pending().await.unwrap()[0].workspace_id;
-    let mut copies = MockCopies::new();
-    copies
-        .expect_forget()
-        .withf(move |workspace, repo| *workspace == acme && *repo == shop())
-        .times(1)
-        .returning(|_, _| Box::pin(async { Ok(()) }));
-
-    world.purger(idle(), copies).purge(at(5)).await;
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn takes_a_purge_once(pool: PgPool) {
     let world = World::new(&pool, false).await;
-    world.purger(idle(), copies(1)).purge(at(5)).await;
+    world.purger(idle()).purge(at(5)).await;
     let mut untouched = MockRuns::new();
     untouched.expect_list().never();
 
-    world.purger(untouched, copies(0)).purge(at(6)).await;
+    world.purger(untouched).purge(at(6)).await;
 
     assert_eq!(world.database.purges().pending().await.unwrap(), []);
 }
@@ -290,7 +254,7 @@ async fn erases_again_what_an_interrupted_purge_left_without_failing(pool: PgPoo
     let world = World::new(&pool, false).await;
     world.artifacts.erase(&RunId("ours".into())).await.unwrap();
 
-    world.purger(idle(), copies(1)).purge(at(5)).await;
+    world.purger(idle()).purge(at(5)).await;
 
     assert_eq!(world.database.purges().pending().await.unwrap(), []);
     assert_eq!(world.kept().await, ["theirs"]);

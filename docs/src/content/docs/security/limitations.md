@@ -43,7 +43,8 @@ pages it concerns explain the design it follows from.
   costs one more review and does not know what the first one asked for.
 - **Two workspaces whose starts hang hold back the others for ten minutes at a time**: each takes two
   of the four places. The workspaces take turns, so another waits for one start of each workspace
-  before it, not for all their runs. A fetch that stalls fails after a minute, a TLS handshake after five,
+  before it, not for all their runs. One never served goes first, though: an account that creates
+  workspaces without end, each with a run slow to start, holds back all those served before. A fetch that stalls fails after a minute, a TLS handshake after five,
   and only the logs tell.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
   workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
@@ -136,8 +137,9 @@ pages it concerns explain the design it follows from.
 - **Context repositories are read, not built.** Nothing is installed and no test runs in them.
 - **No dependency outside the project.** A ticket that depends on one goes to a person.
 - **A wide context costs fetches and disk**: every repository a workspace attaches is mirrored for that
-  workspace alone, and fetched before each run. A run whose repositories take more than ten minutes
-  to fetch and copy never starts.
+  workspace alone, and fetched before each run. A start is stopped after ten minutes, and the next one
+  keeps only the mirrors already fetched: a run whose copies alone, or one of whose fetches, take
+  longer never starts.
 - **The first workspace to attach a repository manages it.** Any account that administers it on the
   forge can be the first, and another workspace then finds it taken, without being told by whom.
 - **A right lost on the forge shows late.** Fournil checks that the account administers a repository

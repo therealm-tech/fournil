@@ -681,8 +681,11 @@ where
     ) -> Result<(), Error> {
         let id = &ticket.issue.ticket;
         debug!(ticket = %id, "the author never started on the changes the review requested");
-        // Checked before the ticket left `review`, but only here does it bound the runs of an
-        // author whose clock is behind the reviewer's: none of them would answer the review.
+        // An author whose clock is behind the reviewer's never shows as started since the review:
+        // its run going is left to end, and the attempts bound those that follow.
+        if !history.going().is_empty() {
+            return Ok(());
+        }
         let allowance = history.allowance(tick.plan().per_ticket(), tick.plan().attempts);
         match allowance {
             Allowance::Left => {}

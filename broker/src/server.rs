@@ -19,12 +19,16 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
+use crate::listener::FairListener;
 use crate::{MessageBroker, Refusal};
 
 const PATH: &str = "/mcp";
 /// Room for the largest message, JSON-RPC and escaping included.
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 
+/// How long a request may take, its body included: past the turn, the statement and the append a
+/// call waits for.
+const REQUEST: Duration = Duration::from_secs(30);
 /// How long a replica that stops waits for the calls under way.
 const DRAIN: Duration = Duration::from_secs(10);
 
@@ -196,7 +200,9 @@ async fn authenticate(
         }
     };
     request.extensions_mut().insert(grant);
-    next.run(request).await
+    tokio::time::timeout(REQUEST, next.run(request))
+        .await
+        .unwrap_or_else(|_| StatusCode::REQUEST_TIMEOUT.into_response())
 }
 
 /// Binds the broker to a free port of the loopback; returns the listener and its MCP URL.
@@ -247,11 +253,11 @@ pub async fn serve_runs(
     // rmcp admits only the loopback's names in `Host` by default, against DNS rebinding: the
     // runs name the broker by the authority of its URL, a Service's name on the pod network.
     // Without sessions, which rmcp keeps in the process: a run's next request may reach another
-    // replica.
+    // replica. rmcp's own cancellation token is left alone: cancelled, it answers 500 at once to
+    // the calls under way, which the database may still do.
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
-        .with_cancellation_token(stop.child_token())
         .with_max_request_body_bytes(MAX_REQUEST_BYTES)
         .with_allowed_hosts(
             ["localhost", "127.0.0.1", "::1"]
@@ -272,7 +278,7 @@ pub async fn serve_runs(
         .nest_service(PATH, mcp)
         .layer(middleware::from_fn_with_state(broker, authenticate));
     tracing::info!(address = %listener.local_addr()?, "broker serving");
-    let served = axum::serve(listener, router)
+    let served = axum::serve(FairListener::new(listener), router)
         .with_graceful_shutdown(stop.clone().cancelled_owned())
         .into_future();
     let overdue = async {

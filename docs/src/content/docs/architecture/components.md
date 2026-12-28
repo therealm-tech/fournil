@@ -384,6 +384,7 @@ and append what these runs post and read. The runner's role reaches the schema's
 | `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | | | | |
 | `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | | | | |
 | `broker_access` | | SELECT, INSERT, DELETE, UPDATE (handed_ids) | | | | | |
+| `live_messages` | | SELECT | | | | | |
 | `broker_grants` | | SELECT | | | | SELECT | |
 | `broker_messages` | | SELECT | | | | SELECT | |
 | `broker_readings` | | SELECT | | | | SELECT | |

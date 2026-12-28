@@ -69,7 +69,8 @@ async fn end(pool: &PgPool, run: &str) {
 struct Replica {
     broker: MessageBroker,
     port: u16,
-    _stop: DropGuard,
+    stop: CancellationToken,
+    _stopped: DropGuard,
 }
 
 impl Replica {
@@ -87,7 +88,8 @@ impl Replica {
         Self {
             broker,
             port,
-            _stop: stop.drop_guard(),
+            stop: stop.clone(),
+            _stopped: stop.drop_guard(),
         }
     }
 
@@ -246,6 +248,35 @@ async fn answers_that_it_is_unavailable_when_it_cannot_check_a_token() {
     let answered = replica.send(Some(&token), initialize()).await;
 
     assert_eq!(answered.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn finishes_the_call_under_way_when_it_stops(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+    let access = admit(&pool, 1, "r1").await;
+    let fact = tool_call("broadcast", &json!({"message": "currency is required"}));
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(7381247448471859047)")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let stopping = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        replica.stop.cancel();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        writer.rollback().await.unwrap();
+    };
+
+    let (answered, ()) = tokio::join!(replica.send(Some(&access.token), fact), stopping);
+
+    assert_eq!(answered.status(), StatusCode::OK);
+    assert!(
+        answered
+            .text()
+            .await
+            .unwrap()
+            .contains(r#""isError":false"#)
+    );
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

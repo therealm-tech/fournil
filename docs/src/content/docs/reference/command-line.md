@@ -129,7 +129,7 @@ seconds at most.
 
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
-| `FOURNIL_BROKER_LISTEN` | `--listen` | `0.0.0.0:7070` | The address the runs reach the broker at. |
+| `FOURNIL_BROKER_LISTEN` | `--listen` | `0.0.0.0:7070` | The address the runs reach the broker at. On a Docker host, give it the runs' network's gateway, such as `172.30.0.1:7070`: the default listens on every interface. |
 
 ## `fournil messages`
 

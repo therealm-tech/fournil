@@ -5,6 +5,7 @@
 
 mod access;
 mod command;
+mod listener;
 mod server;
 
 use std::collections::HashMap;
@@ -33,13 +34,22 @@ const MAX_CALLS: usize = 4;
 /// The connections of a replica.
 const CONNECTIONS: u32 = 10;
 /// The most tokens looked up at once, below [`CONNECTIONS`]: requests without a valid one, which
-/// cost nothing to make, never hold back the calls of the runs let in.
+/// cost nothing to make, never take the connections of the calls let in. They wait in the same
+/// queue, where one address has [`listener::MAX_CONNECTIONS_PER_SOURCE`] of them at most.
 const LOOKUPS: usize = 4;
 /// How long the server lets a statement run: past the five seconds an append waits for its turn.
 const STATEMENT: Duration = Duration::from_secs(8);
 
 fn digest(token: &str) -> TokenDigest {
     Sha256::digest(token.as_bytes()).into()
+}
+
+/// Whether `token` is written as those the scheduler draws are: another needs no lookup.
+fn well_formed(token: &str) -> bool {
+    token.len() == 64
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Why the broker refuses a call, worded for the agent.
@@ -133,6 +143,9 @@ impl MessageBroker {
 
     /// The grant of the run in flight that holds `token`.
     pub(crate) async fn admitted(&self, token: &str) -> StoreResult<Option<Grant>> {
+        if !well_formed(token) {
+            return Ok(None);
+        }
         let _permit = self.inner.lookups.acquire().await.ok();
         self.inner.store.admitted(&digest(token)).await
     }

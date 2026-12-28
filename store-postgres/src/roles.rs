@@ -135,6 +135,8 @@ const SCHEDULER: &[Grant] = &[
         "broker_access",
         "SELECT, INSERT, DELETE, UPDATE (handed_ids)",
     ),
+    // What an access hands its run as it opens.
+    grant("live_messages", "SELECT"),
     // What the broker beside it does.
     grant("broker_grants", "SELECT"),
     grant("broker_messages", "SELECT"),

@@ -95,6 +95,25 @@ impl Roles {
             .unwrap();
     }
 
+    async fn cancel(&self, run: &str) {
+        sqlx::query("UPDATE runs SET cancel_asked_at = now() WHERE run_id = $1")
+            .bind(run)
+            .execute(&self.owner)
+            .await
+            .unwrap();
+    }
+
+    /// Makes the access of a run old enough to be swept.
+    async fn age(&self, run: &str) {
+        sqlx::query(
+            "UPDATE broker_access SET opened_at = now() - interval '1 hour' WHERE run_id = $1",
+        )
+        .bind(run)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+    }
+
     async fn post(&self, grant: &Grant, text: &str) -> EventId {
         match self.replica.post(grant, text, MOST).await.unwrap() {
             Answer::Done(id) => id,
@@ -164,6 +183,37 @@ async fn admits_no_run_that_ended(pool: PgPool) {
     let admitted = roles.replica.admitted(&token("r1")).await.unwrap();
 
     assert_eq!(admitted, None);
+}
+
+#[sqlx::test]
+async fn admits_no_run_being_stopped(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    roles.admit(&grant("r1", 1)).await;
+    roles.cancel("r1").await;
+
+    let admitted = roles.replica.admitted(&token("r1")).await.unwrap();
+
+    assert_eq!(admitted, None);
+}
+
+#[sqlx::test]
+async fn logs_no_message_after_the_end_of_its_run(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let author = grant("r1", 1);
+    roles.admit(&author).await;
+    let mut end = pool.begin().await.unwrap();
+    sqlx::query("UPDATE runs SET ended_at = now(), encapsulated_key = NULL, ciphertext = NULL")
+        .execute(&mut *end)
+        .await
+        .unwrap();
+    let ending = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        end.commit().await.unwrap();
+    };
+
+    let (posted, ()) = tokio::join!(roles.replica.post(&author, "late", MOST), ending);
+
+    assert_eq!(posted.unwrap(), Answer::Ended);
 }
 
 #[sqlx::test]
@@ -309,6 +359,27 @@ async fn drops_the_messages_a_ticket_posted_before_it_was_let_go(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn keeps_as_many_messages_of_a_ticket_as_another_can_receive(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    for run in ["r1", "r2", "r3"] {
+        let author = grant(run, 1);
+        roles.admit(&author).await;
+        for n in 0..MOST {
+            roles.post(&author, &format!("{run} {n}")).await;
+        }
+        roles.end(run).await;
+    }
+
+    let kept: Vec<String> = sqlx::query_scalar("SELECT message FROM live_messages ORDER BY seq")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(kept.len(), usize::try_from(WINDOW).unwrap());
+    assert_eq!(kept[0], "r2 0");
+}
+
+#[sqlx::test]
 async fn hands_a_message_logged_while_a_ticket_had_one_project(pool: PgPool) {
     let roles = Roles::on(&pool).await;
     let reader = grant("r2", 2);
@@ -402,7 +473,6 @@ async fn hands_the_messages_again_after_a_run_that_never_started(pool: PgPool) {
     let (reader, _) = handed(&roles).await;
     roles.end("r2").await;
     roles.forget("r2").await;
-    roles.scheduler.sweep().await.unwrap();
 
     let unread = roles.admit(&grant("r3", reader.ticket.issue.0)).await;
 
@@ -418,13 +488,20 @@ async fn sweeps_the_accesses_of_no_run_that_is_still_filed(pool: PgPool) {
     let never_filed = roles.scheduler.open(&grant("r3", 3), &token("r3")).await;
     never_filed.unwrap();
 
+    roles.age("r3").await;
+    let just_opened = roles.scheduler.open(&grant("r4", 4), &token("r4")).await;
+    just_opened.unwrap();
+
     let swept = roles.scheduler.sweep().await.unwrap();
 
     let left: Vec<String> = sqlx::query_scalar("SELECT run_id FROM broker_access ORDER BY 1")
         .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!((swept, left), (1, vec!["r1".to_owned(), "r2".to_owned()]));
+    assert_eq!(
+        (swept, left),
+        (1, ["r1", "r2", "r4"].map(String::from).to_vec())
+    );
 }
 
 /// The broker's role as someone who took the broker over would use it.
@@ -471,6 +548,15 @@ async fn lets_the_broker_s_role_log_nothing_but_messages_of_the_runs_in_flight(p
     another_type["type"] = "tech.therealm.fournil.ticket.escalated".into();
     let mut another_source = document(&author);
     another_source["source"] = "/fournil/scheduler".into();
+    let mut another_role = document(&author);
+    another_role["data"]["role"] = "reviewer".into();
+    let mut too_long = document(&author);
+    too_long["data"]["text"] = "x".repeat(6145).into();
+    let mut no_time = document(&author);
+    no_time["time"] = "junk".into();
+    let mut reading_elsewhere = document(&author);
+    reading_elsewhere["type"] = "tech.therealm.fournil.message.read".into();
+    reading_elsewhere["data"]["workspaceId"] = Uuid::from_u128(2).to_string().into();
     let cases = [
         ("another type", another_type),
         ("another source", another_source),
@@ -485,6 +571,10 @@ async fn lets_the_broker_s_role_log_nothing_but_messages_of_the_runs_in_flight(p
             with(|g| g.workspace = Uuid::from_u128(2)),
         ),
         ("a run that ended", document(&grant("over", 3))),
+        ("another role", another_role),
+        ("a text too long", too_long),
+        ("a time that is none", no_time),
+        ("a reading of another workspace", reading_elsewhere),
     ];
 
     for (case, document) in cases {
@@ -494,14 +584,24 @@ async fn lets_the_broker_s_role_log_nothing_but_messages_of_the_runs_in_flight(p
 }
 
 #[sqlx::test]
+async fn lets_the_broker_s_role_post_no_more_than_a_run_may(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let author = grant("r1", 1);
+    roles.admit(&author).await;
+    for _ in 0..MOST {
+        assert!(!refused(&roles, document(&author)).await);
+    }
+
+    assert!(refused(&roles, document(&author)).await);
+}
+
+#[sqlx::test]
 async fn shows_the_broker_s_role_no_message_no_run_may_read(pool: PgPool) {
     let roles = Roles::on(&pool).await;
     let author = grant_in(&["blog"], "r1", 1);
     roles.admit(&author).await;
     roles.post(&author, "of a project no run is in").await;
     roles.end("r1").await;
-    roles.forget("r1").await;
-    roles.scheduler.sweep().await.unwrap();
     roles.admit(&grant("r2", 2)).await;
 
     let shown: Vec<String> = sqlx::query_scalar("SELECT message FROM broker_messages")

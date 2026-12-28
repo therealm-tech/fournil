@@ -19,7 +19,7 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::accounts::StoreResult;
+use crate::accounts::{StoreError, StoreResult};
 use crate::leases::TokenDigest;
 use crate::storable;
 
@@ -82,25 +82,25 @@ struct HandedRow {
 
 #[derive(sqlx::FromRow)]
 struct MessageRow {
-    id: Uuid,
-    posted_at: Option<String>,
-    forge: Option<String>,
-    repository_path: Option<String>,
-    issue: Option<String>,
-    message: Option<String>,
+    event_id: Uuid,
+    posted_at: String,
+    forge: String,
+    repository_path: String,
+    issue: String,
+    message: String,
 }
 
 impl MessageRow {
     /// `None` for an event that does not hold what a message does.
     fn message(self) -> Option<BrokerMessage> {
         Some(BrokerMessage {
-            id: EventId(self.id),
-            time: self.posted_at?.parse().ok()?,
+            id: EventId(self.event_id),
+            time: self.posted_at.parse().ok()?,
             from: TicketId {
-                repo: RepoRef::new(&self.forge?, &self.repository_path?),
-                issue: IssueNumber(self.issue?.parse().ok()?),
+                repo: RepoRef::new(&self.forge, &self.repository_path),
+                issue: IssueNumber(self.issue.parse().ok()?),
             },
-            text: self.message?,
+            text: self.message,
         })
     }
 }
@@ -111,8 +111,13 @@ fn issue(grant: &Grant) -> StoreResult<i64> {
         .map_err(Into::into)
 }
 
-async fn unread(conn: &mut PgConnection, grant: &Grant) -> StoreResult<Vec<BrokerMessage>> {
-    let rows: Vec<MessageRow> = sqlx::query_as(include_str!("../queries/broker/unread.sql"))
+/// What the ticket of `grant` has not read, by `statement`.
+async fn unread(
+    conn: &mut PgConnection,
+    statement: &'static str,
+    grant: &Grant,
+) -> StoreResult<Vec<BrokerMessage>> {
+    let rows: Vec<MessageRow> = sqlx::query_as(statement)
         .bind(grant.workspace)
         .bind(&grant.projects)
         .bind(&grant.ticket.repo.forge.0)
@@ -156,6 +161,9 @@ async fn append(
     Ok(event.id)
 }
 
+/// Through the view of the runs in flight, which the run of an access being opened is not in yet.
+const UNREAD: &str = include_str!("../queries/broker/unread.sql");
+const WAITING: &str = include_str!("../queries/broker/waiting.sql");
 const AS_BROKER: &str = include_str!("../queries/broker/append.sql");
 const AS_SCHEDULER: &str = include_str!("../queries/event_log/append.sql");
 
@@ -203,6 +211,14 @@ impl Broker {
         token: &TokenDigest,
     ) -> StoreResult<Vec<BrokerMessage>> {
         let mut tx = self.pool.begin().await?;
+        // An access whose run was never asked for, or is forgotten, would keep the messages it was
+        // handed from this one until it is swept.
+        sqlx::query(include_str!("../queries/broker/replace.sql"))
+            .bind(&grant.ticket.repo.forge.0)
+            .bind(&grant.ticket.repo.path)
+            .bind(issue(grant)?)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(include_str!("../queries/broker/open.sql"))
             .bind(&grant.run.0)
             .bind(&token[..])
@@ -213,7 +229,7 @@ impl Broker {
             .bind(issue(grant)?)
             .execute(&mut *tx)
             .await?;
-        let unread = unread(&mut tx, grant).await?;
+        let unread = unread(&mut tx, WAITING, grant).await?;
         let handed: Vec<String> = unread.iter().map(|m| m.id.to_string()).collect();
         sqlx::query(include_str!("../queries/broker/hand.sql"))
             .bind(&grant.run.0)
@@ -253,7 +269,9 @@ impl Broker {
         Ok(())
     }
 
-    /// Deletes the accesses of the runs whose row is gone, or was never there; returns how many.
+    /// Deletes the accesses of the runs whose row is gone, or was never there, but those opened
+    /// less than a minute ago, whose run another instance may be about to ask for; returns how
+    /// many.
     ///
     /// # Errors
     ///
@@ -301,7 +319,10 @@ impl Broker {
             role: role_name(grant.role).to_owned(),
             text: text.to_owned(),
         };
-        let id = append(&mut tx, AS_BROKER, message).await?;
+        let id = match append(&mut tx, AS_BROKER, message).await {
+            Err(error) if refused(&error) => return Ok(Answer::Ended),
+            appended => appended?,
+        };
         tx.commit().await?;
         Ok(Answer::Done(id))
     }
@@ -319,10 +340,13 @@ impl Broker {
         if posted(&mut tx, &grant.run).await?.is_none() {
             return Ok(Answer::Ended);
         }
-        let unread = unread(&mut tx, grant).await?;
+        let unread = unread(&mut tx, UNREAD, grant).await?;
         if !unread.is_empty() {
             let read = reading(grant, unread.iter().map(|m| m.id).collect());
-            append(&mut tx, AS_BROKER, read).await?;
+            match append(&mut tx, AS_BROKER, read).await {
+                Err(error) if refused(&error) => return Ok(Answer::Ended),
+                appended => appended?,
+            };
         }
         tx.commit().await?;
         Ok(Answer::Done(unread))
@@ -349,6 +373,16 @@ impl Broker {
             tokio::time::sleep(TURN_POLL).await;
         }
     }
+}
+
+/// Whether the database refused the event: the run ended, or is being stopped, since it was looked
+/// up in the same transaction.
+fn refused(error: &StoreError) -> bool {
+    const CHECK_VIOLATION: &str = "44000";
+    let sqlx::Error::Database(error) = &error.0 else {
+        return false;
+    };
+    error.code().as_deref() == Some(CHECK_VIOLATION)
 }
 
 /// How many messages `run` posted, or `None` once it ended.

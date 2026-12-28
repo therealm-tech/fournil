@@ -112,7 +112,10 @@ pages it concerns explain the design it follows from.
   forges' own rules, branch protection and required checks, are what it still meets.
 - **A broker taken over speaks for the runs in flight.** Its database role reads the messages of every
   project with an author run in flight, in every workspace, and posts and reads in the name of any of
-  these runs, past the limits of one. It reaches no other event, no token, and nothing of a run that ended.
+  these runs, within the 10 messages of each but with no limit on what it says they read. It reaches no
+  other event, and the tokens by their SHA-256 alone; the process itself sees those the runs send it.
+- **A run left behind by a crash keeps its access to the broker** until another instance takes the instance
+  lock and ends it, when `fournil broker` serves it.
 - **Two publishers may do one command at once for some ten seconds**, when the first loses the
   database in the middle of it: the second starts it again at once, the first notices at its next
   sign of life. The ticket's next commands wait for the second alone, so a request the first had

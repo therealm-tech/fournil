@@ -46,7 +46,8 @@ CREATE INDEX event_log_read_by ON event_log (
 WHERE cloudevent ->> 'type' = 'tech.therealm.fournil.message.read';
 
 -- `SECURITY DEFINER`: whoever appends to the log needs no right on the messages. Nothing here casts
--- what an event holds, and a message that lacks a field is left out: neither fails an append.
+-- what an event holds, and a message that lacks a field, or whose fields no index could hold, is
+-- left out: none of these fails an append.
 CREATE FUNCTION event_log_keep_live_messages() RETURNS trigger LANGUAGE plpgsql
 SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp
 AS $$
@@ -81,7 +82,11 @@ BEGIN
         AND fact ->> 'repository' IS NOT NULL
         AND fact ->> 'issue' IS NOT NULL
         AND NEW.cloudevent ->> 'time' IS NOT NULL
-        AND fact ->> 'text' IS NOT NULL;
+        AND fact ->> 'text' IS NOT NULL
+        AND octet_length(concat(
+            p.project_id, fact ->> 'workspaceId', fact ->> 'forge', fact ->> 'repository',
+            fact ->> 'issue'
+        )) <= 2000;
     -- A ticket receives the 20 latest messages of the others in each project, so the 21st of one
     -- ticket reaches no one.
     DELETE FROM live_messages AS m
@@ -113,6 +118,10 @@ WHEN (
     )
 )
 EXECUTE FUNCTION event_log_keep_live_messages();
+
+-- A role that may execute a trigger function can put it on a temporary table of its own, and write
+-- there with the owner's rights whatever it feeds it. Every role may by default.
+REVOKE EXECUTE ON FUNCTION event_log_keep_live_messages() FROM public;
 
 -- The messages already in the log, by the same rules.
 WITH let_go AS (
@@ -186,7 +195,8 @@ WHERE
     place <= 20
     AND num_nulls(
         project_id, workspace_id, forge, repository_path, issue, posted_at, message
-    ) = 0;
+    ) = 0
+    AND octet_length(concat(project_id, workspace_id, forge, repository_path, issue)) <= 2000;
 
 -- The runs reach the broker, so its role reaches these views and no table: they show and take what
 -- concerns the runs in flight alone. `security_barrier` keeps a query from reading the rows they
@@ -274,6 +284,10 @@ DECLARE
     fact jsonb := NEW.cloudevent -> 'data';
     kind text := NEW.cloudevent ->> 'type';
 BEGIN
+    -- Any other level counts the messages on a snapshot older than the lock.
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'read committed only' USING ERRCODE = 'with_check_option_violation';
+    END IF;
     -- Locks the run until the event commits: its end, or the call to stop it, comes before the
     -- check or after the event, and two messages are never counted at once.
     PERFORM 1 FROM runs AS r
@@ -298,7 +312,8 @@ BEGIN
             OR kind = 'tech.therealm.fournil.message.read'
             AND NOT fact ? 'workspaceId'
         )
-        AND octet_length(NEW.cloudevent::text) <= 65536
+        AND octet_length(NEW.cloudevent::text) <= 262144
+        AND NEW.cloudevent ->> 'time' ~ '^\d{4}-\d{2}-\d{2}T'
         AND pg_input_is_valid(NEW.cloudevent ->> 'time', 'timestamptz');
     IF NOT FOUND THEN
         RAISE EXCEPTION 'not an event of this run' USING ERRCODE = 'with_check_option_violation';
@@ -318,3 +333,5 @@ $$;
 CREATE TRIGGER broker_events_append
 INSTEAD OF INSERT ON broker_events
 FOR EACH ROW EXECUTE FUNCTION broker_events_append();
+
+REVOKE EXECUTE ON FUNCTION broker_events_append() FROM public;

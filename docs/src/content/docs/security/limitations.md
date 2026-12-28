@@ -112,7 +112,9 @@ pages it concerns explain the design it follows from.
   forges' own rules, branch protection and required checks, are what it still meets.
 - **A broker taken over speaks for the runs in flight.** Its database role reads the messages of every
   project with an author run in flight, in every workspace, and posts and reads in the name of any of
-  these runs, within the 10 messages of each but with no limit on what it says they read. It reaches no
+  these runs, within the 10 messages of each but with no limit on what it says they read. It can also hold
+  the row of such a run, which then ends or stops only once it lets go: each try of the scheduler gives up
+  after ten seconds. It reaches no
   other event, and the tokens by their SHA-256 alone; the process itself sees those the runs send it.
 - **A run left behind by a crash keeps its access to the broker** until another instance takes the instance
   lock and ends it, when `fournil broker` serves it.

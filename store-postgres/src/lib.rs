@@ -121,7 +121,12 @@ impl Database {
         if role.user == options.get_username() {
             return Err(DatabaseError::OwnerRole(component, role.user));
         }
-        let options = options.username(&role.user);
+        let mut options = options.username(&role.user);
+        if component == Component::Scheduler {
+            // The broker's role locks the row of a run as it logs its messages: taken over, it could
+            // hold one for good, and with it whoever stops or ends that run.
+            options = options.options([("lock_timeout", "10s")]);
+        }
         let pool = connect(options).await?;
         schema::check(&pool, &MIGRATOR)
             .await

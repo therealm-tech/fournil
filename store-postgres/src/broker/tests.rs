@@ -514,20 +514,23 @@ async fn refused(roles: &Roles, document: serde_json::Value) -> bool {
     matches!(&inserted, Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("44000"))
 }
 
-fn document(grant: &Grant) -> serde_json::Value {
-    let posted = MessagePosted {
+fn message(grant: &Grant) -> MessagePosted {
+    MessagePosted {
         ticket: (&grant.ticket).into(),
         workspace_id: Some(grant.workspace),
         projects: grant.projects.clone(),
         run_id: grant.run.0.clone(),
         role: "author".into(),
         text: "forged".into(),
-    };
+    }
+}
+
+fn document(grant: &Grant) -> serde_json::Value {
     let event = NewEvent::new(
         Source::Broker,
         jiff::Timestamp::now(),
         &Cause::start(),
-        posted,
+        message(grant),
     );
     serde_json::to_value(event.stored(EventId::generate())).unwrap()
 }
@@ -554,6 +557,8 @@ async fn lets_the_broker_s_role_log_nothing_but_messages_of_the_runs_in_flight(p
     too_long["data"]["text"] = "x".repeat(6145).into();
     let mut no_time = document(&author);
     no_time["time"] = "junk".into();
+    let mut endless = document(&author);
+    endless["time"] = "infinity".into();
     let mut reading_elsewhere = document(&author);
     reading_elsewhere["type"] = "tech.therealm.fournil.message.read".into();
     reading_elsewhere["data"]["workspaceId"] = Uuid::from_u128(2).to_string().into();
@@ -574,6 +579,7 @@ async fn lets_the_broker_s_role_log_nothing_but_messages_of_the_runs_in_flight(p
         ("another role", another_role),
         ("a text too long", too_long),
         ("a time that is none", no_time),
+        ("a time without end", endless),
         ("a reading of another workspace", reading_elsewhere),
     ];
 
@@ -593,6 +599,62 @@ async fn lets_the_broker_s_role_post_no_more_than_a_run_may(pool: PgPool) {
     }
 
     assert!(refused(&roles, document(&author)).await);
+}
+
+#[sqlx::test]
+async fn counts_the_messages_of_a_run_under_no_older_snapshot(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let author = grant("r1", 1);
+    roles.admit(&author).await;
+    let begin = "BEGIN ISOLATION LEVEL REPEATABLE READ";
+    let mut tx = roles.replica.pool.begin_with(begin).await.unwrap();
+
+    let posted = append(&mut tx, AS_BROKER, message(&author)).await;
+
+    assert!(matches!(&posted, Err(error) if super::refused(error)));
+}
+
+/// Whether `component` can put the trigger function `function` on a table of its own, where it
+/// would write with the owner's rights.
+async fn hijacks(pool: &PgPool, component: Component, function: &str) -> bool {
+    let role = as_component(pool, component).await;
+    let mut tx = role.begin().await.unwrap();
+    sqlx::query("CREATE TEMP TABLE bait (seq bigint, id uuid, cloudevent jsonb)")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let trigger = format!(
+        "CREATE TRIGGER hijack AFTER INSERT ON bait \
+         FOR EACH ROW EXECUTE FUNCTION public.{function}()"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(trigger))
+        .execute(&mut *tx)
+        .await
+        .is_ok()
+}
+
+#[sqlx::test]
+async fn lets_no_role_run_the_owner_s_trigger_functions_on_a_table_of_its_own(pool: PgPool) {
+    let functions: Vec<String> = sqlx::query_scalar(
+        "SELECT proname::text FROM pg_proc \
+         WHERE prosecdef AND pronamespace = 'public'::regnamespace ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        functions,
+        ["broker_events_append", "event_log_keep_live_messages"]
+    );
+
+    for component in Component::ALL {
+        for function in &functions {
+            assert!(
+                !hijacks(&pool, component, function).await,
+                "{component}: {function}"
+            );
+        }
+    }
 }
 
 #[sqlx::test]

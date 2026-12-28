@@ -10,6 +10,12 @@ impl Secret {
         Self(value.into())
     }
 
+    /// What stands for a credential in a value read back from a form that leaves it out.
+    #[must_use]
+    pub fn left_out() -> Self {
+        Self(String::new())
+    }
+
     #[must_use]
     pub fn expose(&self) -> &str {
         &self.0

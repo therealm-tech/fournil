@@ -34,7 +34,7 @@ sequenceDiagram
 
 ## A run's lease
 
-The scheduler opens a run's lease just before it starts the run: a row of `gateway_leases` with
+The scheduler opens a run's lease just before it asks for the run: a row of `gateway_leases` with
 the SHA-256 of the run's token, its model and the model's prices, its budget if it has one, and
 the provider's credential. It opens that credential with the private key of
 [`model_providers`](/reference/configuration/#model_providers), and seals it at once to the

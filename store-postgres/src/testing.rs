@@ -12,8 +12,19 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use domain::config::{Component, DatabaseConfig, RoleConfig};
+use domain::event::RunStarted;
+use domain::outcome::Role;
+use domain::ports::gateway::GatewayAccess;
+use domain::repo::RepoRef;
+use domain::run::{
+    Charge, CommitId, GitRemote, LeasedModel, MirrorSpec, Model, ModelApi, Prices, RunId, RunInput,
+    RunSpec, TargetSpec, TicketText, Usd, WorkspaceSpec,
+};
+use domain::secret::Secret;
+use domain::ticket::{IssueNumber, TicketId};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
+use uuid::Uuid;
 
 use crate::roles;
 
@@ -125,5 +136,78 @@ pub async fn drop_role(pool: &PgPool, user: &str) {
         .execute(pool)
         .await
         .unwrap();
+    }
+}
+
+/// An author run of `acme/shop#<issue>` that reads another repository, each of its three
+/// credentials a value of its own.
+#[must_use]
+pub fn run_spec(run: &str, issue: u64) -> RunSpec {
+    let remote = |name: &str, token: &str| GitRemote {
+        url: format!("https://github.com/acme/{name}.git"),
+        username: "x-access-token".into(),
+        token: Secret::new(token),
+    };
+    let shop = RepoRef::new("github", "acme/shop");
+    RunSpec {
+        run: RunId(run.into()),
+        ticket: TicketId {
+            repo: shop.clone(),
+            issue: IssueNumber(issue),
+        },
+        role: Role::Author,
+        model: LeasedModel {
+            id: Model("claude-opus-5-5".into()),
+            api: ModelApi::Anthropic,
+            prices: Some(Prices::flat(5.0, 25.0)),
+            gateway: GatewayAccess {
+                base_url: "http://127.0.0.1:4100/models/anthropic".into(),
+                token: Secret::new("gateway-token"),
+            },
+        },
+        budget: Some(Usd(5.0)),
+        charge: Charge {
+            workspace: Uuid::from_u128(1),
+            profile: None,
+            budget: None,
+        },
+        resume: None,
+        workspace: WorkspaceSpec {
+            target: TargetSpec {
+                repo: shop,
+                remote: remote("shop", "shop-token"),
+                base: CommitId("0123abc".into()),
+                checkout: "0123abc".into(),
+            },
+            mirrors: vec![MirrorSpec {
+                repo: RepoRef::new("github", "acme/billing"),
+                remote: remote("billing", "billing-token"),
+                head: CommitId("4567def".into()),
+                default_branch: "main".into(),
+                description: None,
+            }],
+        },
+        input: RunInput::Ticket(TicketText {
+            title: "Add a file".into(),
+            body: "Add f.txt.".into(),
+        }),
+        broker_project: None,
+    }
+}
+
+/// What the event log is to hold once the run of `spec` has started.
+#[must_use]
+pub fn announcement(spec: &RunSpec) -> RunStarted {
+    RunStarted {
+        ticket: (&spec.ticket).into(),
+        workspace_id: Some(spec.charge.workspace),
+        run_id: spec.run.0.clone(),
+        role: "author".into(),
+        model: spec.model.id.0.clone(),
+        base: spec.workspace.target.base.0.clone(),
+        resumed_session: None,
+        profile: None,
+        budget_id: None,
+        title: Some("Add a file".into()),
     }
 }

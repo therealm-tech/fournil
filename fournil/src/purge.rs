@@ -6,7 +6,7 @@ use std::future::Future;
 
 use domain::ports::PortResult;
 use domain::ports::artifacts::ArtifactStore;
-use domain::ports::runner::Runner;
+use domain::ports::runner::Runs;
 use domain::repo::RepoRef;
 use domain::run::{Manifest, RunId};
 use store_postgres::purges::{Purge, Purges};
@@ -23,17 +23,17 @@ pub trait Copies: Send + Sync {
 pub struct Purger<R, A, C> {
     purges: Purges,
     workspaces: Workspaces,
-    runner: R,
+    asked: R,
     artifacts: A,
     copies: C,
 }
 
-impl<R: Runner, A: ArtifactStore, C: Copies> Purger<R, A, C> {
-    pub fn new(purges: Purges, workspaces: Workspaces, runner: R, artifacts: A, copies: C) -> Self {
+impl<R: Runs, A: ArtifactStore, C: Copies> Purger<R, A, C> {
+    pub fn new(purges: Purges, workspaces: Workspaces, asked: R, artifacts: A, copies: C) -> Self {
         Self {
             purges,
             workspaces,
-            runner,
+            asked,
             artifacts,
             copies,
         }
@@ -50,9 +50,13 @@ impl<R: Runner, A: ArtifactStore, C: Copies> Purger<R, A, C> {
             }
         };
         for purge in pending {
-            if let Err(error) = self.erase(&purge).await {
-                warn!(purge = %purge.id, forge = purge.forge, repository = purge.path, %error, "cannot purge, trying again on the next tick");
-                continue;
+            match self.erase(&purge).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(error) => {
+                    warn!(purge = %purge.id, forge = purge.forge, repository = purge.path, %error, "cannot purge, trying again on the next tick");
+                    continue;
+                }
             }
             match self.purges.done(purge.id, now).await {
                 Ok(()) => info!(
@@ -66,14 +70,26 @@ impl<R: Runner, A: ArtifactStore, C: Copies> Purger<R, A, C> {
         }
     }
 
-    async fn erase(&self, purge: &Purge) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    /// Whether all the purge names is gone: a run still going is stopped first, and waited for
+    /// until a later tick.
+    async fn erase(&self, purge: &Purge) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let repo = RepoRef::new(&purge.forge, &purge.path);
-        let active = self.runner.list_active().await?;
-        let runs = self.runs(purge, &repo).await?;
-        for run in runs.iter().filter(|run| active.contains(run)) {
-            info!(%run, %repo, "the run's workspace is deleted, cancelling it");
-            self.runner.cancel(run).await?;
+        let mut going = false;
+        // Those of its other repositories too: one that starts copies the mirror of this one again.
+        for filed in self.asked.list().await? {
+            if filed.ended || filed.workspace != purge.workspace_id {
+                continue;
+            }
+            going = true;
+            if !filed.cancelling {
+                info!(run = %filed.run, %repo, "the run's workspace is deleted, cancelling it");
+                self.asked.cancel(&filed.run).await?;
+            }
         }
+        if going {
+            return Ok(false);
+        }
+        let runs = self.runs(purge, &repo).await?;
         for run in &runs {
             self.artifacts.erase(run).await?;
         }
@@ -86,7 +102,7 @@ impl<R: Runner, A: ArtifactStore, C: Copies> Purger<R, A, C> {
         if !held {
             self.copies.forget(&repo).await?;
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The runs the deleted workspace made on `repo` during the purge's stay.

@@ -5,7 +5,8 @@
 //! provider's kind and base URL or the forge's URL are the associated data, so that one copied
 //! to another row or another table, or left on a row whose kind or URL changed, does not open.
 //! A run's lease holds its provider's credential sealed the same way to the gateway's own
-//! public key, bound to the run and to its token.
+//! public key, bound to the run and to its token. What a runner needs to start a run is sealed
+//! the same way to the runner's own public key, bound to the run, its workspace and its ticket.
 
 mod legacy;
 #[cfg(test)]
@@ -36,6 +37,7 @@ type EncappedKey = <Kem as hpke::Kem>::EncappedKey;
 const INFO: &[u8] = b"fournil model credentials v2";
 const AAD_PREFIX: &[u8] = b"fournil-provider";
 const LEASE_AAD_PREFIX: &[u8] = b"fournil-gateway-lease";
+const RUN_AAD_PREFIX: &[u8] = b"fournil-run-spec";
 const CONNECTION_AAD_PREFIX: &[u8] = b"fournil-forge-connection";
 
 const PRIVATE_KEY_TAG: &str = "PRIVATE KEY";
@@ -111,6 +113,17 @@ pub struct LeaseBinding<'a> {
     pub token: &'a TokenDigest,
     pub kind: ProviderKind,
     pub base_url: Option<&'a str>,
+}
+
+/// The run a sealed spec starts, which its associated data names: one moved to another run,
+/// workspace or ticket does not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunBinding<'a> {
+    pub run: &'a str,
+    pub workspace: Uuid,
+    pub forge: &'a str,
+    pub path: &'a str,
+    pub issue: i64,
 }
 
 /// A credential sealed with HPKE, as the database keeps it.
@@ -213,6 +226,23 @@ impl SealingKey {
         credential: &Secret,
     ) -> Result<Sealed, CredentialError> {
         self.seal_for(&lease_associated_data(binding), credential)
+    }
+
+    /// Seals what a runner needs to start a run for `binding`, under a fresh ephemeral key.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::Seal`] when HPKE fails, which it does not with a valid public key.
+    ///
+    /// # Panics
+    ///
+    /// The system's random generator failed.
+    pub fn seal_run(
+        &self,
+        binding: RunBinding<'_>,
+        spec: &Secret,
+    ) -> Result<Sealed, CredentialError> {
+        self.seal_for(&run_associated_data(binding), spec)
     }
 
     fn seal_for(&self, aad: &[u8], credential: &Secret) -> Result<Sealed, CredentialError> {
@@ -327,6 +357,20 @@ impl OpeningKey {
         sealed: &Sealed,
     ) -> Result<Secret, CredentialError> {
         self.open_for(&lease_associated_data(binding), sealed)
+    }
+
+    /// Opens what a runner needs to start a run, sealed for `binding`.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::NoKey`] for one sealed to another public key,
+    /// [`CredentialError::Open`] for one sealed for another binding, or altered.
+    pub fn open_run(
+        &self,
+        binding: RunBinding<'_>,
+        sealed: &Sealed,
+    ) -> Result<Secret, CredentialError> {
+        self.open_for(&run_associated_data(binding), sealed)
     }
 
     fn open_for(&self, aad: &[u8], sealed: &Sealed) -> Result<Secret, CredentialError> {
@@ -532,6 +576,17 @@ fn lease_associated_data(binding: LeaseBinding<'_>) -> Vec<u8> {
         &base_url_bytes(binding.base_url),
     ]
     .concat()
+}
+
+/// Each name after its length, so that no two bindings share their bytes.
+fn run_associated_data(binding: RunBinding<'_>) -> Vec<u8> {
+    let mut data = [RUN_AAD_PREFIX, binding.workspace.as_bytes()].concat();
+    data.extend(binding.issue.to_be_bytes());
+    for name in [binding.run, binding.forge, binding.path] {
+        data.extend((name.len() as u64).to_be_bytes());
+        data.extend(name.as_bytes());
+    }
+    data
 }
 
 /// A byte saying whether there is a base URL, then the URL.

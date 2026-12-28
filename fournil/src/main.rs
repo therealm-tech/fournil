@@ -12,6 +12,7 @@ mod notifications;
 mod ports;
 mod publishing;
 mod purge;
+mod running;
 mod standalone;
 #[cfg(test)]
 mod testing;

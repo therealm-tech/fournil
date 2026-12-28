@@ -1,7 +1,8 @@
 use domain::budget::Usage;
 use domain::config::Component;
+use domain::event::{Cause, RunStarted};
 use domain::outcome::Role;
-use domain::ports::runner::MockRunner;
+use domain::ports::runner::{FiledRun, MockRuns};
 use domain::run::{Charge, CommitId, Model, RunId};
 use domain::ticket::{IssueNumber, TicketId};
 use jiff::{SignedDuration, Timestamp};
@@ -57,6 +58,8 @@ const ALL: [&str; 3] = ["ours", "legacy", "theirs"];
 /// was deleted at 2h; `beta` attached it at 3h when `held` and ran `theirs` at 4h. Every run left
 /// a transcript.
 struct World {
+    /// The deleted workspace.
+    acme: Uuid,
     database: Database,
     /// The database as the scheduler's role, which the purger runs as, reaches it.
     scheduler: Database,
@@ -103,6 +106,7 @@ impl World {
                 .unwrap();
         }
         Self {
+            acme,
             database,
             scheduler: Database::from_pool(scheduler),
             artifacts,
@@ -111,9 +115,9 @@ impl World {
 
     fn purger(
         &self,
-        runner: MockRunner,
+        runner: MockRuns,
         copies: MockCopies,
-    ) -> Purger<MockRunner, PgArtifactStore, MockCopies> {
+    ) -> Purger<MockRuns, PgArtifactStore, MockCopies> {
         Purger::new(
             self.scheduler.purges(),
             self.scheduler.workspaces(),
@@ -136,10 +140,10 @@ impl World {
     }
 }
 
-fn idle() -> MockRunner {
-    let mut runner = MockRunner::new();
+fn idle() -> MockRuns {
+    let mut runner = MockRuns::new();
     runner
-        .expect_list_active()
+        .expect_list()
         .returning(|| Box::pin(async { Ok(vec![]) }));
     runner
 }
@@ -153,20 +157,88 @@ fn copies(forgotten: usize) -> MockCopies {
     copies
 }
 
+/// A run of `workspace` whose engine has not started.
+fn starting(id: &str, workspace: Uuid) -> FiledRun {
+    let ticket = run(id, None, 1).ticket;
+    FiledRun {
+        run: RunId(id.into()),
+        workspace,
+        announcement: Some((
+            RunStarted {
+                ticket: (&ticket).into(),
+                workspace_id: Some(workspace),
+                run_id: id.into(),
+                role: "author".into(),
+                model: "m".into(),
+                base: "base".into(),
+                resumed_session: None,
+                profile: None,
+                budget_id: None,
+                title: None,
+            },
+            Cause::start(),
+        )),
+        ticket,
+        started_at: None,
+        announced: false,
+        cancelling: false,
+        ended: false,
+        failure: None,
+    }
+}
+
+fn asked(runs: Vec<FiledRun>) -> MockRuns {
+    let mut asked = MockRuns::new();
+    asked.expect_list().returning(move || {
+        let runs = runs.clone();
+        Box::pin(async move { Ok(runs) })
+    });
+    asked
+}
+
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn cancels_the_runs_the_deleted_workspace_has_going(pool: PgPool) {
+async fn cancels_the_runs_the_deleted_workspace_has_going_even_before_they_start(pool: PgPool) {
     let world = World::new(&pool, true).await;
-    let mut runner = MockRunner::new();
-    runner
-        .expect_list_active()
-        .returning(|| Box::pin(async { Ok(vec![RunId("ours".into()), RunId("theirs".into())]) }));
-    runner
-        .expect_cancel()
-        .with(eq(RunId("ours".into())))
+    let mut runs = asked(vec![
+        starting("new", world.acme),
+        starting("theirs", Uuid::nil()),
+    ]);
+    runs.expect_cancel()
+        .with(eq(RunId("new".into())))
         .times(1)
         .returning(|_| Box::pin(async { Ok(()) }));
 
-    world.purger(runner, copies(0)).purge(at(5)).await;
+    world.purger(runs, copies(0)).purge(at(5)).await;
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn erases_nothing_while_a_run_of_another_repository_may_copy_the_mirror(pool: PgPool) {
+    let world = World::new(&pool, true).await;
+    let mut going = starting("ours", world.acme);
+    going.ticket.repo = RepoRef::new("github", "acme/billing");
+    going.cancelling = true;
+
+    world
+        .purger(asked(vec![going]), copies(0))
+        .purge(at(5))
+        .await;
+
+    assert_eq!(world.kept().await, ALL);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn erases_nothing_while_a_run_of_the_deleted_workspace_goes(pool: PgPool) {
+    let world = World::new(&pool, true).await;
+    let mut going = starting("ours", world.acme);
+    going.cancelling = true;
+
+    world
+        .purger(asked(vec![going]), copies(0))
+        .purge(at(5))
+        .await;
+
+    assert_eq!(world.kept().await, ALL);
+    assert_eq!(world.database.purges().pending().await.unwrap().len(), 1);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -200,8 +272,8 @@ async fn erases_the_mirror_and_clone_of_a_repository_no_workspace_holds(pool: Pg
 async fn takes_a_purge_once(pool: PgPool) {
     let world = World::new(&pool, false).await;
     world.purger(idle(), copies(1)).purge(at(5)).await;
-    let mut untouched = MockRunner::new();
-    untouched.expect_list_active().never();
+    let mut untouched = MockRuns::new();
+    untouched.expect_list().never();
 
     world.purger(untouched, copies(0)).purge(at(6)).await;
 

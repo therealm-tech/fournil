@@ -31,12 +31,23 @@ pages it concerns explain the design it follows from.
   the workspaces of the runs the other has going. An instance notices it
   lost the lock at its next check, up to six seconds later: if the server ended its session and
   another instance took the lock in that window, both may start a run. An instance that takes
-  the lock over from another machine does not see the runs the other left going, and resumes
-  their sessions beside them.
+  the lock over from another machine ends the runs the other left going in the database and resumes
+  their sessions at once, while the other stops them within five seconds, or once it reaches the
+  database again. Until then, what such a run writes when it ends can outlive the deletion of its
+  workspace. An instance that lost the lock without knowing it yet can also end the runs of the one that
+  took it, which resumes them, a spec check or a review so stopped counting as an attempt.
+- **A run that never starts is asked for without end**, and costs no attempt. A ticket that was answered
+  then goes back and forth between `waiting-user` and `running`, which fills the issue's history, and
+  only the logs tell why.
+- **Four starts that hang hold back the others**, whatever their workspace: a fetch that stalls fails
+  after a minute, a TLS handshake after five, and only the logs tell.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
   workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
   event log, their agents' messages and questions included; the scheduler's reads every workspace's sealed model credentials and the bodies and comments of its tracked issues: what keeps
   one workspace from another's rows is the code of the component, not the database.
+- **The scheduler's role can start a run of its own.** It files the runs, so whoever holds it can seal
+  one to the runner's public key, with tokens it already has, and a run costs what its lease allows.
+  It cannot read those another filed, nor change where their tokens go.
 - **Any role of the database can stop the factory.** PostgreSQL puts no privilege on advisory
   locks: a component taken over, the web UI's included, can keep the event log's lock while its
   connection lasts. Each append then fails after a few seconds instead of hanging, so the tickets

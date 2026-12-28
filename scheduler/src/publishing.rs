@@ -9,7 +9,7 @@ use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequest, Repositories, Tickets};
 use domain::ports::gateway::ModelLeases;
-use domain::ports::runner::Runner;
+use domain::ports::runner::Runs;
 use domain::run::{CommitId, Manifest};
 use domain::ticket::TicketId;
 use tracing::{debug, warn};
@@ -36,7 +36,7 @@ fn mismatch(command: &Command) -> Error {
 impl<F, R, A, L, P, W, S, G> Scheduler<F, R, A, L, P, W, S, G>
 where
     F: Tickets + ChangeRequests + Repositories,
-    R: Runner,
+    R: Runs,
     A: ArtifactStore,
     L: EventLog,
     P: Publisher,

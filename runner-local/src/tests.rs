@@ -336,7 +336,7 @@ async fn run_to_end(runner: &TestRunner, artifacts: &PgArtifactStore, spec: RunS
 
 async fn wait_inactive(runner: &TestRunner, run: &RunId) {
     tokio::time::timeout(Duration::from_secs(30), async {
-        while runner.list_active().await.unwrap().contains(run) {
+        while runner.active().contains(run) {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -818,7 +818,7 @@ async fn lists_a_run_as_active_while_its_engine_runs(pool: PgPool) {
     let runner = fx.runner(LONG);
     runner.start(fx.spec("r1")).await.unwrap();
 
-    let active = runner.list_active().await.unwrap();
+    let active = runner.active();
 
     runner.shutdown().await;
     assert_eq!(active, [RunId("r1".into())]);
@@ -847,7 +847,7 @@ async fn stops_a_cancelled_run_and_everything_it_started(pool: PgPool) {
 
     let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
     assert_eq!(manifest.unwrap().end, Some(RunEnd::Cancelled));
-    assert_eq!(runner.list_active().await.unwrap(), []);
+    assert_eq!(runner.active(), []);
     let child = fx.read_out("r1", "child");
     let alive = Command::new("kill").args(["-0", &child]).status().unwrap();
     assert!(!alive.success(), "the agent's child {child} still runs");
@@ -876,7 +876,7 @@ async fn stops_its_engines_when_fournil_stops_and_leaves_them_to_resume(pool: Pg
     let manifest = manifest.unwrap();
     assert_eq!(manifest.end, None);
     assert_eq!(manifest.session, Some(SessionId("s1".into())));
-    assert_eq!(runner.list_active().await.unwrap(), []);
+    assert_eq!(runner.active(), []);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -1310,7 +1310,7 @@ async fn refuses_a_run_whose_repository_cannot_be_fetched(pool: PgPool) {
     let result = runner.start(spec).await;
 
     assert!(matches!(result, Err(PortError::Transient(_))));
-    assert_eq!(runner.list_active().await.unwrap(), []);
+    assert_eq!(runner.active(), []);
     assert_eq!(
         fx.artifacts.manifest(&RunId("r1".into())).await.unwrap(),
         None
@@ -1502,7 +1502,7 @@ async fn stores_the_session_as_the_engine_writes_it(pool: PgPool) {
     wait_recorded(&fx, "r1").await;
 
     let stored = fx.stored_session("r1").await;
-    let active = runner.list_active().await.unwrap();
+    let active = runner.active();
     runner.shutdown().await;
     assert_eq!(stored, "first\n");
     assert_eq!(active, [RunId("r1".into())]);

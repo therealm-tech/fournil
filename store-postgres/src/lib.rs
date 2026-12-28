@@ -20,6 +20,7 @@ pub mod profiles;
 pub mod providers;
 pub mod purges;
 pub mod roles;
+pub mod runs;
 pub mod schema;
 pub mod snapshots;
 pub mod stuck_alerts;
@@ -194,6 +195,11 @@ impl Database {
     #[must_use]
     pub fn commands(&self) -> commands::Commands {
         commands::Commands::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn runs(&self) -> runs::Runs {
+        runs::Runs::new(self.pool.clone())
     }
 
     #[must_use]

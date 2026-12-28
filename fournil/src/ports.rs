@@ -1,14 +1,14 @@
-//! The scheduler's own ports, served by the publisher's queue and the database, the runner it
-//! drives, which starts nothing while the instance lock is lost, and the puller's observations.
+//! The scheduler's own ports, served by the publisher's queue, the runs and the database, where it
+//! asks for nothing while the instance lock is lost, and the puller's observations.
 
 use domain::command::{Answer, Command};
-use domain::event::Cause;
+use domain::event::{Cause, RunStarted};
 use domain::observation::{Snapshot, TicketRecord};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
 use domain::ports::engine::Engine;
 use domain::ports::gateway::{GatewayAccess, Metered, ModelGateway, ModelLeases, Opening};
-use domain::ports::runner::Runner;
+use domain::ports::runner::{FiledRun, Runs};
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{RunId, RunSpec};
@@ -25,10 +25,9 @@ use uuid::Uuid;
 #[error("the instance lock is lost: another instance may hold it")]
 struct LockLost;
 
-/// The runner, refusing to start a run while the instance lock is lost: another instance may
-/// have taken it, and would start the same run. The runs' leases too, whose close would then cut
-/// the runs of that instance, and the publisher's queue, where it would withdraw what that
-/// instance filed.
+/// The runs, asking for none while the instance lock is lost: another instance may have taken it,
+/// and would start the same run. The runs' leases too, whose close would then cut the runs of that
+/// instance, and the publisher's queue, where it would withdraw what that instance filed.
 #[derive(Debug, Clone)]
 pub struct Leased<R> {
     guarded: R,
@@ -102,18 +101,34 @@ fn unavailable(error: StoreError) -> PortError {
     PortError::Transient(Box::new(error))
 }
 
-impl<R: Runner> Runner for Leased<R> {
-    async fn start(&self, spec: RunSpec) -> PortResult<()> {
+impl<R: Runs> Runs for Leased<R> {
+    async fn start(
+        &self,
+        spec: &RunSpec,
+        announcement: &RunStarted,
+        cause: &Cause,
+    ) -> PortResult<()> {
         self.check()?;
-        self.guarded.start(spec).await
-    }
-
-    async fn list_active(&self) -> PortResult<Vec<RunId>> {
-        self.guarded.list_active().await
+        self.guarded.start(spec, announcement, cause).await
     }
 
     async fn cancel(&self, run: &RunId) -> PortResult<()> {
+        self.check()?;
         self.guarded.cancel(run).await
+    }
+
+    async fn list(&self) -> PortResult<Vec<FiledRun>> {
+        self.guarded.list().await
+    }
+
+    async fn announced(&self, run: &RunId) -> PortResult<()> {
+        self.check()?;
+        self.guarded.announced(run).await
+    }
+
+    async fn forget(&self, run: &RunId) -> PortResult<()> {
+        self.check()?;
+        self.guarded.forget(run).await
     }
 }
 
@@ -175,16 +190,10 @@ impl scheduler::ports::StuckAlerts for StuckAlerts {
 mod tests {
     use std::time::Duration;
 
-    use domain::outcome::Role;
-    use domain::ports::gateway::GatewayAccess;
-    use domain::ports::runner::MockRunner;
-    use domain::run::{
-        Charge, CommitId, GitRemote, LeasedModel, Model, ModelApi, RunInput, TargetSpec,
-        TicketText, Usd, WorkspaceSpec,
-    };
-    use domain::secret::Secret;
-    use domain::ticket::IssueNumber;
+    use domain::ports::runner::MockRuns;
+    use domain::run::CommitId;
     use sqlx::PgPool;
+    use store_postgres::testing::{announcement, run_spec};
     use store_postgres::{Database, Heartbeat, InstanceLock};
     use tokio::sync::watch;
 
@@ -196,62 +205,18 @@ mod tests {
         timeout: Duration::from_secs(5),
     };
 
-    fn model() -> LeasedModel {
-        LeasedModel {
-            id: Model("claude-opus-5-5".into()),
-            api: ModelApi::Anthropic,
-            prices: Some(domain::run::Prices::flat(5.0, 25.0)),
-            gateway: GatewayAccess {
-                base_url: "http://127.0.0.1:4100/models/anthropic".into(),
-                token: Secret::new("fournil-run-token"),
-            },
-        }
+    async fn start(runs: &impl Runs) -> PortResult<()> {
+        let spec = run_spec("r1", 7);
+        let started = announcement(&spec);
+        runs.start(&spec, &started, &Cause::start()).await
     }
 
-    fn spec() -> RunSpec {
-        let repo = RepoRef::new("github", "acme/shop");
-        RunSpec {
-            run: RunId("r1".into()),
-            ticket: TicketId {
-                repo: repo.clone(),
-                issue: IssueNumber(7),
-            },
-            role: Role::Author,
-            model: model(),
-            budget: Some(Usd(5.0)),
-            charge: Charge {
-                workspace: uuid::Uuid::nil(),
-                profile: None,
-                budget: None,
-            },
-            resume: None,
-            workspace: WorkspaceSpec {
-                target: TargetSpec {
-                    repo,
-                    remote: GitRemote {
-                        url: "https://github.com/acme/shop.git".into(),
-                        username: "x-access-token".into(),
-                        token: Secret::new("forge-token"),
-                    },
-                    base: CommitId("0123abc".into()),
-                    checkout: "0123abc".into(),
-                },
-                mirrors: Vec::new(),
-            },
-            input: RunInput::Ticket(TicketText {
-                title: "Add a file".into(),
-                body: "Add f.txt.".into(),
-            }),
-            broker_project: None,
-        }
-    }
-
-    fn runner_starting(times: usize) -> MockRunner {
-        let mut runner = MockRunner::new();
+    fn runner_starting(times: usize) -> MockRuns {
+        let mut runner = MockRuns::new();
         runner
             .expect_start()
             .times(times)
-            .returning(|_| Box::pin(async { Ok(()) }));
+            .returning(|_, _, _| Box::pin(async { Ok(()) }));
         runner
     }
 
@@ -284,7 +249,7 @@ mod tests {
         let (_held, lease) = watch::channel(true);
         let runner = Leased::new(runner_starting(1), Lease::from(lease));
 
-        let started = runner.start(spec()).await;
+        let started = start(&runner).await;
 
         assert!(started.is_ok(), "{started:?}");
     }
@@ -294,7 +259,7 @@ mod tests {
         let lock = lost_lock(pool).await;
         let runner = Leased::new(runner_starting(0), lock.lease());
 
-        let started = runner.start(spec()).await;
+        let started = start(&runner).await;
 
         assert!(
             matches!(started, Err(PortError::Transient(_))),
@@ -310,7 +275,7 @@ mod tests {
         let command = Command::Changes {
             head: CommitId("0123abc".into()),
         };
-        let ticket = spec().ticket;
+        let ticket = run_spec("r1", 7).ticket;
 
         let asked = scheduler::ports::Publisher::ask(
             &guarded,
@@ -334,7 +299,7 @@ mod tests {
             .await
             .expect("the lock was never held again");
 
-        let started = runner.start(spec()).await;
+        let started = start(&runner).await;
 
         assert!(started.is_ok(), "{started:?}");
     }

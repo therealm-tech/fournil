@@ -165,17 +165,17 @@ sequenceDiagram
 
 ## Recovering from a crash
 
-The scheduler derives everything from the forge, the artifact store and the runner, so a restart
+The scheduler derives everything from the forge and the database, so a restart
 is an ordinary tick. Every transition sets the label first and acts after, and each state's
 handler does what its state needs when it finds it undone:
 
-- a run the runner still reports alive is reattached;
+- a run still going is waited for; those of a Fournil that stopped ended with it;
 - a `running` or `spec-check` ticket whose last run has no end resumes that run's session from
   the transcript in the artifact store, and one with no run at all starts one;
 - a `publishing` ticket whose bundle is complete is published again, which is idempotent;
 - a `review` ticket with no verdict since the author's last run starts a review, and a verdict
   is posted once.
 
-Leaving `waiting-user` is the one exception: the resumed run starts before the label moves, so
+Leaving `waiting-user` is the one exception: the resumed run is asked for before the label moves, so
 that the answers are never lost, and a `waiting-user` ticket whose last run is newer than its
 question moves its label on.

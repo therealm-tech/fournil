@@ -124,6 +124,7 @@ flowchart TB
   end
   runner["fournil runner<br/>several, one per run"]
   runs["run pods or containers"]
+  served["fournil gateway, fournil broker<br/>several of each, on any run"]
   db[("PostgreSQL")]
   forges -->|"poll"| puller
   puller -->|"snapshots"| db
@@ -131,6 +132,8 @@ flowchart TB
   db <-->|"commands, reports"| publisher
   db <-->|"runs, artifacts"| runner
   runner -->|"create, exec"| runs
+  runs -->|"model API, messages"| served
+  served <-->|"leases, messages"| db
   scheduler -->|"labels, comments"| forges
   publisher -->|"push, merge"| forges
 ```
@@ -141,13 +144,15 @@ flowchart TB
 | `fournil scheduler` | one works, the others wait for the [instance lock](/architecture/components/#the-instance-lock) | the private key of `[model_providers]`, the webhooks, pi |
 | `fournil publisher` | share the tickets | the private key of `[model_providers]`, a `state_dir` of its own |
 | `fournil runner` | share the runs | its own [private key](/reference/configuration/#runner), the engine's socket or the service account that starts the pods, a `state_dir` of its own |
-| `fournil controller` | as each of the first three | all of these |
+| `fournil gateway` | share the calls | its own [private key](/reference/command-line/#fournil-gateway) |
+| `fournil broker` | share the calls | nothing |
+| `fournil controller` | as each of the first three | what these three need |
 | `fournil ui` | [each serves everyone](/architecture/web-ui/#several-replicas) | the public key of `[model_providers]`, the session key, the login providers' secrets, the super admin's password, pi |
 
 `fournil runner` alone runs agents, in pods or containers, for the scheduler whose
 [`runner.public_key_file`](/reference/configuration/#runner) is its key's, and those runs call their model
-through [`fournil gateway`](/architecture/model-gateway/). They have no [broker](/architecture/broker/), which
-`fournil standalone` serves to its own runs.
+through [`fournil gateway`](/architecture/model-gateway/) and share facts through
+[`fournil broker`](/reference/command-line/#fournil-broker).
 
 A `fournil puller` or a `fournil publisher` beside a `fournil standalone` takes a part of its work. A
 `fournil runner` takes none: `fournil standalone` asks for its runs with a key it keeps in memory. A

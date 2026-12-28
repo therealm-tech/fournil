@@ -160,7 +160,7 @@ oldest run first. Four start at once, two of one workspace at most. A start that
 The runner then records there that the run started, that it ended, or why it never started.
 
 - **What a run starts from is sealed.** The row carries the run's whole specification, its git tokens
-  and its gateway token included, sealed to the runner's public key for that run, its workspace and
+  and its gateway and broker tokens included, sealed to the runner's public key for that run, its workspace and
   its ticket. The claim erases it, and so does whatever ends the run before that. `fournil standalone`
   draws the key pair at start-up and keeps it in memory; [runners apart](#the-runners) share one the
   operator writes.
@@ -198,7 +198,7 @@ runners: a session is resumed from the artifact store, on whichever runner claim
 
 What it holds is what it takes to start a run: the engine's socket or the right to create pods, exec in
 them and create their Secrets in the runs' namespace, and the private key that opens the runs asked for,
-each with its gateway token and URL and its git token, which
+each with its gateway and broker tokens and URLs, and its git token, which
 [reaches more than the run](/security/limitations/). It is given no key of a model provider, of a forge
 connection nor of the model gateway, and its [database role](#database-roles) reads none of their
 credentials, sealed or not.

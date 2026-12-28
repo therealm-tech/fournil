@@ -109,7 +109,7 @@ whatever the test suite says.
 - **A run has one runner at a time.** No runner changes the row of a run another claimed, and one the
   database has not answered for 15 seconds starts to stop its runs, before the scheduler, at 30, has their
   sessions resumed elsewhere.
-- **What a run starts from is readable by its runner alone.** Its git tokens and its gateway token
+- **What a run starts from is readable by its runner alone.** Its git tokens, its gateway token and its broker token
   cross the database sealed, for that run, its workspace and its ticket, to a key the database never
   holds, and are erased from the row once a runner claims it.
 - **A runner opens no sealed credential but what its runs start from.** `fournil runner` needs the key of

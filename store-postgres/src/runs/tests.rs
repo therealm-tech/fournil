@@ -161,6 +161,26 @@ async fn no_longer_wants_a_claimed_run_once_cancelled(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn renews_the_other_runs_while_the_row_of_one_is_held(pool: PgPool) {
+    let (runs, asked, _) = queue(&pool).await;
+    ask(&asked, &run_spec("r1", 7)).await.unwrap();
+    ask(&asked, &run_spec("r2", 8)).await.unwrap();
+    runs.claim(&[], &[]).await.unwrap();
+    runs.claim(&[], &[]).await.unwrap();
+    let mut holding = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM runs WHERE run_id = 'r1' FOR NO KEY UPDATE")
+        .execute(&mut *holding)
+        .await
+        .unwrap();
+
+    let mut held = runs.renew(&[r1(), RunId("r2".into())]).await.unwrap();
+
+    held.sort_by(|a, b| a.run.0.cmp(&b.run.0));
+    let renewed: Vec<_> = held.iter().map(|run| (&*run.run.0, run.renewed)).collect();
+    assert_eq!(renewed, [("r1", false), ("r2", true)]);
+}
+
+#[sqlx::test]
 async fn renews_on_another_connection_once_one_no_longer_answers(pool: PgPool) {
     let (runs, asked, _) = queue(&pool).await;
     ask(&asked, &run_spec("r1", 7)).await.unwrap();

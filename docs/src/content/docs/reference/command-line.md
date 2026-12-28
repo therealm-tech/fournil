@@ -93,10 +93,9 @@ without one of the two. It connects as the runner's role, and refuses to start u
 mirrors in a `state_dir` no other runner uses: it waits while another uses it. `SIGTERM` or `SIGINT`
 interrupts its runs, whose sessions are resumed on another runner, or on the next one started.
 
-:::caution[Its runs have no broker]
-The [broker](/architecture/broker/) is served by `fournil standalone` alone: the runs of a `fournil runner`
-neither read nor post the messages of their projects.
-:::
+Its runs reach their model through a [`fournil gateway`](#fournil-gateway) and the other agents through a
+[`fournil broker`](#fournil-broker): the scheduler refuses to start with `runner.public_key_file` while the
+runner's `broker` has a `listen`.
 
 ## `fournil publisher`
 

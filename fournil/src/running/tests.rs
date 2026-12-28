@@ -280,6 +280,7 @@ async fn keeps_a_run_the_database_said_it_holds() {
     let held = HeldRun {
         run: run.clone(),
         wanted: true,
+        renewed: true,
     };
     tokio::time::advance(LET_GO).await;
 
@@ -287,6 +288,23 @@ async fn keeps_a_run_the_database_said_it_holds() {
     following.let_go();
 
     assert!(!lost.is_cancelled());
+}
+
+#[tokio::test(start_paused = true)]
+async fn stops_a_run_whose_lease_stays_unrenewed() {
+    let (following, lost) = followed();
+    let run = RunId("r1".into());
+    let held = HeldRun {
+        run: run.clone(),
+        wanted: true,
+        renewed: false,
+    };
+    tokio::time::advance(LET_GO).await;
+
+    following.renewed(&[run], &[held], Instant::now());
+    following.let_go();
+
+    assert!(lost.is_cancelled());
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

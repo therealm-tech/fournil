@@ -364,8 +364,8 @@ A replica that remembered a run would make every other refuse it, so MCP's sessi
 protocol, are left out, and each call finds the run and the messages in PostgreSQL. The scheduler opens
 the access, as it opens the run's lease, in the place that decides what a run may reach: the broker, which
 the runs talk to, can then let no one in. A token holds as long as its run's row says the run goes on,
-so nothing has to revoke it. After a crash, the runs left behind keep theirs until another instance takes
-over and ends them. Views, rather than tables, are what the broker's role is granted: the
+so nothing has to revoke it. A run left behind by a crash keeps its own until the scheduler, or the instance
+that takes over from it, ends it. Views, rather than tables, are what the broker's role is granted: the
 event log holds every workspace's history, of which the broker needs the messages of the runs in
 flight.
 

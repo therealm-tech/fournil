@@ -1,6 +1,6 @@
 //! `fournil runner`: starts the runs a scheduler asks for in pods or in containers, one replica or
 //! several. It opens no provider's credential and no forge connection's: each run comes with a git
-//! token and a gateway token of its own. What it shares with `fournil standalone` is here too.
+//! token, and a gateway and a broker token of its own. What it shares with `fournil standalone` is here too.
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};

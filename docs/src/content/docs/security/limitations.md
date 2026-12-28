@@ -54,8 +54,6 @@ pages it concerns explain the design it follows from.
 - **A run cut off can write after its workspace is deleted.** What a runner that lost the database writes
   of its runs once it reaches it again can outlive the purge. It can also still write the manifest and the
   commits of a run the scheduler has already ended.
-- **The runs of `fournil runner` have no broker**: their agents neither read nor post the messages of
-  their projects. `fournil standalone` serves them to its own runs alone.
 - **A run's git token reaches more than the run.** It is the connection's own token on GitLab or with a
   GitHub personal access token, and with a GitHub App a token of an hour for every repository of the
   installation, with all the app's permissions. No agent gets it, but a runner taken over holds those of
@@ -98,7 +96,7 @@ pages it concerns explain the design it follows from.
 - **Any role of the database can stop the factory.** PostgreSQL puts no privilege on advisory
   locks: a component taken over, the web UI's included, can keep the event log's lock while its
   connection lasts. Each append then fails after a few seconds instead of hanging, so the tickets
-  still advance, slowly and with no history, while the broker refuses its messages, no start of a run
+  still advance, slowly and with no history, while the broker refuses its messages, a run whose agent keeps calling it can be interrupted, no start of a run
   is logged, so a run that is over stays in the runs asked for, and no alert goes out. It can also wake the readers for nothing; it can
   neither read nor change an event its grants leave out. The queue of notifications is the
   server's: any role of any of its databases that fills it makes the appends fail alike, and the scheduler
@@ -138,10 +136,12 @@ pages it concerns explain the design it follows from.
   project with an author run in flight, in every workspace, and posts and reads in the name of any of
   these runs, within the 10 messages of each but with no limit on what it says they read. It can also hold
   the row of such a run, which then ends or stops only once it lets go, and with it the runs a stopped
-  instance left, which are ended together: each try gives up after ten seconds, which its tick waits. It reaches no
+  instance left, which are ended together: each try gives up after ten seconds, which its tick waits. The runner
+  that follows it cannot renew it meanwhile, and stops it after 15 seconds. It reaches no
   other event, and the tokens by their SHA-256 alone; the process itself sees those the runs send it.
-- **A run left behind by a crash keeps its access to the broker** until another instance takes the instance
-  lock and ends it, when `fournil broker` serves it.
+- **A run left behind by a crash keeps its access to the broker** until the scheduler ends it, 30 seconds
+  after its runner last renewed it, or once another instance takes the instance lock when the scheduler
+  stopped too.
 - **Two publishers may do one command at once for some ten seconds**, when the first loses the
   database in the middle of it: the second starts it again at once, the first notices at its next
   sign of life. The ticket's next commands wait for the second alone, so a request the first had

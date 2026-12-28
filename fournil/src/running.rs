@@ -137,7 +137,9 @@ impl Following {
             };
             match held.iter().find(|held| held.run == *run) {
                 Some(held) => {
-                    followed.held_at = at;
+                    if held.renewed {
+                        followed.held_at = at;
+                    }
                     if !held.wanted {
                         followed.stop.cancel();
                     }
@@ -271,7 +273,12 @@ async fn hold(runs: &HeldRuns, following: &Following, woken: &Notify) -> Infalli
         if !asked.is_empty() {
             let at = Instant::now();
             match answered(runs.renew(&asked)).await {
-                Ok(held) => following.renewed(&asked, &held, at),
+                Ok(held) => {
+                    following.renewed(&asked, &held, at);
+                    if held.iter().any(|run| !run.renewed) {
+                        next = LOOK;
+                    }
+                }
                 Err(error) => {
                     warn!(error, "cannot show that the runs are still followed");
                     next = LOOK;

@@ -73,6 +73,8 @@ pub struct HeldRun {
     pub run: RunId,
     /// `false` once it was asked to stop.
     pub wanted: bool,
+    /// Whether its lease was: something else may hold its row at that moment.
+    pub renewed: bool,
 }
 
 /// The runs, as the scheduler asks for them: what each needs is sealed to the runners' key.
@@ -216,17 +218,19 @@ impl HeldRuns {
             Some(connection) => connection,
             None => crate::limited_options(&self.pool, BEAT).connect().await?,
         };
-        let held: Vec<(String, bool)> = sqlx::query_as(include_str!("../queries/runs/renew.sql"))
-            .bind(ids(runs))
-            .bind(self.runner)
-            .fetch_all(&mut connection)
-            .await?;
+        let held: Vec<(String, bool, bool)> =
+            sqlx::query_as(include_str!("../queries/runs/renew.sql"))
+                .bind(ids(runs))
+                .bind(self.runner)
+                .fetch_all(&mut connection)
+                .await?;
         *self.renewals() = Some(connection);
         Ok(held
             .into_iter()
-            .map(|(run, wanted)| HeldRun {
+            .map(|(run, wanted, renewed)| HeldRun {
                 run: RunId(run),
                 wanted,
+                renewed,
             })
             .collect())
     }

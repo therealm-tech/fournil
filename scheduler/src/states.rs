@@ -331,12 +331,7 @@ where
             _ => return self.answered_before_a_crash(tick, ticket, asker).await,
         };
         let Some(question) = comments::find_question(&ticket.comments, &asker.run) else {
-            let body = comments::question(&ticket.issue.author.login, questions, &asker.run);
-            self.ports
-                .forge
-                .comment(&ticket.issue.ticket, &body)
-                .await?;
-            return Ok(());
+            return self.post_questions(tick, ticket, asker, questions).await;
         };
         let replies = trust::trusted_replies(&ticket.issue, &ticket.comments, question.created_at);
         if !replies.is_empty() {
@@ -1280,18 +1275,28 @@ where
         run: &Manifest,
         questions: &[String],
     ) -> Result<(), Error> {
-        self.transition(tick, ticket, ticket.issue.state, trigger, Some(&run.run))
-            .await?;
-        // Asked already when the run that was to go on from the replies did not start: they still
-        // count, from the first question on.
         let since = self
             .ports
             .forge
             .comments(&ticket.issue.ticket, Some(run.started_at))
             .await?;
+        self.transition(tick, ticket, ticket.issue.state, trigger, Some(&run.run))
+            .await?;
+        // Asked already when the run that was to go on from the replies did not start: they still
+        // count, from the first question on.
         if comments::find_question(&since, &run.run).is_some() {
             return Ok(());
         }
+        self.post_questions(tick, ticket, run, questions).await
+    }
+
+    async fn post_questions(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        run: &Manifest,
+        questions: &[String],
+    ) -> Result<(), Error> {
         let body = comments::question(&ticket.issue.author.login, questions, &run.run);
         self.ports
             .forge

@@ -36,6 +36,9 @@ pages it concerns explain the design it follows from.
   database again. Until then, what such a run writes when it ends can outlive the deletion of its
   workspace. An instance that lost the lock without knowing it yet can also end the runs of the one that
   took it, which resumes them, a spec check or a review so stopped counting as an attempt.
+- **A run that never starts is asked for without end**, and costs no attempt. A ticket that was answered
+  then goes back and forth between `waiting-user` and `running`, which fills the issue's history, and
+  only the logs tell why.
 - **Four starts that hang hold back the others**, whatever their workspace: a fetch that stalls fails
   after a minute, a TLS handshake after five, and only the logs tell.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every

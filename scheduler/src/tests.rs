@@ -1433,6 +1433,11 @@ mod waiting_user {
                 comments::question("ada", &["Which currency?".into()], &RunId("asker".into()))
             )]
         );
+        assert!(calls.events.contains(&EventKind::from(QuestionsPosted {
+            ticket: (&ticket(1)).into(),
+            run_id: "asker".into(),
+            questions: vec!["Which currency?".into()],
+        })));
     }
 
     #[tokio::test]

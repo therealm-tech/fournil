@@ -125,7 +125,7 @@ operator has no key more to keep.
 
 The label of a ticket in `waiting-user` moves as soon as the run that answers is asked for, not once it
 started: a run that asks another question would otherwise end under the label of the first one, and
-nobody be told. When that run does not start, the last one of the ticket is the one that asked, so
+nobody be told. When that run ends with no manifest, the last one of the ticket is the one that asked, so
 the ticket goes back to its question by itself.
 
 ## The scheduler asks, and reads the answer later

@@ -155,6 +155,17 @@ async fn takes_passes_again_after_the_clock_is_set_back(pool: PgPool) {
     assert_eq!(fresh, [pass]);
 }
 
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn gives_a_pass_once_though_the_clock_is_set_back(pool: PgPool) {
+    let snapshots = snapshots(&pool).await;
+    let mut feed = fed(&snapshots).await;
+    feed.after = Some(Timestamp::UNIX_EPOCH);
+
+    let fresh = feed.next().await.unwrap();
+
+    assert_eq!(repositories(&fresh), 0);
+}
+
 #[tokio::test]
 async fn gives_nothing_when_the_database_does_not_answer() {
     let snapshots = Snapshots::new(store_postgres::testing::unreachable());

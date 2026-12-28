@@ -1,5 +1,6 @@
 //! Reads the forge and turns what it finds into observations.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -21,9 +22,12 @@ use tracing::{debug, warn};
 /// under way: the next pass starts with those left, so that none waits for ever.
 const FOLLOW_UP: Duration = Duration::from_secs(10);
 
-/// The most text a ticket may hold, its body, comments and change requests together: far more
+/// The most text a ticket may hold, its body and the answers to its questions together: far more
 /// than people write, and little enough that no ticket fills the memory or the database.
 const MAX_TEXT: usize = 4 * 1024 * 1024;
+
+/// The most text the changes requested on a pull request may hold together.
+const MAX_REVIEW: usize = 1024 * 1024;
 
 /// Where the puller keeps what it read, for the scheduler and the web UI.
 #[cfg_attr(test, mockall::automock)]
@@ -307,12 +311,14 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             pull_request = pull_request.as_ref().map(|p| p.url.as_str()),
             "observed"
         );
-        Ok(TicketObservation {
+        let mut observed = TicketObservation {
             issue,
             dependencies,
             comments,
             pull_request,
-        })
+        };
+        trim(&mut observed);
+        Ok(observed)
     }
 
     /// A tracked dependency is open by definition.
@@ -436,16 +442,42 @@ impl<F: Tickets + ChangeRequests> Asking<'_, F> {
     }
 }
 
+/// Leaves out of `observed` what the scheduler has no use for, so that nobody fills up a ticket
+/// that is not theirs: of an account whose answers do not count, only fournil's marker stays,
+/// which its own questions are found by. Requested changes are cut short, a maintainer's last,
+/// and never left out: that they were requested counts by itself.
+fn trim(observed: &mut TicketObservation) {
+    let issue = &observed.issue;
+    observed.comments.retain_mut(|comment| {
+        if issue.takes_answers_of(&comment.author) {
+            return true;
+        }
+        let marker = comment.marker().map(str::to_owned);
+        let kept = marker.is_some();
+        comment.body = marker.unwrap_or_default();
+        kept
+    });
+    let Some(pull_request) = &mut observed.pull_request else {
+        return;
+    };
+    let mut requests: Vec<_> = pull_request.change_requests.iter_mut().collect();
+    requests.sort_by_key(|request| Reverse(request.author.access));
+    let mut left = MAX_REVIEW;
+    let mut cut = false;
+    for comment in requests.into_iter().flat_map(|r| &mut r.comments) {
+        let end = comment.body.floor_char_boundary(left);
+        cut |= end < comment.body.len();
+        comment.body.truncate(end);
+        left -= end;
+    }
+    if cut {
+        warn!(ticket = %issue.ticket, max = MAX_REVIEW, "the requested changes hold too much text, cutting it short");
+    }
+}
+
 fn text_size(observed: &TicketObservation) -> usize {
-    let issue = observed.issue.title.len() + observed.issue.body.len();
     let comments = observed.comments.iter().map(|c| c.body.len());
-    let requested = observed
-        .pull_request
-        .iter()
-        .flat_map(|p| &p.change_requests)
-        .flat_map(|c| &c.comments)
-        .map(|c| c.body.len());
-    issue + comments.chain(requested).sum::<usize>()
+    observed.issue.title.len() + observed.issue.body.len() + comments.sum::<usize>()
 }
 
 fn is_closed(status: DependencyStatus) -> bool {
@@ -472,9 +504,11 @@ mod tests {
 
     use domain::event::{EventId, EventKind};
     use domain::observation::CiRecord;
-    use domain::outcome::Verdict;
+    use domain::outcome::{ReviewComment, Verdict};
     use domain::ports::event_log::MockEventLog;
-    use domain::ports::forge::{CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId};
+    use domain::ports::forge::{
+        ChangeRequest, CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId,
+    };
     use domain::run::{CommitId, GitRemote, RunId};
     use domain::ticket::{Access, Account, Comment, IssueNumber, TicketDraft};
     use mockall::predicate::eq;
@@ -839,6 +873,83 @@ mod tests {
                 .clone()
         });
         assert_eq!(comments, [vec![reply], vec![]]);
+    }
+
+    fn comment(login: &str, access: Access, body: &str) -> Comment {
+        Comment {
+            id: 1,
+            author: account(login, access),
+            body: body.into(),
+            created_at: now(),
+        }
+    }
+
+    fn account(login: &str, access: Access) -> Account {
+        Account {
+            login: login.into(),
+            access,
+        }
+    }
+
+    fn observed(comments: Vec<Comment>, change_requests: Vec<ChangeRequest>) -> TicketObservation {
+        let issue = issue(shop(), 1, TicketState::WaitingUser);
+        let pull_request = PullRequest {
+            change_requests,
+            ..pull_request(&issue.ticket)
+        };
+        TicketObservation {
+            issue,
+            dependencies: vec![],
+            comments,
+            pull_request: Some(pull_request),
+        }
+    }
+
+    fn change_request(access: Access, body: String) -> ChangeRequest {
+        ChangeRequest {
+            author: account("someone", access),
+            comments: vec![ReviewComment {
+                path: None,
+                line: None,
+                body,
+            }],
+            submitted_at: now(),
+        }
+    }
+
+    #[test]
+    fn keeps_the_answers_that_count_whatever_strangers_post() {
+        let answer = comment("maintainer", Access::Triage, "In euros.");
+        let flood = comment("stranger", Access::Read, &"a".repeat(MAX_TEXT));
+        let mut ticket = observed(vec![flood, answer.clone()], vec![]);
+
+        trim(&mut ticket);
+
+        assert_eq!(ticket.comments, [answer]);
+    }
+
+    #[test]
+    fn keeps_the_marker_alone_of_a_question_posted_without_access() {
+        let marker = "<!-- fournil:question run=1 -->";
+        let question = comment("fournil[bot]", Access::None, &format!("Which?\n{marker}"));
+        let mut ticket = observed(vec![question], vec![]);
+
+        trim(&mut ticket);
+
+        assert_eq!(ticket.comments[0].body, marker);
+    }
+
+    #[test]
+    fn cuts_short_what_a_stranger_requests_before_what_a_maintainer_does() {
+        let flood = change_request(Access::Read, "é".repeat(MAX_REVIEW));
+        let asked = change_request(Access::Write, "Rename it.".into());
+        let mut ticket = observed(vec![], vec![flood, asked.clone()]);
+
+        trim(&mut ticket);
+
+        let requests = ticket.pull_request.unwrap().change_requests;
+        assert_eq!(requests[1], asked);
+        assert!(requests[0].comments[0].body.len() <= MAX_REVIEW - "Rename it.".len());
     }
 
     #[tokio::test]

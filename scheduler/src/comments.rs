@@ -4,9 +4,7 @@
 use std::fmt::Write as _;
 
 use domain::run::RunId;
-use domain::ticket::Comment;
-
-const MARKER: &str = "<!-- fournil:";
+use domain::ticket::{COMMENT_MARKER as MARKER, Comment};
 
 fn question_marker(run: &RunId) -> String {
     format!("{MARKER}question run={run} -->")

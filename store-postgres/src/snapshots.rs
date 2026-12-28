@@ -4,6 +4,7 @@
 mod tests;
 
 use std::collections::BTreeSet;
+use std::io;
 
 use domain::event::Cause;
 use domain::observation::{RepositoryObservation, Snapshot};
@@ -30,16 +31,24 @@ struct SnapshotRow {
     observation: Option<Value>,
 }
 
+/// The most bytes a repository's row may hold. PostgreSQL refuses a `jsonb` over 256 MiB, and
+/// closes the connection on a message over 1 GiB, which would lose the whole pass.
+const MAX_DOCUMENT: usize = 200 * 1024 * 1024;
+
 /// The snapshots, on the pool of the database.
 #[derive(Debug, Clone)]
 pub struct Snapshots {
     pool: PgPool,
+    max_document: usize,
 }
 
 impl Snapshots {
     #[must_use]
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            max_document: MAX_DOCUMENT,
+        }
     }
 
     /// The time on the database's clock, the one the puller and the scheduler share wherever
@@ -83,12 +92,17 @@ impl Snapshots {
             } else {
                 document(&without_text(observed))?
             };
+            let size = size(&observation)?;
+            let fits = size <= self.max_document;
+            if !fits {
+                tracing::warn!(%repo, size, max = self.max_document, "the repository holds too much text, its tickets wait");
+            }
             let mut savepoint = tx.begin().await?;
             let row = Row {
                 repo,
                 snapshot,
                 cause: &cause,
-                observation: Some(observation),
+                observation: fits.then_some(observation),
             };
             match row.insert(&mut savepoint).await {
                 Ok(()) => savepoint.commit().await?,
@@ -218,6 +232,27 @@ fn without_text(observed: &RepositoryObservation) -> RepositoryObservation {
         repo: observed.repo.clone(),
         tickets: Vec::new(),
         unreadable: described.chain(observed.unreadable.clone()).collect(),
+    }
+}
+
+/// The bytes of `document` once written, counted without writing it.
+fn size(document: &Value) -> Result<usize, sqlx::Error> {
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, document)
+        .map_err(|error| sqlx::Error::Encode(error.into()))?;
+    Ok(count.0)
+}
+
+struct Count(usize);
+
+impl io::Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

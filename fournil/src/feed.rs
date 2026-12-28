@@ -5,6 +5,7 @@ mod tests;
 
 use std::time::Duration;
 
+use domain::event::Cause;
 use domain::observation::Snapshot;
 use jiff::Timestamp;
 use store_postgres::Lease;
@@ -32,6 +33,8 @@ pub struct Feed {
     after: Option<Timestamp>,
     /// Whether the last [`Feed::next`] gave a pass.
     gave: bool,
+    /// The last pass given. A clock set back would make it look new.
+    last: Option<Cause>,
 }
 
 impl Feed {
@@ -44,6 +47,7 @@ impl Feed {
             settle: SETTLE,
             after: None,
             gave: false,
+            last: None,
         };
         feed.wait_for_a_pass_after(Duration::ZERO).await;
         feed
@@ -60,20 +64,24 @@ impl Feed {
         if self.lease.was_lost() {
             self.after = None;
         }
-        let after = match self.after {
-            Some(after) => after,
-            None => *self.after.insert(self.snapshots.now().await?),
+        let after = if let Some(after) = self.after {
+            after
+        } else {
+            let now = self.snapshots.now().await?;
+            *self.after.insert(later(now, self.settle))
         };
-        let fresh = self.snapshots.after(after).await?;
+        let mut fresh = self.snapshots.after(after).await?;
+        fresh.retain(|pass| self.last.as_ref() != Some(&pass.cause));
         debug!(passes = fresh.len(), %after, "read what the puller kept");
-        if !fresh.is_empty() {
+        if let Some(pass) = fresh.last() {
+            self.last = Some(pass.cause.clone());
             self.gave = true;
             return Ok(fresh);
         }
         let now = self.snapshots.now().await?;
         // Moved back alone, for a clock set back: moved forward, it would leave out the pass
         // under way, and each one after it.
-        self.after = Some(after.min(now.saturating_add(self.settle).unwrap_or(now)));
+        self.after = Some(after.min(later(now, self.settle)));
         Ok(vec![Snapshot::empty(now)])
     }
 
@@ -87,13 +95,17 @@ impl Feed {
 
     async fn wait_for_a_pass_after(&mut self, delay: Duration) {
         self.after = match self.snapshots.now().await {
-            Ok(now) => Some(now.saturating_add(delay).unwrap_or(now)),
+            Ok(now) => Some(later(now, delay)),
             Err(error) => {
                 warn!(%error, "cannot read the database's clock, the next tick waits for a pass that starts after it");
                 None
             }
         };
     }
+}
+
+fn later(at: Timestamp, delay: Duration) -> Timestamp {
+    at.saturating_add(delay).unwrap_or(at)
 }
 
 /// Runs `prepare` then a `tick` on what `feed` gives: at once, each time the puller keeps a pass,

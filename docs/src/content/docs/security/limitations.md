@@ -47,6 +47,9 @@ pages it concerns explain the design it follows from.
   sees each pass of the puller up to a `timing.poll_interval` later.
 - **A closed ticket's title stays in the database** while a workspace holds its repository, with
   the rest of what the forge last said of it, unless the forge no longer has the issue.
+- **A ticket or a repository that holds too much text waits**, with a warning in the logs alone: a
+  ticket over 4 MiB, of its body and of the answers of its author and the maintainers, and a
+  repository over 200 MiB in all. The comments of anyone else do not count.
 - **What a run left is kept until its workspace is deleted.** Its manifest, its bundle, up to
   512 MiB, and its transcript, up to 256 MiB, stay in the database, which grows with each run, and
   in its backups: no setting makes them expire, and no quota keeps one workspace's agents from filling

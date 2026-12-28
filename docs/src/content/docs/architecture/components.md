@@ -67,12 +67,14 @@ unreachable, and an issue it cannot read unreadable: the scheduler leaves their 
 rather than taking them for untracked. A forge that rate-limits it is skipped until the next pass.
 
 Each pass ends in the database, as the snapshot the scheduler works from: a row of
-`repository_snapshots` per repository, with its tracked issues, their bodies, the comments of the
-tickets that wait for an answer and their pull requests. A pass replaces the snapshot of the one
+`repository_snapshots` per repository, with its tracked issues, their bodies, the answers to the
+tickets that wait for one and their pull requests. Of a comment whose author's answers do not count,
+only Fournil's hidden marker is kept. A pass replaces the snapshot of the one
 before. Of a repository no workspace holds, it keeps the numbers of the tracked issues alone, so that
 removing a label still stops a run left going there. Only the scheduler's role reads that table. A
-ticket whose body, comments and change requests exceed 4 MiB is unreadable, and a repository whose
-row the database refuses is unreachable: neither holds back another repository.
+ticket whose body and answers exceed 4 MiB is unreadable, the changes requested on a pull request
+are cut short past 1 MiB, and a repository whose row exceeds 200 MiB is unreachable: none holds back
+another repository.
 
 Once the snapshot is there, the puller keeps in the database, for the [web UI](/architecture/web-ui/#what-the-forges-said),
 what the forges said of each ticket of a repository a workspace holds: the title, the state, who

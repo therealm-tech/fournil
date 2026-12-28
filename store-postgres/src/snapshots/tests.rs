@@ -143,6 +143,21 @@ async fn keeps_the_ticket_ids_alone_of_a_repository_no_workspace_holds(pool: PgP
 }
 
 #[sqlx::test]
+async fn keeps_the_other_repositories_when_one_is_too_large(pool: PgPool) {
+    acme(&pool).await;
+    let mut snapshots = snapshots(&pool).await;
+    snapshots.max_document = 10_000;
+    let flooded = read(shop(), &"a".repeat(10_000));
+    let pass = taken(5, vec![flooded, read(billing(), "")]);
+    snapshots.keep(&pass).await.unwrap();
+
+    let kept = snapshots.after(at(0)).await.unwrap();
+
+    assert_eq!(kept[0].unreachable, [shop()]);
+    assert_eq!(kept[0].repositories, [read(billing(), "")]);
+}
+
+#[sqlx::test]
 async fn keeps_the_other_repositories_when_the_database_refuses_one(pool: PgPool) {
     acme(&pool).await;
     sqlx::query(

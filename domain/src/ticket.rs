@@ -247,6 +247,28 @@ pub struct Comment {
     pub created_at: jiff::Timestamp,
 }
 
+/// What starts the hidden marker each of fournil's own comments ends with.
+pub const COMMENT_MARKER: &str = "<!-- fournil:";
+
+impl Comment {
+    /// The last of fournil's markers in the comment. Anyone can copy one: it says nothing of
+    /// who wrote the comment.
+    #[must_use]
+    pub fn marker(&self) -> Option<&str> {
+        let marker = &self.body[self.body.rfind(COMMENT_MARKER)?..];
+        let end = marker.find("-->")? + "-->".len();
+        Some(&marker[..end])
+    }
+}
+
+impl Issue {
+    /// Whether `account` may answer the questions asked on the issue.
+    #[must_use]
+    pub fn takes_answers_of(&self, account: &Account) -> bool {
+        account.login == self.author.login || account.access.is_maintainer()
+    }
+}
+
 /// A ticket as the user's agent drafts it through `fournil mcp`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketDraft {

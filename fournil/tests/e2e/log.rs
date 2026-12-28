@@ -1,14 +1,14 @@
-//! What a `fournil standalone` recorded: the event log in its database, and the manifests of its
-//! runs in its state directory. The waits and the checks of every scenario read them through here.
-
-use std::path::Path;
+//! What a `fournil standalone` recorded in its database: the event log, and the manifests of its
+//! runs. The waits and the checks of every scenario read them through here.
 
 use domain::event::{
     Event, EventKind, Payload, QuestionsPosted, ReplyReceived, Ticket, TicketEscalated,
     TicketMoved, VerdictPosted,
 };
+use domain::ports::artifacts::ArtifactStore as _;
 use domain::ports::event_log::{EventHistory as _, Position};
 use domain::run::{Manifest, RunEnd};
+use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::event_log::PgEventLog;
 
 pub struct Log {
@@ -17,18 +17,16 @@ pub struct Log {
 }
 
 impl Log {
-    /// What fournil has written so far. A manifest it is still writing is left out.
-    pub async fn read(log: &PgEventLog, state_dir: &Path) -> Self {
+    /// What fournil has written so far.
+    pub async fn read(log: &PgEventLog, artifacts: &PgArtifactStore) -> Self {
         let (events, _) = log
             .since(Position::default(), EventKind::TYPES)
             .await
             .unwrap();
-        let runs = std::fs::read_dir(state_dir.join("artifacts/runs"))
-            .into_iter()
-            .flatten()
-            .filter_map(|run| std::fs::read_to_string(run.ok()?.path().join("manifest.json")).ok())
-            .filter_map(|text| serde_json::from_str(&text).ok())
-            .collect();
+        let runs = artifacts
+            .manifests_since(jiff::Timestamp::UNIX_EPOCH)
+            .await
+            .unwrap();
         Self { events, runs }
     }
 

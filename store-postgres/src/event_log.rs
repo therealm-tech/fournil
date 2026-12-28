@@ -14,6 +14,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgListener;
 
 use crate::accounts::StoreResult;
+use crate::storable;
 
 /// The channel the table's trigger notifies.
 const CHANNEL: &str = "fournil_event_log";
@@ -170,20 +171,6 @@ fn stored(rows: Vec<(i64, String)>) -> Vec<StoredEvent> {
             document,
         })
         .collect()
-}
-
-/// The document without the NUL that PostgreSQL's `jsonb` refuses: one in what an agent wrote
-/// would keep the event out of the log.
-fn storable(value: Value) -> Value {
-    match value {
-        Value::String(text) if text.contains('\0') => Value::String(text.replace('\0', "\u{FFFD}")),
-        Value::Array(items) => items.into_iter().map(storable).collect(),
-        Value::Object(fields) => fields
-            .into_iter()
-            .map(|(name, value)| (name, storable(value)))
-            .collect(),
-        other => other,
-    }
 }
 
 impl EventLog for PgEventLog {

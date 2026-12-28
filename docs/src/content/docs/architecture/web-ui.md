@@ -12,7 +12,7 @@ It serves a public JSON API under `/api/v1`, its OpenAPI document at `/openapi.j
 reference at `/docs`, and a React single-page app, embedded in the binary, that reads only that
 API. Its sources are the event log, which it indexes in memory at start-up and then follows as it
 grows, for the history, the runs, their costs and the broker's messages; the artifact store, for
-the transcripts; and the database, for what the forges last said of the tickets. It calls no forge
+the transcripts; and what the forges last said of the tickets. All three are in the database. It calls no forge
 about them, and holds none of the credentials that `[forges]` names. The API pushes what changes as server-sent events, so a page follows a running
 transcript or the board without polling.
 
@@ -32,7 +32,7 @@ flowchart TB
   forges["forges"] -->|"every poll_interval"| puller["puller, in fournil standalone"]
   puller -->|"titles, states, pull requests, CI"| db
   db -->|"after each pass"| snapshot
-  artifacts[("artifact store")] -->|"transcripts"| api
+  db -->|"artifact store: transcripts"| api
   db[("PostgreSQL")] -->|"accounts, workspaces, providers, profiles"| api
   spa -->|"JSON, server-sent events"| api
   browser["browser"] --> spa
@@ -75,9 +75,9 @@ its last pass.
 
 ## Transcripts and updates
 
-A transcript is read from the run's engine state,
-`runs/<run>/engine/sessions/*/<time>_<session>.jsonl` with the session its manifest names, and every
-message becomes the input, the agent's text, a tool call or a tool result, as text the UI never
+A transcript is read from the [artifact store](/architecture/runs/#artifact-store), the file
+`sessions/*/<time>_<session>.jsonl` with the session the run's manifest names, from where the last
+read stopped, and every message becomes the input, the agent's text, a tool call or a tool result, as text the UI never
 interprets. Each message of the update stream carries the position of the stream as its id, the last
 event it went past and the transcript entries it sent, so a client reconnecting with `Last-Event-ID`
 resumes where it left off; a heartbeat every 15 seconds says how recent the index is.

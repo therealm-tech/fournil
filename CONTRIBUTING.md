@@ -257,7 +257,7 @@ and that its commits come back. They need Docker, and download the k3s image, ab
 the first run. `task test:kubernetes` creates the cluster when it is missing, builds the run image
 and imports it, applies [runner-kubernetes/manifests](runner-kubernetes/manifests/) and the
 fixtures of [runner-kubernetes/tests/cluster](runner-kubernetes/tests/cluster/), then runs the
-tests as fournil's service account. The cluster's kubeconfig is
+tests as fournil's service account, on the database `task db` starts. The cluster's kubeconfig is
 `target/k3d-fournil-test.kubeconfig`, never merged into `~/.kube/config`, and the tests refuse any
 other context:
 
@@ -274,7 +274,8 @@ the first run. `task test:docker` starts the host when it is missing, builds the
 loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
 in it: the runs' network filtered by [runner-docker/firewall.sh](runner-docker/firewall.sh), as
 [the Docker Compose guide](https://therealm-tech.github.io/fournil/modes/docker-compose/) sets it up, a
-network left unfiltered, a database and services of the host to probe.
+network left unfiltered, a database and services of the host to probe. The runs' artifacts go to
+the database `task db` starts.
 The tests refuse a Docker host without that unfiltered network:
 
 ```sh

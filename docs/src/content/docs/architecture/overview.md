@@ -25,11 +25,11 @@ flowchart TB
   forge <-->|"poll; push, PR, merge"| run["fournil standalone<br/>holds the forge credentials<br/>serves the web UI"]
   run -->|"starts: process, container or pod"| engine["engine: pi<br/>sandbox, no forge or model credential"]
   engine -->|"MCP over HTTP, run token"| run
-  engine -->|"bundle, manifest, transcript"| store[("state directory<br/>artifact store, mirrors")]
-  run -->|"read, write"| store
+  engine -->|"commits, transcript"| run
+  run -->|"read, write"| store[("state directory<br/>mirrors, workspaces")]
   engine -->|"model API, run token"| gateway["model gateway"]
   gateway -->|"workspace credential"| models["model providers"]
-  run -->|"instance lock, event log,<br/>runs' leases"| db[("PostgreSQL")]
+  run -->|"instance lock, event log,<br/>artifact store, runs' leases"| db[("PostgreSQL")]
   gateway -->|"check, reserve, charge"| db
   run -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
   browser["browser or API client"] -->|"HTTPS"| run

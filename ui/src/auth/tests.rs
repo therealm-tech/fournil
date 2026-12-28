@@ -107,8 +107,7 @@ impl Instance {
             .unwrap(),
         );
         auth.upsert_super_admin().await.unwrap();
-        let artifacts =
-            artifact_store_local::LocalArtifactStore::new(dir.path().join("artifacts")).unwrap();
+        let artifacts = Accounts::new(as_ui(&pool).await).artifacts();
         let state = AppState::new(
             config,
             Gate::Accounts(Arc::clone(&auth)),

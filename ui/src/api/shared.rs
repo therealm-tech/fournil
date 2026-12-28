@@ -47,6 +47,25 @@ impl PageQuery {
         }
     }
 
+    /// The positions of the items on the page, from 0.
+    #[must_use]
+    pub fn positions(self) -> std::ops::Range<u64> {
+        let per_page = u64::from(self.per_page.unwrap_or(DEFAULT_PER_PAGE));
+        let start = u64::from(self.page.unwrap_or(1).saturating_sub(1)) * per_page;
+        start..start + per_page
+    }
+
+    /// The page made of `items`, those at its positions among `total`.
+    #[must_use]
+    pub fn holding<T>(self, items: Vec<T>, total: u64) -> Page<T> {
+        Page {
+            items,
+            page: self.page.unwrap_or(1),
+            per_page: self.per_page.unwrap_or(DEFAULT_PER_PAGE),
+            total,
+        }
+    }
+
     /// The page the database answered, each item turned into what the API answers.
     pub fn answer<R, T>(
         self,

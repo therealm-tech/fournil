@@ -40,6 +40,7 @@ export const LIVE_KEYS = [
   "messages",
   "events",
   "costs",
+  "budgets",
 ] as const;
 
 function nextPage<Item>(last: Page<Item>): number | undefined {
@@ -104,8 +105,10 @@ export function useRepositories(projectName: string | undefined) {
   });
 }
 
-/** How many repositories the workspace holds, from a one-repository page. */
-export function useRepositoryCount() {
+type OneRepository = z.infer<typeof zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse>;
+
+/** The workspace's repositories, one of them only. */
+function useOneRepository<T>(select: (page: OneRepository) => T) {
   const { slug } = useWorkspace();
   return useQuery({
     queryKey: ["repositories", slug, "count"],
@@ -115,8 +118,18 @@ export function useRepositoryCount() {
         zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
         signal,
       ),
-    select: (page) => page.total,
+    select,
   });
+}
+
+/** How many repositories the workspace holds. */
+export function useRepositoryCount() {
+  return useOneRepository((page) => page.total);
+}
+
+/** The first of the workspace's repositories, `null` when it holds none. */
+export function useFirstRepository() {
+  return useOneRepository((page) => page.items[0] ?? null);
 }
 
 /** Looks a repository up by id among the project's. */

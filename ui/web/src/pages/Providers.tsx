@@ -141,7 +141,7 @@ function DeclaredModels({
 }
 
 /** The form that adds a provider; without `onCancel`, it has no Cancel button. */
-export function AddProvider({ onDone, onCancel }: { onDone: () => void; onCancel?: () => void }) {
+export function AddProvider({ onDone, onCancel }: { onDone?: () => void; onCancel?: () => void }) {
   const create = useCreateModelProvider();
   const [kind, setKind] = useState<ModelProviderKind>("anthropicApiKey");
   const [name, setName] = useState("");
@@ -159,7 +159,12 @@ export function AddProvider({ onDone, onCancel }: { onDone: () => void; onCancel
         ...(credential ? { credential } : {}),
         ...(openai ? { baseUrl: baseUrl.trim(), models: declared(models) } : {}),
       },
-      { onSuccess: onDone },
+      {
+        onSuccess: () => {
+          setCredential("");
+          onDone?.();
+        },
+      },
     );
   };
 

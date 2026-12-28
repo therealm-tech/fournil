@@ -44,7 +44,7 @@ describe("First sign-in guide", () => {
     renderAt("/", data);
 
     const steps = await screen.findByRole("list", { name: "Setup steps" });
-    expect(within(steps).getByText("Workspace").closest("li")).toHaveAttribute(
+    expect(within(steps).getByText("Your workspace").closest("li")).toHaveAttribute(
       "aria-current",
       "step",
     );
@@ -93,7 +93,7 @@ describe("First sign-in guide", () => {
 
     await user.click(await screen.findByRole("button", { name: "Next" }));
 
-    expect(await screen.findByRole("heading", { name: "Repository" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Attach a repository" })).toBeInTheDocument();
   });
 
   it("lets an instance admin attach a repository to the workspace", async () => {
@@ -131,25 +131,43 @@ describe("First sign-in guide", () => {
     expect(screen.queryByRole("button", { name: "Attach" })).not.toBeInTheDocument();
   });
 
-  it.each([
-    ["repository", "Model provider"],
-    ["provider", "Default models"],
-  ])("skips the %s step to the next one", async (step, next) => {
+  it("skips the repository to the models", async () => {
     const user = userEvent.setup();
-    renderAt(`/w/mara/setup?step=${step}`, withFreshWorkspace());
+    renderAt("/w/mara/setup?step=repository", withFreshWorkspace());
 
-    await user.click(await screen.findByRole("button", { name: "Skip" }));
+    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
 
-    expect(await screen.findByRole("heading", { name: next })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Models" })).toBeInTheDocument();
   });
 
-  it.each(["models", "budget"])("ends on the Board when the %s step is skipped", async (step) => {
+  it("ends on the Board when the models are skipped", async () => {
     const user = userEvent.setup();
-    renderAt(`/w/mara/setup?step=${step}`, withFreshWorkspace());
+    renderAt("/w/mara/setup?step=models", withFreshWorkspace());
 
-    await user.click(await screen.findByRole("button", { name: "Skip" }));
+    await user.click(await screen.findByRole("button", { name: "Skip for now" }));
 
     expect(await screen.findByRole("heading", { name: "Board" })).toBeInTheDocument();
+  });
+
+  it("takes a model provider, then offers its models", async () => {
+    const user = userEvent.setup();
+    renderAt("/w/mara/setup?step=models", withFreshWorkspace());
+    await user.type(await screen.findByLabelText("Name"), "anthropic");
+    await user.type(screen.getByLabelText("API key"), "a-test-key");
+
+    await user.click(screen.getByRole("button", { name: "Add provider" }));
+
+    expect(await screen.findByRole("combobox", { name: "Reviewer" })).toBeInTheDocument();
+  });
+
+  it("does not ask for a provider again when the saved one offers no model", async () => {
+    const data = withProvider("openaiCompatible");
+    for (const provider of data.modelProviders[FRESH] ?? []) provider.models = [];
+
+    renderAt("/w/mara/setup?step=models", data);
+
+    expect(await screen.findByText(/No provider offers a model/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add provider" })).not.toBeInTheDocument();
   });
 
   it("proposes haiku, opus and opus for an Anthropic provider", async () => {
@@ -174,31 +192,27 @@ describe("First sign-in guide", () => {
     );
   });
 
-  it("proposes a budget of $10 per ticket and $80 a day", async () => {
-    const user = userEvent.setup();
-    renderAt("/w/mara/setup?step=models", withProvider("anthropicApiKey"));
-
-    await user.click(await screen.findByRole("button", { name: "Save" }));
-
-    await screen.findByLabelText("Per day ($)");
-    expect(
-      ["Name", "Per ticket ($)", "Per day ($)"].map(
-        (label) => (screen.getByLabelText(label) as HTMLInputElement).value,
-      ),
-    ).toEqual(["default", "10", "80"]);
-  });
-
-  it("sets the defaults and creates no profile", async () => {
+  it("sets the defaults with neither budget nor profile", async () => {
     const user = userEvent.setup();
     const data = withProvider("anthropicApiKey");
     renderAt("/w/mara/setup?step=models", data);
-    await user.click(await screen.findByRole("button", { name: "Save" }));
 
     await user.click(await screen.findByRole("button", { name: "Save and finish" }));
 
     expect(await screen.findByRole("heading", { name: "Board" })).toBeInTheDocument();
-    expect(data.defaults[FRESH]?.budget).toMatchObject({ name: "default", perTicketUsd: 10 });
+    expect(data.defaults[FRESH]?.attempts).toBe(4);
+    expect(data.defaults[FRESH]?.budget ?? null).toBeNull();
+    expect(data.budgets[FRESH] ?? []).toEqual([]);
     expect(data.profiles[FRESH] ?? []).toEqual([]);
+  });
+
+  it("says where to put the first label", async () => {
+    const data = withFreshWorkspace();
+    data.holders[repositoryId("infra")] = FRESH;
+
+    renderAt("/w/mara/setup?step=models", data);
+
+    expect(await screen.findByText(/on an issue of/)).toHaveTextContent("fournil::ready");
   });
 
   it("resumes at the first step whose thing the workspace lacks", async () => {
@@ -207,6 +221,6 @@ describe("First sign-in guide", () => {
 
     renderAt("/w/mara/setup", data);
 
-    expect(await screen.findByRole("heading", { name: "Model provider" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Models" })).toBeInTheDocument();
   });
 });

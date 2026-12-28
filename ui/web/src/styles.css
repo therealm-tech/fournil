@@ -629,6 +629,17 @@ button {
   gap: var(--space-3);
 }
 
+.filters > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+}
+
+form > p {
+  margin: 0;
+  max-width: 75ch;
+}
+
 .filters .picker-slot {
   flex: 2 1 20rem;
   min-width: 0;
@@ -642,7 +653,8 @@ button {
   flex: 1 1 12rem;
 }
 
-.field.fit {
+.field.fit,
+.stack-l > .field {
   flex: none;
 }
 
@@ -1799,6 +1811,8 @@ details.detail summary {
 /* Tables */
 
 .scroll {
+  /* Without it, a visually hidden header at the right of a wide table widens the page. */
+  position: relative;
   overflow-x: auto;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1912,6 +1926,14 @@ fieldset.field legend {
 }
 
 /* First sign-in guide */
+
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+}
 
 .setup {
   display: flex;

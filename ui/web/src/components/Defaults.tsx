@@ -10,7 +10,14 @@ import {
   termsDraft,
   termsRequest,
 } from "../models";
-import { type Choice, ModelFailure, ModelSelect, TermsFields } from "./models";
+import {
+  type Choice,
+  ModelFailure,
+  ModelSelect,
+  TermsFields,
+  Unpriced,
+  unpricedModel,
+} from "./models";
 
 export type RoleModels = Partial<Record<ModelRole, ModelChoiceRequest>>;
 
@@ -63,20 +70,17 @@ export function DefaultModelFields({
   onChange: (models: RoleModels) => void;
 }) {
   return (
-    <fieldset className="stack-l">
-      <legend>Models</legend>
-      <div className="filters">
-        {MODEL_ROLES.map((role) => (
-          <ModelSelect
-            key={role}
-            label={ROLE_LABELS[role]}
-            choices={choices}
-            value={models[role]}
-            onChange={(choice) => onChange({ ...models, [role]: choice })}
-          />
-        ))}
-      </div>
-    </fieldset>
+    <div className="filters">
+      {MODEL_ROLES.map((role) => (
+        <ModelSelect
+          key={role}
+          label={ROLE_LABELS[role]}
+          choices={choices}
+          value={models[role]}
+          onChange={(choice) => onChange({ ...models, [role]: choice })}
+        />
+      ))}
+    </div>
   );
 }
 
@@ -91,6 +95,7 @@ export function DefaultsForm({
   const [models, setModels] = useState(() => initialModels(current, choices));
   const [terms, setTerms] = useState(() => termsDraft(current));
   const [saved, setSaved] = useState(false);
+  const unpriced = terms.budgetId ? unpricedModel(Object.values(models), choices) : undefined;
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -104,9 +109,13 @@ export function DefaultsForm({
     <form className="stack-l" onSubmit={submit}>
       <DefaultModelFields choices={choices} models={models} onChange={setModels} />
       <TermsFields draft={terms} onChange={setTerms} />
-      <p className="meta">For tickets without a profile label.</p>
+      {unpriced ? <Unpriced model={unpriced} /> : null}
       <span className="row">
-        <button type="submit" className="button primary" disabled={save.isPending}>
+        <button
+          type="submit"
+          className="button primary"
+          disabled={save.isPending || unpriced !== undefined}
+        >
           Save
         </button>
         {saved ? <span role="status">Saved</span> : null}

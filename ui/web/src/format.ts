@@ -85,6 +85,11 @@ export function startOfToday(now: Date): string {
   return start.toISOString();
 }
 
+/** "$3" or "$2.50": a limit, without the cents nobody set. */
+export function limit(usdValue: number): string {
+  return usd(usdValue).replace(/\.00$/, "");
+}
+
 /** Midnight UTC, `days` days before today's. */
 export function startOfDaysAgo(days: number, now: Date): string {
   const start = new Date(startOfToday(now));

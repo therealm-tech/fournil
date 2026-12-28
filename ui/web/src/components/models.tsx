@@ -8,6 +8,7 @@ import type {
   ModelResponse,
 } from "../api/types";
 import { describeBudget, priced, type TermsDraft } from "../models";
+import { WorkspaceLink } from "../workspace";
 import { minutes } from "./Login";
 import { Failure } from "./states";
 
@@ -137,8 +138,31 @@ export function TermsFields({
           ))}
         </select>
       </div>
+      <WorkspaceLink to="/budget">Manage budgets</WorkspaceLink>
       {budgets.error ? <Failure error={budgets.error} /> : null}
     </div>
+  );
+}
+
+/** The first of `models` without a price, which a budget cannot count. */
+export function unpricedModel(
+  models: readonly (ModelChoiceRequest | null | undefined)[],
+  choices: readonly Choice[],
+): string | undefined {
+  return choices.find(
+    ({ provider, model }) =>
+      !priced(model) &&
+      models.some((choice) => choice?.providerId === provider.id && choice.model === model.id),
+  )?.model.id;
+}
+
+/** Why a form cannot be saved with a budget. */
+export function Unpriced({ model }: { model: string }) {
+  return (
+    <p className="error" role="alert">
+      {model} has no price. <WorkspaceLink to="/providers">Add its price</WorkspaceLink>, or leave
+      the budget unlimited.
+    </p>
   );
 }
 

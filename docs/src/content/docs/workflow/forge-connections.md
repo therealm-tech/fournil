@@ -143,7 +143,7 @@ found. Without `model_providers.private_key_file`, no token is opened and none i
 
 A connection whose token expires within 14 days, then within 3, gets one
 `tech.therealm.fournil.connection.expiring` event each time, from `/fournil/puller`, which the
-[notifier](/architecture/components/#notifier) posts to the chat webhooks; a renewed token, or a
+[notifier](/architecture/components/#notifier) posts to the workspace's webhooks; a renewed token, or a
 new expiry, starts them again. The UI shows owners and admins, on the board, which connections
 are unusable or expire within 14 days.
 
@@ -161,7 +161,7 @@ A GitHub App goes before a token, then the oldest connection first. The reposito
 settings, its tickets and their attempts, and its runs go on. Fournil then acts on the forge as the
 other connection's account, and says so with one
 `tech.therealm.fournil.connection.replaced` event for each pair of connections, which the
-[notifier](/architecture/components/#notifier) posts to the operator's chat webhooks. A connection that serves
+[notifier](/architecture/components/#notifier) posts to the workspace's webhooks. A connection that serves
 again does not take its repositories back.
 
 ```mermaid

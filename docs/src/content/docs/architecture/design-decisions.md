@@ -500,19 +500,30 @@ reach, never what a team spends. `fournil standalone` refuses a file that still 
 `[budgets]`, naming the workspace's *Profiles* page, rather than running on settings it would
 otherwise ignore.
 
+## Webhooks belong to the workspace
+
+A workspace's messages quote its tickets, its agents' questions and its budgets: posted to a chat of the
+operator's, they would show one team's work to everyone in that chat. Each workspace has its own
+webhooks, and an event goes to those of the workspace it concerns alone.
+
+A URL typed by a workspace admin is one Fournil's server calls, so it is held to the hosts of the chat it
+names, which nobody inside the operator's network can serve, or to those the operator lists.
+Fournil posts a first message before it saves a URL, which catches a wrong one while the person who has
+the right one is there.
+
 ## Credentials are sealed to a public key
 
 The web UI seals a credential when a team adds it, and only the roles that use it open it: the
-scheduler a model credential, to start a run, and it, the puller and the publisher a forge
+scheduler a model credential, to start a run, and a webhook's URL, to post to it; it, the puller and the publisher a forge
 connection's, to reach the forge. Sealing to a public key gives each the key it needs: the UI's code, which
 every signed-in person reaches, can replace a credential and is given no key that reads the stored
 ones, and a copy of the database
 whose credentials are all sealed to the public key opens with nothing short of the private key.
 
-One key pair serves model and forge credentials. A second one for the forges would keep a puller or a
+One key pair serves model credentials, forge credentials and webhook URLs. A second one for the forges would keep a puller or a
 publisher from holding a key that opens model credentials, at the price of one more pair for every
 operator to make, mount and rotate, whether or not their roles run apart. The database's grants
-separate them instead: neither role reads a model provider's row
+separate them instead: neither role reads a model provider's row, nor a webhook's
 ([Limitations](/security/limitations/)).
 
 HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) is the standard for one message

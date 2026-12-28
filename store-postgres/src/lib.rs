@@ -1,8 +1,8 @@
 //! fournil's PostgreSQL database: the connection the operator configures, the migrations
 //! `fournil migrate` applies and the role each component connects as, the lock that keeps a
 //! single scheduler active, the accounts of the people who sign in to `fournil ui`, their
-//! workspaces, each workspace's model providers, defaults and profiles, its forge connections and
-//! repositories, the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the
+//! workspaces, each workspace's model providers, defaults and profiles, its forge connections,
+//! webhooks and repositories, the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the
 //! forges last said of each ticket and of each repository, what the scheduler asks of the
 //! publishers, the event log, what each run left, the leases of the runs in flight at the model
 //! gateway, their accesses to the broker, and what the UI's replicas count together.
@@ -25,6 +25,7 @@ pub mod providers;
 pub mod pullers;
 pub mod purges;
 pub mod repositories;
+pub mod resealing;
 pub mod roles;
 pub mod runs;
 pub mod schema;
@@ -34,6 +35,7 @@ pub mod stuck_alerts;
 pub mod testing;
 mod turns;
 pub mod wakeups;
+pub mod webhooks;
 pub mod workspaces;
 
 use std::io;
@@ -194,6 +196,11 @@ impl Database {
     #[must_use]
     pub fn connections(&self) -> connections::ForgeConnections {
         connections::ForgeConnections::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn webhooks(&self) -> webhooks::Webhooks {
+        webhooks::Webhooks::new(self.pool.clone())
     }
 
     #[must_use]

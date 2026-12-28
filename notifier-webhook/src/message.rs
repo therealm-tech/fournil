@@ -1,10 +1,10 @@
 use std::fmt::Write;
 
-use domain::config::ChatKind;
 use domain::event::{
     ConnectionExpiring, ConnectionReplaced, DailyBudgetExceeded, EventKind, QuestionsPosted,
     Spending, Ticket, TicketBudgetExceeded, TicketEscalated, TicketStuck,
 };
+use domain::webhook::ChatKind;
 use serde_json::{Value, json};
 
 /// Above this, a question or a reason is cut: the full text is on the issue.
@@ -14,7 +14,7 @@ const DISCORD_MAX_CHARS: usize = 2000;
 
 /// What a person reads in the chat, before any platform's formatting.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Message {
+pub struct Message {
     pub headline: String,
     /// Text that comes from an agent or the forge, escaped by each platform.
     pub details: Vec<String>,
@@ -22,14 +22,15 @@ pub(crate) struct Message {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Link {
+pub struct Link {
     pub label: &'static str,
     pub url: String,
 }
 
 impl Message {
     /// The message for an event a person must act on, `None` for any other.
-    pub(crate) fn of(kind: &EventKind) -> Option<Self> {
+    #[must_use]
+    pub fn of(kind: &EventKind) -> Option<Self> {
         let issue = |ticket: &Ticket, label| Some(issue_link(ticket, label));
         let message = match kind {
             EventKind::QuestionsPosted(QuestionsPosted {
@@ -93,6 +94,18 @@ impl Message {
             | EventKind::MessageRead(_) => return None,
         };
         Some(message.cut_details())
+    }
+
+    /// What proves a new webhook of the workspace named `workspace`.
+    #[must_use]
+    pub fn hello(workspace: &str) -> Self {
+        Self {
+            headline: format!(
+                "Fournil posts here what needs a person in the workspace {workspace}"
+            ),
+            details: Vec::new(),
+            link: None,
+        }
     }
 
     fn expiring(expiring: &ConnectionExpiring) -> Self {

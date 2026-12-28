@@ -36,7 +36,6 @@ pub fn operator(
             ci_timeout: Duration::from_mins(30),
             ..Timing::default()
         },
-        webhooks: Vec::new(),
         sensitive_paths: domain::config::default_sensitive_paths(),
         auth: AuthConfig::default(),
         model_providers: ModelProvidersConfig {

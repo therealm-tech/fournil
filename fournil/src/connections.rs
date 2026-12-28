@@ -6,8 +6,6 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashSet;
-use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use domain::config::AllowedHosts;
@@ -20,6 +18,7 @@ use store_postgres::credentials::Keyring;
 use tracing::{info, warn};
 
 use crate::forges::{Refusals, allows};
+use crate::resealing::ResealReport;
 
 /// How long a check holds before the forge is asked again.
 pub const CHECK_EVERY: Duration = Duration::from_hours(1);
@@ -41,8 +40,7 @@ pub struct ConnectionWatch<C, L> {
     log: L,
     refusals: Refusals,
     timeout: Duration,
-    /// The connections whose credential did not seal again, already reported.
-    reported: Mutex<HashSet<uuid::Uuid>>,
+    resealed: ResealReport,
 }
 
 impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
@@ -62,7 +60,7 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
             log,
             refusals,
             timeout: CHECK_TIMEOUT,
-            reported: Mutex::default(),
+            resealed: ResealReport::new("forge connections"),
         }
     }
 
@@ -88,7 +86,7 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
     /// longer serve, then gives the warnings due. It asks nothing of a forge.
     pub async fn watch(&self, now: jiff::Timestamp) {
         if let Some(keyring) = &self.keyring {
-            self.reseal(keyring).await;
+            self.resealed.log(self.connections.reseal(keyring).await);
         }
         self.replace_unusable(now).await;
         self.warn(now).await;
@@ -122,35 +120,6 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
             let event = NewEvent::new(Source::Puller, now, &Cause::start(), replaced(switch));
             if let Err(error) = self.log.append(&event).await {
                 warn!(%error, "cannot record that a forge connection was replaced");
-            }
-        }
-    }
-
-    /// Seals again to the current public key what a previous key sealed, so that a rotation
-    /// ends without a restart. A failure waits for the next tick.
-    async fn reseal(&self, keyring: &Keyring) {
-        let done = match self.connections.reseal(keyring).await {
-            Ok(done) => done,
-            Err(error) => {
-                warn!(%error, "cannot seal the forge credentials again");
-                return;
-            }
-        };
-        if done.resealed > 0 {
-            info!(
-                resealed = done.resealed,
-                "forge credentials sealed again to the public key"
-            );
-        }
-        let mut reported = self.reported.lock().unwrap_or_else(PoisonError::into_inner);
-        for unopened in done.unopened {
-            if reported.insert(unopened.connection) {
-                warn!(
-                    workspace = %unopened.workspace,
-                    connection = %unopened.connection,
-                    error = %unopened.error,
-                    "cannot seal a forge credential again to the public key"
-                );
             }
         }
     }

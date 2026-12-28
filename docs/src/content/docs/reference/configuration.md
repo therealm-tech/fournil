@@ -11,16 +11,17 @@ another. It says what Fournil may do and reach; how a team's tickets run, their 
 is each workspace's, set in the UI (see [Models and budgets](/use/models-and-budgets/)).
 
 - **Credentials stay in files** the configuration points to, never in the file itself: a key, a
-  token, a password, a client secret or a webhook URL is always a `*_file` key.
+  token, a password or a client secret is always a `*_file` key.
 - **An unknown key is refused**, and so is the file, so a typo never goes unnoticed.
-- **`[forges]`, `[projects]`, `[roles]` and `[budgets]` are refused** with a message naming the page
-  of the web UI that holds them: forge accounts, repositories, models and budgets belong to each
+- **`[forges]`, `[projects]`, `[roles]`, `[budgets]` and `[[webhooks]]` are refused** with a message
+  naming the page of the web UI that holds them: forge accounts, repositories, models, budgets and
+  webhooks belong to each
   [workspace](/use/workspaces/). A file that has them moves them to a workspace, then drops the
   sections.
 - **Durations** are written as `30s`, `10m`, `1h`, `7d`, or combined, `1h 30m`.
 
 In the tables below, a key is written as its path in the file: `.` between tables, `[]` after an
-array of tables (`[[webhooks]]`), and `<name>` for a table's named entries
+array of tables (`[[auth.login_providers]]`), and `<name>` for a table's named entries
 (`[database.roles.<name>]`). *Applies to* says which commands read the key and, for the runners and the
 engine, which of them it sets. `fournil controller` reads what `puller`, `scheduler` and `publisher`
 read.
@@ -76,8 +77,8 @@ The key the workspaces' credentials are sealed under. See
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `model_providers.public_key_file` | path | none | `standalone`, `ui` | The X25519 public key the workspaces' model credentials and forge connection credentials are sealed to, in PEM, as [`fournil key-pair`](/reference/command-line/#fournil-key-pair) writes it. It seals and cannot open. Without it, no provider with a credential and no forge connection can be added or changed. |
-| `model_providers.private_key_file` | path | none | `standalone`, `puller`, `scheduler`, `publisher` | The private key of `public_key_file`, in PEM (PKCS#8): the only key that opens the stored credentials. Without it, no run on a provider with a credential starts, and no forge connection serves its repositories. |
+| `model_providers.public_key_file` | path | none | `standalone`, `ui` | The X25519 public key the workspaces' model credentials, forge connection credentials and webhook URLs are sealed to, in PEM, as [`fournil key-pair`](/reference/command-line/#fournil-key-pair) writes it. It seals and cannot open. Without it, no provider with a credential, no forge connection and no webhook can be added or changed. |
+| `model_providers.private_key_file` | path | none | `standalone`, `puller`, `scheduler`, `publisher` | The private key of `public_key_file`, in PEM (PKCS#8): the only key that opens the stored credentials. Without it, no run on a provider with a credential starts, no forge connection serves its repositories, and no webhook gets a message. |
 | `model_providers.previous_private_key_files` | list of paths | none | `standalone`, `puller`, `scheduler`, `publisher` | The other private keys that open stored credentials during a [rotation](/operate/deploy/#rotating-the-credentials-key-pair): the next one, then the former one. Before each tick, the scheduler seals again to the current public key what they open. |
 | `model_providers.legacy_key_file` | path | none | `standalone`, `scheduler` | A symmetric key, 32 bytes or more read as they are, that model credentials are sealed under with AES-256-GCM. Before each tick, the scheduler seals again to the public key what it opens. Leave it out of the configuration of a `puller` or a `publisher`, which would read the file and has no use for it. |
 
@@ -102,7 +103,7 @@ records only the operator's own people create.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `allowed_hosts` | list of strings | none | `standalone`, `puller`, `scheduler`, `publisher`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. |
+| `allowed_hosts` | list of strings | none | `standalone`, `puller`, `scheduler`, `publisher`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. A [webhook](/use/workspaces/#webhooks) needs no entry on the hosts of Slack, Discord and Teams themselves. |
 
 ```toml
 allowed_hosts = ["gitlab.com", "*.git.internal.example", "llm.internal.example", "gpu.internal.example:8443"]
@@ -320,21 +321,6 @@ ci_timeout = "1h"
 reminder_interval = "24h"
 close_unanswered_after = "14d"
 stuck_after = "7d"
-```
-
-## `[[webhooks]]`
-
-The chat webhooks the [notifier](/architecture/components/#notifier) posts to.
-
-| Key | Type | Default | Applies to | Description |
-| --- | --- | --- | --- | --- |
-| `webhooks[].kind` | `slack`, `discord` or `teams` | required | `standalone`, `scheduler` | A text message for Slack and Discord, an Adaptive Card for a Teams Workflows webhook. |
-| `webhooks[].url_file` | path | required | `standalone`, `scheduler` | The webhook's URL, `https` only. A webhook URL grants posting, so it is a credential. |
-
-```toml
-[[webhooks]]
-kind = "slack"
-url_file = "/run/secrets/slack-webhook"
 ```
 
 ## `[auth]`

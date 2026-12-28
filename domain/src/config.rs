@@ -20,8 +20,6 @@ pub struct OperatorConfig {
     #[serde(default)]
     pub timing: Timing,
     #[serde(default)]
-    pub webhooks: Vec<Webhook>,
-    #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
     pub model_providers: ModelProvidersConfig,
@@ -750,26 +748,8 @@ fn stuck_after() -> Duration {
     Duration::from_hours(7 * 24)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum ChatKind {
-    Slack,
-    Discord,
-    Teams,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Webhook {
-    pub kind: ChatKind,
-    /// A webhook URL grants posting: it is read from a file like any credential.
-    pub url_file: PathBuf,
-}
-
-/// The workspaces' model providers and forge connections: the keys their credentials are sealed
-/// with.
+/// The workspaces' model providers, forge connections and webhooks: the keys their credentials are
+/// sealed with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]

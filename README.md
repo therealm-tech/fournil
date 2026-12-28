@@ -81,7 +81,8 @@ private_key_file = "/run/secrets/fournil-model-credentials.pem"
 super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil-admin" }
 ```
 
-Roles, models, budgets, repositories and sensitive paths belong to each workspace, set in the web UI.
+Roles, models, budgets, repositories, sensitive paths and webhooks belong to each workspace, set in the
+web UI.
 [`sensitive_paths`](https://therealm-tech.github.io/fournil/reference/configuration/#sensitive_paths)
 only sets the list a new workspace starts with.
 

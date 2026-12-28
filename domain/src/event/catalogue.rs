@@ -85,6 +85,15 @@ impl EventKind {
     /// story is a filter on the subject; otherwise the day or the connection.
     #[must_use]
     pub fn subject(&self) -> String {
+        match self.about() {
+            About::Ticket(ticket) => ticket.subject(),
+            About::Day { day, .. } => format!("budget/daily/{day}"),
+            About::Connection { id, .. } => format!("connection/{id}"),
+        }
+    }
+
+    #[must_use]
+    pub fn about(&self) -> About<'_> {
         match self {
             Self::TicketObserved(TicketObserved { ticket, .. })
             | Self::TicketMoved(TicketMoved { ticket, .. })
@@ -102,14 +111,26 @@ impl EventKind {
             | Self::AutoMergeDisabled(AutoMergeDisabled { ticket, .. })
             | Self::CiRestarted(CiRestarted { ticket, .. })
             | Self::MessagePosted(MessagePosted { ticket, .. })
-            | Self::MessageRead(MessageRead { ticket, .. }) => ticket.subject(),
-            Self::DailyBudgetExceeded(DailyBudgetExceeded { day, .. }) => {
-                format!("budget/daily/{day}")
-            }
-            Self::ConnectionExpiring(ConnectionExpiring { connection_id, .. })
-            | Self::ConnectionReplaced(ConnectionReplaced { connection_id, .. }) => {
-                format!("connection/{connection_id}")
-            }
+            | Self::MessageRead(MessageRead { ticket, .. }) => About::Ticket(ticket),
+            Self::DailyBudgetExceeded(DailyBudgetExceeded {
+                day, workspace_id, ..
+            }) => About::Day {
+                workspace: *workspace_id,
+                day: *day,
+            },
+            Self::ConnectionExpiring(ConnectionExpiring {
+                workspace_id,
+                connection_id,
+                ..
+            })
+            | Self::ConnectionReplaced(ConnectionReplaced {
+                workspace_id,
+                connection_id,
+                ..
+            }) => About::Connection {
+                workspace: *workspace_id,
+                id: *connection_id,
+            },
         }
     }
 
@@ -127,6 +148,22 @@ impl EventKind {
                 | Self::ConnectionReplaced(_)
         )
     }
+}
+
+/// What an event is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum About<'a> {
+    Ticket(&'a Ticket),
+    /// What a workspace spent that day.
+    Day {
+        workspace: Uuid,
+        day: jiff::civil::Date,
+    },
+    /// A workspace's forge connection.
+    Connection {
+        workspace: Uuid,
+        id: Uuid,
+    },
 }
 
 /// A ticket, as the top-level `forge`, `repository` and `issue` fields of an event's data.

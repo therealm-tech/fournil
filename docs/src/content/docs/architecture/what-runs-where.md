@@ -141,7 +141,7 @@ flowchart TB
 | Command | Replicas | Needs beside the database and the configuration |
 | --- | --- | --- |
 | `fournil puller` | share the workspaces | the private key of `[model_providers]` |
-| `fournil scheduler` | one works, the others wait for the [instance lock](/architecture/components/#the-instance-lock) | the private key of `[model_providers]`, the webhooks, pi |
+| `fournil scheduler` | one works, the others wait for the [instance lock](/architecture/components/#the-instance-lock) | the private key of `[model_providers]`, pi |
 | `fournil publisher` | share the tickets | the private key of `[model_providers]`, a `state_dir` of its own |
 | `fournil runner` | share the runs | its own [private key](/reference/configuration/#runner), the engine's socket or the service account that starts the pods, a `state_dir` of its own |
 | `fournil gateway` | share the calls | its own [private key](/reference/command-line/#fournil-gateway) |

@@ -400,6 +400,12 @@ impl Accounts {
         crate::connections::ForgeConnections::new(self.pool.clone())
     }
 
+    /// The workspaces' chat webhooks, on the same database.
+    #[must_use]
+    pub fn webhooks(&self) -> crate::webhooks::Webhooks {
+        crate::webhooks::Webhooks::new(self.pool.clone())
+    }
+
     /// The workspaces' defaults and profiles, on the same database.
     #[must_use]
     pub fn profiles(&self) -> crate::profiles::Profiles {

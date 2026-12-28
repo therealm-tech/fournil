@@ -12,7 +12,7 @@ use domain::config::{Component, OperatorConfig};
 use domain::observation::Snapshot;
 use engine_pi::{BinaryError, CatalogueError, Pi};
 use gateway::RunLeases;
-use notifier_webhook::WebhookNotifier;
+use notifier_webhook::ChatPoster;
 use scheduler::{Ports, Scheduler};
 use store_postgres::accounts::StoreError;
 use store_postgres::credentials::{KeyError, Keyring, OpeningKey};
@@ -27,6 +27,7 @@ use crate::feed::{Feed, SETTLE, schedule};
 use crate::forges::{Forges, Refusals, keyring};
 use crate::listing::{LOOK_EVERY, Listing};
 use crate::notifications::Notifications;
+use crate::notifier::WorkspaceNotifier;
 use crate::purge::Purger;
 use crate::run_keys::{RunKeyError, RunnersApart};
 use crate::ticking::reconcile;
@@ -48,8 +49,8 @@ pub enum SchedulingError {
     Prices(#[from] CatalogueError),
     #[error("cannot build the client that checks forge credentials")]
     ConnectionCheck(#[source] reqwest::Error),
-    #[error(transparent)]
-    Webhooks(#[from] notifier_webhook::LoadError),
+    #[error("cannot build the client that posts to the webhooks")]
+    Chat(#[source] reqwest::Error),
     #[error("cannot follow the event log")]
     EventLog(#[source] StoreError),
     #[error("cannot listen to what the pullers keep")]
@@ -97,7 +98,7 @@ impl Turn {
 ///
 /// # Errors
 ///
-/// A database it cannot reach, a key or a webhook it cannot read, or a pi binary
+/// A database it cannot reach, a key it cannot read, or a pi binary
 /// that is not found, does not start or cannot list its models.
 pub async fn scheduler(
     config: &OperatorConfig,
@@ -153,15 +154,14 @@ pub struct Scheduling {
     engine: Pi,
     keyring: Option<Keyring>,
     connection_check: ui::HttpConnectionCheck,
-    notifier: WebhookNotifier,
+    chat: ChatPoster,
     refusals: Refusals,
 }
 
 impl Scheduling {
     /// # Errors
     ///
-    /// A webhook it cannot read, or a pi binary that is not found, does not start or cannot list
-    /// its models.
+    /// A pi binary that is not found, does not start or cannot list its models.
     pub fn read(
         config: &OperatorConfig,
         keyring: Option<Keyring>,
@@ -172,7 +172,7 @@ impl Scheduling {
             keyring,
             connection_check: ui::HttpConnectionCheck::new()
                 .map_err(SchedulingError::ConnectionCheck)?,
-            notifier: WebhookNotifier::load(&config.webhooks)?,
+            chat: ChatPoster::new().map_err(SchedulingError::Chat)?,
             refusals: Refusals::default(),
         })
     }
@@ -237,7 +237,13 @@ impl Scheduling {
             runners,
         } = hands;
         let events = database.event_log();
-        let notifications = Notifications::new(events.clone(), self.notifier)
+        let notifier = WorkspaceNotifier::new(
+            database.clone(),
+            self.keyring.clone(),
+            config.allowed_hosts.clone(),
+            self.chat,
+        );
+        let notifications = Notifications::new(events.clone(), notifier)
             .await
             .map_err(SchedulingError::EventLog)?;
         let (listing, watch) = connection_loops(

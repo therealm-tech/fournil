@@ -736,3 +736,27 @@ async fn switches_and_deletes_a_workspace_without_blocking_each_other(pool: PgPo
         );
     }
 }
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn names_who_managed_a_repository_at_each_time(pool: PgPool) {
+    let (acme, _) = workspace(&pool, "acme").await;
+    let (globex, _) = workspace(&pool, "globex").await;
+    let (labs, _) = workspace(&pool, "labs").await;
+    attach(&pool, labs, &shop(), Usage::Context, at(1)).await;
+    attach(&pool, acme, &shop(), Usage::Managed, at(2)).await;
+    let repositories = Repositories::new(pool.clone());
+    sqlx::query("UPDATE workspace_repositories SET detached_at = $1 WHERE workspace_id = $2")
+        .bind(offset(at(4)))
+        .bind(acme)
+        .execute(&pool)
+        .await
+        .unwrap();
+    attach(&pool, globex, &shop(), Usage::Managed, at(6)).await;
+
+    let mut managers = Vec::new();
+    for hour in [1, 3, 5, 7] {
+        managers.push(repositories.manager_at(&shop(), at(hour)).await.unwrap());
+    }
+
+    assert_eq!(managers, [None, Some(acme), None, Some(globex)]);
+}

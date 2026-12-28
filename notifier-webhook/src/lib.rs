@@ -1,133 +1,124 @@
-//! Posts the events a person must act on to Slack, Discord and Teams incoming webhooks.
+//! Posts what a person must act on to Slack, Discord and Teams incoming webhooks.
 
 mod message;
 
-use std::path::{Path, PathBuf};
+use std::future::Future;
 use std::time::Duration;
 
-use domain::config::{ChatKind, Webhook};
-use domain::event::{Event, Payload};
-use domain::ports::notifier::Notifier;
+use domain::config::AllowedHosts;
 use domain::ports::{PortError, PortResult};
 use domain::secret::Secret;
-use reqwest::StatusCode;
+use domain::webhook::ChatKind;
+use reqwest::{StatusCode, Url};
 
-use crate::message::Message;
+pub use crate::message::{Link, Message};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Debug, thiserror::Error)]
-pub enum LoadError {
-    #[error("cannot read the webhook URL file {path}")]
-    Read {
-        path: PathBuf,
-        source: std::io::Error,
-    },
-    /// The file's content is a credential: it is never printed, even when invalid.
-    #[error("the webhook URL file {path} does not hold an https URL")]
-    NotHttps { path: PathBuf },
-    #[error("cannot build the HTTP client")]
-    Client(#[source] reqwest::Error),
+/// It never says the URL, which grants posting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ChatUrlError {
+    #[error("not a URL")]
+    Malformed,
+    #[error("only https:// URLs are allowed")]
+    NotHttps,
+    #[error("a URL with a user or a password is not allowed")]
+    Extra,
+    #[error("this is not an address of this chat, and the operator does not allow it")]
+    HostNotAllowed,
 }
 
-/// One chat webhook. Its URL grants posting, so it never prints.
-#[derive(Debug, Clone)]
-struct Target {
+/// `value` as the URL of a webhook of `kind`: `https` to that platform, or to a host the operator
+/// allows, so that no workspace has fournil call a service of its network.
+///
+/// # Errors
+///
+/// What makes it unsafe to call.
+pub fn chat_url(
     kind: ChatKind,
-    url: Secret,
+    value: &str,
+    allowed: &AllowedHosts,
+) -> Result<Secret, ChatUrlError> {
+    let url = Url::parse(value.trim()).map_err(|_| ChatUrlError::Malformed)?;
+    if url.scheme() != "https" {
+        return Err(ChatUrlError::NotHttps);
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(ChatUrlError::Extra);
+    }
+    let host = url.host_str().ok_or(ChatUrlError::Malformed)?;
+    let port = url.port_or_known_default().ok_or(ChatUrlError::Malformed)?;
+    if kind.hosts().allows(host, port) || allowed.allows(host, port) {
+        Ok(Secret::new(url.as_str()))
+    } else {
+        Err(ChatUrlError::HostNotAllowed)
+    }
 }
 
-/// Sends each event a person must act on to every configured webhook, best-effort: see
-/// [`Notifier`]. It only sends: answers come back through the issue.
-#[derive(Debug, Clone)]
-pub struct WebhookNotifier {
-    client: reqwest::Client,
-    targets: Vec<Target>,
+/// What became of a post, in words for the workspace's admins: neither the URL nor what the server
+/// behind it answered.
+#[must_use]
+pub fn failure(error: &PortError) -> &'static str {
+    match error {
+        PortError::Denied(_) | PortError::NotFound(_) => {
+            "the chat no longer knows this webhook: it was revoked or deleted"
+        }
+        PortError::RateLimited { .. } => "the chat asked to slow down",
+        PortError::Transient(_) => "the chat did not answer",
+        PortError::Other(_) => "the chat refused the message",
+    }
 }
 
-impl WebhookNotifier {
-    /// Reads every webhook's URL from its file. Only `https` URLs are accepted, and the client
-    /// refuses to follow a redirect or to speak plain HTTP.
-    ///
+/// Posts a message to one webhook. It only sends: answers come back through the issue.
+#[cfg_attr(feature = "mock", mockall::automock)]
+pub trait Chat: Send + Sync {
     /// # Errors
     ///
-    /// A file that cannot be read or does not hold an `https` URL.
-    pub fn load(webhooks: &[Webhook]) -> Result<Self, LoadError> {
-        let targets = webhooks
-            .iter()
-            .map(|w| {
-                Ok(Target {
-                    kind: w.kind,
-                    url: read_url(&w.url_file)?,
-                })
-            })
-            .collect::<Result<_, LoadError>>()?;
-        let client = client(reqwest::Client::builder().https_only(true))?;
-        tracing::debug!(webhooks = webhooks.len(), "webhooks loaded");
-        Ok(Self { client, targets })
+    /// The platform did not take the message, or did not answer.
+    fn post(
+        &self,
+        kind: ChatKind,
+        url: &Secret,
+        message: &Message,
+    ) -> impl Future<Output = PortResult<()>> + Send;
+}
+
+/// Over HTTPS alone, following no redirect.
+#[derive(Debug, Clone)]
+pub struct ChatPoster {
+    client: reqwest::Client,
+}
+
+impl ChatPoster {
+    /// # Errors
+    ///
+    /// The HTTP client cannot be built.
+    pub fn new() -> Result<Self, reqwest::Error> {
+        Self::on(reqwest::Client::builder().https_only(true))
+    }
+
+    fn on(builder: reqwest::ClientBuilder) -> Result<Self, reqwest::Error> {
+        let client = builder
+            .timeout(TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("fournil/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self { client })
     }
 }
 
-fn read_url(path: &Path) -> Result<Secret, LoadError> {
-    let content = std::fs::read_to_string(path).map_err(|source| LoadError::Read {
-        path: path.to_owned(),
-        source,
-    })?;
-    let url = content.trim();
-    match reqwest::Url::parse(url) {
-        Ok(parsed) if parsed.scheme() == "https" => Ok(Secret::new(url)),
-        _ => Err(LoadError::NotHttps {
-            path: path.to_owned(),
-        }),
-    }
-}
-
-fn client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, LoadError> {
-    builder
-        .timeout(TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent(concat!("fournil/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(LoadError::Client)
-}
-
-impl Notifier for WebhookNotifier {
-    /// Posts to every webhook even when one fails, and reports the first failure: a failed
-    /// post is not retried, since the event stays in the log and on the issue.
-    async fn notify(&self, event: &Event) -> PortResult<()> {
-        let Payload::Known(kind) = &event.payload else {
-            tracing::debug!(event_id = %event.id, event_type = event.type_name(), subject = event.subject, correlation_id = event.cause.correlation_id, "skipping an event of a type this notifier does not know");
-            return Ok(());
-        };
-        let Some(message) = Message::of(kind) else {
-            tracing::trace!(event_id = %event.id, event_type = event.type_name(), "nothing to notify");
-            return Ok(());
-        };
-        tracing::debug!(event_id = %event.id, event_type = event.type_name(), subject = event.subject, correlation_id = event.cause.correlation_id, "notifying");
-        let mut first_error = None;
-        for target in &self.targets {
-            if let Err(error) = self.post(target, &message).await {
-                tracing::warn!(kind = ?target.kind, event_id = %event.id, event_type = event.type_name(), subject = event.subject, correlation_id = event.cause.correlation_id, %error, "webhook post failed, not retried");
-                first_error.get_or_insert(error);
-            }
-        }
-        first_error.map_or(Ok(()), Err)
-    }
-}
-
-impl WebhookNotifier {
-    async fn post(&self, target: &Target, message: &Message) -> PortResult<()> {
-        tracing::debug!(kind = ?target.kind, headline = %message.headline, "posting to webhook");
+impl Chat for ChatPoster {
+    async fn post(&self, kind: ChatKind, url: &Secret, message: &Message) -> PortResult<()> {
         let response = self
             .client
-            .post(target.url.expose())
-            .json(&message.payload(target.kind))
+            .post(url.expose())
+            .json(&message.payload(kind))
             .send()
             .await
             // The URL is the credential: an error must not carry it into a log.
             .map_err(|e| PortError::Transient(e.without_url().into()))?;
         let status = response.status();
-        tracing::debug!(kind = ?target.kind, %status, "webhook answered");
+        tracing::debug!(?kind, %status, "webhook answered");
         match status {
             s if s.is_success() => Ok(()),
             StatusCode::TOO_MANY_REQUESTS => Err(PortError::RateLimited {
@@ -137,14 +128,13 @@ impl WebhookNotifier {
             | StatusCode::FORBIDDEN
             | StatusCode::NOT_FOUND
             | StatusCode::GONE => Err(PortError::Denied(format!(
-                "the {:?} webhook answered {status}: it was revoked or deleted",
-                target.kind
+                "the {kind:?} webhook answered {status}: it was revoked or deleted"
             ))),
             s if s.is_server_error() => Err(PortError::Transient(
-                format!("the {:?} webhook answered {s}", target.kind).into(),
+                format!("the {kind:?} webhook answered {s}").into(),
             )),
             s => Err(PortError::Other(
-                format!("the {:?} webhook refused the message with {s}", target.kind).into(),
+                format!("the {kind:?} webhook refused the message with {s}").into(),
             )),
         }
     }
@@ -164,69 +154,40 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
 
 #[cfg(test)]
 mod tests {
-    use domain::event::{
-        AutoMergeEnabled, Cause, EventId, EventKind, NewEvent, Source, Ticket, TicketEscalated,
-    };
+    use domain::event::{EventKind, Ticket, TicketEscalated};
     use serde_json::json;
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
 
-    fn ticket() -> Ticket {
-        Ticket {
+    fn needs_human() -> Message {
+        let ticket = Ticket {
             forge: "github.com".into(),
             repository: "acme/shop".into(),
             issue: 42,
-        }
-    }
-
-    fn event(kind: impl Into<EventKind>) -> Event {
-        NewEvent::new(
-            Source::Scheduler,
-            "2026-12-13T10:00:00Z".parse().unwrap(),
-            &Cause::start(),
-            kind,
-        )
-        .stored(EventId::generate())
-    }
-
-    fn needs_human() -> Event {
-        event(TicketEscalated {
-            ticket: ticket(),
+        };
+        let escalated = TicketEscalated {
+            ticket,
             run_id: None,
             reason: "attempts spent".into(),
-        })
+        };
+        Message::of(&EventKind::from(escalated)).unwrap()
     }
 
-    async fn never_posted() -> MockServer {
+    /// Posts over plain HTTP to `server`, which [`ChatPoster::new`] refuses.
+    async fn post(kind: ChatKind, server: &MockServer) -> PortResult<()> {
+        let url = Secret::new(format!("{}/hook", server.uri()));
+        ChatPoster::on(reqwest::Client::builder())
+            .unwrap()
+            .post(kind, &url, &needs_human())
+            .await
+    }
+
+    async fn answering(response: ResponseTemplate) -> MockServer {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(0)
-            .mount(&server)
-            .await;
-        server
-    }
-
-    /// A notifier posting over plain HTTP to the test servers, which `load` refuses.
-    fn notifier(targets: &[(ChatKind, &MockServer)]) -> WebhookNotifier {
-        WebhookNotifier {
-            client: client(reqwest::Client::builder()).unwrap(),
-            targets: targets
-                .iter()
-                .map(|(kind, server)| Target {
-                    kind: *kind,
-                    url: Secret::new(format!("{}/hook", server.uri())),
-                })
-                .collect(),
-        }
-    }
-
-    async fn answering(status: u16) -> MockServer {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(status).insert_header("Retry-After", "30"))
+            .respond_with(response)
             .mount(&server)
             .await;
         server
@@ -244,15 +205,6 @@ mod tests {
         server
     }
 
-    fn url_file(dir: &Path, content: &str) -> Webhook {
-        let url_file = dir.join("hook");
-        std::fs::write(&url_file, content).unwrap();
-        Webhook {
-            kind: ChatKind::Slack,
-            url_file,
-        }
-    }
-
     #[tokio::test]
     async fn posts_to_slack_as_text() {
         let server = expecting(json!({
@@ -260,9 +212,7 @@ mod tests {
         }))
         .await;
 
-        let result = notifier(&[(ChatKind::Slack, &server)])
-            .notify(&needs_human())
-            .await;
+        let result = post(ChatKind::Slack, &server).await;
 
         assert!(result.is_ok(), "{result:?}");
     }
@@ -275,9 +225,7 @@ mod tests {
         }))
         .await;
 
-        let result = notifier(&[(ChatKind::Discord, &server)])
-            .notify(&needs_human())
-            .await;
+        let result = post(ChatKind::Discord, &server).await;
 
         assert!(result.is_ok(), "{result:?}");
     }
@@ -306,132 +254,143 @@ mod tests {
         }))
         .await;
 
-        let result = notifier(&[(ChatKind::Teams, &server)])
-            .notify(&needs_human())
-            .await;
+        let result = post(ChatKind::Teams, &server).await;
 
         assert!(result.is_ok(), "{result:?}");
-    }
-
-    #[tokio::test]
-    async fn posts_nothing_about_an_event_no_one_must_act_on() {
-        let server = never_posted().await;
-        let event = event(AutoMergeEnabled {
-            ticket: ticket(),
-            pull_request: 7,
-        });
-
-        let result = notifier(&[(ChatKind::Slack, &server)]).notify(&event).await;
-
-        assert!(result.is_ok(), "{result:?}");
-    }
-
-    #[tokio::test]
-    async fn skips_an_event_of_a_type_it_does_not_know() {
-        let server = never_posted().await;
-        let mut json = serde_json::to_value(needs_human()).unwrap();
-        json["type"] = json!("tech.therealm.fournil.ticket.teleported");
-        let event: Event = serde_json::from_value(json).unwrap();
-
-        let result = notifier(&[(ChatKind::Slack, &server)]).notify(&event).await;
-
-        assert!(result.is_ok(), "{result:?}");
-    }
-
-    #[tokio::test]
-    async fn still_posts_to_the_other_webhooks_when_one_fails() {
-        let failing = answering(503).await;
-        let working = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(204))
-            .expect(1)
-            .mount(&working)
-            .await;
-
-        let result = notifier(&[(ChatKind::Slack, &failing), (ChatKind::Discord, &working)])
-            .notify(&needs_human())
-            .await;
-
-        assert!(matches!(result, Err(PortError::Transient(_))), "{result:?}");
     }
 
     #[tokio::test]
     async fn reports_a_rate_limit_with_the_delay_the_platform_asks_for() {
-        let server = answering(429).await;
+        let server = answering(ResponseTemplate::new(429).insert_header("Retry-After", "30")).await;
 
-        let result = notifier(&[(ChatKind::Discord, &server)])
-            .notify(&needs_human())
-            .await;
+        let result = post(ChatKind::Slack, &server).await;
 
         assert!(
-            matches!(
-                result,
-                Err(PortError::RateLimited { retry_after: Some(d) }) if d == Duration::from_secs(30)
-            ),
+            matches!(result, Err(PortError::RateLimited { retry_after: Some(d) }) if d == Duration::from_secs(30)),
             "{result:?}"
         );
     }
 
     #[tokio::test]
     async fn reports_a_deleted_webhook_as_denied() {
-        let server = answering(404).await;
+        let server = answering(ResponseTemplate::new(404)).await;
 
-        let result = notifier(&[(ChatKind::Slack, &server)])
-            .notify(&needs_human())
-            .await;
+        let result = post(ChatKind::Slack, &server).await;
 
         assert!(matches!(result, Err(PortError::Denied(_))), "{result:?}");
     }
 
     #[tokio::test]
     async fn reports_a_refused_message_as_an_error_not_worth_retrying() {
-        let server = answering(400).await;
+        let server = answering(ResponseTemplate::new(400)).await;
 
-        let result = notifier(&[(ChatKind::Teams, &server)])
-            .notify(&needs_human())
-            .await;
+        let result = post(ChatKind::Slack, &server).await;
 
         assert!(matches!(result, Err(PortError::Other(_))), "{result:?}");
     }
 
-    #[test]
-    fn reads_the_webhook_url_from_its_file_without_printing_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let webhook = url_file(
-            dir.path(),
-            "https://hooks.slack.com/services/T0/B0/s3cr3t\n",
-        );
+    #[tokio::test]
+    async fn reports_a_failing_platform_as_transient() {
+        let server = answering(ResponseTemplate::new(503)).await;
 
-        let notifier = WebhookNotifier::load(&[webhook]).unwrap();
+        let result = post(ChatKind::Slack, &server).await;
 
-        assert_eq!(
-            notifier.targets[0].url.expose(),
-            "https://hooks.slack.com/services/T0/B0/s3cr3t"
-        );
-        assert!(!format!("{notifier:?}").contains("s3cr3t"));
+        assert!(matches!(result, Err(PortError::Transient(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn follows_no_redirect() {
+        let elsewhere = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(204))
+            .expect(0)
+            .mount(&elsewhere)
+            .await;
+        let redirect =
+            ResponseTemplate::new(307).insert_header("Location", elsewhere.uri().as_str());
+        let server = answering(redirect).await;
+
+        let result = post(ChatKind::Slack, &server).await;
+
+        assert!(matches!(result, Err(PortError::Other(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn keeps_the_url_out_of_the_error_of_a_server_that_does_not_answer() {
+        let url = Secret::new("https://127.0.0.1:1/s3cr3t");
+
+        let result = ChatPoster::new()
+            .unwrap()
+            .post(ChatKind::Slack, &url, &needs_human())
+            .await;
+
+        assert!(!format!("{:?}", result.unwrap_err()).contains("s3cr3t"));
     }
 
     #[test]
-    fn refuses_a_webhook_url_that_is_not_https_without_printing_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let webhook = url_file(dir.path(), "http://hooks.example/s3cr3t");
+    fn accepts_the_addresses_each_platform_gives() {
+        let addresses = [
+            (ChatKind::Slack, "https://hooks.slack.com/services/T0/B0/x"),
+            (ChatKind::Discord, "https://discord.com/api/webhooks/1/x"),
+            (
+                ChatKind::Teams,
+                "https://0a.1.environment.api.powerplatform.com:443/powerautomate/x?sig=y",
+            ),
+            (
+                ChatKind::Teams,
+                "https://prod-1.westeurope.logic.azure.com:443/workflows/x?sig=y",
+            ),
+        ];
 
-        let result = WebhookNotifier::load(&[webhook]);
+        for (kind, address) in addresses {
+            let url = chat_url(kind, address, &AllowedHosts::default());
 
-        let error = result.unwrap_err();
-        assert!(matches!(error, LoadError::NotHttps { .. }), "{error:?}");
-        assert!(!error.to_string().contains("s3cr3t"));
+            assert!(url.is_ok(), "{address}: {url:?}");
+        }
     }
 
     #[test]
-    fn refuses_a_missing_webhook_url_file() {
-        let webhook = Webhook {
-            kind: ChatKind::Teams,
-            url_file: "/nonexistent/fournil/hook".into(),
-        };
+    fn refuses_an_address_the_platform_does_not_serve() {
+        let addresses = [
+            "https://169.254.169.254/latest",
+            "https://localhost/hook",
+            "https://hooks.slack.com.evil.example/x",
+            "https://hooks.slack.com:8443/x",
+            "https://discord.com/api/webhooks/1/x",
+        ];
 
-        let result = WebhookNotifier::load(&[webhook]);
+        for address in addresses {
+            let url = chat_url(ChatKind::Slack, address, &AllowedHosts::default());
 
-        assert!(matches!(result, Err(LoadError::Read { .. })), "{result:?}");
+            assert_eq!(url.err(), Some(ChatUrlError::HostNotAllowed), "{address}");
+        }
+    }
+
+    #[test]
+    fn accepts_a_chat_of_the_operator_s_own() {
+        let allowed = AllowedHosts(vec!["chat.acme.example".to_owned()]);
+
+        let url = chat_url(
+            ChatKind::Slack,
+            " https://chat.acme.example/hooks/x\n",
+            &allowed,
+        );
+
+        assert_eq!(url.unwrap().expose(), "https://chat.acme.example/hooks/x");
+    }
+
+    #[test]
+    fn refuses_a_url_over_plain_http_or_with_a_user() {
+        let refused = [
+            ("http://hooks.slack.com/x", ChatUrlError::NotHttps),
+            ("https://me:pw@hooks.slack.com/x", ChatUrlError::Extra),
+            ("hooks.slack.com/x", ChatUrlError::Malformed),
+        ];
+
+        for (value, expected) in refused {
+            let url = chat_url(ChatKind::Slack, value, &AllowedHosts::default());
+
+            assert_eq!(url.err(), Some(expected), "{value}");
+        }
     }
 }

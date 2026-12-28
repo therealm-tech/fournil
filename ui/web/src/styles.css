@@ -467,6 +467,11 @@ button {
   white-space: nowrap;
 }
 
+.meta.failing {
+  white-space: normal;
+  color: var(--alert-ink);
+}
+
 .badge.alert {
   background: var(--alert-bg);
   color: var(--alert-ink);
@@ -1895,6 +1900,10 @@ details.detail summary {
 
 .table .right > .row {
   justify-content: flex-end;
+}
+
+.table.narrow {
+  min-width: 0;
 }
 
 .table.dense th,

@@ -8,7 +8,10 @@ mod tests;
 use std::time::Duration;
 
 use domain::config::AllowedHosts;
+use domain::ports::PortResult;
 use domain::secret::Secret;
+use domain::webhook::ChatKind;
+use notifier_webhook::{Chat, ChatPoster, Message};
 use store_postgres::credentials::SealingKey;
 use url::Url;
 
@@ -191,6 +194,24 @@ impl ProviderCheck for Checker {
     }
 }
 
+/// What posts the first message of a webhook: over HTTPS, or a test's mock.
+#[derive(Debug)]
+pub enum ChatSender {
+    Http(ChatPoster),
+    #[cfg(test)]
+    Mock(notifier_webhook::MockChat),
+}
+
+impl Chat for ChatSender {
+    async fn post(&self, kind: ChatKind, url: &Secret, message: &Message) -> PortResult<()> {
+        match self {
+            Self::Http(http) => http.post(kind, url, message).await,
+            #[cfg(test)]
+            Self::Mock(mock) => mock.post(kind, url, message).await,
+        }
+    }
+}
+
 /// The model providers' runtime: the public key, the checks, the Anthropic catalogue.
 #[derive(Debug)]
 pub struct Models {
@@ -200,6 +221,8 @@ pub struct Models {
     pub checker: Checker,
     /// What a forge says of a connection's credential.
     pub forges: ForgeChecker,
+    /// What proves a webhook.
+    pub chat: ChatSender,
     pub anthropic: Vec<CatalogueModel>,
 }
 
@@ -217,6 +240,7 @@ impl Models {
             key,
             checker: Checker::Http(HttpCheck::new(ANTHROPIC_API)?),
             forges: ForgeChecker::Http(HttpConnectionCheck::new()?),
+            chat: ChatSender::Http(ChatPoster::new()?),
             anthropic,
         })
     }
@@ -235,6 +259,12 @@ impl Models {
         self
     }
 
+    /// Its webhooks' first messages taken by `chat`.
+    pub fn with_chat(mut self, chat: notifier_webhook::MockChat) -> Self {
+        self.chat = ChatSender::Mock(chat);
+        self
+    }
+
     pub fn mocked(
         key: Option<SealingKey>,
         check: MockProviderCheck,
@@ -244,6 +274,7 @@ impl Models {
             key,
             checker: Checker::Mock(check),
             forges: ForgeChecker::Mock(domain::connection::MockConnectionCheck::new()),
+            chat: ChatSender::Mock(notifier_webhook::MockChat::new()),
             anthropic,
         }
     }

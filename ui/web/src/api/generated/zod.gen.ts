@@ -37,6 +37,12 @@ export const zBudgetsResponse = z.object({
     perTicketUsd: z.number().nullish()
 });
 
+export const zChatKindResponse = z.union([
+    z.literal('slack'),
+    z.literal('discord'),
+    z.literal('teams')
+]);
+
 export const zCiResponse = z.union([
     z.literal('pending'),
     z.literal('green'),
@@ -126,6 +132,12 @@ export const zCreateUserRequest = z.object({
     email: z.email().max(320),
     invitation: z.string().min(1).max(100),
     password: z.string()
+});
+
+export const zCreateWebhookRequest = z.object({
+    kind: zChatKindResponse,
+    name: z.string().max(80),
+    url: z.string().min(1).max(2000)
 });
 
 export const zCreateWorkspaceRequest = z.object({
@@ -1005,6 +1017,14 @@ export const zUpdateUserRequest = z.object({
 });
 
 /**
+ * What changes; a field left out keeps its value. Its kind never changes.
+ */
+export const zUpdateWebhookRequest = z.object({
+    name: z.string().max(80).nullish(),
+    url: z.string().min(1).max(2000).nullish()
+});
+
+/**
  * The name and the slug of a workspace, both replaced.
  */
 export const zUpdateWorkspaceRequest = z.object({
@@ -1115,6 +1135,33 @@ export const zPage = z.object({
 export const zSessionResponse = z.object({
     providers: z.array(zProviderResponse),
     user: zUserResponse.nullish()
+});
+
+export const zWebhookPath = z.object({
+    webhookId: z.uuid()
+});
+
+/**
+ * A webhook, never with its URL.
+ */
+export const zWebhookResponse = z.object({
+    createdAt: zTime,
+    creatorId: z.string().nullish(),
+    failure: z.string().nullish(),
+    id: z.string(),
+    kind: zChatKindResponse,
+    name: z.string(),
+    updatedAt: zTime
+});
+
+/**
+ * One page of a collection.
+ */
+export const zPage20 = z.object({
+    items: z.array(zWebhookResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
 });
 
 /**
@@ -2054,3 +2101,63 @@ export const zGetApiV1WorkspacesByWorkspaceSlugUpdatesQuery = z.object({
  * Server-sent events; the stream resumes after the `Last-Event-ID` a client reconnects with.
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugUpdatesResponse = zUpdateResponse;
+
+export const zGetApiV1WorkspacesByWorkspaceSlugWebhooksPath = z.object({
+    workspaceSlug: z.string()
+});
+
+export const zGetApiV1WorkspacesByWorkspaceSlugWebhooksQuery = z.object({
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1WorkspacesByWorkspaceSlugWebhooksResponse = zPage20;
+
+export const zPostApiV1WorkspacesByWorkspaceSlugWebhooksBody = zCreateWebhookRequest;
+
+export const zPostApiV1WorkspacesByWorkspaceSlugWebhooksPath = z.object({
+    workspaceSlug: z.string()
+});
+
+/**
+ * A webhook, never with its URL.
+ */
+export const zPostApiV1WorkspacesByWorkspaceSlugWebhooksResponse = zWebhookResponse;
+
+export const zDeleteApiV1WorkspacesByWorkspaceSlugWebhooksByWebhookIdPath = z.object({
+    workspaceSlug: z.string(),
+    webhookId: z.uuid()
+});
+
+/**
+ * no content
+ */
+export const zDeleteApiV1WorkspacesByWorkspaceSlugWebhooksByWebhookIdResponse = z.void();
+
+export const zGetApiV1WorkspacesByWorkspaceSlugWebhooksByWebhookIdPath = z.object({
+    workspaceSlug: z.string(),
+    webhookId: z.uuid()
+});
+
+/**
+ * A webhook, never with its URL.
+ */
+export const zGetApiV1WorkspacesByWorkspaceSlugWebhooksByWebhookIdResponse = zWebhookResponse;
+
+/**
+ * What changes; a field left out keeps its value. Its kind never changes.
+ */
+export const zPatchApiV1WorkspacesByWorkspaceSlugWebhooksByWebhookIdBody = zUpdateWebhookRequest;
+
+export const zPatchApiV1WorkspacesByWorkspaceSlugWebhooksByWebhookIdPath = z.object({
+    workspaceSlug: z.string(),
+    webhookId: z.uuid()
+});
+
+/**
+ * A webhook, never with its URL.
+ */
+export const zPatchApiV1WorkspacesByWorkspaceSlugWebhooksByWebhookIdResponse = zWebhookResponse;

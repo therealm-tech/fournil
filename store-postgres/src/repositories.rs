@@ -372,6 +372,22 @@ impl Repositories {
             .collect())
     }
 
+    /// The workspace that managed `repo` at `at`: one at most does at a time.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn manager_at(&self, repo: &RepoRef, at: Timestamp) -> StoreResult<Option<Uuid>> {
+        Ok(
+            sqlx::query_scalar(include_str!("../queries/repositories/manager_at.sql"))
+                .bind(&repo.forge.0)
+                .bind(&repo.path)
+                .bind(offset(at))
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
     /// Every repository attached to a workspace now.
     ///
     /// # Errors

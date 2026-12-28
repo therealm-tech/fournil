@@ -16,6 +16,7 @@ mod tickets;
 mod tokens;
 mod updates;
 mod users;
+mod webhooks;
 mod workspaces;
 
 #[cfg(test)]
@@ -52,6 +53,7 @@ const TAG_FORGE_CONNECTIONS: &str = "Forge connections";
 const TAG_MODEL_PROVIDERS: &str = "Model providers";
 const TAG_PROFILES: &str = "Profiles";
 const TAG_BUDGETS: &str = "Budgets";
+const TAG_WEBHOOKS: &str = "Webhooks";
 
 const SCHEME_SESSION: &str = "session";
 const SCHEME_BEARER: &str = "bearer";
@@ -136,7 +138,8 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
                 .merge(messages::routes())
                 .merge(events::routes())
                 .merge(costs::routes())
-                .merge(updates::routes()),
+                .merge(updates::routes())
+                .merge(webhooks::routes()),
         );
     let _documented = ApiRouter::<AppState>::new()
         .nest("/api/v1", routes.clone())
@@ -245,6 +248,7 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
             "What tickets may spend, in dollars, per ticket and per day, shared by the profiles \
              that pick one budget.",
         ),
+        tag(TAG_WEBHOOKS, "The chats told of what needs a person in a workspace."),
         tag(TAG_PROJECTS, "The repositories whose tickets may depend on one another and whose agents share facts."),
         tag(
             TAG_REPOSITORIES,

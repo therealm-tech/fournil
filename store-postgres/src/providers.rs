@@ -17,6 +17,7 @@ use crate::accounts::{Page, StoreError, StoreResult, Window, timestamp, violates
 use crate::credentials::{
     Binding, CredentialError, Keyring, LegacySealed, Sealed, SealingKey, Stored,
 };
+use crate::resealing::{Resealed, Stale, save};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProviderKind {
@@ -195,21 +196,6 @@ pub struct Opened {
     pub kind: ProviderKind,
     pub base_url: Option<String>,
     pub credential: Secret,
-}
-
-/// A credential [`ModelProviders::reseal`] could not seal again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unopened {
-    pub workspace: Uuid,
-    pub provider: Uuid,
-    pub error: CredentialError,
-}
-
-/// What [`ModelProviders::reseal`] did.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Resealed {
-    pub resealed: u64,
-    pub unopened: Vec<Unopened>,
 }
 
 /// The model providers, on the pool of the database.
@@ -407,34 +393,20 @@ impl ModelProviders {
         .bind(keyring.sealing_key().to_bytes())
         .fetch_all(&self.pool)
         .await?;
-        let mut done = Resealed::default();
-        for row in rows {
-            let sealed = keyring
+        let sealed = rows.into_iter().map(|row| Stale {
+            workspace: row.workspace_id,
+            id: row.id,
+            sealed: keyring
                 .open(row.binding(), &row.stored())
-                .and_then(|credential| keyring.sealing_key().seal(row.binding(), &credential));
-            let sealed = match sealed {
-                Ok(sealed) => sealed,
-                Err(error) => {
-                    done.unopened.push(Unopened {
-                        workspace: row.workspace_id,
-                        provider: row.id,
-                        error,
-                    });
-                    continue;
-                }
-            };
-            let updated = sqlx::query(include_str!("../queries/providers/reseal_credential.sql"))
-                .bind(row.workspace_id)
-                .bind(row.id)
-                .bind(&sealed.recipient)
-                .bind(&sealed.encapsulated_key)
-                .bind(&sealed.ciphertext)
-                .bind(&row.ciphertext)
-                .execute(&self.pool)
-                .await?;
-            done.resealed += updated.rows_affected();
-        }
-        Ok(done)
+                .and_then(|credential| keyring.sealing_key().seal(row.binding(), &credential)),
+            ciphertext: row.ciphertext,
+        });
+        save(
+            &self.pool,
+            include_str!("../queries/providers/reseal_credential.sql"),
+            sealed,
+        )
+        .await
     }
 
     /// Deletes the provider with its credential and declared models; one the workspace does

@@ -2311,10 +2311,9 @@ name = "notifier-webhook"
 version = "0.0.0"
 dependencies = [
  "domain",
- "jiff 1.1.1",
+ "mockall",
  "reqwest",
  "serde_json",
- "tempfile",
  "thiserror",
  "tokio",
  "tracing",
@@ -4315,6 +4314,7 @@ dependencies = [
  "hmac",
  "jiff 1.1.1",
  "mockall",
+ "notifier-webhook",
  "rand",
  "reqwest",
  "schemars",

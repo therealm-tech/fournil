@@ -78,7 +78,7 @@ pass under way has ended, and leaves its workspaces to the others at once.
 
 It takes no option of its own. It connects as the scheduler's role, and refuses to start until
 `fournil migrate` has brought the database to the schema of its build. It reads
-the private key of `[model_providers]` and the webhooks in the configuration, and starts
+the private key of `[model_providers]`, and starts
 pi to list the prices of its models. It purges what deleted workspaces left and sends the
 notifications too. `SIGTERM` or `SIGINT` stops it once the tick under way has ended, or at once while
 it waits for the instance lock. Like `fournil controller`, it asks `fournil runner` for its runs.

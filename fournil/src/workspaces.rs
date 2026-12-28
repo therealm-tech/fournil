@@ -3,8 +3,7 @@
 //! credentials opened, once sealed again to the current public key.
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet};
 
 use domain::budget::Budget;
 use domain::outcome::Role;
@@ -20,10 +19,11 @@ use store_postgres::accounts::Window;
 use store_postgres::credentials::Keyring;
 use store_postgres::profiles::{ModelRole, ProfileSettings};
 use store_postgres::providers::{ProviderError, ProviderKind};
-use tracing::{info, warn};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::forges::Forges;
+use crate::resealing::ResealReport;
 
 const EVERYTHING: Window = Window {
     limit: i64::MAX,
@@ -39,8 +39,8 @@ pub struct Workspaces {
     keyring: Option<Keyring>,
     /// What prices an Anthropic model: pi's catalogue.
     engine: Pi,
-    /// The providers whose credential did not seal again, already reported.
-    reported: Mutex<HashSet<Uuid>>,
+    providers: ResealReport,
+    webhooks: ResealReport,
 }
 
 impl Workspaces {
@@ -50,7 +50,8 @@ impl Workspaces {
             forges,
             keyring,
             engine,
-            reported: Mutex::default(),
+            providers: ResealReport::new("model providers"),
+            webhooks: ResealReport::new("webhooks"),
         }
     }
 
@@ -60,33 +61,10 @@ impl Workspaces {
         let Some(keyring) = &self.keyring else {
             return;
         };
-        let done = match self.database.providers().reseal(keyring).await {
-            Ok(done) => done,
-            Err(error) => {
-                warn!(%error, "cannot seal the model credentials again");
-                return;
-            }
-        };
-        if done.resealed > 0 {
-            info!(
-                resealed = done.resealed,
-                "model credentials sealed again to the public key"
-            );
-        }
-        let mut reported = self
-            .reported
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for unopened in done.unopened {
-            if reported.insert(unopened.provider) {
-                warn!(
-                    workspace = %unopened.workspace,
-                    provider = %unopened.provider,
-                    error = %unopened.error,
-                    "cannot seal a model credential again to the public key"
-                );
-            }
-        }
+        self.providers
+            .log(self.database.providers().reseal(keyring).await);
+        self.webhooks
+            .log(self.database.webhooks().reseal(keyring).await);
     }
 
     async fn workspace(&self, id: Uuid) -> PortResult<Workspace> {

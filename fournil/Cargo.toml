@@ -38,6 +38,7 @@ url = "=2.5.9"
 uuid.workspace = true
 
 [dev-dependencies]
+notifier-webhook = { path = "../notifier-webhook", features = ["mock"] }
 store-postgres = { path = "../store-postgres", features = ["testing"] }
 domain = { path = "../domain", features = ["mock"] }
 mockall.workspace = true

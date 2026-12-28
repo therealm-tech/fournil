@@ -177,6 +177,22 @@ async fn hands_back_a_bundle_of_several_parts_as_it_was(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn lets_the_publisher_read_what_a_run_left(pool: PgPool) {
+    let store = store_with_a_run(&pool).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (saved, fetched) = (dir.path().join("saved"), dir.path().join("fetched"));
+    std::fs::write(&saved, "a bundle").unwrap();
+    store.save_bundle(&run("r1"), &saved).await.unwrap();
+    let publisher = PgArtifactStore::new(as_component(&pool, Component::Publisher).await);
+
+    let manifest = publisher.manifest(&run("r1")).await.unwrap();
+    publisher.fetch_bundle(&run("r1"), &fetched).await.unwrap();
+
+    assert!(manifest.is_some());
+    assert_eq!(std::fs::read(&fetched).unwrap(), b"a bundle");
+}
+
+#[sqlx::test]
 async fn replaces_a_longer_bundle_by_the_last_one_saved(pool: PgPool) {
     let store = store_with_a_run(&pool).await;
     let dir = tempfile::tempdir().unwrap();

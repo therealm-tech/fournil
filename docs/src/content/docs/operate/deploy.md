@@ -168,7 +168,7 @@ It first checks that `fournil migrate` brought the database to the schema of its
 serves [the web UI](/operate/web-ui/) on `127.0.0.1:8080`. Only one `fournil standalone` works on
 a database at a time: a second one refuses to start. It then polls the forges every
 [`timing.poll_interval`](/reference/configuration/#timing) and moves each ticket a step further.
-`SIGTERM` or `SIGINT` stops the web UI and the loops together, once the pass and the tick under way have ended: it stops the agents still running,
+`SIGTERM` or `SIGINT` stops the web UI and the loops together, once the pass, the tick and the publisher's commands under way have ended: it stops the agents still running,
 and the next `fournil standalone` resumes their sessions.
 
 Fournil works the repositories a workspace holds, once that workspace's defaults set a model for

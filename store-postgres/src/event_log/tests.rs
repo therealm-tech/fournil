@@ -287,6 +287,15 @@ async fn lets_an_event_be_claimed_once(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn lets_the_publisher_append(pool: PgPool) {
+    let publisher = PgEventLog::new(as_component(&pool, Component::Publisher).await);
+
+    let appended = publisher.append(&escalated(1)).await;
+
+    assert!(appended.is_ok(), "{appended:?}");
+}
+
+#[sqlx::test]
 async fn refuses_the_writers_to_change_the_log_or_to_choose_a_place_in_it(pool: PgPool) {
     let scheduler = as_component(&pool, Component::Scheduler).await;
     PgEventLog::new(scheduler.clone())

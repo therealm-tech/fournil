@@ -5,6 +5,7 @@
 //! `waiting-user` is the exception: the run starts first, since the replies it answers would
 //! no longer count once the label had moved.
 
+use domain::command::{Command, Publication, Update};
 use domain::event::{
     QuestionsPosted, ReplyReceived, RunStarted, Spending, TicketBudgetExceeded, TicketEscalated,
     TicketMoved, TicketStuck, role_name,
@@ -29,7 +30,8 @@ use domain::ticket::{Comment, DependencyStatus, TicketId, TicketState};
 use tracing::{debug, info, warn};
 
 use crate::history::{History, RunStatus};
-use crate::ports::{Publication, Publisher, Reviewer, StuckAlerts, Update, Workspaces};
+use crate::ports::{Publisher, StuckAlerts, Workspaces};
+use crate::publishing::Pace;
 use crate::{Error, NoRun, Scheduler, Tick, comments, gates, older_than, plan, trust, workable};
 
 /// Where a ticket's dependencies leave it.
@@ -91,14 +93,13 @@ fn ticket_spent(tick: &Tick<'_>, history: &History<'_>) -> bool {
     history.usage().spends(tick.plan().per_ticket())
 }
 
-impl<F, R, A, L, P, V, W, S, G> Scheduler<F, R, A, L, P, V, W, S, G>
+impl<F, R, A, L, P, W, S, G> Scheduler<F, R, A, L, P, W, S, G>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runner,
     A: ArtifactStore,
     L: EventLog,
     P: Publisher,
-    V: Reviewer,
     W: Workspaces,
     S: StuckAlerts,
     G: ModelLeases,
@@ -659,10 +660,11 @@ where
                     return self.retry(tick, ticket, history, reason.clone()).await;
                 };
                 info!(ticket = %ticket.issue.ticket, %reason, "the failure is flaky, running CI again");
-                self.ports
-                    .publisher
-                    .rerun_ci(&ticket.issue.ticket, &pull_request.id, &tick.snapshot.cause)
-                    .await?;
+                let rerun = Command::RerunCi {
+                    pull_request: pull_request.id,
+                    run: run.run.clone(),
+                };
+                self.done(tick, &ticket.issue.ticket, rerun).await?;
                 self.transition(tick, ticket, from, Trigger::AuthorFlaky, Some(&run.run))
                     .await
             }
@@ -698,12 +700,7 @@ where
             warn!(ticket = %ticket.issue.ticket, "publishing, but the last author run left no commits");
             return Ok(());
         };
-        match self
-            .ports
-            .publisher
-            .publish(&ticket.issue, run, &tick.snapshot.cause)
-            .await?
-        {
+        match self.publish(tick, ticket, run).await? {
             Publication::Opened(pull_request) => {
                 info!(ticket = %ticket.issue.ticket, url = %pull_request.url, "pull request opened");
                 self.transition(
@@ -856,6 +853,8 @@ where
                     .await;
             }
             Err(NoRun::Ticket) => {
+                // Before the report, which the step would repeat each time it waits.
+                self.turn_auto_merge_off(tick, ticket).await?;
                 self.report_ticket_budget(tick, ticket, history).await;
                 let reason = format!("{}, before its review", Self::no_budget(history));
                 return self
@@ -870,23 +869,27 @@ where
                     .await;
             }
         };
+        // Before the lease opens, which only a run that starts closes.
+        let under_review = self
+            .under_review(tick, &ticket.issue.ticket, &pull_request.head)
+            .await?;
         let (target, mirrors) = self.workspace(tick, &ticket.issue.ticket.repo).await?;
         let run = RunId::generate();
         let charge = tick.plan().charge();
         let budget = grant.budget;
         let model = grant.model.id.0.clone();
         let allotment = self.open(&run, grant).await?;
-        self.ports
-            .reviewer
-            .start(
-                run.clone(),
-                &ticket.issue,
-                pull_request,
-                allotment,
-                charge.clone(),
-                &mirrors,
-            )
-            .await?;
+        let base = under_review.base.clone();
+        let spec = reviewer::spec(
+            run.clone(),
+            &ticket.issue,
+            under_review,
+            target.remote,
+            &mirrors,
+            allotment,
+            charge.clone(),
+        );
+        self.ports.runner.start(spec).await?;
         info!(ticket = %ticket.issue.ticket, %run, ?budget, "review started");
         let started = RunStarted {
             ticket: (&ticket.issue.ticket).into(),
@@ -894,7 +897,7 @@ where
             run_id: run.0.clone(),
             role: role_name(Role::Reviewer).to_owned(),
             model,
-            base: target.head.0,
+            base: base.0,
             resumed_session: None,
             profile: charge.profile,
             budget_id: charge.budget,
@@ -914,16 +917,22 @@ where
         verdict: &Verdict,
     ) -> Result<(), Error> {
         if !self.memory.posted_verdicts.contains(&run.run) {
-            self.ports
-                .publisher
-                .post_verdict(
-                    &ticket.issue.ticket,
-                    &pull_request.id,
-                    &run.run,
-                    verdict,
-                    &tick.snapshot.cause,
-                )
-                .await?;
+            let post = Command::PostVerdict {
+                pull_request: pull_request.id.clone(),
+                run: run.run.clone(),
+                verdict: verdict.clone(),
+            };
+            let id = &ticket.issue.ticket;
+            let posted = self.file(tick, id, &post, Pace::Urgent).await?;
+            if *verdict == Verdict::Approve {
+                // With the verdict rather than after it, which would cost another pass.
+                let head = pull_request.head.clone();
+                self.file(tick, id, &Command::Changes { head }, Pace::Urgent)
+                    .await?;
+            }
+            if posted.is_none() {
+                return Err(Error::Waiting);
+            }
             self.memory.posted_verdicts.insert(run.run.clone());
         }
         match verdict {
@@ -969,7 +978,9 @@ where
         run: &Manifest,
     ) -> Result<(), Error> {
         let repo = &ticket.issue.ticket.repo;
-        let changes = self.ports.publisher.changes(&ticket.issue.ticket).await?;
+        let changes = self
+            .changes(tick, &ticket.issue.ticket, &pull_request.head, Pace::Urgent)
+            .await?;
         if run.reviewed.as_ref() != Some(&changes.head) {
             info!(ticket = %ticket.issue.ticket, run = %run.run, reviewed = ?run.reviewed, head = %changes.head, "the approval is for another head, running CI again");
             return self
@@ -996,15 +1007,11 @@ where
         });
         let auto_merge = failing.is_empty();
         if auto_merge {
-            self.ports
-                .publisher
-                .enable_auto_merge(
-                    &ticket.issue.ticket,
-                    &pull_request.id,
-                    &changes.head,
-                    &tick.snapshot.cause,
-                )
-                .await?;
+            let enable = Command::EnableAutoMerge {
+                pull_request: pull_request.id.clone(),
+                head: changes.head,
+            };
+            self.done(tick, &ticket.issue.ticket, enable).await?;
         } else {
             let gates: Vec<_> = failing.iter().map(ToString::to_string).collect();
             info!(ticket = %ticket.issue.ticket, gates = %gates.join("; "), "approved, a person merges");
@@ -1036,7 +1043,15 @@ where
         let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
             return Ok(());
         };
-        let changes = self.ports.publisher.changes(&ticket.issue.ticket).await?;
+        // Both at once: one after the other, they would take a pass more.
+        let head = pull_request.head.clone();
+        let id = &ticket.issue.ticket;
+        self.file(tick, id, &Command::Changes { head }, Pace::Routine)
+            .await?;
+        let update = self.update(tick, id, pull_request).await?;
+        let changes = self
+            .changes(tick, id, &pull_request.head, Pace::Routine)
+            .await?;
         let repository = self.repository(&ticket.issue.ticket.repo);
         let sensitive = repository
             .sensitive_files(&changes.files)
@@ -1055,12 +1070,7 @@ where
                 )
                 .await;
         }
-        match self
-            .ports
-            .publisher
-            .update(&ticket.issue.ticket, pull_request, &tick.snapshot.cause)
-            .await?
-        {
+        match update {
             Update::UpToDate { head } if history.approved_head() == Some(&head) => {
                 if !pull_request.auto_merge {
                     warn!(ticket = %ticket.issue.ticket, url = %pull_request.url, "approved and up to date, but auto-merge is off: a person merges");
@@ -1461,7 +1471,7 @@ where
 
     async fn needs_human(
         &mut self,
-        tick: &Tick<'_>,
+        tick: &mut Tick<'_>,
         ticket: &TicketObservation,
         from: TicketState,
         trigger: Trigger,
@@ -1484,14 +1494,14 @@ where
 
     async fn turn_auto_merge_off(
         &self,
-        tick: &Tick<'_>,
+        tick: &mut Tick<'_>,
         ticket: &TicketObservation,
     ) -> Result<(), Error> {
         if let Some(pull_request) = &ticket.pull_request {
-            self.ports
-                .publisher
-                .disable_auto_merge(&ticket.issue.ticket, &pull_request.id, &tick.snapshot.cause)
-                .await?;
+            let disable = Command::DisableAutoMerge {
+                pull_request: pull_request.id.clone(),
+            };
+            self.done(tick, &ticket.issue.ticket, disable).await?;
         }
         Ok(())
     }
@@ -1500,7 +1510,7 @@ where
     /// state observed when one step makes two moves.
     async fn transition(
         &mut self,
-        tick: &Tick<'_>,
+        tick: &mut Tick<'_>,
         ticket: &TicketObservation,
         from: TicketState,
         trigger: Trigger,

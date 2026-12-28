@@ -1,4 +1,5 @@
 use domain::budget::{Tokens, Usage};
+use domain::command::UnderReview;
 use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
 use domain::ports::gateway::GatewayAccess;
 use domain::repo::RepoRef;
@@ -8,7 +9,6 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
-use publisher::Changes;
 
 use crate::{Review, review, spec};
 
@@ -34,12 +34,10 @@ fn issue() -> Issue {
     }
 }
 
-fn changes() -> Changes {
-    Changes {
+fn under_review() -> UnderReview {
+    UnderReview {
         base: CommitId("b".repeat(40)),
         head: CommitId("d".repeat(40)),
-        files: vec!["cart.txt".into()],
-        lines: 1,
         diff: "+cart\n".into(),
     }
 }
@@ -79,7 +77,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         role: Role::Reviewer,
         charge: None,
         model: model().id,
-        base: changes().base,
+        base: under_review().base,
         mirrors: Vec::new(),
         session: Some(SessionId("s2".into())),
         usage: Usage {
@@ -107,7 +105,7 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
     let spec = spec(
         RunId("r2".into()),
         &issue(),
-        changes(),
+        under_review(),
         remote(),
         &mirrors,
         Allotment {
@@ -127,7 +125,7 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
         ),
         (Role::Reviewer, &model(), None, Some(Usd(3.0)), &charge())
     );
-    assert_eq!(spec.workspace.target.base, changes().base);
+    assert_eq!(spec.workspace.target.base, under_review().base);
     assert_eq!(spec.workspace.target.checkout, "b".repeat(40));
     assert_eq!(spec.workspace.mirrors, mirrors);
 }
@@ -137,7 +135,7 @@ fn never_reaches_the_broker() {
     let spec = spec(
         RunId("r2".into()),
         &issue(),
-        changes(),
+        under_review(),
         remote(),
         &[],
         Allotment {
@@ -155,7 +153,7 @@ fn hands_the_change_over_as_a_diff_beside_the_ticket() {
     let spec = spec(
         RunId("r2".into()),
         &issue(),
-        changes(),
+        under_review(),
         remote(),
         &[],
         Allotment {
@@ -168,7 +166,7 @@ fn hands_the_change_over_as_a_diff_beside_the_ticket() {
     let RunInput::Review { ticket, head, diff } = spec.input else {
         panic!("not a review input: {:?}", spec.input);
     };
-    assert_eq!(head, changes().head);
+    assert_eq!(head, under_review().head);
     assert_eq!(
         (ticket.title.as_str(), ticket.body.as_str(), diff.as_str()),
         ("Add a cart", "Users keep items for later.", "+cart\n")

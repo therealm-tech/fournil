@@ -21,7 +21,6 @@ publisher = { path = "../publisher" }
 futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 puller = { path = "../puller" }
 reqwest.workspace = true
-reviewer = { path = "../reviewer" }
 runner-container = { path = "../runner-container" }
 runner-docker = { path = "../runner-docker" }
 runner-kubernetes = { path = "../runner-kubernetes" }

@@ -2,6 +2,7 @@
 //! workspaces the scheduler reads.
 
 pub mod budget;
+pub mod command;
 pub mod config;
 pub mod connection;
 pub mod event;

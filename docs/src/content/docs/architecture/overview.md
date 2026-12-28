@@ -35,7 +35,7 @@ flowchart TB
   browser["browser or API client"] -->|"HTTPS"| run
 ```
 
-Inside `fournil standalone`, the puller, the scheduler, the runner, the publisher, the reviewer, the
+Inside `fournil standalone`, the puller, the scheduler, the runner, the publisher, the
 notifier, the broker and the web UI each have a part of the work: [Components](/architecture/components/)
 draws them.
 

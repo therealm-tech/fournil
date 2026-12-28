@@ -6,6 +6,8 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
+
 use jiff::Timestamp;
 use sqlx::types::time::OffsetDateTime;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -763,6 +765,19 @@ impl Workspaces {
                 detached_at: row.detached_at.map(timestamp),
             })
             .collect())
+    }
+
+    /// The forge and path of each repository some workspace holds.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn held(&self) -> StoreResult<BTreeSet<(String, String)>> {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as(include_str!("../queries/workspaces/held_paths.sql"))
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().collect())
     }
 
     /// Every repository some workspace holds now, with that workspace's slug and name.

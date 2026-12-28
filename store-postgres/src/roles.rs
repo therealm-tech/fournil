@@ -83,6 +83,11 @@ const SCHEDULER: &[Grant] = &[
     grant("ticket_observations", READ_WRITE),
     grant("observation_passes", "SELECT, INSERT, UPDATE"),
     grant("repository_snapshots", "SELECT, INSERT, DELETE"),
+    // The scheduler files and deletes them; the publisher beside it does them.
+    grant(
+        "publisher_commands",
+        "SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure)",
+    ),
     // Neither `seq` nor `id`: a writer can neither choose its place nor rewrite the past.
     grant("event_log", "SELECT, INSERT (cloudevent)"),
     grant("event_cursors", "SELECT, INSERT, UPDATE (seq)"),
@@ -107,6 +112,23 @@ const GATEWAY: &[Grant] = &[
     grant("gateway_calls", READ_WRITE),
 ];
 
+/// The publisher does what the scheduler files, and files nothing itself: it reads what an author
+/// run left, and which repositories are held, to erase its clones of the others.
+const PUBLISHER: &[Grant] = &[
+    SCHEMA_VERSION,
+    grant(
+        "publisher_commands",
+        "SELECT, UPDATE (finished_at, report, failure)",
+    ),
+    grant(
+        "workspace_repositories",
+        "SELECT (forge, repository_path, detached_at)",
+    ),
+    grant("run_manifests", "SELECT"),
+    grant("run_bundles", "SELECT"),
+    grant("event_log", "SELECT (id), INSERT (cloudevent)"),
+];
+
 const SCHEMA_VERSION_ONLY: &[Grant] = &[SCHEMA_VERSION];
 
 /// The tables `component` reaches, with what it may do there.
@@ -115,9 +137,8 @@ pub fn grants(component: Component) -> &'static [Grant] {
     match component {
         Component::Ui => UI,
         Component::Scheduler => SCHEDULER,
-        Component::Puller | Component::Publisher | Component::Runner | Component::Broker => {
-            SCHEMA_VERSION_ONLY
-        }
+        Component::Publisher => PUBLISHER,
+        Component::Puller | Component::Runner | Component::Broker => SCHEMA_VERSION_ONLY,
         Component::Gateway => GATEWAY,
     }
 }

@@ -1,28 +1,25 @@
-//! The scheduler's own ports, served by the publisher, the reviewer and the database, the runner
-//! it drives, which starts nothing while the instance lock is lost, and the puller's observations.
+//! The scheduler's own ports, served by the publisher's queue and the database, the runner it
+//! drives, which starts nothing while the instance lock is lost, and the puller's observations.
 
-use std::sync::Arc;
-
+use domain::command::{Answer, Command};
 use domain::event::Cause;
 use domain::observation::{Snapshot, TicketRecord};
-use domain::outcome::Verdict;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
 use domain::ports::engine::Engine;
-use domain::ports::event_log::EventLog;
-use domain::ports::forge::{ChangeRequests, PullRequest, PullRequestId, Repositories};
 use domain::ports::gateway::{GatewayAccess, Metered, ModelGateway, ModelLeases, Opening};
 use domain::ports::runner::Runner;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Allotment, Charge, CommitId, Manifest, MirrorSpec, RunId, RunSpec};
-use domain::ticket::{Issue, TicketId};
+use domain::run::{RunId, RunSpec};
+use domain::ticket::TicketId;
 use runner_local::HostRunner;
 use runner_local::host::Host;
-use scheduler::ports::{Changes, Publication, Update};
 use store_postgres::Lease;
 use store_postgres::accounts::StoreError;
+use store_postgres::commands::Commands;
 use store_postgres::snapshots::Snapshots;
+use uuid::Uuid;
 
 #[derive(Debug, thiserror::Error)]
 #[error("the instance lock is lost: another instance may hold it")]
@@ -30,7 +27,8 @@ struct LockLost;
 
 /// The runner, refusing to start a run while the instance lock is lost: another instance may
 /// have taken it, and would start the same run. The runs' leases too, whose close would then cut
-/// the runs of that instance.
+/// the runs of that instance, and the publisher's queue, where it would withdraw what that
+/// instance filed.
 #[derive(Debug, Clone)]
 pub struct Leased<R> {
     guarded: R,
@@ -119,136 +117,41 @@ impl<R: Runner> Runner for Leased<R> {
     }
 }
 
-pub struct Publisher<F, A, E>(pub Arc<publisher::Publisher<F, A, E>>);
-
-impl<F, A, E> scheduler::ports::Publisher for Publisher<F, A, E>
-where
-    F: ChangeRequests + Repositories,
-    A: ArtifactStore,
-    E: EventLog,
-{
-    async fn publish(
+impl scheduler::ports::Publisher for Leased<Commands> {
+    async fn ask(
         &self,
-        issue: &Issue,
-        run: &Manifest,
-        cause: &Cause,
-    ) -> PortResult<Publication> {
-        Ok(match self.0.publish(issue, run, cause).await? {
-            publisher::Publication::Opened(pull_request) => Publication::Opened(pull_request),
-            publisher::Publication::Conflict { files } => Publication::Conflict { files },
-        })
-    }
-
-    async fn update(
-        &self,
+        workspace: Uuid,
         ticket: &TicketId,
-        pull_request: &PullRequest,
+        command: &Command,
         cause: &Cause,
-    ) -> PortResult<Update> {
-        Ok(match self.0.update(ticket, pull_request, cause).await? {
-            publisher::Update::UpToDate { head } => Update::UpToDate { head },
-            publisher::Update::Rebased => Update::Rebased,
-            publisher::Update::Conflict { files } => Update::Conflict { files },
-        })
-    }
-
-    async fn changes(&self, ticket: &TicketId) -> PortResult<Changes> {
-        let changes = self.0.changes(ticket).await?;
-        Ok(Changes {
-            head: changes.head,
-            files: changes.files,
-            lines: changes.lines,
-        })
-    }
-
-    async fn post_verdict(
-        &self,
-        ticket: &TicketId,
-        pull_request: &PullRequestId,
-        review: &RunId,
-        verdict: &Verdict,
-        cause: &Cause,
-    ) -> PortResult<()> {
-        self.0
-            .post_verdict(ticket, pull_request, review, verdict, cause)
+        urgent: bool,
+    ) -> PortResult<Answer> {
+        self.check()?;
+        self.guarded
+            .ask(workspace, ticket, command, cause, urgent)
             .await
     }
 
-    async fn enable_auto_merge(
-        &self,
-        ticket: &TicketId,
-        pull_request: &PullRequestId,
-        head: &CommitId,
-        cause: &Cause,
-    ) -> PortResult<()> {
-        self.0
-            .enable_auto_merge(ticket, pull_request, head, cause)
-            .await
+    async fn settle(&self, ticket: &TicketId, keep: &[Command]) -> PortResult<()> {
+        self.check()?;
+        self.guarded.settle(ticket, keep).await
     }
 
-    async fn disable_auto_merge(
-        &self,
-        ticket: &TicketId,
-        pull_request: &PullRequestId,
-        cause: &Cause,
-    ) -> PortResult<()> {
-        self.0.disable_auto_merge(ticket, pull_request, cause).await
-    }
-
-    async fn rerun_ci(
-        &self,
-        ticket: &TicketId,
-        pull_request: &PullRequestId,
-        cause: &Cause,
-    ) -> PortResult<()> {
-        self.0.rerun_ci(ticket, pull_request, cause).await
+    async fn tickets(&self) -> PortResult<Vec<TicketId>> {
+        self.guarded.tickets().await
     }
 }
 
-pub struct Reviewer<F, A, E, R>(pub reviewer::Reviewer<F, A, E, R>);
-
-impl<F, A, E, R> scheduler::ports::Reviewer for Reviewer<F, A, E, R>
-where
-    F: ChangeRequests + Repositories,
-    A: ArtifactStore,
-    E: EventLog,
-    R: Runner,
-{
-    async fn start(
-        &self,
-        run: RunId,
-        issue: &Issue,
-        pull_request: &PullRequest,
-        allotment: Allotment,
-        charge: Charge,
-        mirrors: &[MirrorSpec],
-    ) -> PortResult<()> {
-        self.0
-            .start(run, issue, pull_request, allotment, charge, mirrors)
-            .await
-    }
-}
-
-/// The runner's mirrors and the publisher's clones, which a purge erases.
-pub struct Copies<E, A, B, G, H, F, PA, PE> {
-    pub runner: HostRunner<E, A, B, G, H>,
-    pub publisher: Arc<publisher::Publisher<F, PA, PE>>,
-}
-
-impl<E, A, B, G, H, F, PA, PE> crate::purge::Copies for Copies<E, A, B, G, H, F, PA, PE>
+impl<E, A, B, G, H> crate::purge::Copies for HostRunner<E, A, B, G, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
     B: Broker + 'static,
     G: ModelGateway + 'static,
     H: Host,
-    F: ChangeRequests + Repositories,
-    PA: ArtifactStore,
-    PE: EventLog,
 {
     async fn forget(&self, repo: &RepoRef) -> PortResult<()> {
-        self.runner.forget_repository(repo).await?;
-        self.publisher.forget_repository(repo).await
+        self.forget_repository(repo).await
     }
 }
 
@@ -276,8 +179,8 @@ mod tests {
     use domain::ports::gateway::GatewayAccess;
     use domain::ports::runner::MockRunner;
     use domain::run::{
-        CommitId, GitRemote, LeasedModel, Model, ModelApi, RunInput, TargetSpec, TicketText, Usd,
-        WorkspaceSpec,
+        Charge, CommitId, GitRemote, LeasedModel, Model, ModelApi, RunInput, TargetSpec,
+        TicketText, Usd, WorkspaceSpec,
     };
     use domain::secret::Secret;
     use domain::ticket::IssueNumber;
@@ -397,6 +300,30 @@ mod tests {
             matches!(started, Err(PortError::Transient(_))),
             "{started:?}"
         );
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn asks_nothing_of_the_publisher_once_the_lock_s_connection_drops(pool: PgPool) {
+        let lock = lost_lock(pool.clone()).await;
+        let commands = Commands::new(pool);
+        let guarded = Leased::new(commands.clone(), lock.lease());
+        let command = Command::Changes {
+            head: CommitId("0123abc".into()),
+        };
+        let ticket = spec().ticket;
+
+        let asked = scheduler::ports::Publisher::ask(
+            &guarded,
+            Uuid::nil(),
+            &ticket,
+            &command,
+            &Cause::start(),
+            true,
+        )
+        .await;
+
+        assert!(matches!(asked, Err(PortError::Transient(_))), "{asked:?}");
+        assert_eq!(commands.tickets().await.unwrap(), []);
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

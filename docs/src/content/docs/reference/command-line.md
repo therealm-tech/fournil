@@ -12,6 +12,7 @@ the option on the command line wins over the variable.
 | --- | --- |
 | `fournil migrate` | Brings the database to the schema of this build and gives each component its role, then exits. See [Deploy Fournil](/operate/deploy/#migrating-the-database). |
 | `fournil standalone` | Runs every component in one process, the web UI included: it reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/operate/deploy/). |
+| `fournil publisher` | Does what the scheduler asks of the forges, from the queue a `fournil standalone` fills, until stopped: one or several, beside the publisher `fournil standalone` runs. See [the publisher's queue](/architecture/components/#the-publishers-queue). |
 | `fournil ui` | Serves the web UI and its API alone, from the database a `fournil standalone` keeps. See [Serve the web UI](/operate/web-ui/). |
 | `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/use/tickets-from-your-agent/). |
 | `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, one replica or several on the same database. See [the Kubernetes mode](/modes/kubernetes/). |
@@ -41,8 +42,17 @@ It connects as the scheduler's role and as the UI's, and refuses to start until 
 has brought the database to the schema of its build. It takes the options of
 [`fournil ui`](#fournil-ui), which configure the web UI it serves, and the
 same variables. `SIGTERM` or `SIGINT` stops the web UI and the loops together, once the pass and the
-tick under way have ended: it stops the agents still running, and the next `fournil standalone` resumes their
-sessions. When the web UI cannot listen, or stops on its own, it stops too.
+tick under way and the publisher's commands have ended: it stops the agents still running, and the next `fournil standalone` resumes their
+sessions. When the web UI cannot listen, or stops on its own, it stops too, as it does when another
+publisher uses its `state_dir`.
+
+## `fournil publisher`
+
+It takes no option of its own. It connects as the publisher's role, and refuses to start until
+`fournil migrate` has brought the database to the schema of its build. It reads the forges and their
+credentials in the configuration, and keeps its clones in a `state_dir` that no other publisher uses,
+the one of `fournil standalone` included: it refuses to start on a shared one. `SIGTERM` or `SIGINT`
+stops it once its commands under way have ended.
 
 ## `fournil ui`
 

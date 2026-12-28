@@ -58,6 +58,13 @@ pages it concerns explain the design it follows from.
   the database when the run ends or Fournil stops; the local runner's, every second while the store keeps up.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
   newer `fournil migrate` comes goes on with the schema it started on until it stops.
+- **The scheduler believes the publisher.** The gates check the files and the size of a change, and the
+  reviewer reads its diff, as the publisher reports them. A publisher taken over also holds the
+  forges' credentials, whose own rules, branch protection and required checks, are what it still meets.
+- **Two publishers may do one command at once for some ten seconds**, when the first loses the
+  database in the middle of it: the second starts it again at once, the first notices at its next
+  sign of life. Each command does the same thing twice, and the ticket's next one waits for the
+  second to end.
 - **`fournil standalone` holds several roles.** It runs the web UI, the scheduler and, unless its
   runs are pods, the model gateway in one process, so it connects as each of them, and a takeover
   of its web UI reaches the others' tables too.

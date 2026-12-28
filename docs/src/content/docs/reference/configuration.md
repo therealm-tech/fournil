@@ -31,7 +31,7 @@ engine, which of them it sets.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `state_dir` | path | required | `standalone` | Holds the runner's workspaces and mirrors, and the publisher's clones: caches, made again when they are missing. |
+| `state_dir` | path | required | `standalone`, `publisher` | Holds the runner's workspaces and mirrors, and the publisher's clones: caches, made again when they are missing. |
 
 ```toml
 state_dir = "/var/lib/fournil"
@@ -46,10 +46,10 @@ roles](/architecture/components/#database-roles).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `database.url` | string | required | `migrate`, `standalone`, `ui`, `gateway`, `messages`, `events` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The user owns the schema, and only `fournil migrate` connects as it; the components reach the same server and database as their own roles. |
+| `database.url` | string | required | `migrate`, `standalone`, `publisher`, `ui`, `gateway`, `messages`, `events` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The user owns the schema, and only `fournil migrate` connects as it; the components reach the same server and database as their own roles. |
 | `database.password_file` | path | none | `migrate` | The owner's password, when the server asks for one. |
-| `database.roles.<name>.user` | string | `fournil_<name>` | `migrate`, `standalone`, `ui`, `gateway`, `messages`, `events` | The role the component `<name>` connects as: `puller`, `scheduler`, `publisher`, `runner`, `broker`, `gateway` or `ui`. Lowercase letters, digits and `_`, from a letter or `_`. Each component has a role of its own, never the owner's. Role names span the server: two instances on one server give theirs different names. |
-| `database.roles.<name>.password_file` | path | none | `migrate`, `standalone`, `ui`, `gateway`, `messages`, `events` | The role's password, which the component connects with and `fournil migrate` sets, on a role it created only. An empty file is refused. Without it, `fournil migrate` leaves the role's password as it is. |
+| `database.roles.<name>.user` | string | `fournil_<name>` | `migrate`, `standalone`, `publisher`, `ui`, `gateway`, `messages`, `events` | The role the component `<name>` connects as: `puller`, `scheduler`, `publisher`, `runner`, `broker`, `gateway` or `ui`. Lowercase letters, digits and `_`, from a letter or `_`. Each component has a role of its own, never the owner's. Role names span the server: two instances on one server give theirs different names. |
+| `database.roles.<name>.password_file` | path | none | `migrate`, `standalone`, `publisher`, `ui`, `gateway`, `messages`, `events` | The role's password, which the component connects with and `fournil migrate` sets, on a role it created only. An empty file is refused. Without it, `fournil migrate` leaves the role's password as it is. |
 
 ```toml
 [database]
@@ -76,8 +76,8 @@ path. At least one is required. See [Forges](/architecture/forges/).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `forges.<name>.kind` | `github` or `gitlab` | required | `standalone`, `ui`, `mcp` | Which adapter speaks to it. |
-| `forges.<name>.url` | URL | `https://github.com` for `github`; required for `gitlab` | `standalone`, `ui`, `mcp` | Where the forge serves its web pages. A GitLab instance must be served over `https`. |
+| `forges.<name>.kind` | `github` or `gitlab` | required | `standalone`, `publisher`, `ui`, `mcp` | Which adapter speaks to it. |
+| `forges.<name>.url` | URL | `https://github.com` for `github`; required for `gitlab` | `standalone`, `publisher`, `ui`, `mcp` | Where the forge serves its web pages. A GitLab instance must be served over `https`. |
 | `forges.<name>.api_url` | URL | `https://api.github.com` | `github` | The REST API of a GitHub Enterprise Server. |
 | `forges.<name>.app_id` | integer | required for `github` | `github` | The GitHub App Fournil authenticates as. |
 | `forges.<name>.private_key_file` | path | required for `github` | `github` | The GitHub App's private key, a PEM file. |

@@ -19,9 +19,12 @@ flowchart TB
     tables[("workspaces, models, budgets,<br/>stuck tickets reported")]
     leases[("runs' leases")]
     snapshots[("snapshot of the forges")]
+    commands[("publisher's queue")]
   end
   puller -->|"replaced at each pass"| snapshots
   snapshots --> scheduler["scheduler"]
+  scheduler <-->|"command, report"| commands
+  commands <--> publisher["publisher"]
   artifacts -->|"what each run produced and spent"| scheduler
   scheduler -->|"append, history only"| log
   log -->|"index"| ui["web UI"]
@@ -39,7 +42,7 @@ flowchart TB
 | forges | each forge | issues, labels, dependencies, pull requests, CI | the state of every ticket |
 | event log | Fournil | a table of the database, one CloudEvents document per row, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner | tables of the database, per run: manifest, bundle, transcript | what an agent produced |
-| database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil standalone`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers and forge connections with their sealed credentials, defaults and profiles, the purges of deleted workspaces, the last `ticket.stuck` sent for each ticket, what the forges last said of each ticket, for the UI alone, the [snapshot](/architecture/components/#puller) of the last pass, for the scheduler alone, and the [leases](/architecture/model-gateway/#a-runs-lease) of the runs in flight, with what each used and reserved | which instance is active, who signs in to the UI, which workspace holds each repository and what it runs with, which blocked ticket was reported, what a run in flight may still spend |
+| database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil standalone`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers and forge connections with their sealed credentials, defaults and profiles, the purges of deleted workspaces, the last `ticket.stuck` sent for each ticket, what the forges last said of each ticket, for the UI alone, the [snapshot](/architecture/components/#puller) of the last pass, for the scheduler alone, the [commands](/architecture/components/#the-publishers-queue) the publisher has left to do and its reports, and the [leases](/architecture/model-gateway/#a-runs-lease) of the runs in flight, with what each used and reserved | which instance is active, who signs in to the UI, which workspace holds each repository and what it runs with, which blocked ticket was reported, what a run in flight may still spend |
 | state directory | runner, publisher | the mirrors, the workspaces of the runs going, the publisher's clones | nothing: made again when missing |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, sensitive paths, engines, the model credentials key pair, the UI's super admin, login providers and email allowlist | what Fournil may do |

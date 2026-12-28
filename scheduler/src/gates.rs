@@ -2,10 +2,9 @@
 
 use std::fmt;
 
+use domain::command::Changes;
 use domain::config::RepositoryConfig;
 use domain::ports::forge::{CiStatus, PullRequest};
-
-use crate::ports::Changes;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate {

@@ -4,7 +4,6 @@
 mod tests;
 
 use std::collections::BTreeSet;
-use std::io;
 
 use domain::event::Cause;
 use domain::observation::{RepositoryObservation, Snapshot};
@@ -16,8 +15,8 @@ use sqlx::types::time::OffsetDateTime;
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::accounts::{StoreResult, offset, timestamp};
-use crate::storable;
 use crate::wakeups::Wakeups;
+use crate::{size, storable};
 
 /// The channel each pass kept notifies.
 const CHANNEL: &str = "fournil_repository_snapshots";
@@ -232,27 +231,6 @@ fn without_text(observed: &RepositoryObservation) -> RepositoryObservation {
         repo: observed.repo.clone(),
         tickets: Vec::new(),
         unreadable: described.chain(observed.unreadable.clone()).collect(),
-    }
-}
-
-/// The bytes of `document` once written, counted without writing it.
-fn size(document: &Value) -> Result<usize, sqlx::Error> {
-    let mut count = Count(0);
-    serde_json::to_writer(&mut count, document)
-        .map_err(|error| sqlx::Error::Encode(error.into()))?;
-    Ok(count.0)
-}
-
-struct Count(usize);
-
-impl io::Write for Count {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0 += bytes.len();
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
     }
 }
 

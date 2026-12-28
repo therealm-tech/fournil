@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use domain::command::{Changes, Command, Publication, UnderReview, Update};
 use domain::event::{
     AutoMergeDisabled, AutoMergeEnabled, BranchPushed, CiRestarted, EventKind, PullRequestOpened,
     VerdictPosted,
@@ -10,12 +11,12 @@ use domain::ports::artifacts::MockArtifactStore;
 use domain::ports::event_log::MockEventLog;
 use domain::ports::forge::{PullRequestDraft, PullRequestState};
 use domain::run::{Bundle, CommitId, Manifest, Model, RunEnd, RunId, Usd};
-use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
+use domain::ticket::{IssueNumber, TicketId};
 
 use crate::testing::{
     Kept, MockForge, Origin, artifacts_with, cause, pull_request, recorded_events, shop,
 };
-use crate::{Changes, Publication, PublishError, Publisher, Update};
+use crate::{PublishError, Publisher};
 
 fn ticket() -> TicketId {
     TicketId {
@@ -24,24 +25,7 @@ fn ticket() -> TicketId {
     }
 }
 
-fn issue() -> Issue {
-    Issue {
-        ticket: ticket(),
-        title: "Add a cart".into(),
-        body: String::new(),
-        author: Account {
-            login: "alice".into(),
-            access: Access::Write,
-        },
-        state: TicketState::Publishing,
-        ready_by: None,
-        ready_at: None,
-        state_since: None,
-        depends_on: Vec::new(),
-        unresolved_depends_on: Vec::new(),
-        profile_labels: vec![],
-    }
-}
+const TITLE: &str = "Add a cart";
 
 fn run() -> RunId {
     RunId("0193c1f0-0000-7000-8000-000000000001".into())
@@ -150,7 +134,7 @@ async fn publishes_a_run_on_the_tickets_branch_and_opens_its_pull_request() {
     let (publisher, events) = publisher(&origin, forge, artifacts_with(&run(), &path));
 
     let publication = publisher
-        .publish(&issue(), &manifest(bundle.clone()), &cause())
+        .publish(&ticket(), TITLE, &manifest(bundle.clone()), &cause())
         .await;
 
     assert_eq!(
@@ -194,7 +178,7 @@ async fn rebases_a_run_whose_base_fell_behind_the_default_branch() {
     let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
 
     publisher
-        .publish(&issue(), &manifest(bundle), &cause())
+        .publish(&ticket(), TITLE, &manifest(bundle), &cause())
         .await
         .unwrap();
 
@@ -211,13 +195,13 @@ async fn publishing_the_same_run_again_pushes_the_same_commits() {
     let (forge, _) = opening_forge(&origin);
     let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
     publisher
-        .publish(&issue(), &manifest(bundle.clone()), &cause())
+        .publish(&ticket(), TITLE, &manifest(bundle.clone()), &cause())
         .await
         .unwrap();
     let first = origin.head("fournil/42");
 
     publisher
-        .publish(&issue(), &manifest(bundle), &cause())
+        .publish(&ticket(), TITLE, &manifest(bundle), &cause())
         .await
         .unwrap();
 
@@ -235,7 +219,7 @@ async fn reports_the_conflicting_files_of_a_run_that_no_longer_applies() {
     let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
 
     let publication = publisher
-        .publish(&issue(), &manifest(bundle), &cause())
+        .publish(&ticket(), TITLE, &manifest(bundle), &cause())
         .await;
 
     assert_eq!(
@@ -264,7 +248,9 @@ async fn refuses_a_run_that_did_not_end_with_done() {
     };
     let (publisher, _) = publisher(&origin, MockForge::new(), MockArtifactStore::new());
 
-    let publication = publisher.publish(&issue(), &manifest, &cause()).await;
+    let publication = publisher
+        .publish(&ticket(), TITLE, &manifest, &cause())
+        .await;
 
     assert!(matches!(publication, Err(PortError::Other(e)) if e.is::<PublishError>()));
 }
@@ -283,7 +269,7 @@ async fn refuses_a_bundle_that_does_not_hold_the_commits_of_its_manifest() {
     let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
 
     let publication = publisher
-        .publish(&issue(), &manifest(forged), &cause())
+        .publish(&ticket(), TITLE, &manifest(forged), &cause())
         .await;
 
     assert!(
@@ -303,7 +289,7 @@ async fn leaves_a_branch_holding_the_default_head_as_it_is() {
     let update = publisher
         .update(
             &ticket(),
-            &pull_request(7, PullRequestState::Open),
+            &pull_request(7, PullRequestState::Open).id,
             &cause(),
         )
         .await;
@@ -328,7 +314,7 @@ async fn rebases_and_pushes_a_branch_behind_the_default_branch() {
     let update = publisher
         .update(
             &ticket(),
-            &pull_request(7, PullRequestState::Open),
+            &pull_request(7, PullRequestState::Open).id,
             &cause(),
         )
         .await;
@@ -353,7 +339,7 @@ async fn reports_a_conflict_with_the_default_branch_and_pushes_nothing() {
     let update = publisher
         .update(
             &ticket(),
-            &pull_request(7, PullRequestState::Open),
+            &pull_request(7, PullRequestState::Open).id,
             &cause(),
         )
         .await;
@@ -372,23 +358,70 @@ async fn measures_a_change_from_where_it_left_the_default_branch() {
     let origin = Origin::new();
     origin.commit("fournil/42", "cart.txt", "one\ntwo\n");
     origin.commit("main", "LICENSE", "Apache-2.0\n");
+    let tip = origin.head("fournil/42").unwrap();
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+
+    let changes = publisher.changes(&ticket()).await;
+
+    let expected = Changes {
+        head: tip,
+        files: vec!["cart.txt".into()],
+        lines: 2,
+    };
+    assert_eq!(changes.unwrap(), expected);
+}
+
+#[tokio::test]
+async fn reads_the_diff_from_where_it_left_the_default_branch() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "cart.txt", "one\ntwo\n");
+    origin.commit("main", "LICENSE", "Apache-2.0\n");
     let main = origin.head("main").unwrap();
     let tip = origin.head("fournil/42").unwrap();
     let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
 
-    let changes = publisher.changes(&ticket()).await.unwrap();
+    let UnderReview { base, head, diff } = publisher.under_review(&ticket()).await.unwrap();
 
-    let Changes {
-        base,
-        head,
-        files,
-        lines,
-        diff,
-    } = changes;
     assert_eq!((base, head), (main, tip));
-    assert_eq!((files, lines), (vec!["cart.txt".into()], 2));
     assert!(diff.contains("+++ b/cart.txt\n"), "{diff}");
     assert!(!diff.contains("LICENSE"), "{diff}");
+}
+
+#[tokio::test]
+async fn refuses_to_publish_a_run_of_another_ticket() {
+    let origin = Origin::new();
+    let mut artifacts = MockArtifactStore::new();
+    let bundle = Bundle {
+        base: CommitId("a".into()),
+        tip: CommitId("b".into()),
+    };
+    let mut other = manifest(bundle);
+    other.ticket.issue = IssueNumber(43);
+    artifacts.expect_manifest().returning(move |_| {
+        let found = Some(other.clone());
+        Box::pin(async move { Ok(found) })
+    });
+    let (publisher, _) = publisher(&origin, origin.forge(), artifacts);
+    let publish = Command::Publish {
+        run: run(),
+        title: TITLE.into(),
+    };
+
+    let report = publisher.execute(&ticket(), &publish, &cause()).await;
+
+    assert!(matches!(report, Err(PortError::Other(e)) if e.to_string().contains("has no run")));
+}
+
+#[tokio::test]
+async fn lists_the_repositories_it_holds_a_clone_of() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "cart.txt", "cart\n");
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+    publisher.changes(&ticket()).await.unwrap();
+
+    let cloned = publisher.cloned().await;
+
+    assert_eq!(cloned.unwrap(), [shop()]);
 }
 
 #[tokio::test]
@@ -479,7 +512,7 @@ async fn turns_auto_merge_off_before_it_pushes_a_rebase() {
     let update = publisher
         .update(
             &ticket(),
-            &pull_request(7, PullRequestState::Open),
+            &pull_request(7, PullRequestState::Open).id,
             &cause(),
         )
         .await;
@@ -507,7 +540,7 @@ async fn pushes_no_rebase_while_auto_merge_stays_on() {
     let update = publisher
         .update(
             &ticket(),
-            &pull_request(7, PullRequestState::Open),
+            &pull_request(7, PullRequestState::Open).id,
             &cause(),
         )
         .await;
@@ -538,7 +571,7 @@ async fn turns_auto_merge_off_before_it_pushes_a_run_to_an_open_pull_request() {
     let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
 
     publisher
-        .publish(&issue(), &manifest(bundle.clone()), &cause())
+        .publish(&ticket(), TITLE, &manifest(bundle.clone()), &cause())
         .await
         .unwrap();
 
@@ -614,7 +647,7 @@ async fn reports_a_rebased_branch_when_the_log_cannot_take_the_event() {
     let update = publisher
         .update(
             &ticket(),
-            &pull_request(7, PullRequestState::Open),
+            &pull_request(7, PullRequestState::Open).id,
             &cause(),
         )
         .await;

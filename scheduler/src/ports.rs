@@ -1,123 +1,40 @@
-//! What the scheduler asks of the components that write to the forge on its behalf.
+//! What the scheduler asks of the publisher, and reads of the workspaces and of the alerts it sent.
 
 use std::future::Future;
 
+use domain::command::{Answer, Command};
 use domain::event::Cause;
-use domain::outcome::Verdict;
 use domain::ports::PortResult;
-use domain::ports::forge::{PullRequest, PullRequestId};
-use domain::run::{Allotment, Charge, CommitId, Manifest, MirrorSpec, RunId, RunModel};
-use domain::ticket::{Issue, TicketId};
+use domain::run::RunModel;
+use domain::ticket::TicketId;
 use domain::workspace::{Directory, ModelChoice};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Publication {
-    Opened(PullRequest),
-    /// The author's commits do not apply on the default branch.
-    Conflict {
-        files: Vec<String>,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Update {
-    /// The branch, at `head`, needs no rebase.
-    UpToDate {
-        head: CommitId,
-    },
-    /// Rebased on the default branch and pushed: CI runs again.
-    Rebased,
-    Conflict {
-        files: Vec<String>,
-    },
-}
-
-/// What a pull request changes against its base branch: what the auto-merge gates check.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Changes {
-    /// The head of the pull request's branch they were measured at.
-    pub head: CommitId,
-    pub files: Vec<String>,
-    pub lines: u32,
-}
-
-/// The only component that writes code to the forge. Every call is idempotent, and logs what
-/// it did on the forge in the chain `cause`.
+/// The queue of the only component that writes code to the forge. Every command is idempotent,
+/// and logs what it did on the forge in the chain it was asked in.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Publisher: Send + Sync {
-    /// Pushes the bundle of the author run `run` to the ticket's branch, and opens or updates
-    /// its pull request, whose auto-merge it turns off before the push.
-    fn publish(
+    /// Files `command` for `ticket`, unless it is there already, and gives its report once it is
+    /// done. `urgent` when the ticket's next step waits for it.
+    fn ask(
         &self,
-        issue: &Issue,
-        run: &Manifest,
+        workspace: Uuid,
+        ticket: &TicketId,
+        command: &Command,
         cause: &Cause,
-    ) -> impl Future<Output = PortResult<Publication>> + Send;
+        urgent: bool,
+    ) -> impl Future<Output = PortResult<Answer>> + Send;
 
-    /// Rebases the pull request on its base branch when the branch lacks its head, turning
-    /// auto-merge off before the push.
-    fn update(
+    /// Takes back every command of `ticket` but those of `keep`, with their reports. One under
+    /// way ends all the same.
+    fn settle(
         &self,
         ticket: &TicketId,
-        pull_request: &PullRequest,
-        cause: &Cause,
-    ) -> impl Future<Output = PortResult<Update>> + Send;
-
-    /// What the ticket's pull request changes, from where its branch leaves the base branch.
-    fn changes(&self, ticket: &TicketId) -> impl Future<Output = PortResult<Changes>> + Send;
-
-    /// Posts the verdict of the review run `run` as a comment, never as an approval, and only
-    /// once however often it is asked to.
-    fn post_verdict(
-        &self,
-        ticket: &TicketId,
-        pull_request: &PullRequestId,
-        run: &RunId,
-        verdict: &Verdict,
-        cause: &Cause,
+        keep: &[Command],
     ) -> impl Future<Output = PortResult<()>> + Send;
 
-    /// Enables the forge's auto-merge on the commit `head` alone, failing on another one.
-    fn enable_auto_merge(
-        &self,
-        ticket: &TicketId,
-        pull_request: &PullRequestId,
-        head: &CommitId,
-        cause: &Cause,
-    ) -> impl Future<Output = PortResult<()>> + Send;
-
-    /// Turns the forge's auto-merge off, if it is on.
-    fn disable_auto_merge(
-        &self,
-        ticket: &TicketId,
-        pull_request: &PullRequestId,
-        cause: &Cause,
-    ) -> impl Future<Output = PortResult<()>> + Send;
-
-    /// Runs the CI again as it is, after the author found the failure was not the change's.
-    fn rerun_ci(
-        &self,
-        ticket: &TicketId,
-        pull_request: &PullRequestId,
-        cause: &Cause,
-    ) -> impl Future<Output = PortResult<()>> + Send;
-}
-
-/// Starts the reviewer role on a pull request, in a session of its own.
-#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
-pub trait Reviewer: Send + Sync {
-    /// Starts the run `run` through the runner, which records it in the artifact store under
-    /// the issue's ticket: the scheduler reads its verdict there.
-    fn start(
-        &self,
-        run: RunId,
-        issue: &Issue,
-        pull_request: &PullRequest,
-        allotment: Allotment,
-        charge: Charge,
-        mirrors: &[MirrorSpec],
-    ) -> impl Future<Output = PortResult<()>> + Send;
+    /// The tickets with a command in the queue, done or not.
+    fn tickets(&self) -> impl Future<Output = PortResult<Vec<TicketId>>> + Send;
 }
 
 /// Why a run cannot have its model.

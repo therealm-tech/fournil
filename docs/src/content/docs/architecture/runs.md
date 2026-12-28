@@ -194,7 +194,6 @@ sequenceDiagram
   participant R as runner + engine
   participant A as artifact store
   participant P as publisher
-  participant V as reviewer
 
   S->>F: label running
   S->>R: start author run at base commit
@@ -205,10 +204,12 @@ sequenceDiagram
   P->>A: fetch bundle
   P->>F: push branch fournil/N, open pull request
   F-->>S: CI green
-  S->>V: review
-  V->>R: reviewer run on the base branch, diff as input
-  R-->>V: approve
-  V-->>P: verdict
+  S->>P: review
+  P->>F: fetch the branch
+  P-->>S: diff
+  S->>R: start reviewer run on the base branch, diff as input
+  R-->>S: approve
+  S->>P: post the verdict, enable auto-merge
   P->>F: review comment, enable native auto-merge
   F-->>S: merged, issue closed
 ```

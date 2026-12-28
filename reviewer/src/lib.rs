@@ -1,21 +1,13 @@
-//! Runs the reviewer role on a pull request, in a fresh session on the base branch with the
-//! diff as input, and reads its verdict for the publisher to post.
+//! The run of the reviewer role on a pull request, in a fresh session on the base branch with the
+//! diff as input, and the verdict it ends with.
 
-use std::sync::Arc;
-
+use domain::command::UnderReview;
 use domain::outcome::{Outcome, Role, Verdict};
-use domain::ports::PortResult;
-use domain::ports::artifacts::ArtifactStore;
-use domain::ports::event_log::EventLog;
-use domain::ports::forge::{ChangeRequests, PullRequest, Repositories};
-use domain::ports::runner::Runner;
 use domain::run::{
     Allotment, Charge, GitRemote, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec,
     TargetSpec, TicketText, WorkspaceSpec,
 };
 use domain::ticket::Issue;
-use publisher::{Changes, Publisher};
-use tracing::info;
 
 /// Where a review run stands, read from its manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,45 +20,6 @@ pub enum Review {
     },
 }
 
-pub struct Reviewer<F, A, E, R> {
-    publisher: Arc<Publisher<F, A, E>>,
-    runner: R,
-}
-
-impl<F, A, E, R> Reviewer<F, A, E, R>
-where
-    F: ChangeRequests + Repositories,
-    A: ArtifactStore,
-    E: EventLog,
-    R: Runner,
-{
-    pub fn new(publisher: Arc<Publisher<F, A, E>>, runner: R) -> Self {
-        Self { publisher, runner }
-    }
-
-    /// Starts the review of the ticket's pull request as `run`, on the model of the ticket's
-    /// profile, with what is left of the ticket's budget and the same mirrors as its author.
-    ///
-    /// # Errors
-    ///
-    /// The publisher's, when the diff cannot be read, and the runner's.
-    pub async fn start(
-        &self,
-        run: RunId,
-        issue: &Issue,
-        pull_request: &PullRequest,
-        allotment: Allotment,
-        charge: Charge,
-        mirrors: &[MirrorSpec],
-    ) -> PortResult<()> {
-        let changes = self.publisher.changes(&issue.ticket).await?;
-        let remote = self.publisher.forge().remote(&issue.ticket.repo).await?;
-        info!(ticket = %issue.ticket, %run, pull_request = pull_request.id.number, base = %changes.base, "review started");
-        let spec = spec(run, issue, changes, remote, mirrors, allotment, charge);
-        self.runner.start(spec).await
-    }
-}
-
 /// The reviewer's run: a fresh session, never the author's, in a workspace at the head of the
 /// base branch, so that every instruction it loads comes from there and none from the branch
 /// under review, which reaches it only as a diff.
@@ -74,7 +27,7 @@ where
 pub fn spec(
     run: RunId,
     issue: &Issue,
-    changes: Changes,
+    under_review: UnderReview,
     remote: GitRemote,
     mirrors: &[MirrorSpec],
     allotment: Allotment,
@@ -92,8 +45,8 @@ pub fn spec(
             target: TargetSpec {
                 repo: issue.ticket.repo.clone(),
                 remote,
-                checkout: changes.base.0.clone(),
-                base: changes.base,
+                checkout: under_review.base.0.clone(),
+                base: under_review.base,
             },
             mirrors: mirrors.to_vec(),
         },
@@ -102,8 +55,8 @@ pub fn spec(
                 title: issue.title.clone(),
                 body: issue.body.clone(),
             },
-            head: changes.head,
-            diff: changes.diff,
+            head: under_review.head,
+            diff: under_review.diff,
         },
         // The reviewer loads nothing but its base branch: no message reaches it.
         broker_project: None,

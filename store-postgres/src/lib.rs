@@ -3,12 +3,13 @@
 //! single `fournil standalone` active, the accounts of the people who sign in to `fournil ui`, their
 //! workspaces, each workspace's model providers, defaults and profiles, its forge connections,
 //! the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the forges last
-//! said of each ticket and of each repository, the event log, what each run left, and the leases of the runs in flight at
+//! said of each ticket and of each repository, what the scheduler asks of the publishers, the event log, what each run left, and the leases of the runs in flight at
 //! the model gateway.
 
 pub mod accounts;
 pub mod artifacts;
 pub mod budgets;
+pub mod commands;
 pub mod connections;
 pub mod credentials;
 pub mod event_log;
@@ -27,6 +28,7 @@ pub mod testing;
 pub mod wakeups;
 pub mod workspaces;
 
+use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -190,6 +192,11 @@ impl Database {
     }
 
     #[must_use]
+    pub fn commands(&self) -> commands::Commands {
+        commands::Commands::new(self.pool.clone())
+    }
+
+    #[must_use]
     pub fn purges(&self) -> purges::Purges {
         purges::Purges::new(self.pool.clone())
     }
@@ -282,6 +289,27 @@ fn storable(value: Value) -> Value {
             .map(|(name, value)| (name, storable(value)))
             .collect(),
         other => other,
+    }
+}
+
+/// The bytes of `document` once written, counted without writing it.
+fn size(document: &Value) -> Result<usize, sqlx::Error> {
+    let mut count = Count(0);
+    serde_json::to_writer(&mut count, document)
+        .map_err(|error| sqlx::Error::Encode(error.into()))?;
+    Ok(count.0)
+}
+
+struct Count(usize);
+
+impl io::Write for Count {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 

@@ -159,6 +159,8 @@ enum Down {
     Git,
     /// The store of the workspaces' models.
     Models,
+    /// The forge, for the comments alone.
+    Comments,
 }
 
 /// The forges, the artifact store and the runner as one tick finds them.
@@ -646,7 +648,15 @@ fn ports(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockForge, MockRuns, Mock
         comments.retain(|c| since.is_none_or(|since| c.created_at > since));
         Box::pin(async move { Ok(comments) })
     });
+    let refuses_comments = matches!(world.down, Some(Down::Comments));
     forge.expect_comment().returning(move |ticket, body| {
+        if refuses_comments {
+            return Box::pin(async {
+                Err(domain::ports::PortError::Transient(
+                    "the forge is down".into(),
+                ))
+            });
+        }
         c.lock()
             .unwrap()
             .comments
@@ -1351,6 +1361,21 @@ mod spec_check {
         let world = World::new()
             .with(observed(1, TicketState::SpecCheck))
             .runs([spent]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(calls.needs_human(), Some("the ticket's budget is spent"));
+    }
+
+    #[tokio::test]
+    async fn alerts_of_a_ticket_that_needs_a_human_when_the_forge_refuses_the_comment() {
+        let mut spent = run("spec", Role::SpecCheck, 1, RunEnd::BudgetSpent);
+        spent.usage.cost = Some(Usd(10.0));
+        let mut world = World::new()
+            .with(observed(1, TicketState::SpecCheck))
+            .runs([spent]);
+        world.down = Some(Down::Comments);
 
         let calls = world.tick().await;
 
@@ -3792,6 +3817,42 @@ mod publisher_queue {
         let calls = world.tick().await;
 
         assert_eq!(calls.kept, [(ticket(1), vec![])]);
+    }
+}
+
+mod no_runner {
+    use super::*;
+
+    async fn tick(state: TicketState) -> Calls {
+        let world = World::new().with(observed(1, state));
+        let snapshot = world.snapshot.clone();
+        let (scheduler, calls) = world.scheduler();
+        let mut scheduler = scheduler.without_runner();
+        Box::pin(scheduler.tick(&snapshot)).await;
+        drop(scheduler);
+        Arc::try_unwrap(calls).unwrap().into_inner().unwrap()
+    }
+
+    #[tokio::test]
+    async fn leaves_a_ticket_whose_next_step_is_a_run_in_its_state() {
+        for state in [
+            TicketState::SpecCheck,
+            TicketState::Queued,
+            TicketState::Running,
+        ] {
+            let calls = tick(state).await;
+
+            assert_eq!(calls.labels, [], "{state}");
+            assert_eq!(calls.started.len(), 0, "{state}");
+        }
+    }
+
+    #[tokio::test]
+    async fn starts_no_spec_check_on_a_ready_ticket() {
+        let calls = tick(TicketState::Ready).await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.needs_human(), None);
     }
 }
 

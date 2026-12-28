@@ -2,6 +2,7 @@
 mod command_line_reference;
 mod config;
 mod connections;
+mod controller;
 mod events;
 mod feed;
 mod forges;
@@ -11,11 +12,14 @@ mod messages;
 mod notifications;
 mod ports;
 mod publishing;
+mod pulling;
 mod purge;
 mod running;
+mod scheduling;
 mod standalone;
 #[cfg(test)]
 mod testing;
+mod ticking;
 mod web;
 mod workspaces;
 
@@ -68,6 +72,13 @@ struct Cli {
 enum Command {
     /// Run every component in this one process, the web UI included, until stopped
     Standalone(ui::Args),
+    /// Run the puller, the scheduler and the publisher in this one process, until stopped
+    Controller,
+    /// Read the forges, and keep what they say of the tickets in the database: one or several,
+    /// which share the workspaces
+    Puller,
+    /// Decide each ticket's next step, one instance at a time: the others wait for their turn
+    Scheduler,
     /// Do what the scheduler asks of the forges: push branches, open pull requests, post reviews
     /// and turn auto-merge on or off
     Publisher,
@@ -118,11 +129,23 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
     match cli.command {
         Command::Standalone(args) => {
             let config = config::load(&cli.config_file)?;
-            standalone::standalone(config, args, standalone::stop_on_signal()).await?;
+            standalone::standalone(config, args, ticking::stop_on_signal()).await?;
+        }
+        Command::Controller => {
+            let config = config::load(&cli.config_file)?;
+            Box::pin(controller::controller(&config, ticking::stop_on_signal())).await?;
+        }
+        Command::Puller => {
+            let config = config::load(&cli.config_file)?;
+            pulling::puller(&config, ticking::stop_on_signal()).await?;
+        }
+        Command::Scheduler => {
+            let config = config::load(&cli.config_file)?;
+            Box::pin(scheduling::scheduler(&config, ticking::stop_on_signal())).await?;
         }
         Command::Publisher => {
             let config = config::load(&cli.config_file)?;
-            publishing::publisher(&config, standalone::stop_on_signal()).await?;
+            publishing::publisher(&config, ticking::stop_on_signal()).await?;
         }
         Command::Messages(args) => {
             let text = messages::run(&event_log(&cli.config_file).await?, &args).await?;
@@ -133,14 +156,14 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
             events::export(&log, &mut std::io::stdout().lock()).await?;
         }
         Command::Ui(args) => {
-            let shutdown = standalone::stop_on_signal().cancelled_owned();
+            let shutdown = ticking::stop_on_signal().cancelled_owned();
             web::serve_alone(&cli.config_file, args, shutdown).await?;
         }
         Command::Gateway(args) => {
             let config = config::load(&cli.config_file)?;
             let component = domain::config::Component::Gateway;
             let database = store_postgres::Database::connect(&config.database, component).await?;
-            let shutdown = standalone::stop_on_signal().cancelled_owned();
+            let shutdown = ticking::stop_on_signal().cancelled_owned();
             gateway::serve(args, &database, shutdown).await?;
         }
         Command::KeyPair(args) => key_pair::run(&args)?,
@@ -160,14 +183,7 @@ async fn event_log(config_file: &Path) -> Result<PgEventLog, Box<dyn Error>> {
 
 /// Reports why fournil stops, with every cause in the chain.
 fn fail(error: &dyn Error) -> ExitCode {
-    let mut message = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        message.push_str(": ");
-        message.push_str(&cause.to_string());
-        source = cause.source();
-    }
-    tracing::error!(error = message, "cannot go on");
+    tracing::error!(error = ticking::chain(error), "cannot go on");
     ExitCode::FAILURE
 }
 

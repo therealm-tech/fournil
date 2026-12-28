@@ -9,9 +9,9 @@ use domain::connection::{ConnectionKind, CredentialFacts};
 use domain::event::{Cause, NewEvent, Source, Ticket, TicketEscalated};
 use domain::secret::Secret;
 use sqlx::PgPool;
-use store_postgres::Database;
 use store_postgres::connections::{Connection, NewConnection};
 use store_postgres::credentials::{Keyring, OpeningKey};
+use store_postgres::{Database, Heartbeat, InstanceLock};
 use uuid::Uuid;
 
 const HASH: &str =
@@ -105,6 +105,15 @@ pub fn database_of(pool: &PgPool) -> DatabaseConfig {
             })
             .collect(),
     }
+}
+
+/// The instance lock of `pool`'s database, which nobody holds.
+pub async fn locked(pool: &PgPool) -> InstanceLock {
+    Database::from_pool(pool.clone())
+        .try_lock_instance(Heartbeat::default())
+        .await
+        .unwrap()
+        .unwrap()
 }
 
 /// A configuration file of `database` in `dir`.

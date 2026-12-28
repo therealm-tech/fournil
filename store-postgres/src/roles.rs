@@ -26,6 +26,10 @@ pub const SCHEMA_VERSION: Grant = grant("_sqlx_migrations", "SELECT (version, su
 
 const READ_WRITE: &str = "SELECT, INSERT, UPDATE, DELETE";
 
+/// What reaches a forge through a connection, of `forge_connections`.
+const SERVING: &str = "SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, \
+                       encapsulated_key, ciphertext)";
+
 const UI: &[Grant] = &[
     SCHEMA_VERSION,
     grant("users", "SELECT, INSERT, UPDATE"),
@@ -61,7 +65,7 @@ const UI: &[Grant] = &[
 
 /// The scheduler reads the workspaces before each tick, checks their forge connections again and lists what they reach,
 /// records the alerts it sends for stuck tickets, its purger marks the purges done, the puller
-/// beside it keeps what the forges said, it opens and closes the runs' leases, every component
+/// beside it takes its workspaces and keeps what the forges said, it opens and closes the runs' leases, every component
 /// beside it appends to the event log, which its notifier and its broker read, and its runner and
 /// its publisher keep there what each run left.
 const SCHEDULER: &[Grant] = &[
@@ -87,7 +91,9 @@ const SCHEDULER: &[Grant] = &[
     grant("stuck_alerts", "SELECT, INSERT, UPDATE (blocked_since)"),
     grant("ticket_observations", READ_WRITE),
     grant("observation_passes", "SELECT, INSERT, UPDATE"),
-    grant("repository_snapshots", "SELECT, INSERT, DELETE"),
+    grant("repository_snapshots", READ_WRITE),
+    grant("pullers", READ_WRITE),
+    grant("puller_workspaces", "SELECT, INSERT, DELETE"),
     // The scheduler files and deletes them; the publisher beside it does them.
     grant(
         "publisher_commands",
@@ -123,6 +129,22 @@ const GATEWAY: &[Grant] = &[
     grant("gateway_calls", READ_WRITE),
 ];
 
+/// The puller takes its part of the workspaces, and keeps what the forges said of their tickets:
+/// it reads through which connections the workspaces manage their repositories, whose credentials it
+/// opens, and none of their model providers. It can neither attach a repository nor change a
+/// connection.
+const PULLER: &[Grant] = &[
+    SCHEMA_VERSION,
+    grant("workspace_repositories", "SELECT"),
+    grant("forge_connections", SERVING),
+    grant("pullers", READ_WRITE),
+    grant("puller_workspaces", "SELECT, INSERT, DELETE"),
+    grant("ticket_observations", READ_WRITE),
+    grant("observation_passes", "SELECT, INSERT, UPDATE"),
+    grant("repository_snapshots", READ_WRITE),
+    grant("event_log", "SELECT (id), INSERT (cloudevent)"),
+];
+
 /// The publisher does what the scheduler files, and files nothing itself: it reads what an author
 /// run left, and through which connections the workspaces manage their repositories, whose
 /// credentials it opens. It can neither attach one nor change a connection.
@@ -133,11 +155,7 @@ const PUBLISHER: &[Grant] = &[
         "SELECT, UPDATE (finished_at, report, failure)",
     ),
     grant("workspace_repositories", "SELECT"),
-    grant(
-        "forge_connections",
-        "SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, \
-         ciphertext)",
-    ),
+    grant("forge_connections", SERVING),
     grant("run_manifests", "SELECT"),
     grant("run_bundles", "SELECT"),
     grant("event_log", "SELECT (id), INSERT (cloudevent)"),
@@ -152,7 +170,8 @@ pub fn grants(component: Component) -> &'static [Grant] {
         Component::Ui => UI,
         Component::Scheduler => SCHEDULER,
         Component::Publisher => PUBLISHER,
-        Component::Puller | Component::Runner | Component::Broker => SCHEMA_VERSION_ONLY,
+        Component::Puller => PULLER,
+        Component::Runner | Component::Broker => SCHEMA_VERSION_ONLY,
         Component::Gateway => GATEWAY,
     }
 }

@@ -12,7 +12,10 @@ the option on the command line wins over the variable.
 | --- | --- |
 | `fournil migrate` | Brings the database to the schema of this build and gives each component its role, then exits. See [Deploy Fournil](/operate/deploy/#migrating-the-database). |
 | `fournil standalone` | Runs every component in one process, the web UI included: it reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/operate/deploy/). |
-| `fournil publisher` | Does what the scheduler asks of the forges, from the queue a `fournil standalone` fills, until stopped: one or several, beside the publisher `fournil standalone` runs. See [the publisher's queue](/architecture/components/#the-publishers-queue). |
+| `fournil controller` | Runs the puller, the scheduler and the publisher in one process, until stopped, one replica or several. It runs no agent. See [the roles apart](/architecture/what-runs-where/#the-roles-apart). |
+| `fournil puller` | Reads the forges and keeps what they say in the database, until stopped: one or several, which share the workspaces. See [the puller](/architecture/components/#puller). |
+| `fournil scheduler` | Decides each ticket's next step, until stopped: one instance at a time, the others wait for their turn. It runs no agent. See [the scheduler](/architecture/components/#scheduler). |
+| `fournil publisher` | Does what the scheduler asks of the forges, from the queue it fills, until stopped: one or several, beside the publisher `fournil standalone` or `fournil controller` runs. See [the publisher's queue](/architecture/components/#the-publishers-queue). |
 | `fournil ui` | Serves the web UI and its API alone, from the database a `fournil standalone` keeps. See [Serve the web UI](/operate/web-ui/). |
 | `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, one replica or several on the same database. See [the Kubernetes mode](/modes/kubernetes/). |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
@@ -45,13 +48,47 @@ tick under way and the publisher's commands have ended: it stops the agents stil
 sessions. When the web UI cannot listen, or stops on its own, it stops too, as it does when another
 publisher uses its `state_dir`.
 
+While another instance holds the [instance lock](/architecture/components/#the-instance-lock), it
+serves the web UI and waits for its turn to do the rest.
+
+## `fournil controller`
+
+It takes no option of its own. It runs [`fournil puller`](#fournil-puller), [`fournil
+scheduler`](#fournil-scheduler) and [`fournil publisher`](#fournil-publisher) in one process, and
+connects as the scheduler's role alone. Each replica has a `state_dir` of its own. One role that fails
+stops the two others. `SIGTERM` or `SIGINT` stops it once the pass and the tick under way and the
+publisher's commands have ended, ten minutes at most.
+
+:::caution[It starts no run]
+Only `fournil standalone` has a runner. While a `fournil controller` or a `fournil scheduler` holds the
+instance lock, a ticket whose next step is a run waits in the state it is in, and the runs already
+going are stopped.
+:::
+
+## `fournil puller`
+
+It takes no option of its own. It connects as the puller's role, and refuses to start until
+`fournil migrate` has brought the database to the schema of its build. It opens the
+workspaces' forge credentials with the private key of
+[`[model_providers]`](/reference/configuration/#model_providers), the same for every puller. `SIGTERM` or `SIGINT` stops it once the
+pass under way has ended, and leaves its workspaces to the others at once.
+
+## `fournil scheduler`
+
+It takes no option of its own. It connects as the scheduler's role, and refuses to start until
+`fournil migrate` has brought the database to the schema of its build. It reads
+the key pair of `[model_providers]` and the webhooks in the configuration, and starts
+pi to list the prices of its models. It purges what deleted workspaces left and sends the
+notifications too. `SIGTERM` or `SIGINT` stops it once the tick under way has ended, or at once while
+it waits for the instance lock. Like `fournil controller`, it starts no run.
+
 ## `fournil publisher`
 
 It takes no option of its own. It connects as the publisher's role, and refuses to start until
 `fournil migrate` has brought the database to the schema of its build. It opens the workspaces' forge
 credentials with the private key of [`[model_providers]`](/reference/configuration/#model_providers),
-and keeps its clones in a `state_dir` that no other publisher uses,
-the one of `fournil standalone` included: it refuses to start on a shared one. `SIGTERM` or `SIGINT`
+and keeps its clones in a `state_dir` that no other publisher uses, those of `fournil standalone` and
+`fournil controller` included: it refuses to start on a shared one. `SIGTERM` or `SIGINT`
 stops it once its commands under way have ended, ten minutes at most.
 
 ## `fournil ui`

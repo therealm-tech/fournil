@@ -1,8 +1,10 @@
-//! What the forges last said of each ticket: `fournil standalone` keeps it after each pass, and
+//! What the forges last said of each ticket: the puller keeps it after each pass, and
 //! the web UI reads it instead of the forges.
 
 #[cfg(test)]
 mod tests;
+
+use std::collections::BTreeSet;
 
 use domain::observation::{CiRecord, PullRequestRecord, TicketRecord, Tracked};
 use domain::ports::forge::PullRequestState;
@@ -13,6 +15,7 @@ use sqlx::PgPool;
 use sqlx::types::time::OffsetDateTime;
 
 use crate::accounts::{StoreResult, offset, timestamp};
+use crate::pullers::Share;
 
 /// A ticket's record, and when the pass that read it started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,26 +193,31 @@ impl Observations {
         Ok(readable(rows).map(|observed| observed.record).collect())
     }
 
-    /// Forgets the tickets of the repositories no workspace holds, then keeps `records` as the
-    /// pass that started at `at` read them, those of such a repository left out, and removes
-    /// the tickets of `gone`.
+    /// Keeps `records` as the pass that started at `at` read them, and removes the tickets of
+    /// `gone`. Those of the repositories `share` no longer holds are left out.
+    ///
+    /// Returns whether the puller was still one of those that share the workspaces: nothing is kept
+    /// otherwise.
     ///
     /// # Errors
     ///
-    /// The database's: nothing is kept then, but what was to forget may be forgotten.
+    /// The database's: nothing is kept then.
     pub async fn record(
         &self,
+        share: &Share,
         at: Timestamp,
         records: &[TicketRecord],
         gone: &[TicketId],
-    ) -> StoreResult<()> {
-        // On its own, so that no record the database refuses holds an erasure back.
-        let forgotten = sqlx::query(include_str!("../queries/observations/forget.sql"))
-            .execute(&self.pool)
-            .await?
-            .rows_affected();
+    ) -> StoreResult<bool> {
+        let read = records.iter().map(|record| &record.ticket).chain(gone);
+        let read: BTreeSet<_> = read.map(|ticket| ticket.repo.clone()).collect();
+        let read: Vec<_> = read.into_iter().collect();
         let mut tx = self.pool.begin().await?;
-        for record in records {
+        let Some(mine) = share.hold(&mut tx, &read).await? else {
+            return Ok(false);
+        };
+        let held = |ticket: &TicketId| mine.contains(&ticket.repo);
+        for record in records.iter().filter(|record| held(&record.ticket)) {
             let tracked = record.tracked.as_ref();
             let pull_request = record.pull_request.as_ref();
             let depends_on: Vec<_> = tracked
@@ -242,7 +250,7 @@ impl Observations {
                 .execute(&mut *tx)
                 .await?;
         }
-        for ticket in gone {
+        for ticket in gone.iter().filter(|ticket| held(ticket)) {
             sqlx::query(include_str!("../queries/observations/remove.sql"))
                 .bind(&ticket.repo.forge.0)
                 .bind(&ticket.repo.path)
@@ -255,13 +263,8 @@ impl Observations {
             .execute(&mut *tx)
             .await?;
         tx.commit().await?;
-        tracing::debug!(
-            kept = records.len(),
-            gone = gone.len(),
-            forgotten,
-            "observations kept"
-        );
-        Ok(())
+        tracing::debug!(kept = records.len(), gone = gone.len(), "observations kept");
+        Ok(true)
     }
 
     /// When the last pass kept started, `None` before the first.

@@ -1550,16 +1550,18 @@ where
         run: Option<&RunId>,
     ) -> Result<(), Error> {
         self.transition(tick, ticket, from, trigger, run).await?;
-        self.ports
-            .forge
-            .comment(&ticket.issue.ticket, &comments::needs_human(reason))
-            .await?;
+        // Before the comment, which may fail: no later tick looks at the ticket, and the alert is
+        // then all that tells a person.
         let escalated = TicketEscalated {
             ticket: (&ticket.issue.ticket).into(),
             run_id: run.map(|r| r.0.clone()),
             reason: reason.to_owned(),
         };
         self.log(tick, escalated).await;
+        self.ports
+            .forge
+            .comment(&ticket.issue.ticket, &comments::needs_human(reason))
+            .await?;
         Ok(())
     }
 

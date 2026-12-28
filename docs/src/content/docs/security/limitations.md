@@ -26,9 +26,9 @@ pages it concerns explain the design it follows from.
   too. Everything a person reaches goes through a session or an API token, and the listener
   is on the loopback unless `--listen` says otherwise.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
-  ticket. The instance lock keeps a second `fournil standalone` on the same database off, from any
-  machine, but not one on another database sharing the state directory, where each start removes
-  the workspaces of the runs the other has going. An instance notices it
+  ticket. The instance lock keeps a second scheduler on the same database waiting, on any
+  machine. One on another database cannot share its state directory: on one machine, it waits for the first to
+  stop; over a network file system, that depends on its file locks. An instance notices it
   lost the lock at its next check, up to six seconds later: if the server ended its session and
   another instance took the lock in that window, both may start a run. An instance that takes
   the lock over from another machine ends the runs the other left going in the database and resumes
@@ -36,6 +36,16 @@ pages it concerns explain the design it follows from.
   database again. Until then, what such a run writes when it ends can outlive the deletion of its
   workspace. An instance that lost the lock without knowing it yet can also end the runs of the one that
   took it, which resumes them, a spec check or a review so stopped counting as an attempt.
+- **A scheduler with no runner can take the lock.** `fournil scheduler` or `fournil controller` started
+  beside `fournil standalone` waits for its turn, and gets it when `fournil standalone` restarts or loses
+  the lock: the runs going are then stopped, and none starts until it stops itself. A warning in its logs says
+  so.
+- **A deleted workspace's mirrors are erased on one machine alone**, that of the `fournil standalone` at work when
+  the purge runs. Those another one made on its own machine stay there, with the code of the
+  repositories, and so do all of them when a scheduler with no runner runs the purge: erase the
+  `runner/cache` directory of its state directory, once it is stopped.
+- **A puller that reaches no forge keeps its workspaces.** It shows it is alive, so the others do not
+  take them: their repositories stay unreachable until it is stopped.
 - **A run that never starts is asked for without end**, and costs no attempt. A ticket that was answered
   then goes back and forth between `waiting-user` and `running`, which fills the issue's history, and
   only the logs tell why. When a review asked for changes and the author's run does not start, the
@@ -48,8 +58,9 @@ pages it concerns explain the design it follows from.
   and only the logs tell.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
   workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
-  event log, their agents' messages and questions included; the scheduler's reads every workspace's sealed model credentials and the bodies and comments of its tracked issues: what keeps
-  one workspace from another's rows is the code of the component, not the database.
+  event log, their agents' messages and questions included; the scheduler's reads every workspace's
+  sealed model credentials; it, the puller's and the publisher's read every workspace's sealed forge
+  credentials; it and the puller's read the bodies and comments of the tracked issues. What keeps one workspace from another's rows is the code of the component, not the database.
 - **The scheduler's role can start a run of its own.** It files the runs, so whoever holds it can seal
   one to the runner's public key, with tokens it already has, and a run costs what its lease allows.
   It cannot read those another filed, nor change where their tokens go.
@@ -74,14 +85,24 @@ pages it concerns explain the design it follows from.
   the database when the run ends or Fournil stops; the local runner's, every second while the store keeps up.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
   newer `fournil migrate` comes goes on with the schema it started on until it stops.
+- **The scheduler believes the puller.** Who set a ticket `ready`, what a person answered, whether CI is
+  green and which head was reviewed are what the puller's database role says they are: whoever holds it can have
+  Fournil work on an issue nobody approved, and spend its workspace's budget. The role can also stop the
+  other pullers and hide a repository, and appends any event. It neither files a run or a command nor
+  reads a model credential. A branch protection on the forge is what a merge still meets.
+- **One private key opens forge and model credentials alike.** `fournil puller` and `fournil publisher`
+  hold it to reach the forges, for the workspaces of the others too. What keeps the model credentials
+  from either is its database role, which does not read them: one taken over acts on the forges with the
+  credentials of every workspace, and opens the model credentials as well once its key meets a copy of the
+  database or the password of a role that reads them, the scheduler's, the UI's or the owner's. So
+  give each its own role's password alone, never the configuration's other secrets.
 - **The scheduler believes the publisher.** The gates check the files of a change, and the
   reviewer reads its diff, as the publisher reports them; and a ticket goes back to its author once
   the publisher says that auto-merge is off. Its database role alone is enough to lie on each. It
   also reads the manifests and the bundles of every workspace, and appends any event, a message to
   the agents of a project included, which the broker delivers as another run's. A publisher taken
   over also opens the forge credentials of every workspace, with the private key and its role: the
-  forges' own rules, branch protection and required checks, are what it still meets. The same key opens
-  the model credentials, which its role does not reach.
+  forges' own rules, branch protection and required checks, are what it still meets.
 - **Two publishers may do one command at once for some ten seconds**, when the first loses the
   database in the middle of it: the second starts it again at once, the first notices at its next
   sign of life. The ticket's next commands wait for the second alone, so a request the first had
@@ -99,7 +120,8 @@ pages it concerns explain the design it follows from.
   supervises it may kill it sooner: the next start does the command again.
 - **`fournil standalone` holds several roles.** It runs the web UI, the scheduler and, unless its
   runs are pods, the model gateway in one process, so it connects as each of them, and a takeover
-  of its web UI reaches the others' tables too.
+  of its web UI reaches the others' tables too. Its puller and its publisher share the scheduler's role,
+  as in `fournil controller`: the narrower roles of the two only hold in processes of their own.
 - **`fournil migrate` holds every role's password.** It sets each role's password from the file
   the configuration names, so its job mounts all of them, beside the owner's.
 - **The local process runner is not a security boundary, between runs or between workspaces.**

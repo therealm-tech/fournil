@@ -19,7 +19,7 @@ flowchart TD
   admin["owner or admin"] -->|"token, once"| api["fournil ui"]
   api -->|"who is this token?"| forge["GitHub or GitLab"]
   api -->|"sealed token, account, scopes, expiry"| db[("forge_connections")]
-  run["fournil standalone, each tick"] -->|"connections checked over an hour ago"| db
+  run["scheduler, each tick"] -->|"connections checked over an hour ago"| db
   run -->|"who is this token? what does it reach?"| forge
   run -->|"repositories each connection reaches"| db
   run -->|"connection.expiring, 14 then 3 days before"| log["event log"]
@@ -123,13 +123,13 @@ connection, another workspace or a provider's row does not open there.
 It enters through the API and never leaves it: no answer, log, error or event carries it. Without
 the public key, every change to a connection answers 409 `no-credentials-key`.
 
-After a [rotation](/operate/deploy/#rotating-the-credentials-key-pair), `fournil standalone` seals
+After a [rotation](/operate/deploy/#rotating-the-credentials-key-pair), the scheduler seals
 again to the current public key, before each tick, the credentials a previous private key opens, as it
 does for model credentials.
 
 ## Watching a token
 
-Before each tick, `fournil standalone` asks the forges again, all at once, about the connections last
+Before each tick, the scheduler asks the forges again, all at once, about the connections last
 checked over an hour ago, 20 a tick at most, the oldest first. A check that takes over 15 seconds
 is left behind, so a forge that is slow, or slow on purpose, holds up no tick for long. A forge
 that refuses the token, an instance no longer in `allowed_hosts`, or a token none of the operator's

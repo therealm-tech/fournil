@@ -1,23 +1,31 @@
 //! The scheduler's own ports, served by the publisher's queue, the runs and the database, where it
 //! asks for nothing while the instance lock is lost, and the puller's observations.
 
+use std::collections::BTreeSet;
+
 use domain::command::{Answer, Command};
 use domain::event::{Cause, RunStarted};
 use domain::observation::{Snapshot, TicketRecord};
+use domain::outcome::Verdict;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::broker::Broker;
 use domain::ports::engine::Engine;
+use domain::ports::forge::{
+    ChangeRequests, CiFailure, PullRequest, PullRequestDraft, PullRequestId, Repositories,
+    RepositoryInfo, Tickets,
+};
 use domain::ports::gateway::{GatewayAccess, Metered, ModelGateway, ModelLeases, Opening};
 use domain::ports::runner::{FiledRun, Runs};
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{RunId, RunSpec};
-use domain::ticket::TicketId;
+use domain::run::{CommitId, GitRemote, RunId, RunSpec};
+use domain::ticket::{Comment, DependencyStatus, Issue, TicketDraft, TicketId, TicketState};
 use runner_local::HostRunner;
 use runner_local::host::Host;
 use store_postgres::Lease;
 use store_postgres::accounts::StoreError;
 use store_postgres::commands::Commands;
+use store_postgres::pullers::Share;
 use store_postgres::snapshots::Snapshots;
 use uuid::Uuid;
 
@@ -27,7 +35,8 @@ struct LockLost;
 
 /// The runs, asking for none while the instance lock is lost: another instance may have taken it,
 /// and would start the same run. The runs' leases too, whose close would then cut the runs of that
-/// instance, and the publisher's queue, where it would withdraw what that instance filed.
+/// instance, the publisher's queue, where it would withdraw what that instance filed, and the
+/// forges, where it would move a ticket that instance moved already.
 #[derive(Debug, Clone)]
 pub struct Leased<R> {
     guarded: R,
@@ -69,15 +78,29 @@ impl<L: ModelLeases> ModelLeases for Leased<L> {
 pub struct Observations {
     pub records: store_postgres::observations::Observations,
     pub snapshots: Snapshots,
+    pub share: Share,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("the other pullers took this one for dead, and its workspaces with it")]
+struct ShareLost;
+
 impl puller::Observations for Observations {
+    async fn share(&self) -> PortResult<BTreeSet<Uuid>> {
+        self.share.take().await.map_err(unavailable)
+    }
+
     async fn now(&self) -> PortResult<jiff::Timestamp> {
         self.snapshots.now().await.map_err(unavailable)
     }
 
     async fn publish(&self, snapshot: &Snapshot) -> PortResult<()> {
-        self.snapshots.keep(snapshot).await.map_err(unavailable)
+        let kept = self.snapshots.keep(&self.share, snapshot).await;
+        if kept.map_err(unavailable)? {
+            Ok(())
+        } else {
+            Err(PortError::Transient(Box::new(ShareLost)))
+        }
     }
 
     async fn known(&self, tracked: &[TicketId]) -> PortResult<Vec<TicketRecord>> {
@@ -90,10 +113,12 @@ impl puller::Observations for Observations {
         records: &[TicketRecord],
         gone: &[TicketId],
     ) -> PortResult<()> {
-        self.records
-            .record(at, records, gone)
-            .await
-            .map_err(unavailable)
+        let kept = self.records.record(&self.share, at, records, gone).await;
+        if kept.map_err(unavailable)? {
+            Ok(())
+        } else {
+            Err(PortError::Transient(Box::new(ShareLost)))
+        }
     }
 }
 
@@ -170,6 +195,102 @@ where
     }
 }
 
+impl<F: Tickets> Tickets for Leased<F> {
+    async fn tracked_issues(&self, repo: &RepoRef) -> PortResult<Vec<Issue>> {
+        self.guarded.tracked_issues(repo).await
+    }
+
+    async fn dependency(&self, target: &TicketId) -> PortResult<DependencyStatus> {
+        self.guarded.dependency(target).await
+    }
+
+    async fn set_state(&self, ticket: &TicketId, state: TicketState) -> PortResult<()> {
+        self.check()?;
+        self.guarded.set_state(ticket, state).await
+    }
+
+    async fn comment(&self, ticket: &TicketId, body: &str) -> PortResult<Comment> {
+        self.check()?;
+        self.guarded.comment(ticket, body).await
+    }
+
+    async fn comments(
+        &self,
+        ticket: &TicketId,
+        since: Option<jiff::Timestamp>,
+    ) -> PortResult<Vec<Comment>> {
+        self.guarded.comments(ticket, since).await
+    }
+
+    async fn close(&self, ticket: &TicketId) -> PortResult<()> {
+        self.check()?;
+        self.guarded.close(ticket).await
+    }
+
+    async fn create(&self, draft: &TicketDraft) -> PortResult<TicketId> {
+        self.check()?;
+        self.guarded.create(draft).await
+    }
+}
+
+impl<F: ChangeRequests> ChangeRequests for Leased<F> {
+    async fn remote(&self, repo: &RepoRef) -> PortResult<GitRemote> {
+        self.guarded.remote(repo).await
+    }
+
+    async fn pull_request(&self, ticket: &TicketId) -> PortResult<Option<PullRequest>> {
+        self.guarded.pull_request(ticket).await
+    }
+
+    async fn open_pull_request(
+        &self,
+        ticket: &TicketId,
+        draft: &PullRequestDraft,
+    ) -> PortResult<PullRequest> {
+        self.check()?;
+        self.guarded.open_pull_request(ticket, draft).await
+    }
+
+    async fn ci_failures(&self, pull_request: &PullRequestId) -> PortResult<Vec<CiFailure>> {
+        self.guarded.ci_failures(pull_request).await
+    }
+
+    async fn rerun_ci(&self, pull_request: &PullRequestId) -> PortResult<()> {
+        self.check()?;
+        self.guarded.rerun_ci(pull_request).await
+    }
+
+    async fn post_verdict(
+        &self,
+        pull_request: &PullRequestId,
+        run: &RunId,
+        verdict: &Verdict,
+    ) -> PortResult<()> {
+        self.check()?;
+        self.guarded.post_verdict(pull_request, run, verdict).await
+    }
+
+    async fn enable_auto_merge(
+        &self,
+        pull_request: &PullRequestId,
+        head: &CommitId,
+    ) -> PortResult<()> {
+        self.check()?;
+        self.guarded.enable_auto_merge(pull_request, head).await
+    }
+
+    async fn disable_auto_merge(&self, pull_request: &PullRequestId) -> PortResult<bool> {
+        self.check()?;
+        self.guarded.disable_auto_merge(pull_request).await
+    }
+}
+
+impl<F: Repositories> Repositories for Leased<F> {
+    async fn repository(&self, repo: &RepoRef) -> PortResult<RepositoryInfo> {
+        self.guarded.repository(repo).await
+    }
+}
+
 /// The alerts of stuck tickets, in the database.
 pub struct StuckAlerts(pub store_postgres::stuck_alerts::StuckAlerts);
 
@@ -190,6 +311,7 @@ impl scheduler::ports::StuckAlerts for StuckAlerts {
 mod tests {
     use std::time::Duration;
 
+    use domain::ports::forge::MockTickets;
     use domain::ports::runner::MockRuns;
     use domain::run::CommitId;
     use sqlx::PgPool;
@@ -223,8 +345,9 @@ mod tests {
     /// The lock of `pool`'s database, whose connection was just dropped: its lease reads lost.
     async fn lost_lock(pool: PgPool) -> InstanceLock {
         let lock = Database::from_pool(pool.clone())
-            .lock_instance(HEARTBEAT)
+            .try_lock_instance(HEARTBEAT)
             .await
+            .unwrap()
             .unwrap();
         sqlx::query(
             "SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' \
@@ -265,6 +388,20 @@ mod tests {
             matches!(started, Err(PortError::Transient(_))),
             "{started:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn moves_no_ticket_while_the_lock_is_lost() {
+        let mut forge = MockTickets::new();
+        forge.expect_set_state().never();
+        let (_held, lease) = watch::channel(false);
+        let guarded = Leased::new(forge, Lease::from(lease));
+
+        let moved = guarded
+            .set_state(&run_spec("r1", 7).ticket, TicketState::Queued)
+            .await;
+
+        assert!(matches!(moved, Err(PortError::Transient(_))), "{moved:?}");
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

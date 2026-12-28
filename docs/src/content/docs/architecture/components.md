@@ -9,8 +9,8 @@ sidebar:
 reads the forges, in the second the scheduler decides, and in the third the publisher does on the forges
 what the scheduler decided. The
 puller hands what it read to the scheduler through the database, and the scheduler asks the publisher
-through a queue there; the others talk only through events and ports, so any of them can move to a
-process of its own without touching the others. The runner and the engine, which
+through a queue there, so each of the three also runs [in a process of its
+own](/architecture/what-runs-where/#the-roles-apart); the others talk only through events and ports. The runner and the engine, which
 start the agents, have a page of their own: [Runs](/architecture/runs/); so do the
 [forge adapters](/architecture/forges/), the [broker](/architecture/broker/) and the
 [web UI](/architecture/web-ui/).
@@ -87,29 +87,47 @@ pass.
 Each pass ends in the database, as the snapshot the scheduler works from: a row of
 `repository_snapshots` per repository, with its tracked issues, their bodies, the answers to the
 tickets that wait for one and their pull requests. Of a comment whose author's answers do not count,
-only Fournil's hidden marker is kept. A pass replaces the snapshot of the one
-before. Of a repository no workspace holds, it keeps the numbers of the tracked issues alone, so that
-removing a label still stops a run left going there. Only the scheduler's role reads that table. A
+only Fournil's hidden marker is kept. A pass replaces what an earlier one kept of the
+repositories it read, and the next one drops what was kept of a repository no workspace manages any more. Only the scheduler's role and the puller's read that table. A
 ticket whose body and answers exceed 4 MiB is unreadable, the changes requested on a pull request
 are cut short past 1 MiB, and a repository whose row exceeds 200 MiB is unreachable: none holds back
 another repository.
 
 Once the snapshot is there, the puller keeps in the database, for the [web UI](/architecture/web-ui/#what-the-forges-said),
-what the forges said of each ticket of a repository a workspace holds: the title, the state, who
+what the forges said of each ticket of a repository a workspace manages: the title, the state, who
 set it `ready`, its dependencies and its profile, and its pull request's number, state and CI,
 never the issue's body nor its comments. It also asks the forges what the scheduler has no use
 for: where an issue that is no longer tracked stands, and the pull request of a ticket that left
 the states which have one, until both are closed. These questions stop after 10 seconds, and the
 next pass starts with those left. A ticket its forge no longer has is removed, and so are, at each pass, those of a
-repository no workspace holds. When the database refuses the records, the UI shows the previous
+repository no workspace manages. When the database refuses the records, the UI shows the previous
 pass.
+
+### Sharing the workspaces
+
+Several pullers may run, each `fournil puller`, `fournil controller` or `fournil standalone` having one.
+They share the workspaces, so that each is read by one puller:
+
+- **A puller shows it is alive** in a row of `pullers`, every five seconds. Silent for 30, it is taken for
+  dead by the next puller that looks, which frees its workspaces. One that stops frees them at once.
+- **Before each pass, it takes its part**: the workspaces that manage a repository, divided evenly
+  between the pullers alive. It gives up what exceeds its part, takes what nobody holds, and keeps the rest, so that
+  a puller that joins or leaves moves as few workspaces as possible. A workspace given up is read
+  again at the next pass of the puller that takes it.
+- **A pass counts only while its puller holds the workspace.** It is kept in a transaction that checks so:
+  what a puller taken for dead read in the meantime is dropped.
+
+Each puller opens the forge credentials of its workspaces with the private key of
+[`[model_providers]`](/reference/configuration/#model_providers), so all of them have the same key and
+the same [`allowed_hosts`](/reference/configuration/#allowed_hosts): a workspace whose puller lacks one or the other is
+unreachable, and no other puller takes it.
 
 ## Scheduler
 
 Owns the [ticket lifecycle](/workflow/ticket-lifecycle/). From the puller's snapshot it computes the next
 transition of each ticket and performs it, within the concurrency limit of each repository. Exactly
-one scheduler is active at a time: the one whose `fournil standalone` holds the [instance
-lock](#the-instance-lock). It keeps no ticket's state of its own: each tick, that state is the ticket's label,
+one scheduler is active at a time: the one that holds the [instance
+lock](#the-instance-lock); the others wait for it. It keeps no ticket's state of its own: each tick, that state is the ticket's label,
 its runs are the manifests in the artifact store since the ticket was last set `ready`, and the runs
 alive are those [asked of the runner](#the-runs-asked-for) and not ended. It asks for the author's runs
 and the [reviewer's](#reviewer) there, asks the
@@ -124,11 +142,15 @@ first.
 
 A tick starts as soon as a snapshot is kept, and after `timing.poll_interval` without one: it then
 moves no ticket, but still counts what the runs that ended spent, and stops those of a spent day. The
-scheduler acts on a snapshot once, and only when the puller started reading at least two seconds
-after the scheduler's last tick on a snapshot ended. An earlier one may show a ticket as it was before
+scheduler acts once on what a pass read of a repository, and only when the puller started reading at least two seconds
+after the scheduler's last tick on that repository ended. An earlier one may show a ticket as it was before
 that tick moved it, and the scheduler would take the same step again. For the same reason, a
 scheduler that starts, or that lost the [instance lock](#the-instance-lock) and holds it again, waits
 for a pass that starts after that. Both dates come from the database's clock, the one both read.
+
+A scheduler with no runner beside it, `fournil scheduler` or `fournil controller`, takes every step but
+those that start a run: such a ticket waits in the state it is in, as it does when the day of its
+budget is spent.
 
 ### The runs asked for
 
@@ -172,7 +194,7 @@ committer dates, so publishing the same run onto the same base pushes the same c
 verdict comment carries the id of its review run in a hidden marker, so posting that run's verdict
 again posts nothing.
 
-It runs inside `fournil standalone`, and alone as [`fournil
+It runs inside `fournil standalone` and `fournil controller`, and alone as [`fournil
 publisher`](/reference/command-line/#fournil-publisher), one or several, on machines of their own: a
 publisher needs the database, the operator's configuration with the private key that opens the
 workspaces' forge credentials, and a state directory no other publisher uses, which it locks. Before
@@ -236,7 +258,7 @@ agents, so they are escaped for each platform, and Discord messages allow no men
 type it does not know is skipped.
 
 It reads the [event log](/architecture/state-and-events/#appending-and-reading) in a task of its
-own, so neither a slow webhook nor a failing one holds back or fails an append. Its cursor is in the
+own, beside the scheduler, so neither a slow webhook nor a failing one holds back or fails an append. Its cursor is in the
 database: a restarted Fournil goes on after the last event the notifier took, what was appended
 while it was stopped included, and the first start begins at the end of the log.
 
@@ -267,7 +289,9 @@ flowchart TB
   migrate["fournil migrate"] -->|"owner: migrations, roles, GRANT"| db[("PostgreSQL")]
   standalone["fournil standalone"] -->|"scheduler's role, UI's role"| db
   ui["fournil ui, messages, events"] -->|"UI's role"| db
+  controller["fournil controller, scheduler"] -->|"scheduler's role"| db
   publisher["fournil publisher"] -->|"publisher's role"| db
+  puller["fournil puller"] -->|"puller's role"| db
 ```
 
 Each component connects as a role of its own, `database.roles.<component>` in the
@@ -292,7 +316,8 @@ one transaction, it:
 
 `fournil standalone` connects as the scheduler, whose role its puller, its publisher, its purger and
 its runner share, as the UI and, when its runs are processes or containers of its host, as the model
-gateway; `fournil ui` connects as the UI alone, `fournil gateway` as the gateway, and `fournil
+gateway; `fournil controller` connects as the scheduler alone, `fournil scheduler` too, `fournil ui` as
+the UI, `fournil gateway` as the gateway, `fournil puller` as the puller, and `fournil
 publisher` as the publisher. The UI writes the accounts, the workspaces, their providers, forge
 connections and profiles, and requests the purges of a deleted workspace; the scheduler reads the
 workspaces, their models and budgets, seals a credential again to the current public key, records
@@ -307,45 +332,49 @@ puller, the publisher and the broker append to the event log as the scheduler's 
 and the notifier read it as that role; the UI's role only reads it, and `fournil messages` and
 `fournil events` connect as the UI's. The publisher's role does the commands of the queue and can file
 none, reads the manifests, the bundles, the repositories the workspaces attached and the sealed forge
-credentials, and appends to the event log. The other components' roles
+credentials, and appends to the event log. The puller's role shares the workspaces, keeps what the
+forges said, reads the same attached repositories and sealed forge credentials, and appends to the event log.
+Neither reads a model credential. The other components' roles
 reach the schema's version alone:
 
-| Table | `ui` | `scheduler` | `gateway` | `publisher` | `puller`, `runner`, `broker` |
-| --- | --- | --- | --- | --- | --- |
-| `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
-| `users` | SELECT, INSERT, UPDATE | | | | |
-| `identities` | SELECT, INSERT, UPDATE, DELETE | | | | |
-| `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | | | |
-| `invitations` | SELECT, INSERT, UPDATE, DELETE | | | | |
-| `password_resets` | SELECT, INSERT, UPDATE, DELETE | | | | |
-| `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | |
-| `workspace_slugs` | SELECT, INSERT, UPDATE | | | | |
-| `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | |
-| `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | |
-| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | | SELECT | |
-| `projects` | SELECT, INSERT | SELECT | | | |
-| `connection_repositories` | SELECT | SELECT, INSERT, DELETE | | | |
-| `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | | |
-| `provider_models` | SELECT, INSERT, DELETE | SELECT | | | |
-| `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | |
-| `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | |
-| `profile_models` | SELECT, INSERT, DELETE | SELECT | | | |
-| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext) | |
-| `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | | |
-| `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | | |
-| `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | | |
-| `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | | |
-| `repository_snapshots` | | SELECT, INSERT, DELETE | | | |
-| `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | |
-| `runs` | | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, ended_at, failure) | | | |
-| `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | |
-| `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | |
-| `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | |
-| `run_bundles` | | SELECT, INSERT, DELETE | | SELECT | |
-| `run_state` | SELECT | SELECT, INSERT, DELETE | | | |
-| `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | | |
-| `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | | |
-| `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | | |
+| Table | `ui` | `scheduler` | `gateway` | `publisher` | `puller` | `runner`, `broker` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
+| `users` | SELECT, INSERT, UPDATE | | | | | |
+| `identities` | SELECT, INSERT, UPDATE, DELETE | | | | | |
+| `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | | | | |
+| `invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | |
+| `password_resets` | SELECT, INSERT, UPDATE, DELETE | | | | | |
+| `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
+| `workspace_slugs` | SELECT, INSERT, UPDATE | | | | | |
+| `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | | |
+| `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | |
+| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | | SELECT | SELECT | |
+| `projects` | SELECT, INSERT | SELECT | | | | |
+| `connection_repositories` | SELECT | SELECT, INSERT, DELETE | | | | |
+| `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | | | |
+| `provider_models` | SELECT, INSERT, DELETE | SELECT | | | | |
+| `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
+| `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
+| `profile_models` | SELECT, INSERT, DELETE | SELECT | | | | |
+| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext) | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext) | |
+| `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | | | |
+| `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | | | |
+| `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | |
+| `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | | SELECT, INSERT, UPDATE | |
+| `repository_snapshots` | | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | |
+| `pullers` | | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | |
+| `puller_workspaces` | | SELECT, INSERT, DELETE | | | SELECT, INSERT, DELETE | |
+| `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | | |
+| `runs` | | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, ended_at, failure) | | | | |
+| `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | SELECT (id), INSERT (cloudevent) | |
+| `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | | |
+| `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | | |
+| `run_bundles` | | SELECT, INSERT, DELETE | | SELECT | | |
+| `run_state` | SELECT | SELECT, INSERT, DELETE | | | | |
+| `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | | | |
+| `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | | | |
+| `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | | | |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the
@@ -358,10 +387,10 @@ database as their component's role, so a query outside its grants fails there as
 stateDiagram-v2
   state "held" as held
   state "lost" as lost
-  state "refused" as refused
+  state "waiting" as waiting
   [*] --> held : advisory lock taken once the schema is checked
-  [*] --> refused : another instance holds it
-  refused --> [*] : fournil standalone does not start
+  [*] --> waiting : another instance holds it
+  waiting --> held : that instance stops, or loses it
   held --> lost : a check fails or takes over five seconds
   lost --> held : a new connection takes the lock again
   note right of lost
@@ -370,14 +399,22 @@ stateDiagram-v2
   end note
 ```
 
-The instance lock is a PostgreSQL advisory lock, taken by `fournil standalone` once it has checked
-the schema, on a connection of its own outside the pool. The lock belongs to that connection's
+The instance lock is a PostgreSQL advisory lock, taken by `fournil standalone`, `fournil controller` or
+`fournil scheduler` once it has checked the schema, on a connection of its own outside the pool. The lock belongs to that connection's
 session, so it lasts exactly as long as the connection: an instance that crashes or loses the
-network loses it once the server ends its session, and the next instance needs no cleanup. A second
-`fournil standalone` on the same database finds the lock taken and refuses to start. A task checks
+network loses it once the server ends its session, and the next instance needs no cleanup. An
+instance that finds the lock taken asks for it again every second, and takes over once the other
+stops. Meanwhile, `fournil controller` pulls and publishes, and `fournil standalone` serves the web UI
+alone. Its runner starts by removing the runs the last one left in the state directory: on one shared
+by two `fournil standalone` of a machine, the second asks for the instance lock only once the first's process has
+ended, which may lose that lock with its runs still going. An instance that takes over leaves out
+the passes started within two seconds, for what the other may just have written to a forge. The
+server ends the session of an instance whose machine or network is lost after some 20 seconds.
+A task checks
 the connection every second; a check that fails, or takes longer than five seconds, marks the lock
-lost. From then on neither loop starts a pass or a tick; those under way
-finish, and the runs they ask for are refused. Runs already going or asked for go on, until another
+lost. From then on the scheduler starts no tick; the one under way
+finishes, and the runs it asks for, its commands and what it writes to a forge are refused. The puller and the publisher go on, which any number of
+instances may have. Runs already going or asked for go on, until another
 instance takes the lock and [ends them](#the-runs-asked-for). The task opens a new connection
 every second until one takes the lock again, which another instance may hold in the meantime, and
 the ticks resume once it does.

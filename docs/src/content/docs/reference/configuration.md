@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`fournil migrate`, `fournil standalone` and `fournil ui` read the operator's configuration from a TOML file,
+Every command but `fournil key-pair` reads the operator's configuration from a TOML file,
 `fournil.toml` in the current directory unless [`--config-file`](/reference/command-line/) names
 another. It says what Fournil may do and reach; how a team's tickets run, their models and budgets,
 is each workspace's, set in the UI (see [Models and budgets](/use/models-and-budgets/)).
@@ -22,7 +22,8 @@ is each workspace's, set in the UI (see [Models and budgets](/use/models-and-bud
 In the tables below, a key is written as its path in the file: `.` between tables, `[]` after an
 array of tables (`[[webhooks]]`), and `<name>` for a table's named entries
 (`[database.roles.<name>]`). *Applies to* says which commands read the key and, for the runners and the
-engine, which of them it sets.
+engine, which of them it sets. `fournil controller` reads what `puller`, `scheduler` and `publisher`
+read.
 
 ## Top level
 
@@ -43,10 +44,10 @@ roles](/architecture/components/#database-roles).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `database.url` | string | required | `migrate`, `standalone`, `publisher`, `ui`, `gateway`, `messages`, `events` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The user owns the schema, and only `fournil migrate` connects as it; the components reach the same server and database as their own roles. |
+| `database.url` | string | required | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `messages`, `events` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The user owns the schema, and only `fournil migrate` connects as it; the components reach the same server and database as their own roles. |
 | `database.password_file` | path | none | `migrate` | The owner's password, when the server asks for one. |
-| `database.roles.<name>.user` | string | `fournil_<name>` | `migrate`, `standalone`, `publisher`, `ui`, `gateway`, `messages`, `events` | The role the component `<name>` connects as: `puller`, `scheduler`, `publisher`, `runner`, `broker`, `gateway` or `ui`. Lowercase letters, digits and `_`, from a letter or `_`. Each component has a role of its own, never the owner's. Role names span the server: two instances on one server give theirs different names. |
-| `database.roles.<name>.password_file` | path | none | `migrate`, `standalone`, `publisher`, `ui`, `gateway`, `messages`, `events` | The role's password, which the component connects with and `fournil migrate` sets, on a role it created only. An empty file is refused. Without it, `fournil migrate` leaves the role's password as it is. |
+| `database.roles.<name>.user` | string | `fournil_<name>` | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `messages`, `events` | The role the component `<name>` connects as: `puller`, `scheduler`, `publisher`, `runner`, `broker`, `gateway` or `ui`. Lowercase letters, digits and `_`, from a letter or `_`. Each component has a role of its own, never the owner's. Role names span the server: two instances on one server give theirs different names. |
+| `database.roles.<name>.password_file` | path | none | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `messages`, `events` | The role's password, which the component connects with and `fournil migrate` sets, on a role it created only. An empty file is refused. Without it, `fournil migrate` leaves the role's password as it is. |
 
 ```toml
 [database]
@@ -64,8 +65,9 @@ password_file = "/run/secrets/postgres-gateway-password"
 ```
 
 `fournil standalone` connects as the scheduler, as the UI and, unless its runs are pods, as the
-gateway; `fournil ui` connects as the UI, `fournil gateway` as the gateway, and
-`fournil publisher` as the publisher.
+gateway; `fournil controller` and `fournil scheduler` connect as the scheduler, `fournil puller` as
+the puller, `fournil publisher` as the publisher, `fournil ui` as the UI, and `fournil gateway` as the
+gateway.
 
 ## `[model_providers]`
 
@@ -74,10 +76,10 @@ The key the workspaces' credentials are sealed under. See
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `model_providers.public_key_file` | path | none | `standalone`, `ui` | The X25519 public key the workspaces' model credentials and forge connection credentials are sealed to, in PEM, as [`fournil key-pair`](/reference/command-line/#fournil-key-pair) writes it. It seals and cannot open. Without it, no provider with a credential and no forge connection can be added or changed. |
-| `model_providers.private_key_file` | path | none | `standalone`, `publisher` | The private key of `public_key_file`, in PEM (PKCS#8): the only key that opens the stored credentials. Without it, no run on a provider with a credential starts, and no forge connection serves its repositories. |
-| `model_providers.previous_private_key_files` | list of paths | none | `standalone`, `publisher` | The private keys a [rotation](/operate/deploy/#rotating-the-credentials-key-pair) replaced. Before each tick, `fournil standalone` seals again to the current public key what they open. |
-| `model_providers.legacy_key_file` | path | none | `standalone` | A symmetric key, 32 bytes or more read as they are, that model credentials are sealed under with AES-256-GCM. Before each tick, `fournil standalone` seals again to the public key what it opens. |
+| `model_providers.public_key_file` | path | none | `standalone`, `scheduler`, `ui` | The X25519 public key the workspaces' model credentials and forge connection credentials are sealed to, in PEM, as [`fournil key-pair`](/reference/command-line/#fournil-key-pair) writes it. It seals and cannot open. Without it, no provider with a credential and no forge connection can be added or changed. |
+| `model_providers.private_key_file` | path | none | `standalone`, `puller`, `scheduler`, `publisher` | The private key of `public_key_file`, in PEM (PKCS#8): the only key that opens the stored credentials. Without it, no run on a provider with a credential starts, and no forge connection serves its repositories. |
+| `model_providers.previous_private_key_files` | list of paths | none | `standalone`, `puller`, `scheduler`, `publisher` | The private keys a [rotation](/operate/deploy/#rotating-the-credentials-key-pair) replaced. Before each tick, the scheduler seals again to the current public key what they open. |
+| `model_providers.legacy_key_file` | path | none | `standalone`, `scheduler` | A symmetric key, 32 bytes or more read as they are, that model credentials are sealed under with AES-256-GCM. Before each tick, the scheduler seals again to the public key what it opens. Leave it out of the configuration of a `puller` or a `publisher`, which would read the file and has no use for it. |
 
 ```toml
 [model_providers]
@@ -100,7 +102,7 @@ records only the operator's own people create.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `allowed_hosts` | list of strings | none | `standalone`, `publisher`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. |
+| `allowed_hosts` | list of strings | none | `standalone`, `puller`, `scheduler`, `publisher`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. |
 
 ```toml
 allowed_hosts = ["gitlab.com", "*.git.internal.example", "llm.internal.example", "gpu.internal.example:8443"]
@@ -126,7 +128,7 @@ What every runner shares. See [Runs](/architecture/runs/) and
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `runner.env` | table of strings | none | `standalone`, every runner; `ui` | Variables every run gets, over everything Fournil sets. The web UI passes them to pi when it lists the models' prices. |
+| `runner.env` | table of strings | none | `standalone`, every runner; `scheduler`, `ui` | Variables every run gets, over everything Fournil sets. The web UI passes them to pi when it lists the models' prices. |
 | `runner.identity.name` | string | `fournil` | `standalone`, every runner | The name the agents' commits are from. |
 | `runner.identity.email` | string | `fournil@localhost` | `standalone`, every runner | The email the agents' commits are from. |
 | `runner.stop_grace` | duration | `10s` | `standalone`, every runner | How long an engine asked to stop has before it is killed. |
@@ -149,7 +151,7 @@ with the same git and home.
 | `runner.local.home` | path | an empty home | `standalone`, every runner | The directory each run's home starts as a copy of, the agents' own dotfiles. The home of the account Fournil runs as is never the agent's. |
 | `runner.local.git` | path | `git` | `standalone`, every runner | The git Fournil prepares workspaces and bundles with. |
 | `runner.local.mise` | path | `mise` | `standalone`, local runner | The mise that installs each repository's tools for the author. |
-| `runner.local.pi.program` | path | `pi` | `standalone`, every runner; `ui` | pi's binary. A bare name is looked up on the `PATH` when Fournil starts, and every run launches the absolute path found. `fournil standalone` refuses to start when it is not found or does not start with an empty home: name the binary a launcher such as a version manager's shim runs (`mise which pi`). Under the Kubernetes and Docker runners, and in `fournil ui`, it only lists the models and their prices. |
+| `runner.local.pi.program` | path | `pi` | `standalone`, every runner; `scheduler`, `ui` | pi's binary. A bare name is looked up on the `PATH` when Fournil starts, and every run launches the absolute path found. `fournil standalone` refuses to start when it is not found or does not start with an empty home: name the binary a launcher such as a version manager's shim runs (`mise which pi`). Under the Kubernetes and Docker runners, and in `fournil ui`, it only lists the models and their prices. |
 
 ```toml
 [runner.local]
@@ -239,11 +241,11 @@ gateway = { listen = "172.30.0.1:7080", url = "http://172.30.0.1:7080" }
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `timing.poll_interval` | duration | `1m` | `standalone` | How long Fournil waits between two readings of the forges. The web UI shows what the last reading gave. |
-| `timing.ci_timeout` | duration | `1h` | `standalone` | How long CI may stay pending before the ticket goes to `needs-human`. |
-| `timing.reminder_interval` | duration | `24h` | `standalone`, `ui` | How often an unanswered question is recalled on the issue. |
-| `timing.close_unanswered_after` | duration | never | `standalone` | Closes an issue whose question stays unanswered this long. |
-| `timing.stuck_after` | duration | `7d` | `standalone` | How long a ticket may stay `blocked` before [`ticket.stuck`](/workflow/ticket-lifecycle/#a-ticket-blocked-for-too-long) is sent. |
+| `timing.poll_interval` | duration | `1m` | `standalone`, `puller`, `scheduler` | How long Fournil waits between two readings of the forges. The web UI shows what the last reading gave. |
+| `timing.ci_timeout` | duration | `1h` | `standalone`, `scheduler` | How long CI may stay pending before the ticket goes to `needs-human`. |
+| `timing.reminder_interval` | duration | `24h` | `standalone`, `scheduler`, `ui` | How often an unanswered question is recalled on the issue. |
+| `timing.close_unanswered_after` | duration | never | `standalone`, `scheduler` | Closes an issue whose question stays unanswered this long. |
+| `timing.stuck_after` | duration | `7d` | `standalone`, `scheduler` | How long a ticket may stay `blocked` before [`ticket.stuck`](/workflow/ticket-lifecycle/#a-ticket-blocked-for-too-long) is sent. |
 
 ```toml
 [timing]
@@ -260,8 +262,8 @@ The chat webhooks the [notifier](/architecture/components/#notifier) posts to.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `webhooks[].kind` | `slack`, `discord` or `teams` | required | `standalone` | A text message for Slack and Discord, an Adaptive Card for a Teams Workflows webhook. |
-| `webhooks[].url_file` | path | required | `standalone` | The webhook's URL, `https` only. A webhook URL grants posting, so it is a credential. |
+| `webhooks[].kind` | `slack`, `discord` or `teams` | required | `standalone`, `scheduler` | A text message for Slack and Discord, an Adaptive Card for a Teams Workflows webhook. |
+| `webhooks[].url_file` | path | required | `standalone`, `scheduler` | The webhook's URL, `https` only. A webhook URL grants posting, so it is a credential. |
 
 ```toml
 [[webhooks]]

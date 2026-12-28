@@ -661,17 +661,17 @@ pub struct ModelProvidersConfig {
     /// Without it, no model provider or forge connection can be created or changed.
     #[serde(default)]
     pub public_key_file: Option<PathBuf>,
-    /// The X25519 private key of `public_key_file`, in PEM (PKCS#8), which `fournil standalone`
+    /// The X25519 private key of `public_key_file`, in PEM (PKCS#8), which the scheduler
     /// reads: the only key that opens the credentials. Without it, no run starts on a provider
     /// with a credential, and no forge connection is checked again.
     #[serde(default)]
     pub private_key_file: Option<PathBuf>,
-    /// The private keys of the pairs `private_key_file` replaces: `fournil standalone` seals again to
+    /// The private keys of the pairs `private_key_file` replaces: the scheduler seals again to
     /// the current public key what they open.
     #[serde(default)]
     pub previous_private_key_files: Vec<PathBuf>,
     /// A symmetric key of 32 bytes or more, read as they are, that credentials may be sealed
-    /// under with AES-256-GCM: `fournil standalone` seals again to the public key what it opens.
+    /// under with AES-256-GCM: the scheduler seals again to the public key what it opens.
     #[serde(default)]
     pub legacy_key_file: Option<PathBuf>,
 }

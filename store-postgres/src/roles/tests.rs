@@ -29,9 +29,8 @@ fn forbidden(component: Component) -> &'static str {
     match component {
         Component::Ui => "SELECT id FROM repository_purges",
         Component::Scheduler => "UPDATE repository_purges SET workspace_id = id",
-        Component::Puller | Component::Publisher | Component::Runner | Component::Broker => {
-            "SELECT id FROM workspaces"
-        }
+        Component::Puller | Component::Publisher => "SELECT ciphertext FROM model_providers",
+        Component::Runner | Component::Broker => "SELECT id FROM workspaces",
         Component::Gateway => "UPDATE gateway_leases SET budget_usd = NULL",
     }
 }

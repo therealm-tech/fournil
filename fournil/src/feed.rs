@@ -1,12 +1,14 @@
-//! What the scheduler has to act on: the puller's snapshots, read from the database.
+//! What the scheduler has to act on: the pullers' snapshots, read from the database.
 
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use domain::event::Cause;
 use domain::observation::Snapshot;
+use domain::repo::RepoRef;
 use jiff::Timestamp;
 use store_postgres::Lease;
 use store_postgres::accounts::StoreResult;
@@ -15,26 +17,29 @@ use store_postgres::wakeups::Wakeups;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
-use crate::standalone::reconcile;
+use crate::ticking::reconcile;
 
 /// How long after a tick a pass may start and still count: a forge's list of issues may lag
 /// behind a label just written.
-const SETTLE: Duration = Duration::from_secs(2);
+pub const SETTLE: Duration = Duration::from_secs(2);
 
-/// Gives the scheduler each pass once, and only one that started after its last tick on a pass
-/// ended: an earlier one may show a ticket as it was before that tick moved it, and the scheduler
-/// would move it again.
+/// Gives the scheduler each pass once, and of a repository only one that started after its last
+/// tick on it ended: an earlier one may show a ticket as it was before that tick moved it, and the
+/// scheduler would move it again. Each repository counts by itself, since several pullers read
+/// them, each at its own pace.
 pub struct Feed {
     snapshots: Snapshots,
     lease: Lease,
     settle: Duration,
-    /// Only a pass that started after this counts, on the database's clock; `None` until it is
-    /// known.
-    after: Option<Timestamp>,
-    /// Whether the last [`Feed::next`] gave a pass.
-    gave: bool,
-    /// The last pass given. A clock set back would make it look new.
-    last: Option<Cause>,
+    /// Only a pass that started after this counts, on the database's clock, for a repository no
+    /// tick acted on since; `None` until it is known.
+    start: Option<Timestamp>,
+    /// The same for the others, moved by each tick.
+    seen: BTreeMap<RepoRef, Timestamp>,
+    /// The repositories [`Feed::next`] gave last, until the ticks on them ended.
+    given: Vec<RepoRef>,
+    /// The last pass given of each repository. A clock set back would make it look new.
+    last: BTreeMap<RepoRef, Cause>,
 }
 
 impl Feed {
@@ -45,11 +50,12 @@ impl Feed {
             snapshots,
             lease,
             settle: SETTLE,
-            after: None,
-            gave: false,
-            last: None,
+            start: None,
+            seen: BTreeMap::new(),
+            given: Vec::new(),
+            last: BTreeMap::new(),
         };
-        feed.wait_for_a_pass_after(Duration::ZERO).await;
+        feed.start = feed.after(Duration::ZERO).await;
         feed
     }
 
@@ -60,47 +66,71 @@ impl Feed {
     ///
     /// The database's: no tick runs then.
     pub async fn next(&mut self) -> StoreResult<Vec<Snapshot>> {
-        self.gave = false;
+        self.given.clear();
         if self.lease.was_lost() {
-            self.after = None;
+            self.start = None;
         }
-        let after = if let Some(after) = self.after {
-            after
+        let start = if let Some(start) = self.start {
+            start
         } else {
             let now = self.snapshots.now().await?;
-            *self.after.insert(later(now, self.settle))
+            // Every repository waits for a pass that starts from now on.
+            self.seen.clear();
+            *self.start.insert(later(now, self.settle))
         };
-        let mut fresh = self.snapshots.after(after).await?;
-        fresh.retain(|pass| self.last.as_ref() != Some(&pass.cause));
-        debug!(passes = fresh.len(), %after, "read what the puller kept");
-        if let Some(pass) = fresh.last() {
-            self.last = Some(pass.cause.clone());
-            self.gave = true;
-            return Ok(fresh);
+        let mut fresh = self.snapshots.after(start, &self.seen).await?;
+        for pass in &mut fresh {
+            let new = |repo: &RepoRef| self.last.get(repo) != Some(&pass.cause);
+            pass.repositories.retain(|observed| new(&observed.repo));
+            pass.unreachable.retain(new);
         }
-        let now = self.snapshots.now().await?;
-        // Moved back alone, for a clock set back: moved forward, it would leave out the pass
-        // under way, and each one after it.
-        self.after = Some(after.min(later(now, self.settle)));
-        Ok(vec![Snapshot::empty(now)])
+        fresh.retain(|pass| !pass.repositories.is_empty() || !pass.unreachable.is_empty());
+        debug!(passes = fresh.len(), %start, "read what the pullers kept");
+        if fresh.is_empty() {
+            // Moved back alone, for a clock set back: moved forward, they would leave out the
+            // passes under way, and each one after them.
+            let now = self.snapshots.now().await?;
+            let latest = later(now, self.settle);
+            self.start = Some(start.min(latest));
+            for after in self.seen.values_mut() {
+                *after = latest.min(*after);
+            }
+            return Ok(vec![Snapshot::empty(now)]);
+        }
+        for pass in &fresh {
+            let read = pass.repositories.iter().map(|observed| &observed.repo);
+            for repo in read.chain(&pass.unreachable) {
+                self.given.push(repo.clone());
+                self.last.insert(repo.clone(), pass.cause.clone());
+            }
+        }
+        Ok(fresh)
     }
 
     /// Records that the ticks of the last [`Feed::next`] ended. One on no pass wrote to no
     /// forge.
     pub async fn acted(&mut self) {
-        if self.gave {
-            self.wait_for_a_pass_after(self.settle).await;
+        if self.given.is_empty() {
+            return;
+        }
+        match self.after(self.settle).await {
+            Some(after) => {
+                let given = self.given.drain(..).map(|repo| (repo, after));
+                self.seen.extend(given);
+            }
+            None => self.start = None,
         }
     }
 
-    async fn wait_for_a_pass_after(&mut self, delay: Duration) {
-        self.after = match self.snapshots.now().await {
+    /// The date a pass must start after, `delay` from now.
+    async fn after(&self, delay: Duration) -> Option<Timestamp> {
+        match self.snapshots.now().await {
             Ok(now) => Some(later(now, delay)),
             Err(error) => {
                 warn!(%error, "cannot read the database's clock, the next tick waits for a pass that starts after it");
                 None
             }
-        };
+        }
     }
 }
 
@@ -121,13 +151,13 @@ pub async fn schedule(
 ) {
     reconcile(
         shutdown,
-        &mut lease,
+        async || lease.held().await,
         async || {
             prepare().await;
             let snapshots = match feed.next().await {
                 Ok(snapshots) => snapshots,
                 Err(error) => {
-                    warn!(%error, "cannot read what the puller kept, skipping this tick");
+                    warn!(%error, "cannot read what the pullers kept, skipping this tick");
                     return;
                 }
             };

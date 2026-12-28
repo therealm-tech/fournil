@@ -1,4 +1,4 @@
-//! What the forges last said of the tickets, as `fournil standalone` keeps it in the database,
+//! What the forges last said of the tickets, as the puller keeps it in the database,
 //! held in memory: the UI calls no forge and holds no forge credential.
 
 use std::collections::HashMap;

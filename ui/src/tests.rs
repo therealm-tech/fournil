@@ -209,10 +209,8 @@ async fn writes_the_super_admin_then_stops_once_shutdown_completes(pool: PgPool)
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn reads_a_pass_over_the_forges_once(pool: PgPool) {
     let pass = "2026-12-13T10:00:00Z".parse().unwrap();
-    Observations::new(pool.clone())
-        .record(pass, &[], &[])
-        .await
-        .unwrap();
+    store_postgres::testing::record_pass(&pool, &Observations::new(pool.clone()), pass, &[], &[])
+        .await;
     let ui = store_postgres::testing::as_component(&pool, domain::config::Component::Ui).await;
     let observations = Observations::new(ui);
 

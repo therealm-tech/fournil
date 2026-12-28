@@ -228,7 +228,8 @@ enum NoRun {
     /// The budget's amount per ticket is spent, or a run of the ticket has no price to count in
     /// it: the ticket needs a human.
     Ticket,
-    /// Another run of the ticket is going, or the budget's day is spent: the ticket waits.
+    /// Another run of the ticket is going, no runner takes any, or the budget's day is spent: the
+    /// ticket waits.
     Wait,
     /// The workspace cannot give the run its model: the ticket needs a human, told why.
     Model(Trigger, String),
@@ -245,6 +246,8 @@ struct Grant {
 pub struct Scheduler<F, R, A, L, P, W, S, G> {
     ports: Ports<F, R, A, L, P, W, S, G>,
     config: OperatorConfig,
+    /// Whether a runner takes the runs asked for.
+    runs: bool,
     memory: Memory,
 }
 
@@ -264,7 +267,18 @@ where
         Self {
             ports,
             config,
+            runs: true,
             memory: Memory::default(),
+        }
+    }
+
+    /// For a scheduler no runner stands beside: a ticket whose next step is a run waits, in the
+    /// state it is in.
+    #[must_use]
+    pub fn without_runner(self) -> Self {
+        Self {
+            runs: false,
+            ..self
         }
     }
 
@@ -650,6 +664,10 @@ where
     ) -> PortResult<Result<Grant, NoRun>> {
         // What that run will have spent by its end is not known: both would get what it has left.
         if !history.going().is_empty() {
+            return Ok(Err(NoRun::Wait));
+        }
+        if !self.runs {
+            debug!(?role, "no runner takes the run, the ticket waits");
             return Ok(Err(NoRun::Wait));
         }
         let plan = tick.plan();

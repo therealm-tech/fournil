@@ -30,7 +30,7 @@ flowchart TB
     view --> api
   end
   db -->|"event log: read whole, then followed"| index
-  forges["forges"] -->|"every poll_interval"| puller["puller, in fournil standalone"]
+  forges["forges"] -->|"every poll_interval"| puller["puller"]
   puller -->|"titles, states, pull requests, CI"| db
   db -->|"after each pass"| snapshot
   db -->|"artifact store: transcripts"| api
@@ -63,7 +63,7 @@ only, so a closed ticket keeps the profile it ran under.
 
 ## What the forges said
 
-`fournil standalone` alone reads the forges, and [keeps](/architecture/components/#puller) what they
+The puller alone reads the forges, and [keeps](/architecture/components/#puller) what they
 say of each ticket in the database. Every second the UI looks there for a new pass and, when there is
 one, reads every ticket again into memory, so that no API request waits for a forge nor for that
 read. A workspace is shown the tickets of the repositories it holds, as a pass read them since it
@@ -72,7 +72,7 @@ holds them, and no other.
 Between two passes, one `timing.poll_interval` apart, a state the scheduler moved a ticket to wins
 over the one the forge said before: the event log carries the move with the time of the pass it
 followed. A pass that was already reading when the label moved may bring the earlier state back,
-until the one after it. When `fournil standalone` stops, the UI goes on showing
+until the one after it. When every puller stops, the UI goes on showing
 its last pass.
 
 ## Transcripts and updates

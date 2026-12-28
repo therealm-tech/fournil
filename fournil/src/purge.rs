@@ -24,6 +24,16 @@ pub trait Copies: Send + Sync {
     ) -> impl Future<Output = PortResult<()>> + Send;
 }
 
+/// Those of a process that may have no runner, and so no copy.
+impl<C: Copies> Copies for Option<C> {
+    async fn forget(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<()> {
+        match self {
+            Some(copies) => copies.forget(workspace, repo).await,
+            None => Ok(()),
+        }
+    }
+}
+
 pub struct Purger<R, A, C> {
     purges: Purges,
     asked: R,

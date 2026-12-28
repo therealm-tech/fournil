@@ -7,9 +7,9 @@ use std::path::Path;
 use domain::config::OperatorConfig;
 use store_postgres::accounts::Accounts;
 
-use crate::{config, standalone};
+use crate::{config, scheduling};
 
-/// Serves the UI from what `fournil standalone` keeps in the database, until `shutdown`.
+/// Serves the UI from what the puller keeps in the database, until `shutdown`.
 pub async fn serve_alone(
     config_file: &Path,
     args: ui::Args,
@@ -35,7 +35,7 @@ pub async fn serve(
 ) -> Result<(), ui::ServeError> {
     let catalogue = PiCatalogue {
         program: config.runner.local.pi.program.clone(),
-        env: standalone::pricing_env(&config),
+        env: scheduling::pricing_env(&config),
     };
     ui::serve(args, config, &catalogue, accounts, shutdown).await
 }

@@ -1,10 +1,11 @@
 //! fournil's PostgreSQL database: the connection the operator configures, the migrations
 //! `fournil migrate` applies and the role each component connects as, the lock that keeps a
-//! single `fournil standalone` active, the accounts of the people who sign in to `fournil ui`, their
-//! workspaces, each workspace's model providers, defaults and profiles, its forge connections and repositories,
-//! the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the forges last
-//! said of each ticket and of each repository, what the scheduler asks of the publishers, the event log, what each run left, and the leases of the runs in flight at
-//! the model gateway.
+//! single scheduler active, the accounts of the people who sign in to `fournil ui`, their
+//! workspaces, each workspace's model providers, defaults and profiles, its forge connections and
+//! repositories, the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the
+//! forges last said of each ticket and of each repository, what the scheduler asks of the
+//! publishers, the event log, what each run left, and the leases of the runs in flight at the model
+//! gateway.
 
 pub mod accounts;
 pub mod artifacts;
@@ -18,6 +19,7 @@ mod lock;
 pub mod observations;
 pub mod profiles;
 pub mod providers;
+pub mod pullers;
 pub mod purges;
 pub mod repositories;
 pub mod roles;
@@ -39,6 +41,7 @@ use serde_json::Value;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{ConnectOptions, PgPool};
+use tokio_util::sync::CancellationToken;
 
 pub use lock::{Heartbeat, InstanceLock, Lease, LockError};
 pub use roles::RoleError;
@@ -193,6 +196,12 @@ impl Database {
         observations::Observations::new(self.pool.clone())
     }
 
+    /// A new puller among those that share the workspaces.
+    #[must_use]
+    pub fn share(&self) -> pullers::Share {
+        pullers::Share::new(self.pool.clone())
+    }
+
     #[must_use]
     pub fn snapshots(&self) -> snapshots::Snapshots {
         snapshots::Snapshots::new(self.pool.clone())
@@ -223,13 +232,27 @@ impl Database {
         leases::Leases::new(self.pool.clone())
     }
 
-    /// Takes the instance lock on a connection of its own, kept apart from the pool.
+    /// Takes the instance lock, on a connection of its own, kept apart from the pool; `None` when
+    /// another instance holds it.
     ///
     /// # Errors
     ///
-    /// [`LockError::Held`] when another instance holds it, or the connection's error.
-    pub async fn lock_instance(&self, heartbeat: Heartbeat) -> Result<InstanceLock, LockError> {
-        InstanceLock::acquire((*self.pool.connect_options()).clone(), heartbeat).await
+    /// A database that cannot be asked.
+    pub async fn try_lock_instance(
+        &self,
+        heartbeat: Heartbeat,
+    ) -> Result<Option<InstanceLock>, LockError> {
+        InstanceLock::try_acquire((*self.pool.connect_options()).clone(), heartbeat).await
+    }
+
+    /// Takes the instance lock once the instance that holds it stops; `None` when `stop` is
+    /// cancelled first.
+    pub async fn wait_for_instance_lock(
+        &self,
+        heartbeat: Heartbeat,
+        stop: &CancellationToken,
+    ) -> Option<InstanceLock> {
+        InstanceLock::wait((*self.pool.connect_options()).clone(), heartbeat, stop).await
     }
 }
 

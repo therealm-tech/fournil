@@ -410,7 +410,7 @@ impl Workspaces {
 
     /// Deletes the workspace with its memberships, invitations, holdings, model providers and
     /// profiles, and records at `now` the purge of every stay of a repository in it, past ones
-    /// included: `fournil standalone` erases what the workspace's runs left on disk. Its slugs stay
+    /// included: the purger erases what the workspace's runs left on disk. Its slugs stay
     /// taken, by no workspace, so that no old link of it ever leads to another one.
     ///
     /// # Errors

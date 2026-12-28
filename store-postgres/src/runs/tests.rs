@@ -65,9 +65,8 @@ fn leaves_every_credential_out_of_a_serialized_spec() {
 
     let text = serde_json::to_string(&spec).unwrap();
 
-    for secret in ["gateway-token", "shop-token", "billing-token"] {
-        assert!(!text.contains(secret), "{secret}: {text}");
-    }
+    let kept = ["gateway-token", "shop-token", "billing-token"].map(|token| text.contains(token));
+    assert_eq!(kept, [false; 3]);
 }
 
 #[sqlx::test]

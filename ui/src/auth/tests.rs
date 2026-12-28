@@ -40,6 +40,8 @@ struct Setup {
     allowlist: Vec<String>,
     hasher: Hasher,
     models: crate::models::Models,
+    /// What a session key file holds; without it, the instance draws its own key.
+    session_key: Option<[u8; 32]>,
 }
 
 impl Default for Setup {
@@ -49,6 +51,7 @@ impl Default for Setup {
             allowlist: Vec::new(),
             hasher: Hasher::new(cheap()),
             models: crate::models::Models::none(),
+            session_key: None,
         }
     }
 }
@@ -92,10 +95,15 @@ impl Instance {
             email_allowlist: setup.allowlist,
         };
         config.allowed_hosts = AllowedHosts(vec![MODEL_HOST.to_owned()]);
+        let session_key_file = setup.session_key.map(|key| {
+            let path = dir.path().join("session.key");
+            std::fs::write(&path, key).unwrap();
+            path
+        });
         let settings = Settings {
             public_url: PUBLIC_URL,
             allowed_origins: &BTreeSet::new(),
-            session_key_file: None,
+            session_key_file: session_key_file.as_deref(),
             client_ip_header: Some(HeaderName::from_static("x-forwarded-for")),
             https_only: false,
         };
@@ -123,6 +131,19 @@ impl Instance {
             auth,
             pool,
         }
+    }
+
+    /// Two replicas of one UI: the same database and the same session key, on `models`.
+    pub(crate) async fn replicas(pool: PgPool, models: [crate::models::Models; 2]) -> (Self, Self) {
+        let [one, other] = models.map(|models| Setup {
+            models,
+            session_key: Some([7; 32]),
+            ..Setup::default()
+        });
+        (
+            Self::with(pool.clone(), one).await,
+            Self::with(pool, other).await,
+        )
     }
 
     pub(crate) fn state(&self) -> &AppState {
@@ -636,6 +657,53 @@ async fn refuses_a_session_logged_out_of_wherever_its_cookie_is_replayed(pool: P
 
     assert_eq!(answer.status, StatusCode::NO_CONTENT);
     assert_eq!(copy.reads(&ui).await, StatusCode::UNAUTHORIZED);
+}
+
+async fn replicas(pool: PgPool) -> (Instance, Instance) {
+    let models = [(); 2].map(|()| crate::models::Models::none());
+    Instance::replicas(pool, models).await
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn counts_failed_logins_across_replicas(pool: PgPool) {
+    let (one, other) = replicas(pool).await;
+    for ui in [&one, &other, &one, &other, &one] {
+        let answer = Browser::default()
+            .log_in(ui, ROOT, "not the password")
+            .await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+    }
+
+    let answers = [
+        Browser::default().log_in(&one, ROOT, ROOT_PASSWORD).await,
+        Browser::default().log_in(&other, ROOT, ROOT_PASSWORD).await,
+    ];
+
+    let statuses = answers.map(|answer| answer.status);
+    assert_eq!(statuses, [StatusCode::TOO_MANY_REQUESTS; 2]);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn reads_on_a_replica_with_a_session_started_on_another(pool: PgPool) {
+    let (one, other) = replicas(pool).await;
+    let mut browser = one.root().await;
+
+    let status = browser.reads(&other).await;
+
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_on_every_replica_a_session_logged_out_of_on_one(pool: PgPool) {
+    let (one, other) = replicas(pool).await;
+    let mut browser = one.root().await;
+    let mut copy = browser.clone();
+
+    browser
+        .send(&one, Method::DELETE, "/api/v1/session", None)
+        .await;
+
+    assert_eq!(copy.reads(&other).await, StatusCode::UNAUTHORIZED);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

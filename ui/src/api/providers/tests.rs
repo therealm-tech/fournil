@@ -416,7 +416,7 @@ async fn makes_an_account_wait_after_ten_provider_checks(pool: PgPool) {
     let mut check = MockProviderCheck::new();
     check
         .expect_check()
-        .times(CHECKS_PER_ACCOUNT)
+        .times(CHECKS_PER_ACCOUNT as usize)
         .returning(|_| Box::pin(async { Ok(()) }));
     let ui = instance(pool, check).await;
     let mut owner = checked_ten_times(&ui).await;
@@ -427,11 +427,28 @@ async fn makes_an_account_wait_after_ten_provider_checks(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn counts_provider_checks_across_replicas(pool: PgPool) {
+    let mut check = MockProviderCheck::new();
+    check
+        .expect_check()
+        .times(CHECKS_PER_ACCOUNT as usize)
+        .returning(|_| Box::pin(async { Ok(()) }));
+    let models = [check, MockProviderCheck::new()]
+        .map(|check| Models::mocked(Some(OPENING.sealing_key().clone()), check, Vec::new()));
+    let (one, other) = Instance::replicas(pool, models).await;
+    let mut owner = checked_ten_times(&one).await;
+
+    let answer = create(&other, &mut owner, api_key()).await;
+
+    assert_waits(&answer);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn counts_a_replaced_credential_as_a_check(pool: PgPool) {
     let mut check = MockProviderCheck::new();
     check
         .expect_check()
-        .times(CHECKS_PER_ACCOUNT)
+        .times(CHECKS_PER_ACCOUNT as usize)
         .returning(|_| Box::pin(async { Ok(()) }));
     let ui = instance(pool, check).await;
     let mut owner = checked_ten_times(&ui).await;

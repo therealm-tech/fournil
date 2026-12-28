@@ -47,7 +47,21 @@ A signed cookie keeps the UI free of a
 session table, yet a session is never longer-lived than its account's state: each request reads
 the account, and the epoch it carries makes "log this person out everywhere" one counter rather
 than a list of sessions to find. The price is a database read per request, which the API's reads
-already outweigh.
+already outweigh. The same read looks the session up among those logged out of, the one list it
+takes, which holds a session for hours rather than all of them.
+
+## The UI's limits are counted in the database
+
+A count in each replica's memory would multiply every limit by the number of replicas, and a restart
+would empty it. The counts are rows instead, one for each attempt, so the window slides without a
+job that resets it. An attempt takes an advisory lock on each of its counts, always in the same
+order, reads them and adds itself in one transaction: a counter read and then written would let
+logins that arrive together go past the limit. A refusal writes nothing, so a flood of refused logins
+leaves no row.
+
+What is counted is kept as a digest: the email field also receives what people type there by
+mistake. PostgreSQL is already there, and a login's Argon2 work outweighs the few statements; a
+store of its own for the counts would be one more service to run, and to lose.
 
 ## One command migrates, every component has a role of its own
 

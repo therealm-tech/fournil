@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::access::Gate;
 use crate::access::Seat;
 use crate::auth::Auth;
+use crate::auth::limiter::ProviderChecks;
 use crate::error::ApiError;
 use crate::forge::ForgeSnapshot;
 use crate::index::{EventIndex, LoggedEvent};
@@ -83,6 +84,15 @@ impl AppState {
             #[cfg(test)]
             Gate::As(_) | Gate::Seated(..) => Err(ApiError::Unavailable),
         }
+    }
+
+    /// How often credentials are checked, counted beside the accounts.
+    ///
+    /// # Errors
+    ///
+    /// As [`AppState::auth`].
+    pub fn checks(&self) -> Result<ProviderChecks, ApiError> {
+        Ok(ProviderChecks::new(self.auth()?.accounts().limits()))
     }
 
     #[must_use]

@@ -292,7 +292,7 @@ async fn create_password_change(
             if caller.is_super_admin() {
                 return Err(ApiError::Forbidden);
             }
-            auth.log_in(&caller.user.email, current, ip, now)
+            auth.log_in(&caller.user.email, current, ip)
                 .await
                 .map_err(|error| match error {
                     LoginError::Wrong => ApiError::WrongCredentials,

@@ -37,6 +37,12 @@ const UI: &[Grant] = &[
     grant("api_tokens", READ_WRITE),
     grant("invitations", READ_WRITE),
     grant("password_resets", READ_WRITE),
+    grant("revoked_sessions", "SELECT, INSERT, DELETE"),
+    // The update alone lets the replicas skip the rows another one is deleting.
+    grant(
+        "counted_attempts",
+        "SELECT, INSERT, DELETE, UPDATE (expires_at)",
+    ),
     grant("workspaces", READ_WRITE),
     grant("workspace_slugs", "SELECT, INSERT, UPDATE"),
     grant("workspace_members", READ_WRITE),

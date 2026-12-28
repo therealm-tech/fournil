@@ -10,6 +10,9 @@ use sqlx::types::time::OffsetDateTime;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+/// Serialises the replicas of the UI that write the super admin as they start.
+const SUPER_ADMIN_LOCK: i64 = 0x0066_6f75_7261_646d;
+
 #[derive(Debug, thiserror::Error)]
 #[error("the accounts database failed")]
 pub struct StoreError(#[from] pub(crate) sqlx::Error);
@@ -355,6 +358,12 @@ impl Accounts {
         crate::repositories::Repositories::new(self.pool.clone())
     }
 
+    /// What the UI's replicas count together, on the same database.
+    #[must_use]
+    pub fn limits(&self) -> crate::limits::Limits {
+        crate::limits::Limits::new(self.pool.clone())
+    }
+
     /// The event log, on the same database.
     #[must_use]
     pub fn event_log(&self) -> crate::event_log::PgEventLog {
@@ -414,6 +423,47 @@ impl Accounts {
         Ok(row.map(User::from))
     }
 
+    /// The account a session proves: `None` when it is gone, deactivated or no longer on
+    /// `epoch`, or when the session was logged out of on any replica.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn session_user(
+        &self,
+        id: Uuid,
+        epoch: i64,
+        session: &str,
+    ) -> StoreResult<Option<User>> {
+        let row =
+            sqlx::query_as::<_, UserRow>(include_str!("../queries/accounts/session_user.sql"))
+                .bind(id)
+                .bind(epoch)
+                .bind(session)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(User::from))
+    }
+
+    /// Has `session` prove nothing any more, on every replica; its cookie expires at `until`.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn revoke_session(&self, session: &str, until: Timestamp) -> StoreResult<()> {
+        sqlx::query(include_str!("../queries/accounts/revoke_session.sql"))
+            .bind(session)
+            .bind(offset(until))
+            .execute(&self.pool)
+            .await?;
+        sqlx::query(include_str!(
+            "../queries/accounts/delete_expired_revocations.sql"
+        ))
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// The account with `email`, whatever its case.
     ///
     /// # Errors
@@ -457,6 +507,11 @@ impl Accounts {
         replace_password: bool,
     ) -> StoreResult<SuperAdminWritten> {
         let mut tx = self.begin().await?;
+        // Replicas that start together would each find no account and create it.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(SUPER_ADMIN_LOCK)
+            .execute(&mut *tx)
+            .await?;
         let existing =
             sqlx::query_as::<_, UserRow>(include_str!("../queries/accounts/user_by_email.sql"))
                 .bind(email)

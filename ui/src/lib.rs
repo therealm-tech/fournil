@@ -60,7 +60,7 @@ pub struct Args {
     pub public_url: Option<String>,
 
     /// The key that signs session cookies, at least 32 random bytes; without it, a key drawn
-    /// at start-up, so that a restart logs everyone out
+    /// at start-up, so that a restart logs everyone out. The same for every replica
     #[arg(long, env = "FOURNIL_UI_SESSION_KEY_FILE")]
     pub session_key_file: Option<PathBuf>,
 

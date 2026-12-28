@@ -4,8 +4,8 @@
 //! workspaces, each workspace's model providers, defaults and profiles, its forge connections and
 //! repositories, the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the
 //! forges last said of each ticket and of each repository, what the scheduler asks of the
-//! publishers, the event log, what each run left, and the leases of the runs in flight at the model
-//! gateway.
+//! publishers, the event log, what each run left, the leases of the runs in flight at the model
+//! gateway, and what the UI's replicas count together.
 
 pub mod accounts;
 pub mod artifacts;
@@ -15,6 +15,7 @@ pub mod connections;
 pub mod credentials;
 pub mod event_log;
 pub mod leases;
+pub mod limits;
 mod lock;
 pub mod observations;
 pub mod profiles;

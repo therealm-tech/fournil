@@ -30,8 +30,9 @@ use axum::http::{HeaderName, HeaderValue, Method};
 use domain::config::OperatorConfig;
 use domain::ports::event_log::Position;
 use store_postgres::accounts::{Accounts, StoreError, StoreResult};
-use store_postgres::event_log::{Appends, PgEventLog, StoredEvent};
+use store_postgres::event_log::{PgEventLog, StoredEvent};
 use store_postgres::observations::Observations;
+use store_postgres::wakeups::Wakeups;
 use tokio_util::sync::CancellationToken;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 
@@ -326,13 +327,13 @@ fn logged(stored: &StoredEvent) -> Option<LoggedEvent> {
 async fn follow_log(
     state: AppState,
     log: PgEventLog,
-    mut appends: Appends,
+    mut appends: Wakeups,
     mut position: Position,
 ) {
     loop {
         tokio::select! {
             () = state.stopping().cancelled() => return,
-            () = appends.wait() => {}
+            _ = appends.wait() => {}
         }
         match read_log(&state, &log, position).await {
             Ok(read) => position = read,

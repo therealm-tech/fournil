@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use broker::MessageBroker;
 use domain::config::{Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
+use domain::ports::event_log::EventLog;
+use domain::ports::forge::{ChangeRequests, Tickets};
 use engine_pi::{BinaryError, CatalogueError, Pi};
 use gateway::{Gateway, GatewayError, RunLeases};
 use notifier_webhook::WebhookNotifier;
@@ -20,12 +22,14 @@ use store_postgres::accounts::{Accounts, StoreError};
 use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey, SealingKey};
 use store_postgres::event_log::PgEventLog;
+use store_postgres::wakeups::Wakeups;
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::connections::ConnectionWatch;
+use crate::feed::Feed;
 use crate::forges::{Forges, ForgesError};
 use crate::notifications::Notifications;
 use crate::purge::Purger;
@@ -75,6 +79,8 @@ pub enum StandaloneError {
     Binary(#[from] BinaryError),
     #[error("cannot read the models pi reaches")]
     Prices(#[from] CatalogueError),
+    #[error("cannot listen to what the puller keeps")]
+    Snapshots(#[source] StoreError),
     #[error("cannot build the client that checks forge credentials")]
     ConnectionCheck(#[source] reqwest::Error),
 }
@@ -266,7 +272,18 @@ impl Started<'_> {
             },
             config.clone(),
         );
-        let observations = ports::Observations(database.observations());
+        let snapshots = database.snapshots();
+        let observations = ports::Observations {
+            records: database.observations(),
+            snapshots: snapshots.clone(),
+        };
+        let mut wakeups = snapshots
+            .wakeups()
+            .await
+            .map_err(StandaloneError::Snapshots)?;
+        let mut feed = Feed::new(snapshots);
+        // Before the first pass starts, which the first ticks would leave out otherwise.
+        feed.acted().await;
         let mut puller = Puller::new(forges, events, observations, config);
 
         info!(
@@ -275,26 +292,67 @@ impl Started<'_> {
             repositories = config.projects.iter().map(|p| p.repositories.len()).sum::<usize>(),
             "reconciling"
         );
-        reconcile(
-            config.timing.poll_interval,
+        let interval = config.timing.poll_interval;
+        let mut scheduling = lock.lease();
+        let pulls = pull(&mut puller, interval, shutdown, lock.lease());
+        let ticks = reconcile(
             shutdown,
-            &mut lock.lease(),
+            &mut scheduling,
             async || {
                 purger.purge(jiff::Timestamp::now()).await;
                 watch.watch(jiff::Timestamp::now()).await;
-                let pass = puller.pull(jiff::Timestamp::now()).await;
-                scheduler.tick(&pass.snapshot).await;
-                tokio::select! {
-                    biased;
-                    () = shutdown.cancelled() => {}
-                    () = puller.keep(&pass) => {}
+                let snapshots = match feed.next().await {
+                    Ok(snapshots) => snapshots,
+                    Err(error) => {
+                        tracing::warn!(%error, "cannot read what the puller kept, skipping this tick");
+                        return;
+                    }
+                };
+                for snapshot in &snapshots {
+                    scheduler.tick(snapshot).await;
                 }
+                feed.acted().await;
             },
-        )
-        .await;
+            async || woken(&mut wakeups, interval).await,
+        );
+        tokio::join!(pulls, ticks);
         info!("stopping the runs still going");
         runner.shutdown().await;
         finished(web).await
+    }
+}
+
+/// Reads the forges at once, then `interval` after each pass, until `shutdown` is cancelled.
+async fn pull<F: Tickets + ChangeRequests, L: EventLog>(
+    puller: &mut Puller<F, L, ports::Observations>,
+    interval: Duration,
+    shutdown: &CancellationToken,
+    mut lease: Lease,
+) {
+    reconcile(
+        shutdown,
+        &mut lease,
+        async || {
+            let Some(pass) = puller.pass().await else {
+                return;
+            };
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => {}
+                () = puller.keep(&pass) => {}
+            }
+        },
+        async || tokio::time::sleep(interval).await,
+    )
+    .await;
+}
+
+/// Completes once the puller kept a pass, and after `interval` without one: a tick still counts
+/// the runs that ended.
+async fn woken(wakeups: &mut Wakeups, interval: Duration) {
+    let woken = async { while !wakeups.wait().await {} };
+    if tokio::time::timeout(interval, woken).await.is_err() {
+        tracing::debug!("no pass of the puller woke the scheduler");
     }
 }
 
@@ -500,17 +558,15 @@ async fn start_broker(
     Ok((broker, Some((stop, server))))
 }
 
-/// Ticks at once, then every `interval`, while `lease` holds the instance lock: a tick waits
+/// Ticks at once, then after each `pause`, while `lease` holds the instance lock: a tick waits
 /// for it. A tick under way when `shutdown` is cancelled runs to its end, and none starts after
 /// it.
-async fn reconcile<F>(
-    interval: Duration,
+async fn reconcile(
     shutdown: &CancellationToken,
     lease: &mut Lease,
-    mut tick: F,
-) where
-    F: AsyncFnMut(),
-{
+    mut tick: impl AsyncFnMut(),
+    mut pause: impl AsyncFnMut(),
+) {
     while !shutdown.is_cancelled() {
         tokio::select! {
             biased;
@@ -522,7 +578,7 @@ async fn reconcile<F>(
         tokio::select! {
             biased;
             () = shutdown.cancelled() => {}
-            () = tokio::time::sleep(interval) => {}
+            () = pause() => {}
         }
     }
 }
@@ -583,6 +639,10 @@ mod tests {
         }
     }
 
+    async fn ten_seconds() {
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn ticks_at_once_then_every_interval() {
         let shutdown = CancellationToken::new();
@@ -590,9 +650,14 @@ mod tests {
         let (_held, mut lease) = lease(true);
         let stopper = stop_after(&shutdown, Duration::from_secs(25));
 
-        reconcile(Duration::from_secs(10), &shutdown, &mut lease, async || {
-            ticks.fetch_add(1, Ordering::SeqCst);
-        })
+        reconcile(
+            &shutdown,
+            &mut lease,
+            async || {
+                ticks.fetch_add(1, Ordering::SeqCst);
+            },
+            ten_seconds,
+        )
         .await;
 
         stopper.await.unwrap();
@@ -605,11 +670,16 @@ mod tests {
         let finished = AtomicU32::new(0);
         let (_held, mut lease) = lease(true);
 
-        reconcile(Duration::from_secs(10), &shutdown, &mut lease, async || {
-            shutdown.cancel();
-            tokio::time::sleep(Duration::from_secs(5)).await;
-            finished.fetch_add(1, Ordering::SeqCst);
-        })
+        reconcile(
+            &shutdown,
+            &mut lease,
+            async || {
+                shutdown.cancel();
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                finished.fetch_add(1, Ordering::SeqCst);
+            },
+            ten_seconds,
+        )
         .await;
 
         assert_eq!(finished.load(Ordering::SeqCst), 1);
@@ -628,9 +698,14 @@ mod tests {
         });
         let stopper = stop_after(&shutdown, Duration::from_secs(30));
 
-        reconcile(Duration::from_secs(10), &shutdown, &mut lease, async || {
-            ticked_at.lock().unwrap().push(start.elapsed());
-        })
+        reconcile(
+            &shutdown,
+            &mut lease,
+            async || {
+                ticked_at.lock().unwrap().push(start.elapsed());
+            },
+            ten_seconds,
+        )
         .await;
 
         stopper.await.unwrap();

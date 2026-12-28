@@ -35,7 +35,7 @@ pages it concerns explain the design it follows from.
   their sessions beside them.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
   workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
-  event log, their agents' messages and questions included; the scheduler's reads every workspace's sealed model credentials: what keeps
+  event log, their agents' messages and questions included; the scheduler's reads every workspace's sealed model credentials and the bodies and comments of its tracked issues: what keeps
   one workspace from another's rows is the code of the component, not the database.
 - **Any role of the database can stop the factory.** PostgreSQL puts no privilege on advisory
   locks: a component taken over, the web UI's included, can keep the event log's lock while its

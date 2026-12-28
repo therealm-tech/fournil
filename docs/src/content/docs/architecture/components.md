@@ -5,9 +5,10 @@ sidebar:
   order: 2
 ---
 
-`fournil standalone` serves the [web UI](/architecture/web-ui/) and runs a loop: each tick, the puller reads the forges, the scheduler decides, and the
-other components act on what it decided. They talk only through events and ports, so any of them
-can move to a process of its own without touching the others. The runner and the engine, which
+`fournil standalone` serves the [web UI](/architecture/web-ui/) and runs two loops: in one the puller reads the
+forges, in the other the scheduler decides and the other components act on what it decided. The
+puller hands what it read to the scheduler through the database; the others talk only through events
+and ports, so any of them can move to a process of its own without touching the others. The runner and the engine, which
 start the agents, have a page of their own: [Runs](/architecture/runs/); so do the
 [forge adapters](/architecture/forges/), the [broker](/architecture/broker/) and the
 [web UI](/architecture/web-ui/).
@@ -15,7 +16,8 @@ start the agents, have a page of their own: [Runs](/architecture/runs/); so do t
 ```mermaid
 flowchart TB
   forge["forges"] -->|"poll, conditional requests"| puller["puller"]
-  puller -->|"observations"| scheduler["scheduler"]
+  puller -->|"snapshot"| db[("PostgreSQL")]
+  db -->|"snapshot"| scheduler["scheduler"]
   scheduler -->|"start, resume, cancel"| runner["runner"]
   reviewer["reviewer"] -->|"review run"| runner
   runner -->|"process, container or pod"| engine["engine: pi"]
@@ -29,12 +31,13 @@ flowchart TB
   notifier -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
 ```
 
-Each tick runs in this order:
+A pass of the puller, then the tick it wakes, run in this order:
 
 ```mermaid
 sequenceDiagram
   participant F as forges
   participant Pu as puller
+  participant D as PostgreSQL
   participant S as scheduler
   participant R as runner
   participant P as publisher
@@ -43,7 +46,9 @@ sequenceDiagram
 
   Pu->>F: conditional reads: issues, pull requests, CI
   F-->>Pu: changes, or 304 Not Modified
-  Pu->>S: observations
+  Pu->>D: snapshot, dated when the pass started
+  D-->>S: notification
+  S->>D: read a snapshot dated after its last tick
   S->>R: list the runs still alive
   S->>F: set each ticket's next label
   S->>R: start, resume or cancel runs
@@ -59,12 +64,18 @@ Lists the open issues carrying a `fournil::*` label, their dependencies, comment
 and turns them into observations. It uses conditional requests, so an unchanged forge costs next to
 nothing in API quota. It never decides anything. A repository it cannot read is reported
 unreachable, and an issue it cannot read unreadable: the scheduler leaves their tickets as they are
-rather than taking them for untracked. A forge that rate-limits it is skipped until the next tick.
+rather than taking them for untracked. A forge that rate-limits it is skipped until the next pass.
 
-Once the scheduler has decided, it keeps in the database, for the [web UI](/architecture/web-ui/#what-the-forges-said),
+Each pass ends in the database, as the snapshot the scheduler works from: a row of
+`repository_snapshots` per repository a workspace holds, with its tracked issues, their bodies, the
+comments of the tickets that wait for an answer and their pull requests. A pass replaces the
+snapshot of the one before, and a repository that no workspace holds is left out, reported once.
+Only the scheduler's role reads that table.
+
+Once the snapshot is there, the puller keeps in the database, for the [web UI](/architecture/web-ui/#what-the-forges-said),
 what the forges said of each ticket of a repository a workspace holds: the title, the state, who
 set it `ready`, its dependencies and its profile, and its pull request's number, state and CI,
-never the issue's body nor its comments. It then asks the forges what the scheduler has no use
+never the issue's body nor its comments. It also asks the forges what the scheduler has no use
 for: where an issue that is no longer tracked stands, and the pull request of a ticket that left
 the states which have one, until both are closed. These questions stop after 10 seconds, and the
 next pass starts with those left. A ticket its forge no longer has is removed, and so are, at each pass, those of a
@@ -73,7 +84,7 @@ pass.
 
 ## Scheduler
 
-Owns the [ticket lifecycle](/workflow/ticket-lifecycle/). From the observations it computes the next
+Owns the [ticket lifecycle](/workflow/ticket-lifecycle/). From the puller's snapshot it computes the next
 transition of each ticket and performs it, within the concurrency limit of each repository. Exactly
 one scheduler is active at a time: the one whose `fournil standalone` holds the [instance
 lock](#the-instance-lock). It keeps no ticket's state of its own: each tick, that state is the ticket's label,
@@ -82,6 +93,13 @@ alive are the runner's. It drives the publisher and the reviewer through ports o
 records what it does in the event log, which the notifier reads from. A run's end and cost go there
 too: the scheduler reports them from the run's manifest once the runner no longer lists the run, for
 every run of each ticket it advances and for a run it cancels.
+
+A tick starts as soon as a snapshot is kept, and after `timing.poll_interval` without one: it then
+moves no ticket, but still counts what the runs that ended spent, and stops those of a spent day. The
+scheduler acts on a snapshot once, and only when the puller started reading after the scheduler's
+last tick ended. An earlier one may show a ticket as it was before that tick moved it, and the
+scheduler would take the same step again. For the same reason, a scheduler that starts waits for the
+first pass that follows. Both dates come from the database's clock, the one both read.
 
 ## Publisher
 
@@ -206,6 +224,7 @@ and the notifier read it as that role; the UI's role only reads it, and `fournil
 | `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | |
 | `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | |
 | `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | |
+| `repository_snapshots` | | SELECT, INSERT, DELETE | | |
 | `event_log` | SELECT | SELECT, INSERT (cloudevent) | | |
 | `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | |
 | `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | |
@@ -244,8 +263,8 @@ session, so it lasts exactly as long as the connection: an instance that crashes
 network loses it once the server ends its session, and the next instance needs no cleanup. A second
 `fournil standalone` on the same database finds the lock taken and refuses to start. A task checks
 the connection every second; a check that fails, or takes longer than five seconds, marks the lock
-lost. From then on the runner starts no run, and the reconcile loop starts no tick; a tick under way
-finishes, its starts refused. Runs already going are not stopped. The task opens a new connection
+lost. From then on the runner starts no run, and neither loop starts a pass or a tick; those under way
+finish, their starts refused. Runs already going are not stopped. The task opens a new connection
 every second until one takes the lock again, which another instance may hold in the meantime, and
 the ticks and the starts resume once it does.
 

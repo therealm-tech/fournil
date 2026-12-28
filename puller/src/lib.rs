@@ -15,15 +15,23 @@ use domain::ports::forge::{ChangeRequests, PullRequestState, Tickets};
 use domain::ports::{PortError, PortResult};
 use domain::repo::{ForgeId, RepoRef};
 use domain::ticket::{DependencyStatus, Issue, TicketId, TicketState};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// How long the questions only the web UI needs answered may take in a pass, beyond the one
 /// under way: the next pass starts with those left, so that none waits for ever.
 const FOLLOW_UP: Duration = Duration::from_secs(10);
 
-/// Where the puller keeps what it read, for the web UI.
+/// Where the puller keeps what it read, for the scheduler and the web UI.
 #[cfg_attr(test, mockall::automock)]
 pub trait Observations: Send + Sync {
+    /// The time on the clock the scheduler compares a pass with.
+    fn now(&self) -> impl Future<Output = PortResult<jiff::Timestamp>> + Send;
+
+    /// Hands `snapshot` to the scheduler, in place of the earlier one, and returns the
+    /// repositories left out, which no workspace holds.
+    fn publish(&self, snapshot: &Snapshot)
+    -> impl Future<Output = PortResult<Vec<RepoRef>>> + Send;
+
     /// The records of `tracked`, and of every other ticket the forge may still say something
     /// new of: its issue or its pull request is not known to be closed.
     fn known(
@@ -51,6 +59,8 @@ pub struct Puller<F, L, O> {
     /// The first ticket the last pass had no time to ask about.
     left: Option<TicketId>,
     last_seen: BTreeMap<TicketId, TicketState>,
+    /// The repositories no workspace holds, reported once until one does.
+    unheld: BTreeSet<RepoRef>,
 }
 
 /// What one pass read: the scheduler's snapshot, and what [`Puller::keep`] needs beside it.
@@ -84,12 +94,44 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             follow_up: FOLLOW_UP,
             left: None,
             last_seen: BTreeMap::new(),
+            unheld: BTreeSet::new(),
         }
+    }
+
+    /// One pass over the forges, handed to the scheduler. `None` when the database could not
+    /// date it or take it: the scheduler waits for the next one.
+    pub async fn pass(&mut self) -> Option<Pass> {
+        // Before the first read: the scheduler leaves out a pass that may have read a ticket
+        // before it wrote to it.
+        let now = match self.observations.now().await {
+            Ok(now) => now,
+            Err(error) => {
+                warn!(%error, "cannot date the pass, skipping it");
+                return None;
+            }
+        };
+        let pass = self.pull(now).await;
+        match self.observations.publish(&pass.snapshot).await {
+            Ok(unheld) => self.report_unheld(unheld),
+            Err(error) => {
+                warn!(%error, "cannot hand the pass to the scheduler, which waits for the next");
+                return None;
+            }
+        }
+        Some(pass)
+    }
+
+    fn report_unheld(&mut self, unheld: Vec<RepoRef>) {
+        let unheld: BTreeSet<_> = unheld.into_iter().collect();
+        for repo in unheld.difference(&self.unheld) {
+            info!(%repo, "no workspace holds the repository, no work starts there");
+        }
+        self.unheld = unheld;
     }
 
     /// One pass over the forges. A repository or a ticket that cannot be read is reported as
     /// such, never as gone.
-    pub async fn pull(&mut self, now: jiff::Timestamp) -> Pass {
+    async fn pull(&mut self, now: jiff::Timestamp) -> Pass {
         let (read, unreachable, rate_limited) = self.read_repositories().await;
         let tracked: BTreeSet<_> = read
             .iter()
@@ -140,7 +182,7 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
     /// Keeps what `pass` read of each ticket, for the web UI, and asks the forge what the
     /// scheduler does not need: where an issue that is no longer tracked stands, and the pull
     /// request of a ticket whose state has none, until both are closed. Called once the
-    /// scheduler is done with the snapshot, so that its tick does not wait for this.
+    /// scheduler has the snapshot, so that it does not wait for this.
     pub async fn keep(&mut self, pass: &Pass) {
         if let Err(error) = self.try_keep(pass).await {
             warn!(%error, "cannot keep what the forges said, the web UI shows the previous pass");
@@ -561,6 +603,49 @@ mod tests {
             .expect_append()
             .returning(|_| Box::pin(async { Ok(EventId::generate()) }));
         events
+    }
+
+    #[tokio::test]
+    async fn hands_the_scheduler_a_pass_dated_before_its_first_read() {
+        let mut order = mockall::Sequence::new();
+        let mut observations = MockObservations::new();
+        observations
+            .expect_now()
+            .times(1)
+            .in_sequence(&mut order)
+            .returning(|| Box::pin(async { Ok(now()) }));
+        let mut forge = MockForge::new();
+        forge
+            .expect_tracked_issues()
+            .times(3)
+            .in_sequence(&mut order)
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        observations
+            .expect_publish()
+            .withf(|snapshot| snapshot.taken_at == now() && snapshot.repositories.len() == 3)
+            .times(1)
+            .in_sequence(&mut order)
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+
+        let pass = puller.pass().await;
+
+        assert!(pass.is_some());
+    }
+
+    #[tokio::test]
+    async fn asks_the_forges_nothing_when_it_cannot_date_the_pass() {
+        let mut observations = MockObservations::new();
+        observations
+            .expect_now()
+            .returning(|| Box::pin(async { Err(unavailable()) }));
+        let mut forge = MockForge::new();
+        forge.expect_tracked_issues().never();
+        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+
+        let pass = puller.pass().await;
+
+        assert!(pass.is_none());
     }
 
     /// Observations that know no ticket and keep whatever they are given.

@@ -40,8 +40,8 @@ each other.
 It connects as the scheduler's role and as the UI's, and refuses to start until `fournil migrate`
 has brought the database to the schema of its build. It takes the options of
 [`fournil ui`](#fournil-ui), which configure the web UI it serves, and the
-same variables. `SIGTERM` or `SIGINT` stops the web UI and the loop together, once the current tick
-has ended: it stops the agents still running, and the next `fournil standalone` resumes their
+same variables. `SIGTERM` or `SIGINT` stops the web UI and the loops together, once the pass and the
+tick under way have ended: it stops the agents still running, and the next `fournil standalone` resumes their
 sessions. When the web UI cannot listen, or stops on its own, it stops too.
 
 ## `fournil ui`

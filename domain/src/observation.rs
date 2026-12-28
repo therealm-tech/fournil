@@ -5,7 +5,8 @@ use crate::ports::forge::{CiStatus, PullRequest, PullRequestState};
 use crate::repo::RepoRef;
 use crate::ticket::{Comment, DependencyStatus, Issue, TicketId, TicketState};
 
-/// What the puller read from the forges in one pass: the input of one scheduler tick.
+/// What the puller read from the forges in one pass: the input of one scheduler tick, through
+/// the database.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     pub taken_at: jiff::Timestamp,
@@ -17,6 +18,17 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// A tick's input when no pass has anything new for it: no ticket is seen, and none is gone.
+    #[must_use]
+    pub fn empty(at: jiff::Timestamp) -> Self {
+        Self {
+            taken_at: at,
+            cause: Cause::start(),
+            repositories: Vec::new(),
+            unreachable: Vec::new(),
+        }
+    }
+
     /// Whether this pass read `repo`, so that a ticket missing from it is no longer tracked.
     #[must_use]
     pub fn observed(&self, repo: &RepoRef) -> bool {

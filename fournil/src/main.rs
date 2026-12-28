@@ -3,6 +3,7 @@ mod command_line_reference;
 mod config;
 mod connections;
 mod events;
+mod feed;
 mod forges;
 mod key_pair;
 mod mcp;

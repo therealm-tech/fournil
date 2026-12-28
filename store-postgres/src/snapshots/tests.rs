@@ -1,0 +1,193 @@
+use domain::config::Component;
+use domain::observation::TicketObservation;
+use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
+
+use super::*;
+use crate::accounts::Accounts;
+use crate::testing::as_component;
+use crate::workspaces::Workspaces;
+
+const HASH: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";
+
+fn at(minute: i64) -> Timestamp {
+    "2026-12-20T00:00:00Z".parse::<Timestamp>().unwrap() + jiff::SignedDuration::from_mins(minute)
+}
+
+fn shop() -> RepoRef {
+    RepoRef::new("github", "acme/shop")
+}
+
+fn billing() -> RepoRef {
+    RepoRef::new("github", "acme/billing")
+}
+
+/// A workspace that holds `acme/shop` and `acme/billing`.
+async fn acme(pool: &PgPool) {
+    let owner = Accounts::new(pool.clone())
+        .make_super_admin("root@fournil.example", HASH, false)
+        .await
+        .unwrap()
+        .user
+        .id;
+    let workspaces = Workspaces::new(pool.clone());
+    let acme = workspaces.create("acme", "Acme", owner).await.unwrap().id;
+    for repo in [shop(), billing()] {
+        workspaces
+            .attach(acme, "github", &repo.path, at(0))
+            .await
+            .unwrap();
+    }
+}
+
+/// The snapshots, as the scheduler's role reaches them.
+async fn snapshots(pool: &PgPool) -> Snapshots {
+    Snapshots::new(as_component(pool, Component::Scheduler).await)
+}
+
+fn read(repo: RepoRef, body: &str) -> RepositoryObservation {
+    let ticket = TicketId {
+        repo: repo.clone(),
+        issue: IssueNumber(1),
+    };
+    RepositoryObservation {
+        unreadable: vec![TicketId {
+            repo: repo.clone(),
+            issue: IssueNumber(2),
+        }],
+        repo,
+        tickets: vec![TicketObservation {
+            issue: Issue {
+                ticket,
+                title: "Add a cart".into(),
+                body: body.into(),
+                author: Account {
+                    login: "ada".into(),
+                    access: Access::Write,
+                },
+                state: TicketState::Queued,
+                ready_by: None,
+                ready_at: Some(at(1)),
+                state_since: Some(at(2)),
+                depends_on: vec![],
+                unresolved_depends_on: vec![],
+                profile_labels: vec![],
+            },
+            dependencies: vec![],
+            comments: vec![],
+            pull_request: None,
+        }],
+    }
+}
+
+fn taken(minute: i64, repositories: Vec<RepositoryObservation>) -> Snapshot {
+    Snapshot {
+        repositories,
+        ..Snapshot::empty(at(minute))
+    }
+}
+
+#[sqlx::test]
+async fn gives_back_the_pass_it_kept(pool: PgPool) {
+    acme(&pool).await;
+    let snapshots = snapshots(&pool).await;
+    let mut pass = taken(5, vec![read(shop(), "In euros.")]);
+    pass.unreachable = vec![billing()];
+    snapshots.keep(&pass).await.unwrap();
+
+    let kept = snapshots.after(at(4)).await.unwrap();
+
+    assert_eq!(kept, [pass]);
+}
+
+#[sqlx::test]
+async fn gives_no_pass_that_started_at_the_given_time_or_before(pool: PgPool) {
+    acme(&pool).await;
+    let snapshots = snapshots(&pool).await;
+    let pass = taken(5, vec![read(shop(), "")]);
+    snapshots.keep(&pass).await.unwrap();
+
+    let kept = snapshots.after(at(5)).await.unwrap();
+
+    assert_eq!(kept, []);
+}
+
+#[sqlx::test]
+async fn keeps_the_last_pass_alone(pool: PgPool) {
+    acme(&pool).await;
+    let snapshots = snapshots(&pool).await;
+    let first = taken(5, vec![read(shop(), ""), read(billing(), "")]);
+    let second = taken(6, vec![read(shop(), "In euros.")]);
+    snapshots.keep(&first).await.unwrap();
+    snapshots.keep(&second).await.unwrap();
+
+    let kept = snapshots.after(at(0)).await.unwrap();
+
+    assert_eq!(kept, [second]);
+}
+
+#[sqlx::test]
+async fn leaves_out_a_repository_no_workspace_holds(pool: PgPool) {
+    acme(&pool).await;
+    let snapshots = snapshots(&pool).await;
+    let other = RepoRef::new("github", "acme/secret");
+    let pass = taken(5, vec![read(shop(), ""), read(other.clone(), "")]);
+
+    let unheld = snapshots.keep(&pass).await.unwrap();
+
+    assert_eq!(unheld, [other]);
+    let kept = snapshots.after(at(0)).await.unwrap();
+    assert_eq!(kept[0].repositories, [read(shop(), "")]);
+}
+
+#[sqlx::test]
+async fn keeps_a_pass_whose_issue_holds_a_nul(pool: PgPool) {
+    acme(&pool).await;
+    let snapshots = snapshots(&pool).await;
+    let pass = taken(5, vec![read(shop(), "a\0b")]);
+
+    let unheld = snapshots.keep(&pass).await;
+
+    assert!(unheld.is_ok(), "{unheld:?}");
+    let kept = snapshots.after(at(0)).await.unwrap();
+    assert_eq!(kept[0].repositories, [read(shop(), "a\u{FFFD}b")]);
+}
+
+#[sqlx::test]
+async fn takes_a_repository_it_cannot_read_back_as_unreachable(pool: PgPool) {
+    acme(&pool).await;
+    let snapshots = snapshots(&pool).await;
+    let pass = taken(5, vec![read(shop(), ""), read(billing(), "")]);
+    snapshots.keep(&pass).await.unwrap();
+    sqlx::query("UPDATE repository_snapshots SET observation = '{}' WHERE repository_path = $1")
+        .bind(shop().path)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let kept = snapshots.after(at(0)).await.unwrap();
+
+    assert_eq!(kept[0].unreachable, [shop()]);
+    assert_eq!(kept[0].repositories, [read(billing(), "")]);
+}
+
+#[sqlx::test]
+async fn hides_the_issues_from_the_web_ui(pool: PgPool) {
+    let ui = Snapshots::new(as_component(&pool, Component::Ui).await);
+
+    let read = ui.after(at(0)).await;
+
+    assert!(read.is_err(), "{read:?}");
+}
+
+#[sqlx::test]
+async fn wakes_who_listens_once_a_pass_is_kept(pool: PgPool) {
+    acme(&pool).await;
+    let snapshots = snapshots(&pool).await;
+    let mut wakeups = snapshots.wakeups().await.unwrap();
+    snapshots.keep(&taken(5, vec![])).await.unwrap();
+
+    let woken = wakeups.wait().await;
+
+    assert!(woken);
+}

@@ -1,13 +1,12 @@
-import type { ProjectResponse } from "../api/types";
 import { useWorkspace } from "../workspace";
 
-/** The workspace and project a page shows, above its title. */
-export function Eyebrow({ project }: { project: ProjectResponse | undefined }) {
+/** The workspace a page shows, and its project when there are several, above its title. */
+export function Eyebrow({ project }: { project?: string | undefined }) {
   const { name } = useWorkspace();
   return (
     <span className="meta">
       {name}
-      {project ? ` / ${project.name}` : ""}
+      {project ? ` / ${project}` : ""}
     </span>
   );
 }

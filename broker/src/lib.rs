@@ -129,7 +129,7 @@ impl<L: EventLog + EventHistory> MessageBroker<L> {
         let posted = MessagePosted {
             ticket: (&grant.ticket).into(),
             workspace_id: Some(grant.workspace),
-            project: grant.project.clone(),
+            projects: grant.projects.clone(),
             run_id: grant.run.0.clone(),
             role: role_name(grant.role).to_owned(),
             text: text.to_owned(),
@@ -148,13 +148,13 @@ impl<L: EventLog + EventHistory> MessageBroker<L> {
     /// Hands the run the messages its ticket has not read, and records that it read them.
     pub(crate) async fn deliver(&self, grant: &Grant) -> PortResult<Vec<BrokerMessage>> {
         let book = self.book().await?;
-        let unread = book.unread(grant.workspace, &grant.project, &grant.ticket);
+        let unread = book.unread(grant.workspace, &grant.projects, &grant.ticket);
         if unread.is_empty() {
             return Ok(unread);
         }
         let read = MessageRead {
             ticket: (&grant.ticket).into(),
-            project: grant.project.clone(),
+            projects: grant.projects.clone(),
             run_id: grant.run.0.clone(),
             role: role_name(grant.role).to_owned(),
             message_ids: unread.iter().map(|m| m.id).collect(),

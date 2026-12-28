@@ -78,10 +78,19 @@ impl Budgets {
 pub struct Scope {
     /// `None` reads no run or message charged to any workspace.
     workspace: Option<Uuid>,
-    /// The name of the workspace's project.
-    pub project: String,
+    /// The workspace's projects, the default one first.
+    pub projects: Vec<ScopeProject>,
     stays: BTreeMap<RepoRef, Vec<Stay>>,
     attached: BTreeMap<RepoRef, Attached>,
+}
+
+/// A project, with the repositories it holds, or held when they left the workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopeProject {
+    pub id: Uuid,
+    pub name: String,
+    pub is_default: bool,
+    pub repositories: BTreeSet<RepoRef>,
 }
 
 /// A repository attached to the workspace now.
@@ -121,11 +130,6 @@ impl Scope {
     /// The repositories attached to the workspace now, by forge and path.
     pub fn attached(&self) -> impl Iterator<Item = (&RepoRef, &Attached)> {
         self.attached.iter()
-    }
-
-    /// The repositories the workspace manages or managed.
-    pub fn known(&self) -> impl Iterator<Item = &RepoRef> {
-        self.stays.keys()
     }
 
     /// Adds a stay of `repo` as managed, from `from` until `until`, or still going on.
@@ -313,12 +317,31 @@ impl<'a> View<'a> {
             .filter(|(ticket, _)| self.live(ticket).is_some())
     }
 
-    /// The project of `repo`, for a repository the workspace manages or managed.
-    #[must_use]
-    pub fn project_of(&self, repo: &RepoRef) -> Option<&'a str> {
+    /// The projects `repo` is in, or was in when it left the workspace.
+    pub fn projects_of(&self, repo: &RepoRef) -> impl Iterator<Item = &'a ScopeProject> {
         self.scope
-            .knows(repo)
-            .then_some(self.scope.project.as_str())
+            .projects
+            .iter()
+            .filter(move |project| project.repositories.contains(repo))
+    }
+
+    /// Whether `repo` is in the project a request asks for, if it asks for one.
+    #[must_use]
+    pub fn within(&self, repo: &RepoRef, project: Option<Uuid>) -> bool {
+        project.is_none_or(|id| self.projects_of(repo).any(|project| project.id == id))
+    }
+
+    /// Whether `event` is of the project a request asks for, if it asks for one: about one of its
+    /// repositories, or a message shared there.
+    #[must_use]
+    pub fn event_within(&self, event: &LoggedEvent, project: Option<Uuid>) -> bool {
+        project.is_none_or(|id| {
+            event.projects().any(|project| project == id.to_string())
+                || event
+                    .repository
+                    .as_ref()
+                    .is_some_and(|repo| self.within(repo, project))
+        })
     }
 
     /// The tickets the workspace shows: those the log names inside its stays, and those the

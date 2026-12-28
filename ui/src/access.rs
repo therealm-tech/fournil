@@ -19,7 +19,7 @@ use store_postgres::workspaces::{Workspace, WorkspaceRole};
 use crate::auth::{Auth, SessionId};
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::view::{Attached, Budgets, Scope, Terms};
+use crate::view::{Attached, Budgets, Scope, ScopeProject, Terms};
 
 /// Who a request proved to be.
 #[derive(Debug, Clone)]
@@ -364,9 +364,16 @@ async fn standing(
         return Ok(None);
     };
     let mut scope = Scope::of(workspace);
-    if let Some(project) = workspaces.default_project(workspace).await? {
-        scope.project = project.name;
-    }
+    let projects = accounts.projects().list(workspace).await?;
+    scope.projects = projects
+        .into_iter()
+        .map(|project| ScopeProject {
+            id: project.id,
+            name: project.name,
+            is_default: project.is_default,
+            repositories: project.repositories.into_keys().collect(),
+        })
+        .collect();
     for stay in accounts.repositories().stays(workspace).await? {
         if stay.usage == Usage::Managed {
             scope.add(stay.repo.clone(), stay.attached_at, stay.detached_at);

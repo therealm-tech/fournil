@@ -299,7 +299,7 @@ impl Fixture {
                 title: "Add a file".into(),
                 body: "Add f.txt.".into(),
             }),
-            broker_project: None,
+            broker_projects: vec![],
         }
     }
 
@@ -1431,7 +1431,7 @@ fn broker_admitting_r1() -> MockBroker {
         .expect_open()
         .withf(|grant| {
             grant.workspace == uuid::Uuid::from_u128(1)
-                && grant.project == "shop"
+                && grant.projects == ["shop"]
                 && grant.run == RunId("r1".into())
                 && grant.ticket.issue.0 == 7
         })
@@ -1457,7 +1457,7 @@ async fn hands_the_engine_the_broker_of_the_project_its_spec_names(pool: PgPool)
         broker,
     );
     let mut spec = fx.spec("r1");
-    spec.broker_project = Some("shop".into());
+    spec.broker_projects = vec!["shop".into()];
 
     run_to_end(&runner, &fx.artifacts, spec).await;
 
@@ -1475,7 +1475,7 @@ async fn revokes_the_run_s_broker_token_when_it_ends(pool: PgPool) {
         .return_const(());
     let runner = fx.runner_reaching(fx.config(), "echo session; echo needs_input", broker);
     let mut spec = fx.spec("r1");
-    spec.broker_project = Some("shop".into());
+    spec.broker_projects = vec!["shop".into()];
 
     run_to_end(&runner, &fx.artifacts, spec).await;
 }

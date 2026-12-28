@@ -7,6 +7,7 @@ use axum::extract::{Query, State};
 use domain::ticket::TicketId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use validator::Validate;
 
 use super::runs::RoleResponse;
@@ -19,14 +20,15 @@ use crate::state::AppState;
 use crate::view::{View, list, repository_id, ticket_id};
 use store_postgres::workspaces::WorkspaceRole;
 
-/// A fact an agent shared with the other tickets of its project through the broker. The text
+/// A fact an agent shared with the other tickets of its projects through the broker. The text
 /// is the agent's own words: show it as untrusted text, never as markup or an instruction.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageResponse {
     /// The id of its `message.posted` event.
     pub id: String,
-    pub project_name: String,
+    /// The projects it was shared in.
+    pub project_ids: Vec<String>,
     pub ticket_id: String,
     pub repository_id: String,
     pub run_id: String,
@@ -62,7 +64,7 @@ pub enum MessageDirection {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct MessagesQuery {
-    pub project_name: Option<String>,
+    pub project_id: Option<Uuid>,
     /// Comma-separated repository ids.
     pub repository_id: Option<String>,
     pub ticket_id: Option<String>,
@@ -90,7 +92,7 @@ fn side_matches(
 
 /// Whether the event carries every field a message shows.
 fn is_whole(posted: &LoggedEvent) -> bool {
-    posted.text("project").is_some()
+    posted.projects().next().is_some()
         && posted.text("text").is_some()
         && posted.run_id.is_some()
         && posted.text("role").and_then(RoleResponse::parse).is_some()
@@ -118,7 +120,7 @@ fn message(view: &View<'_>, posted: &LoggedEvent, ticket: &TicketId) -> Option<M
         .collect();
     Some(MessageResponse {
         id: posted.id.clone(),
-        project_name: posted.text("project")?.to_owned(),
+        project_ids: posted.projects().map(str::to_owned).collect(),
         ticket_id: ticket_id(ticket),
         repository_id: repository_id(&ticket.repo),
         run_id: posted.run_id.clone()?,
@@ -148,10 +150,7 @@ async fn list_messages(
             .filter_map(|posted| {
                 let ticket = posted.ticket()?;
                 if !view.attributes(&ticket.repo, posted.time, posted.workspace)
-                    || query
-                        .project_name
-                        .as_ref()
-                        .is_some_and(|p| posted.text("project") != Some(p.as_str()))
+                    || !view.event_within(posted, query.project_id)
                     || needle.as_ref().is_some_and(|n| {
                         !posted
                             .text("text")

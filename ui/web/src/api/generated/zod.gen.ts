@@ -3,6 +3,13 @@
 import * as z from 'zod';
 
 /**
+ * The projects a repository is in, all replaced.
+ */
+export const zAssignProjectsRequest = z.object({
+    projectIds: z.array(z.uuid()).max(50)
+});
+
+/**
  * The attempts a ticket used, of those its profile or the defaults allow.
  */
 export const zAttemptsResponse = z.object({
@@ -97,6 +104,10 @@ export const zCreatePasswordChangeRequest = z.object({
     resetToken: z.string().min(1).max(100).nullish()
 });
 
+export const zCreateProjectRequest = z.object({
+    name: z.string().max(80)
+});
+
 export const zCreateSessionRequest = z.object({
     email: z.string().min(1).max(320),
     password: z.string().min(1).max(1024)
@@ -120,6 +131,10 @@ export const zCreateUserRequest = z.object({
 export const zCreateWorkspaceRequest = z.object({
     name: z.string().max(80),
     slug: z.string()
+});
+
+export const zCreatedProjectResponse = z.object({
+    id: z.string()
 });
 
 /**
@@ -192,7 +207,7 @@ export const zMessageDirection = z.union([
 
 export const zMessagesQuery = z.object({
     direction: zMessageDirection.nullish(),
-    projectName: z.string().nullish(),
+    projectId: z.uuid().nullish(),
     q: z.string().nullish(),
     repositoryId: z.string().nullish(),
     runId: z.string().nullish(),
@@ -335,7 +350,7 @@ export const zProfilePath = z.object({
 });
 
 export const zProjectPath = z.object({
-    projectName: z.string()
+    projectId: z.uuid()
 });
 
 /**
@@ -345,6 +360,8 @@ export const zProjectPath = z.object({
 export const zProjectResponse = z.object({
     budgets: zBudgetsResponse.nullish(),
     defaultModels: z.boolean(),
+    id: z.string(),
+    isDefault: z.boolean(),
     name: z.string(),
     repositories: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' })
 });
@@ -486,7 +503,7 @@ export const zBudgetResponse = z.object({
 
 export const zCostsQuery = z.object({
     groupBy: zCostGrouping,
-    projectName: z.string().nullish(),
+    projectId: z.uuid().nullish(),
     repositoryId: z.string().nullish(),
     since: zTime.nullish(),
     ticketId: z.string().nullish(),
@@ -532,7 +549,7 @@ export const zEventResponse = z.object({
 
 export const zEventsQuery = z.object({
     needsAttention: z.boolean().nullish(),
-    projectName: z.string().nullish(),
+    projectId: z.uuid().nullish(),
     repositoryId: z.string().nullish(),
     runId: z.string().nullish(),
     since: zTime.nullish(),
@@ -592,13 +609,13 @@ export const zMessageReadResponse = z.object({
 });
 
 /**
- * A fact an agent shared with the other tickets of its project through the broker. The text
+ * A fact an agent shared with the other tickets of its projects through the broker. The text
  * is the agent's own words: show it as untrusted text, never as markup or an instruction.
  */
 export const zMessageResponse = z.object({
     id: z.string(),
     postedAt: zTime,
-    projectName: z.string(),
+    projectIds: z.array(z.string()),
     reads: z.array(zMessageReadResponse),
     repositoryId: z.string(),
     role: zRoleResponse,
@@ -750,7 +767,7 @@ export const zPage15 = z.object({
 
 export const zRunsQuery = z.object({
     active: z.boolean().nullish(),
-    projectName: z.string().nullish(),
+    projectId: z.uuid().nullish(),
     repositoryId: z.string().nullish(),
     since: zTime.nullish(),
     ticketId: z.string().nullish()
@@ -822,7 +839,7 @@ export const zPage14 = z.object({
 export const zTicketsQuery = z.object({
     attention: z.boolean().nullish(),
     profileName: z.string().nullish(),
-    projectName: z.string().nullish(),
+    projectId: z.uuid().nullish(),
     q: z.string().nullish(),
     repositoryId: z.string().nullish(),
     since: zTime.nullish(),
@@ -894,6 +911,10 @@ export const zUpdateBudgetRequest = z.object({
     perTicketUsd: z.number().nullish()
 });
 
+export const zUpdateDefaultProjectRequest = z.object({
+    projectId: z.uuid()
+});
+
 /**
  * The default models, attempts and budget of the workspace, all replaced.
  */
@@ -928,6 +949,10 @@ export const zUpdateProfileRequest = z.object({
     attempts: z.int().gte(1).lte(100).optional().default(4),
     budgetId: z.uuid().nullish(),
     models: zProfileModelsRequest.optional()
+});
+
+export const zUpdateProjectRequest = z.object({
+    name: z.string().max(80)
 });
 
 /**
@@ -1002,7 +1027,7 @@ export const zPage7 = z.object({
 
 export const zRepositoriesQuery = z.object({
     connectionId: z.uuid().nullish(),
-    projectName: z.string().nullish(),
+    projectId: z.uuid().nullish(),
     q: z.string().nullish(),
     usage: zUsageResponse.nullish()
 });
@@ -1017,7 +1042,7 @@ export const zRepositoryResponse = z.object({
     forgeKind: zForgeKindResponse,
     id: z.string(),
     path: z.string(),
-    projectName: z.string(),
+    projectIds: z.array(z.string()),
     settings: zRepositorySettingsBody.nullish(),
     url: z.string(),
     usage: zUsageResponse
@@ -1697,16 +1722,57 @@ export const zGetApiV1WorkspacesByWorkspaceSlugProjectsQuery = z.object({
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugProjectsResponse = zPage12;
 
-export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNamePath = z.object({
+export const zPostApiV1WorkspacesByWorkspaceSlugProjectsBody = zCreateProjectRequest;
+
+export const zPostApiV1WorkspacesByWorkspaceSlugProjectsPath = z.object({
+    workspaceSlug: z.string()
+});
+
+export const zPostApiV1WorkspacesByWorkspaceSlugProjectsResponse = zCreatedProjectResponse;
+
+export const zDeleteApiV1WorkspacesByWorkspaceSlugProjectsByProjectIdPath = z.object({
     workspaceSlug: z.string(),
-    projectName: z.string()
+    projectId: z.uuid()
+});
+
+/**
+ * no content
+ */
+export const zDeleteApiV1WorkspacesByWorkspaceSlugProjectsByProjectIdResponse = z.void();
+
+export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectIdPath = z.object({
+    workspaceSlug: z.string(),
+    projectId: z.uuid()
 });
 
 /**
  * A project of the workspace: the repositories whose tickets may depend on one another and
  * whose agents share facts.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameResponse = zProjectResponse;
+export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectIdResponse = zProjectResponse;
+
+export const zPutApiV1WorkspacesByWorkspaceSlugProjectsByProjectIdBody = zUpdateProjectRequest;
+
+export const zPutApiV1WorkspacesByWorkspaceSlugProjectsByProjectIdPath = z.object({
+    workspaceSlug: z.string(),
+    projectId: z.uuid()
+});
+
+/**
+ * no content
+ */
+export const zPutApiV1WorkspacesByWorkspaceSlugProjectsByProjectIdResponse = z.void();
+
+export const zPutApiV1WorkspacesByWorkspaceSlugDefaultProjectBody = zUpdateDefaultProjectRequest;
+
+export const zPutApiV1WorkspacesByWorkspaceSlugDefaultProjectPath = z.object({
+    workspaceSlug: z.string()
+});
+
+/**
+ * no content
+ */
+export const zPutApiV1WorkspacesByWorkspaceSlugDefaultProjectResponse = z.void();
 
 export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesPath = z.object({
     workspaceSlug: z.string()
@@ -1714,7 +1780,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesPath = z.object({
 
 export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesQuery = z.object({
     connectionId: z.uuid().optional(),
-    projectName: z.string().optional(),
+    projectId: z.uuid().optional(),
     q: z.string().optional(),
     usage: zUsageResponse.optional(),
     page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
@@ -1775,6 +1841,21 @@ export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdSetting
  */
 export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdSettingsResponse = z.void();
 
+/**
+ * The projects a repository is in, all replaced.
+ */
+export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdProjectsBody = zAssignProjectsRequest;
+
+export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdProjectsPath = z.object({
+    workspaceSlug: z.string(),
+    repositoryId: z.string()
+});
+
+/**
+ * no content
+ */
+export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdProjectsResponse = z.void();
+
 export const zGetApiV1WorkspacesByWorkspaceSlugTicketsPath = z.object({
     workspaceSlug: z.string()
 });
@@ -1782,7 +1863,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugTicketsPath = z.object({
 export const zGetApiV1WorkspacesByWorkspaceSlugTicketsQuery = z.object({
     attention: z.boolean().optional(),
     profileName: z.string().optional(),
-    projectName: z.string().optional(),
+    projectId: z.uuid().optional(),
     q: z.string().optional(),
     repositoryId: z.string().optional(),
     since: zTime.optional(),
@@ -1812,7 +1893,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRunsPath = z.object({
 
 export const zGetApiV1WorkspacesByWorkspaceSlugRunsQuery = z.object({
     active: z.boolean().optional(),
-    projectName: z.string().optional(),
+    projectId: z.uuid().optional(),
     repositoryId: z.string().optional(),
     since: zTime.optional(),
     ticketId: z.string().optional(),
@@ -1856,7 +1937,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugMessagesPath = z.object({
 
 export const zGetApiV1WorkspacesByWorkspaceSlugMessagesQuery = z.object({
     direction: zMessageDirection.optional(),
-    projectName: z.string().optional(),
+    projectId: z.uuid().optional(),
     q: z.string().optional(),
     repositoryId: z.string().optional(),
     runId: z.string().optional(),
@@ -1876,7 +1957,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugEventsPath = z.object({
 
 export const zGetApiV1WorkspacesByWorkspaceSlugEventsQuery = z.object({
     needsAttention: z.boolean().optional(),
-    projectName: z.string().optional(),
+    projectId: z.uuid().optional(),
     repositoryId: z.string().optional(),
     runId: z.string().optional(),
     since: zTime.optional(),
@@ -1898,7 +1979,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugCostsPath = z.object({
 
 export const zGetApiV1WorkspacesByWorkspaceSlugCostsQuery = z.object({
     groupBy: zCostGrouping,
-    projectName: z.string().optional(),
+    projectId: z.uuid().optional(),
     repositoryId: z.string().optional(),
     since: zTime.optional(),
     ticketId: z.string().optional(),

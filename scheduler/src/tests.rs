@@ -2,7 +2,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use domain::budget::{Budget, Tokens, Usage};
 use domain::command::{Answer, Changes, Command, Publication, Report, UnderReview, Update};
@@ -35,9 +35,7 @@ use domain::ticket::{
     Access, Account, Comment, DependencyStatus, Issue, IssueNumber, ProfileLabel, TicketDraft,
     TicketId, TicketState,
 };
-use domain::workspace::{
-    Defaults, Directory, Managed, ModelChoice, Profile, Project, Stay, Workspace,
-};
+use domain::workspace::{Defaults, Directory, Managed, ModelChoice, Profile, Stay, Workspace};
 use uuid::Uuid;
 
 use crate::ports::{MockPublisher, MockStuckAlerts, MockWorkspaces, Unavailable};
@@ -282,11 +280,7 @@ fn directory() -> Directory {
     };
     let workspace = Workspace {
         id: workspace_id(),
-        project: Project {
-            id: project_id(),
-            name: "acme".into(),
-            context: [].into(),
-        },
+        projects: [(project_id(), [shop(), auth()].into())].into(),
         defaults: Some(defaults),
         profiles: BTreeMap::new(),
     };
@@ -1058,6 +1052,19 @@ impl World {
         self.directory.workspaces.get_mut(&workspace_id()).unwrap()
     }
 
+    fn project(&mut self) -> &mut BTreeSet<RepoRef> {
+        self.workspace().projects.get_mut(&project_id()).unwrap()
+    }
+
+    /// Puts `repositories` in a second project of the workspace.
+    fn in_another_project<const N: usize>(&mut self, repositories: [RepoRef; N]) -> Uuid {
+        let project = Uuid::from_u128(0xad);
+        self.workspace()
+            .projects
+            .insert(project, repositories.into());
+        project
+    }
+
     fn defaults(&mut self) -> &mut Defaults {
         self.workspace().defaults.as_mut().unwrap()
     }
@@ -1128,7 +1135,7 @@ mod ready {
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.started_one().broker_project, None);
+        assert_eq!(calls.started_one().broker_projects, [""; 0]);
     }
 
     #[tokio::test]
@@ -1183,10 +1190,10 @@ mod ready {
     }
 
     #[tokio::test]
-    async fn mirrors_what_the_workspace_manages_and_its_context() {
+    async fn mirrors_the_managed_and_context_repositories_of_its_project() {
         let docs = RepoRef::new("github.com", "acme/docs");
         let mut world = World::new().with(observed(1, TicketState::Ready));
-        world.workspace().project.context.insert(docs.clone());
+        world.project().insert(docs.clone());
 
         let calls = world.tick().await;
 
@@ -1203,7 +1210,7 @@ mod ready {
         let mut world = World::new()
             .with(observed(1, TicketState::Ready))
             .with(observed(2, TicketState::Ready));
-        world.workspace().project.context.insert(docs.clone());
+        world.project().insert(docs.clone());
         world.unreadable.push(docs.clone());
 
         let calls = world.tick().await;
@@ -1229,16 +1236,38 @@ mod ready {
     }
 
     #[tokio::test]
-    async fn mirrors_no_repository_another_workspace_manages() {
+    async fn mirrors_the_repositories_of_every_project_of_its_repository() {
+        let docs = RepoRef::new("github.com", "acme/docs");
         let mut world = World::new().with(observed(1, TicketState::Ready));
-        world
-            .directory
-            .repositories
-            .insert(auth(), managed_by(Uuid::from_u128(0xbe)));
+        world.in_another_project([shop(), docs.clone()]);
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.mirrored(), []);
+        assert_eq!(calls.mirrored(), [docs, auth()]);
+    }
+
+    #[tokio::test]
+    async fn mirrors_no_repository_its_own_shares_no_project_with() {
+        let docs = RepoRef::new("github.com", "acme/docs");
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world.in_another_project([docs.clone()]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.mirrored(), [auth()]);
+        assert!(!calls.read.iter().any(|(_, repo)| *repo == docs));
+    }
+
+    #[tokio::test]
+    async fn starts_a_run_though_another_project_cannot_be_read() {
+        let docs = RepoRef::new("github.com", "acme/docs");
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world.in_another_project([docs.clone()]);
+        world.unreadable = vec![docs];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 1);
     }
 
     /// Four workspaces with a ticket each, whose contexts take twenty-five seconds to read.
@@ -1251,6 +1280,7 @@ mod ready {
             let repo = RepoRef::new("github.com", &format!("acme/r{n}"));
             let mut workspace = world.workspace().clone();
             workspace.id = Uuid::from_u128(n.into());
+            workspace.projects = [(project_id(), [repo.clone()].into())].into();
             let repositories = &mut world.directory.repositories;
             repositories.insert(repo.clone(), managed_by(workspace.id));
             world.directory.workspaces.insert(workspace.id, workspace);
@@ -1666,6 +1696,34 @@ mod blocked {
     }
 
     #[tokio::test]
+    async fn sends_a_ticket_to_a_human_once_its_dependency_shares_no_project_with_it() {
+        let world = |state| {
+            let mut world = blocked_on(DependencyStatus::Merged);
+            world.snapshot.repositories[0].tickets[0].issue.state = state;
+            world.project().remove(&auth());
+            world.in_another_project([auth()]);
+            world
+        };
+
+        for state in [TicketState::Blocked, TicketState::Queued] {
+            let calls = world(state).tick().await;
+
+            assert_eq!(calls.label(), Some(TicketState::NeedsHuman), "{state:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn queues_a_ticket_whose_dependency_shares_its_second_project() {
+        let mut world = blocked_on(DependencyStatus::Merged);
+        world.project().remove(&auth());
+        world.in_another_project([shop(), auth()]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::Queued));
+    }
+
+    #[tokio::test]
     async fn sends_a_ticket_whose_dependency_was_not_planned_to_a_human() {
         let world = blocked_on(DependencyStatus::NotPlanned);
 
@@ -1781,8 +1839,21 @@ mod queued {
         let calls = world.tick().await;
 
         assert_eq!(
-            calls.started_one().broker_project,
-            Some(project_id().to_string())
+            calls.started_one().broker_projects,
+            [project_id().to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn lets_the_author_reach_the_channels_of_every_project_of_its_repository() {
+        let mut world = World::new().with(observed(1, TicketState::Queued));
+        let other = world.in_another_project([shop()]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(
+            calls.started_one().broker_projects,
+            [project_id(), other].map(|project| project.to_string())
         );
     }
 

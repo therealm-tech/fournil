@@ -198,7 +198,7 @@ export function Budget() {
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          <Eyebrow project={undefined} />
+          <Eyebrow />
           <h1>Budgets</h1>
         </div>
         {manages ? (

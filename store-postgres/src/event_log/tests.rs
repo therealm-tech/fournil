@@ -41,7 +41,7 @@ fn posted() -> NewEvent {
         MessagePosted {
             ticket: (&ticket).into(),
             workspace_id: None,
-            project: "shop".into(),
+            projects: vec!["shop".into()],
             run_id: "r1".into(),
             role: "author".into(),
             text: "currency becomes required".into(),

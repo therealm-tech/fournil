@@ -5,15 +5,15 @@ sidebar:
   order: 6
 ---
 
-The agents working on the tickets of a project share facts with one another, such as a contract that changes, and every message lands in the
+The agents working on tickets that share a project share facts with one another, such as a contract that changes, and every message lands in the
 event log. To read them, with who read each:
 
 ```sh
-fournil messages --project shop
+fournil messages --repository acme/shop
 ```
 
 It reads the database the [configuration](/reference/configuration/#database) names, as the web UI's
-role. `--repository`, `--issue` and `--run` narrow it down, and `--format json` prints the events
+role. `--project`, which takes a project's id, `--issue` and `--run` narrow it down too, and `--format json` prints the events
 themselves, one per line.
 
 [Command line](/reference/command-line/#fournil-messages) lists every option, and

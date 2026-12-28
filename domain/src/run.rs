@@ -277,8 +277,7 @@ pub struct TargetSpec {
     pub checkout: String,
 }
 
-/// A repository the agent may read: another managed repository of the project, or its
-/// context. The runner updates its mirror to `head` before the run and lists it in the
+/// A repository the agent may read: another one of the ticket's projects, managed or context. The runner updates its mirror to `head` before the run and lists it in the
 /// workspace's catalogue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorSpec {
@@ -359,9 +358,10 @@ pub struct RunSpec {
     pub resume: Option<SessionId>,
     pub workspace: WorkspaceSpec,
     pub input: RunInput,
-    /// The project whose broker the run may use: set for an author run of a project that has
-    /// one.
-    pub broker_project: Option<String>,
+    /// The projects whose tickets the run shares facts with through the broker: those of its
+    /// ticket for an author, none for the other roles.
+    #[serde(default)]
+    pub broker_projects: Vec<String>,
 }
 
 impl RunSpec {

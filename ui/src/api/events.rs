@@ -4,6 +4,7 @@ use axum::Json;
 use axum::extract::{Query, State};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use validator::Validate;
 
 use super::shared::{Page, PageQuery, Time};
@@ -43,7 +44,7 @@ pub struct EventResponse {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct EventsQuery {
-    pub project_name: Option<String>,
+    pub project_id: Option<Uuid>,
     /// Comma-separated repository ids.
     pub repository_id: Option<String>,
     pub ticket_id: Option<String>,
@@ -126,14 +127,7 @@ async fn list_events(
             .rev()
             .filter(|event| {
                 shows(view, event)
-                    && query.project_name.as_ref().is_none_or(|name| {
-                        event.text("project") == Some(name.as_str())
-                            || event
-                                .repository
-                                .as_ref()
-                                .and_then(|r| view.project_of(r))
-                                .is_some_and(|p| p == name)
-                    })
+                    && view.event_within(event, query.project_id)
                     && repositories.as_ref().is_none_or(|r| {
                         event
                             .repository

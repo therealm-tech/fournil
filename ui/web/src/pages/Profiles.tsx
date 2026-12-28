@@ -328,7 +328,7 @@ export function Profiles() {
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          <Eyebrow project={undefined} />
+          <Eyebrow />
           <h1>Profiles</h1>
         </div>
       </div>

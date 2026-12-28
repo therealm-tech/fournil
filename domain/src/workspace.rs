@@ -38,20 +38,12 @@ pub struct Profile {
     pub budget: Option<Budget>,
 }
 
-/// The repositories whose tickets share facts and may depend on one another: every one the
-/// workspace manages, and those its agents only read.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Project {
-    pub id: Uuid,
-    pub name: String,
-    /// The repositories mirrored read-only for the agents, never worked on.
-    pub context: BTreeSet<RepoRef>,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
     pub id: Uuid,
-    pub project: Project,
+    /// The repositories of each project, managed or context: their tickets share facts and may
+    /// depend on one another, and their agents read them all.
+    pub projects: BTreeMap<Uuid, BTreeSet<RepoRef>>,
     /// `None` until a model is set for every role: no work starts without them.
     pub defaults: Option<Defaults>,
     pub profiles: BTreeMap<String, Profile>,
@@ -64,6 +56,24 @@ impl Workspace {
         let defaults = self.defaults.iter().filter_map(|d| d.budget.as_ref());
         let profiles = self.profiles.values().filter_map(|p| p.budget.as_ref());
         defaults.chain(profiles).find(|budget| budget.id == id)
+    }
+
+    /// The projects `repo` is in.
+    pub fn projects_of(&self, repo: &RepoRef) -> impl Iterator<Item = Uuid> {
+        self.projects
+            .iter()
+            .filter(move |(_, repositories)| repositories.contains(repo))
+            .map(|(project, _)| *project)
+    }
+
+    /// Every repository of the projects `repo` is in, itself included.
+    #[must_use]
+    pub fn beside(&self, repo: &RepoRef) -> BTreeSet<&RepoRef> {
+        self.projects
+            .values()
+            .filter(|repositories| repositories.contains(repo))
+            .flatten()
+            .collect()
     }
 }
 

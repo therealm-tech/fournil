@@ -1,7 +1,14 @@
 import { type FormEvent, useId, useState } from "react";
 import { useForgeConnections } from "../api/connections";
-import type { ForgeConnectionResponse, RepositoryResponse, RepositorySettings } from "../api/types";
+import { useProjects } from "../api/queries";
+import type {
+  ForgeConnectionResponse,
+  ProjectResponse,
+  RepositoryResponse,
+  RepositorySettings,
+} from "../api/types";
 import {
+  useAssignProjects,
   useAttachedRepositories,
   useDetachRepository,
   useUpdateRepositorySettings,
@@ -125,16 +132,73 @@ function SettingsForm({
   );
 }
 
+function ProjectsForm({
+  repository,
+  projects,
+  onDone,
+}: {
+  repository: RepositoryResponse;
+  projects: ProjectResponse[];
+  onDone: () => void;
+}) {
+  const assign = useAssignProjects(repository.id);
+  const [chosen, setChosen] = useState(repository.projectIds);
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    assign.mutate(chosen, { onSuccess: onDone });
+  };
+  return (
+    <form className="stack-l" onSubmit={submit}>
+      <fieldset className="field">
+        <legend>Projects</legend>
+        {projects.map(({ id, name }) => (
+          <label key={id} className="row">
+            <input
+              type="checkbox"
+              checked={chosen.includes(id)}
+              onChange={(event) =>
+                setChosen(event.target.checked ? [...chosen, id] : chosen.filter((c) => c !== id))
+              }
+            />
+            {name}
+          </label>
+        ))}
+        <span className="meta">
+          With none, it joins the default one. Tickets that depend on one they no longer share a
+          project with go to a person.
+        </span>
+      </fieldset>
+      <span className="row">
+        <button type="submit" className="button primary" disabled={assign.isPending}>
+          Save
+        </button>
+        <button type="button" className="button" onClick={onDone}>
+          Cancel
+        </button>
+      </span>
+      {assign.error ? <ModelFailure error={assign.error} /> : null}
+    </form>
+  );
+}
+
+interface RowActions {
+  onEdit: () => void;
+  onProjects: () => void;
+}
+
 function RepositoryRow({
   repository,
   connection,
-  onEdit,
+  projects,
+  actions,
 }: {
   repository: RepositoryResponse;
   /** The connection it is reached through, once read. */
   connection?: ForgeConnectionResponse | undefined;
+  /** The workspace's, when it has several. */
+  projects: ProjectResponse[];
   /** Absent for those who may only read. */
-  onEdit?: () => void;
+  actions?: RowActions;
 }) {
   const detach = useDetachRepository();
   const { settings, activeRuns } = repository;
@@ -156,9 +220,17 @@ function RepositoryRow({
           </>
         ) : null}
       </td>
+      {projects.length > 0 ? (
+        <td>
+          {projects
+            .filter(({ id }) => repository.projectIds.includes(id))
+            .map(({ name }) => name)
+            .join(", ")}
+        </td>
+      ) : null}
       <td className="num">{settings ? settings.concurrency : "—"}</td>
       <td>{settings ? (settings.autoMerge ? "On" : "Off") : "—"}</td>
-      {onEdit ? (
+      {actions ? (
         <td className="right">
           <span className="row">
             {settings ? (
@@ -166,9 +238,19 @@ function RepositoryRow({
                 type="button"
                 className="button small"
                 aria-label={`Edit ${repository.path}`}
-                onClick={onEdit}
+                onClick={actions.onEdit}
               >
                 Edit
+              </button>
+            ) : null}
+            {projects.length > 0 ? (
+              <button
+                type="button"
+                className="button small"
+                aria-label={`Projects of ${repository.path}`}
+                onClick={actions.onProjects}
+              >
+                Projects
               </button>
             ) : null}
             <Confirm
@@ -194,11 +276,14 @@ function RepositoryRow({
 
 function RepositoryTable({
   repositories,
-  onEdit,
+  projects,
+  actionsOf,
 }: {
   repositories: RepositoryResponse[];
+  /** The workspace's, when it has several. */
+  projects: ProjectResponse[];
   /** Absent for those who may only read. */
-  onEdit?: (repository: RepositoryResponse) => void;
+  actionsOf?: (repository: RepositoryResponse) => RowActions;
 }) {
   const connections = useForgeConnections().data ?? [];
   if (repositories.length === 0) return <Empty>No repository attached.</Empty>;
@@ -211,9 +296,10 @@ function RepositoryTable({
               <th scope="col">Repository</th>
               <th scope="col">Use</th>
               <th scope="col">Connection</th>
+              {projects.length > 0 ? <th scope="col">Projects</th> : null}
               <th scope="col">Runs at once</th>
               <th scope="col">Auto-merge</th>
-              {onEdit ? (
+              {actionsOf ? (
                 <th scope="col" className="right">
                   <span className="visually-hidden">Actions</span>
                 </th>
@@ -226,7 +312,8 @@ function RepositoryTable({
                 key={repository.id}
                 repository={repository}
                 connection={connections.find(({ id }) => id === repository.connectionId)}
-                {...(onEdit ? { onEdit: () => onEdit(repository) } : {})}
+                projects={projects}
+                {...(actionsOf ? { actions: actionsOf(repository) } : {})}
               />
             ))}
           </tbody>
@@ -239,11 +326,14 @@ function RepositoryTable({
 type Editing =
   | { kind: "attach" }
   | { kind: "edit"; repository: RepositoryResponse; settings: RepositorySettings }
+  | { kind: "projects"; repository: RepositoryResponse }
   | undefined;
 
 /** The repositories attached to the workspace, which its owners and admins attach and set up. */
 export function Repositories() {
   const attached = useAttachedRepositories();
+  const { data: all = [] } = useProjects();
+  const projects = all.length > 1 ? all : [];
   const { role } = useWorkspace();
   const manages = managesWorkspace(role);
   const [editing, setEditing] = useState<Editing>(undefined);
@@ -252,7 +342,7 @@ export function Repositories() {
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          <Eyebrow project={undefined} />
+          <Eyebrow />
           <h1>Repositories</h1>
         </div>
         {manages ? (
@@ -275,12 +365,16 @@ export function Repositories() {
         {(repositories) => (
           <RepositoryTable
             repositories={repositories}
+            projects={projects}
             {...(manages
               ? {
-                  onEdit: (repository: RepositoryResponse) =>
-                    repository.settings
-                      ? setEditing({ kind: "edit", repository, settings: repository.settings })
-                      : undefined,
+                  actionsOf: (repository: RepositoryResponse) => ({
+                    onEdit: () =>
+                      repository.settings
+                        ? setEditing({ kind: "edit", repository, settings: repository.settings })
+                        : undefined,
+                    onProjects: () => setEditing({ kind: "projects", repository }),
+                  }),
                 }
               : {})}
           />
@@ -293,6 +387,17 @@ export function Repositories() {
             key={editing.repository.id}
             repository={editing.repository}
             settings={editing.settings}
+            onDone={done}
+          />
+        </section>
+      ) : null}
+      {editing?.kind === "projects" ? (
+        <section className="box" aria-label="Repository projects">
+          <h2>{editing.repository.path}</h2>
+          <ProjectsForm
+            key={editing.repository.id}
+            repository={editing.repository}
+            projects={projects}
             onDone={done}
           />
         </section>

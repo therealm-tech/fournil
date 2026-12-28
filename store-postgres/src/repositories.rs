@@ -265,6 +265,7 @@ impl Repositories {
                     }
                 })?;
         }
+        crate::projects::adopt(&mut tx, workspace).await?;
         let attached: i64 =
             sqlx::query_scalar(include_str!("../queries/repositories/count_attached.sql"))
                 .bind(workspace)

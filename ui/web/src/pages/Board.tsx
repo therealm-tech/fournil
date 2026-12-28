@@ -47,7 +47,7 @@ function Tiles({
   repositoryId: string | undefined;
 }) {
   const now = useNow(60_000);
-  const scope = { projectName: project.name, ...(repositoryId ? { repositoryId } : {}) };
+  const scope = { projectId: project.id, ...(repositoryId ? { repositoryId } : {}) };
   const today = useCosts({ ...scope, groupBy: "day", since: startOfToday(now) });
   const runs = useRuns({ ...scope, since: startOfToday(now) });
   const spentToday = today.data?.items[0]?.cost;
@@ -100,7 +100,7 @@ function Tiles({
         value={merged.data ?? "–"}
         note={
           merged.data ? (
-            <WorkspaceLink to={href("/tickets", { project: project.name, state: "merged" })}>
+            <WorkspaceLink to={href("/tickets", { project: project.id, state: "merged" })}>
               See them
             </WorkspaceLink>
           ) : undefined
@@ -207,20 +207,20 @@ function Tables({
 /** The open tickets of the project, those that wait on a person first. */
 export function Board() {
   const { get, set } = useFilters();
-  const { project, error } = useProject();
+  const { project, shownName, error } = useProject();
   const repositoryId = get("repositoryId");
   const state = get("state");
   const selected = isGroup(state) ? state : undefined;
   const tickets = useAllTickets(
     {
-      projectName: project?.name,
+      projectId: project?.id,
       state: OPEN_STATES,
       ...(repositoryId ? { repositoryId } : {}),
     },
     project !== undefined,
   );
-  const repositories = useRepositories(project?.name);
-  const repository = useRepositoryIndex(project?.name);
+  const repositories = useRepositories(project?.id);
+  const repository = useRepositoryIndex(project?.id);
   const picked = splitList(repositoryId);
 
   if (error) return <Failure error={error} />;
@@ -236,13 +236,13 @@ export function Board() {
       {project.defaultModels ? null : <NoDefaults />}
       <div className="page-head">
         <div className="page-title">
-          <Eyebrow project={project} />
+          <Eyebrow project={shownName} />
           <h1>Board</h1>
         </div>
         <div className="page-actions">
           <div className="picker-slot">
             <RepoPicker
-              projectName={project.name}
+              projectId={project.id}
               selected={picked}
               onChange={(ids) => set({ repositoryId: joinList(ids) })}
             />
@@ -267,7 +267,7 @@ export function Board() {
             onSelect={(group) => set({ state: group })}
           />
           <Tables tickets={all} selected={selected} repository={repository} />
-          <WorkspaceLink to={href("/tickets", { project: project.name, state: "all" })}>
+          <WorkspaceLink to={href("/tickets", { project: project.id, state: "all" })}>
             All tickets, merged ones included
           </WorkspaceLink>
         </>

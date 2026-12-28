@@ -6,7 +6,7 @@ import { RepositoryName } from "./repository";
 const SHOWN = 8;
 
 interface RepoPickerProps {
-  projectName: string | undefined;
+  projectId: string | undefined;
   selected: string[];
   onChange: (ids: string[]) => void;
 }
@@ -47,13 +47,13 @@ function Cross() {
 }
 
 /** Narrows a page to some of the project's repositories; none picked means all of them. */
-export function RepoPicker({ projectName, selected, onChange }: RepoPickerProps) {
+export function RepoPicker({ projectId, selected, onChange }: RepoPickerProps) {
   const id = useId();
   const listId = `${id}-list`;
   const root = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const { data: repositories = [] } = useRepositories(projectName);
+  const { data: repositories = [] } = useRepositories(projectId);
 
   useEffect(() => {
     if (!open) return;

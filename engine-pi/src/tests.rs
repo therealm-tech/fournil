@@ -61,7 +61,7 @@ fn spec(role: Role, input: RunInput) -> RunSpec {
             mirrors: Vec::new(),
         },
         input,
-        broker_project: None,
+        broker_projects: vec![],
     }
 }
 

@@ -70,8 +70,8 @@ corrects the manifest at its next pass over the tickets, before the ticket's
 
 ## Mirrors
 
-The runner also keeps a local mirror of every repository the run's workspace attached, managed or as
-context. Each workspace has its own mirror of a repository, named after its whole path and fetched
+The runner also keeps a local mirror of every repository that shares a
+[project](/workflow/workspaces/#projects) with the ticket's, managed or as context. Each workspace has its own mirror of a repository, named after its whole path and fetched
 through the workspace's connection, so that none reads what another's credential fetched. The copy a
 run gets holds only what the mirror's branches and tags reach. The runner fetches the mirrors before
 each run, which fails if one cannot be fetched, records their heads in the manifest, and hands

@@ -3,6 +3,8 @@ import type * as schemas from "./generated/zod.gen";
 
 export type SessionResponse = z.infer<typeof schemas.zSessionResponse>;
 export type ProjectResponse = z.infer<typeof schemas.zProjectResponse>;
+export type CreateProjectRequest = z.input<typeof schemas.zCreateProjectRequest>;
+export type UpdateProjectRequest = z.input<typeof schemas.zUpdateProjectRequest>;
 export type RepositoryResponse = z.infer<typeof schemas.zRepositoryResponse>;
 export type TicketSummaryResponse = z.infer<typeof schemas.zTicketSummaryResponse>;
 export type TicketResponse = z.infer<typeof schemas.zTicketResponse>;

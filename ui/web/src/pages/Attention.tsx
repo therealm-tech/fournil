@@ -143,14 +143,14 @@ function Row({
 
 export function Attention() {
   const { get, set } = useFilters();
-  const { project, error } = useProject();
+  const { project, shownName, error } = useProject();
   const repositoryId = get("repositoryId");
   const pages = useTicketPages(
-    { projectName: project?.name, attention: true, ...(repositoryId ? { repositoryId } : {}) },
+    { projectId: project?.id, attention: true, ...(repositoryId ? { repositoryId } : {}) },
     MAX_PAGE,
     project !== undefined,
   );
-  const repository = useRepositoryIndex(project?.name);
+  const repository = useRepositoryIndex(project?.id);
   const tickets = (pages.data?.pages.flatMap((page) => page.items) ?? []).sort(
     (a, b) =>
       order(a) - order(b) || (a.attention?.since ?? "").localeCompare(b.attention?.since ?? ""),
@@ -162,12 +162,12 @@ export function Attention() {
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          <Eyebrow project={project} />
+          <Eyebrow project={shownName} />
           <h1>Needs a person</h1>
         </div>
         <div className="picker-slot">
           <RepoPicker
-            projectName={project?.name}
+            projectId={project?.id}
             selected={splitList(repositoryId)}
             onChange={(ids) => set({ repositoryId: joinList(ids) })}
           />

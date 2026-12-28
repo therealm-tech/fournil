@@ -91,18 +91,18 @@ export function useProjects() {
 }
 
 /** The repositories the workspace manages. */
-export function useRepositories(projectName: string | undefined) {
+export function useRepositories(projectId: string | undefined) {
   const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["repositories", slug, projectName],
+    queryKey: ["repositories", slug, projectId],
     queryFn: ({ signal }) =>
       allPages(
         workspaceApiPath(slug, "repositories"),
-        { projectName, usage: "managed" },
+        { projectId, usage: "managed" },
         zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
         signal,
       ),
-    enabled: projectName !== undefined,
+    enabled: projectId !== undefined,
   });
 }
 
@@ -135,9 +135,9 @@ export function useFirstRepository() {
 
 /** Looks a repository up by id among the project's. */
 export function useRepositoryIndex(
-  projectName: string | undefined,
+  projectId: string | undefined,
 ): (id: string) => RepositoryResponse | undefined {
-  const { data } = useRepositories(projectName);
+  const { data } = useRepositories(projectId);
   return (id) => data?.find((repository) => repository.id === id);
 }
 

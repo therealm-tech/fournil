@@ -118,13 +118,6 @@ pub struct InvitationPreview {
     pub role: WorkspaceRole,
 }
 
-/// The project every repository of a workspace joins.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Project {
-    pub id: Uuid,
-    pub name: String,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum SlugError {
     #[error("another workspace has, or had, this slug")]
@@ -718,20 +711,6 @@ impl Workspaces {
             workspace: workspace.into(),
             role: WorkspaceRole::parse(&invitation.role),
         })
-    }
-
-    /// The workspace's default project; `None` for a workspace that is gone.
-    ///
-    /// # Errors
-    ///
-    /// The database's.
-    pub async fn default_project(&self, workspace: Uuid) -> StoreResult<Option<Project>> {
-        let row: Option<(Uuid, String)> =
-            sqlx::query_as(include_str!("../queries/workspaces/default_project.sql"))
-                .bind(workspace)
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.map(|(id, name)| Project { id, name }))
     }
 }
 

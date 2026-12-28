@@ -14,8 +14,8 @@ publishes what the agent wrote, has another agent review it, and merges it when 
 
 Each [workspace](/workflow/workspaces/) connects its own forge accounts, and attaches the
 repositories Fournil manages for it and those its agents only read, its context. A ticket is one issue of one repository and ends in one pull request there; a change that spans
-repositories is several tickets linked by `Depends-on:`. An agent reads every repository its workspace attached, through local read-only
-mirrors.
+repositories is several tickets linked by `Depends-on:`. An agent reads every repository that shares a [project](/workflow/workspaces/#projects) with its
+ticket's, through local read-only mirrors.
 
 ```mermaid
 flowchart TB

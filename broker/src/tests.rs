@@ -78,7 +78,7 @@ fn acme() -> Uuid {
 fn grant(issue: u64, run: &str) -> Grant {
     Grant {
         workspace: acme(),
-        project: "shop".into(),
+        projects: vec!["shop".into()],
         ticket: ticket(issue),
         run: RunId(run.into()),
         role: Role::Author,
@@ -104,7 +104,7 @@ async fn records_a_message_under_the_grant_of_the_run_that_posted_it() {
         [EventKind::from(MessagePosted {
             ticket: (&ticket(1)).into(),
             workspace_id: Some(acme()),
-            project: "shop".into(),
+            projects: vec!["shop".into()],
             run_id: "r1".into(),
             role: "author".into(),
             text: "POST /orders requires currency".into(),

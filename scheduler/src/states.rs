@@ -1474,8 +1474,12 @@ where
                 mirrors,
             },
             input: request.input,
-            broker_project: (request.role == Role::Author)
-                .then(|| tick.plan().workspace.project.id.to_string()),
+            broker_projects: if request.role == Role::Author {
+                let projects = tick.plan().workspace.projects_of(&id.repo);
+                projects.map(|project| project.to_string()).collect()
+            } else {
+                vec![]
+            },
         };
         let started = RunStarted {
             ticket: id.into(),
@@ -1497,14 +1501,14 @@ where
         Ok(Ok(run))
     }
 
-    /// The ticket's repository and the other repositories its workspace reads.
+    /// The ticket's repository and the others of its projects.
     async fn workspace(
         &mut self,
         tick: &mut Tick<'_>,
         repo: &RepoRef,
     ) -> Result<(Target, Vec<MirrorSpec>), Error> {
         let (target, mirrors): (Vec<_>, Vec<_>) = self
-            .mirrors(tick)
+            .mirrors(tick, repo)
             .await?
             .into_iter()
             .partition(|m| m.repo == *repo);
@@ -1522,6 +1526,7 @@ where
     fn prerequisites(tick: &Tick<'_>, ticket: &TicketObservation) -> Prerequisites {
         let id = &ticket.issue.ticket;
         let workspace = tick.stay(&id.repo).workspace;
+        let beside = tick.plan().workspace.beside(&id.repo);
         if let Some(entry) = ticket.issue.unresolved_depends_on.first() {
             return Prerequisites::Unsatisfiable(format!(
                 "the dependency {entry} is no issue's address"
@@ -1531,6 +1536,12 @@ where
             if !tick.directory.manages(workspace, &dependency.ticket.repo) {
                 return Prerequisites::Unsatisfiable(format!(
                     "the dependency {} is in a repository the workspace does not manage",
+                    dependency.ticket
+                ));
+            }
+            if !beside.contains(&dependency.ticket.repo) {
+                return Prerequisites::Unsatisfiable(format!(
+                    "the dependency {} is in a repository that shares no project with this one",
                     dependency.ticket
                 ));
             }

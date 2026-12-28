@@ -2,16 +2,16 @@ import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { FakeEventSource } from "../test/event-source";
 import { renderAt, renderInBrowserAt } from "../test/render";
-import { sampleData } from "./fake/data";
+import { PROJECT, sampleData } from "./fake/data";
 import { rememberWorkspace } from "./workspace";
 
 describe("App", () => {
   it("keeps the project in the navigation's links", async () => {
-    renderAt("/w/acme/runs?project=shop");
+    renderAt(`/w/acme/runs?project=${PROJECT}`);
 
     const history = await screen.findByRole("link", { name: "History" });
 
-    expect(history).toHaveAttribute("href", "/w/acme/history?project=shop");
+    expect(history).toHaveAttribute("href", `/w/acme/history?project=${PROJECT}`);
   });
 
   it("says when an address leads nowhere", async () => {
@@ -58,10 +58,10 @@ describe("App", () => {
   });
 
   it("replaces an earlier slug with the current one, in place", async () => {
-    renderInBrowserAt("/w/acme-old/runs?project=shop");
+    renderInBrowserAt(`/w/acme-old/runs?project=${PROJECT}`);
 
     await waitFor(() => expect(window.location.pathname).toBe("/w/acme/runs"));
-    expect(window.location.search).toBe("?project=shop");
+    expect(window.location.search).toBe(`?project=${PROJECT}`);
     expect(window.history.state.idx).toBe(0);
   });
 

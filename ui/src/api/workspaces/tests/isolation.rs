@@ -109,7 +109,9 @@ async fn counts_only_the_repositories_of_a_project_it_holds(pool: PgPool) {
     assert_eq!(
         page["items"],
         json!([{
+            "id": page["items"][0]["id"],
             "name": "Acme",
+            "isDefault": true,
             "repositories": 1,
             "budgets": page["items"][0]["budgets"],
             "defaultModels": false,

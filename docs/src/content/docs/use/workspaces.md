@@ -22,7 +22,7 @@ those a [forge connection](#forge-connections) reaches. Each is attached for one
 | Use | What Fournil does with it |
 | --- | --- |
 | managed | works on its tickets, pushes branches and opens pull requests |
-| context | lets the workspace's agents read it, never writes to it |
+| context | lets the workspace's agents read it, those of its [projects](#projects) when there are several, never writes to it |
 
 One workspace at a time manages a repository, through an account that administers it on the forge:
 a GitHub App installed on it, a GitHub token whose owner has the admin role, or a GitLab token with
@@ -41,6 +41,23 @@ empty or the forge does not answer. A workspace holds up to 200 repositories, bo
 
 *Detach* cancels the runs going on the repository, once confirmed. Its labels, branches and pull
 requests stay on the forge, and its history and costs stay in the workspace.
+
+## Projects
+
+Every repository of a workspace is in one project, which the UI does not mention: its agents read
+all of them. Split them when agents should read fewer, or when two sets of repositories have nothing
+to say to each other. Owners and admins manage projects from *Settings*, under *Manage projects*:
+they create, rename and delete them there, and pick the default one, which new repositories join and
+which cannot be deleted.
+
+From the second project on, *Projects* shows in the menu, a selector there picks the project the
+board and the lists show, and *Repositories* gets a column. *Projects*, on a repository's row, picks
+the ones it is in, several if need be: agents working on it then read them all.
+
+A repository leaves a project only while no run is in progress on it, and a project is deleted under
+the same condition for each of its repositories. A ticket that depends on another it no longer
+shares a project with waits for a person. What a project bounds is in
+[Workspaces](/workflow/workspaces/#projects).
 
 ## Members
 

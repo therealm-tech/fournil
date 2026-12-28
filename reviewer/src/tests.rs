@@ -153,7 +153,7 @@ fn never_reaches_the_broker() {
         charge(),
     );
 
-    assert_eq!(spec.broker_project, None);
+    assert_eq!(spec.broker_projects, [""; 0]);
 }
 
 #[test]

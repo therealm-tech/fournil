@@ -14,13 +14,14 @@ use crate::ticket::TicketId;
 pub struct Grant {
     /// The workspace the run is charged to: runs of two workspaces never share messages.
     pub workspace: Uuid,
-    pub project: String,
+    /// The projects of its ticket: it posts to them all and reads them all.
+    pub projects: Vec<String>,
     pub ticket: TicketId,
     pub run: RunId,
     pub role: Role,
 }
 
-/// A message another ticket of the project posted, as it reaches an agent.
+/// A message another ticket of its projects posted, as it reaches an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrokerMessage {
     /// The id of its `message.posted` event.

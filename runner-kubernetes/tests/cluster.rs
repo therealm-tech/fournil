@@ -216,7 +216,7 @@ impl Fixture {
                 title: "Probe".into(),
                 body: "Probe the pod.".into(),
             }),
-            broker_project: None,
+            broker_projects: vec![],
         }
     }
 

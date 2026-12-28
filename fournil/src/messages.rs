@@ -25,7 +25,7 @@ pub enum Format {
 
 #[derive(Debug, Default, clap::Args)]
 pub struct Args {
-    /// Only the messages of this project
+    /// Only the messages of this project, by its id
     #[arg(long, env = "FOURNIL_MESSAGES_PROJECT")]
     project: Option<String>,
     /// Only the messages posted from this forge
@@ -48,7 +48,9 @@ impl Args {
     fn selects(&self, message: &MessagePosted) -> bool {
         let is =
             |wanted: &Option<String>, value: &str| wanted.as_deref().is_none_or(|w| w == value);
-        is(&self.project, &message.project)
+        self.project
+            .as_ref()
+            .is_none_or(|project| message.projects.contains(project))
             && is(&self.forge, &message.ticket.forge)
             && is(&self.repository, &message.ticket.repository)
             && is(&self.run, &message.run_id)
@@ -119,7 +121,7 @@ fn render(events: &[Event], args: &Args) -> String {
                     "{} {} {} from {} run {}",
                     message.time,
                     message.id,
-                    posted.project,
+                    posted.projects.join(","),
                     posted.ticket.id(),
                     posted.run_id,
                 );
@@ -173,7 +175,7 @@ mod tests {
             MessagePosted {
                 ticket: ticket(repository, 1),
                 workspace_id: None,
-                project: "shop".into(),
+                projects: vec!["shop".into()],
                 run_id: "r1".into(),
                 role: "author".into(),
                 text: text.into(),
@@ -186,7 +188,7 @@ mod tests {
             id,
             MessageRead {
                 ticket: ticket("acme/billing", 7),
-                project: "shop".into(),
+                projects: vec!["shop".into()],
                 run_id: "r2".into(),
                 role: "author".into(),
                 message_ids: vec![message.id],

@@ -422,16 +422,6 @@ button {
   color: var(--ink);
 }
 
-.project-tag {
-  margin-left: auto;
-  padding: 0 6px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-s);
-  font: 500 var(--text-s) var(--mono);
-  color: var(--muted);
-  overflow-wrap: anywhere;
-}
-
 .nav-list {
   display: flex;
   flex-wrap: wrap;
@@ -955,6 +945,10 @@ form > p {
 .workspace-switcher ul {
   left: 0;
   right: 0;
+}
+
+.field.project-switcher {
+  flex: 0 0 auto;
 }
 
 .workspace-name {
@@ -1897,6 +1891,10 @@ details.detail summary {
 
 .table .right {
   text-align: right;
+}
+
+.table .right > .row {
+  justify-content: flex-end;
 }
 
 .table.dense th,

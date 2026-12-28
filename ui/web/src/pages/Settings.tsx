@@ -3,7 +3,7 @@ import { useNavigate } from "react-router";
 import { useDeleteWorkspace, useUpdateWorkspace } from "../api/workspaces";
 import { Failure } from "../components/states";
 import { WorkspaceForm } from "../components/WorkspaceForm";
-import { forgetWorkspace, inWorkspace, useWorkspace } from "../workspace";
+import { forgetWorkspace, inWorkspace, useWorkspace, WorkspaceLink } from "../workspace";
 
 function Rename() {
   const workspace = useWorkspace();
@@ -28,6 +28,19 @@ function Rename() {
           })
         }
       />
+    </section>
+  );
+}
+
+/** The way to a second project, which the pages leave unsaid until there is one. */
+function Projects() {
+  return (
+    <section className="section" aria-label="Projects">
+      <h2>Projects</h2>
+      <p>
+        Agents read the repositories of their ticket's projects, and no other.{" "}
+        <WorkspaceLink to="/projects">Manage projects</WorkspaceLink>
+      </p>
     </section>
   );
 }
@@ -94,6 +107,7 @@ export function Settings() {
         </div>
       </div>
       <Rename />
+      <Projects />
       {role === "owner" ? <Delete /> : null}
     </main>
   );

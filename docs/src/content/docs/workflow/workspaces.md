@@ -13,6 +13,8 @@ erDiagram
   FORGE_CONNECTION |o--o{ STAY : "reaches the repository of"
   WORKSPACE ||--o{ STAY : "held a repository during"
   REPOSITORY ||--o{ STAY : "was held during"
+  WORKSPACE ||--|{ PROJECT : "groups its repositories in"
+  PROJECT }|--o{ STAY : "gathers"
   WORKSPACE ||--o{ MODEL_PROVIDER : "calls models through"
   WORKSPACE ||--|{ PROFILE : "defaults and named profiles"
   ACCOUNT ||--o{ API_TOKEN : "owns, one workspace each"
@@ -79,7 +81,8 @@ them or none, 200 at most in a workspace. It refuses a repository the connection
 connection's account does not administer: owning a workspace gives nobody a repository the forge
 does not. A unique index keeps one managing workspace per repository, the first to attach it; another
 gets 409 `held-elsewhere`, which does not name the first. Several workspaces may attach one
-repository as context: their agents read its mirror, and the workspaces see nothing of its tickets.
+repository as context: the agents of the projects they put it in read its mirror, and the workspaces
+see nothing of its tickets.
 
 A workspace lists only the repositories it holds, and its owners and admins detach them. It reads of
 each one it manages what the log recorded from the moment
@@ -93,13 +96,50 @@ title, pull request and who set it `ready`, it reads only of the repositories it
 detached, it reads the log alone, inside its stays. A ticket shows while the forge tracks it in a
 repository the workspace holds, or once the log names it inside a stay, and its state, questions,
 escalation reason and branch come from the log inside the stays: a former holder sees it as it stood
-when it left, a new holder nothing of what came before. A project shows with the repositories of it
-the workspace holds or held, and no other; `View` in
+when it left, a new holder nothing of what came before. A project belongs to one workspace, and
+shows with the repositories of it that workspace holds or held; `View` in
 [ui/src/view.rs](https://github.com/therealm-tech/fournil/blob/main/ui/src/view.rs) is the one place
 handlers read the index and the forges' snapshot through, and it applies these bounds. An event
 about no repository, such as a budget's spent day, belongs to no workspace. For a viewer, the
 API itself withholds a ticket's questions and escalation reason, the free-text fields of events,
 broker messages and transcripts (403), and keeps the codes.
+
+## Projects
+
+A project groups repositories of one workspace, managed or context, and a repository may be in
+several. A ticket belongs to every project of its repository:
+
+```mermaid
+flowchart LR
+  subgraph shop["project Shop"]
+    api["acme/api"]
+    web["acme/web"]
+  end
+  subgraph payments["project Payments"]
+    billing["acme/billing"]
+  end
+  lib["acme/lib<br/>in both"]
+  shop --- lib
+  payments --- lib
+  ticket(["ticket of acme/lib"]) -->|"reads, messages,<br/>may depend on"| shop
+  ticket -->|"reads, messages,<br/>may depend on"| payments
+```
+
+Its runs read the [mirrors](/architecture/runs/#mirrors) of these projects' repositories and no
+other, post and read on the [broker](/architecture/broker/) there, and it may
+[depend](/workflow/ticket-lifecycle/#depending-on-another-ticket) on a ticket of any. A ticket of
+`acme/api` reaches `acme/lib`, and not `acme/billing`.
+
+A workspace starts with a default project, which it renames and never deletes, and has 50 at most,
+each with a name of its own whatever the case. The database keeps one default per workspace. A
+repository attached joins the default project, and so does one left in none, by a choice of its
+projects or by the deletion of its last one.
+
+Taking a repository out of a project is refused, with 409 `run-in-progress`, while a run of the
+workspace is in progress on it; deleting a project is refused while one is on any of its
+repositories. Its tickets that depend on one they no longer share a project with go to
+`needs-human` at the next tick. A repository detached stays in its projects, so that the workspace
+finds its past tickets where they were, and joins the default one alone when it is attached again.
 
 ## The workspace a ticket runs for
 

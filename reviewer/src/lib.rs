@@ -54,7 +54,7 @@ pub fn spec(
             diff: under_review.diff,
         },
         // The reviewer loads nothing but its base branch: no message reaches it.
-        broker_project: None,
+        broker_projects: vec![],
     }
 }
 

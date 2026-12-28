@@ -210,7 +210,7 @@ fn plan(role: Role, model: RunModel, input: RunInput) -> Planned {
             mirrors: Vec::new(),
         },
         input,
-        broker_project: None,
+        broker_projects: vec![],
     };
     Planned { spec, model }
 }

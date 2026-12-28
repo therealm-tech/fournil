@@ -61,6 +61,11 @@ pub enum ApiError {
     /// The repository's path.
     #[error("the workspace has this repository already, for another usage")]
     OtherUsage(String),
+    /// The path of the repository it runs on.
+    #[error("a run is in progress")]
+    RunInProgress(String),
+    #[error("the default project cannot be deleted")]
+    DefaultProject,
     /// The operator set no `model_providers.public_key_file`.
     #[error("the operator has set no key for credentials")]
     NoCredentialsKey,
@@ -112,6 +117,8 @@ impl ApiError {
             | Self::LastOwner
             | Self::HeldElsewhere(_)
             | Self::OtherUsage(_)
+            | Self::RunInProgress(_)
+            | Self::DefaultProject
             | Self::NoCredentialsKey
             | Self::NameTaken
             | Self::ProviderInUse(_)
@@ -148,6 +155,8 @@ impl ApiError {
             Self::LastOwner => "last-owner",
             Self::HeldElsewhere(_) => "held-elsewhere",
             Self::OtherUsage(_) => "other-usage",
+            Self::RunInProgress(_) => "run-in-progress",
+            Self::DefaultProject => "default-project",
             Self::NoCredentialsKey => "no-credentials-key",
             Self::NameTaken => "name-taken",
             Self::ProviderInUse(_) => "provider-in-use",
@@ -177,9 +186,10 @@ impl ApiError {
                 drop_values(&mut errors);
                 Some(errors.to_string())
             }
-            Self::InvalidBody(detail) | Self::HeldElsewhere(detail) | Self::OtherUsage(detail) => {
-                Some(detail.clone())
-            }
+            Self::InvalidBody(detail)
+            | Self::HeldElsewhere(detail)
+            | Self::OtherUsage(detail)
+            | Self::RunInProgress(detail) => Some(detail.clone()),
             Self::ProviderInUse(names)
             | Self::BudgetInUse(names)
             | Self::UnpricedProfiles(names)
@@ -284,6 +294,21 @@ impl From<store_postgres::repositories::AttachError> for ApiError {
             AttachError::HeldElsewhere(path) => Self::HeldElsewhere(path),
             AttachError::OtherUsage(path) => Self::OtherUsage(path),
             AttachError::Store(error) => error.into(),
+        }
+    }
+}
+
+impl From<store_postgres::projects::ProjectError> for ApiError {
+    fn from(error: store_postgres::projects::ProjectError) -> Self {
+        use store_postgres::projects::ProjectError;
+        match error {
+            ProjectError::NameTaken => Self::NameTaken,
+            ProjectError::TooMany => Self::field("name", error.to_string()),
+            ProjectError::Default => Self::DefaultProject,
+            ProjectError::RunInProgress(path) => Self::RunInProgress(path),
+            ProjectError::UnknownProject => Self::NotFound("project".into()),
+            ProjectError::UnknownRepository => Self::NotFound("repository".into()),
+            ProjectError::Store(error) => error.into(),
         }
     }
 }

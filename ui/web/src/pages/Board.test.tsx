@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { FakeEventSource } from "../../test/event-source";
 import { renderAt } from "../../test/render";
-import { makeTicket, sampleData } from "../fake/data";
+import { makeTicket, PROJECT, sampleData } from "../fake/data";
 
 async function rowOf(title: string) {
   const link = await screen.findByRole("link", { name: title });
@@ -130,7 +130,7 @@ describe("Board", () => {
 
     const link = await screen.findByRole("link", { name: "All tickets, merged ones included" });
 
-    expect(link).toHaveAttribute("href", "/w/acme/tickets?project=shop&state=all");
+    expect(link).toHaveAttribute("href", `/w/acme/tickets?project=${PROJECT}&state=all`);
   });
 
   it("compares today's cost with no daily cap", async () => {
@@ -165,7 +165,7 @@ describe("Board", () => {
     const link = await screen.findByRole("link", { name: "See them" });
 
     expect(tile("Merged, last 7 days")).toHaveTextContent("Merged, last 7 days2");
-    expect(link).toHaveAttribute("href", "/w/acme/tickets?project=shop&state=merged");
+    expect(link).toHaveAttribute("href", `/w/acme/tickets?project=${PROJECT}&state=merged`);
   });
 
   it("keeps only the picked repositories' tickets", async () => {

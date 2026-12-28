@@ -18,6 +18,7 @@ import type {
 import { useNow } from "../clock";
 import { RoleChip } from "../components/chips";
 import { Cost } from "../components/cost";
+import { Eyebrow } from "../components/Eyebrow";
 import { RepoPicker } from "../components/RepoPicker";
 import { RunLink, ticketPath } from "../components/refs";
 import { slots } from "../components/repository";
@@ -289,12 +290,12 @@ function RunsBody({
   const now = useNow(60_000);
   const [shown, setShown] = useState(FINISHED_PAGE);
   const since = startOfToday(now);
-  const scope = { projectName: project.name, ...(repositoryId ? { repositoryId } : {}) };
+  const scope = { projectId: project.id, ...(repositoryId ? { repositoryId } : {}) };
   const live = useRuns({ ...scope, active: true });
   const today = useAllRuns({ ...scope, since });
   const costs = useCosts({ ...scope, groupBy: "repository", since });
-  const repositories = useRepositories(project.name);
-  const repository = useRepositoryIndex(project.name);
+  const repositories = useRepositories(project.id);
+  const repository = useRepositoryIndex(project.id);
   const ticket = useTicketIndex([
     ...new Set(
       [...(live.data?.items ?? []), ...(today.data ?? [])].flatMap((run) =>
@@ -395,7 +396,7 @@ function RunsBody({
 
 export function Runs() {
   const { get, set } = useFilters();
-  const { project, error } = useProject();
+  const { project, shownName, error } = useProject();
   const [find, setFind] = useState("");
   const repositoryId = get("repositoryId");
   const role = get("role");
@@ -406,7 +407,7 @@ export function Runs() {
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          {project && <span className="meta">{project.name}</span>}
+          <Eyebrow project={shownName} />
           <h1>Runs</h1>
         </div>
         <div className="page-actions">
@@ -422,7 +423,7 @@ export function Runs() {
           </div>
           <div className="picker-slot">
             <RepoPicker
-              projectName={project?.name}
+              projectId={project?.id}
               selected={splitList(repositoryId)}
               onChange={(ids) => set({ repositoryId: joinList(ids) })}
             />

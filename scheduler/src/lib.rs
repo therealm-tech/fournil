@@ -36,7 +36,7 @@ use domain::repository::RepositorySettings;
 use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunEnd, RunId, RunModel, Usd};
 use domain::ticket::{TicketId, TicketState};
 use domain::workspace::{Directory, Managed, Stay, Workspace};
-use futures_util::stream::{self, StreamExt, TryStreamExt};
+use futures_util::stream::{self, StreamExt};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -148,9 +148,8 @@ struct Tick<'s> {
     models: BTreeMap<(Uuid, Uuid, String), Result<RunModel, Unavailable>>,
     /// The tickets of each repository in `running`, which the concurrency limit counts.
     running: BTreeMap<RepoRef, u32>,
-    /// The repositories the agents of each workspace read.
-    /// `None` for a workspace whose repositories could not all be read.
-    mirrors: BTreeMap<Uuid, Option<Vec<MirrorSpec>>>,
+    /// The repositories the agents of each workspace read, `None` for one that could not be.
+    mirrors: BTreeMap<(Uuid, RepoRef), Option<MirrorSpec>>,
     /// What the step of the ticket being advanced asked of the publisher.
     asked: Vec<Command>,
     /// How long it waited for the context of the runs it starts.
@@ -656,47 +655,79 @@ where
         }
     }
 
-    /// Every repository the agents of the ticket's workspace read, those it manages and its
-    /// project's context, each through the workspace's own connection. Resolved once per tick.
+    /// Every repository of the projects `repo` is in, itself included, each through the
+    /// workspace's own connection. Each is resolved once per tick.
     ///
     /// # Errors
     ///
-    /// The first repository that cannot be read: a run never starts with part of its context
-    /// missing.
-    async fn mirrors(&mut self, tick: &mut Tick<'_>) -> PortResult<Vec<MirrorSpec>> {
+    /// One of them cannot be read: a run never starts with part of its context missing.
+    async fn mirrors(
+        &mut self,
+        tick: &mut Tick<'_>,
+        repo: &RepoRef,
+    ) -> PortResult<Vec<MirrorSpec>> {
         let workspace = tick.plan().workspace;
-        if let Some(mirrors) = tick.mirrors.get(&workspace.id) {
-            let failed =
-                || PortError::Transient("its context could not be read in this tick".into());
-            return mirrors.clone().ok_or_else(failed);
-        }
-        if tick.waited >= CONTEXTS_WITHIN {
+        let repositories = workspace.beside(repo);
+        let known = |tick: &Tick<'_>, repo: &RepoRef| {
+            let mirror = tick.mirrors.get(&(workspace.id, repo.clone()))?;
+            Some(mirror.clone())
+        };
+        if repositories
+            .iter()
+            .any(|repo| known(tick, repo) == Some(None))
+        {
             return Err(PortError::Transient(
-                "the tick waited too long for other workspaces, this one goes before them at the next".into(),
+                "its context could not be read in this tick".into(),
             ));
         }
-        self.memory.take_turn(workspace.id);
-        let since = Instant::now();
-        // Each ticket of the workspace would wait for the same failure again.
-        tick.mirrors.insert(workspace.id, None);
-        let repositories: BTreeSet<_> = tick
-            .directory
-            .managed_by(workspace.id)
-            .chain(&workspace.project.context)
+        let missing: Vec<&RepoRef> = repositories
+            .iter()
+            .copied()
+            .filter(|repo| known(tick, repo).is_none())
             .collect();
-        let reading = stream::iter(repositories)
-            .map(|repo| self.ports.workspaces.mirror(workspace.id, repo))
-            .buffered(MIRRORS_AT_ONCE)
-            .try_collect::<Vec<_>>();
-        let read = tokio::time::timeout(MIRRORS_WITHIN, reading).await;
-        tick.waited += since.elapsed();
-        let mirrors = read.unwrap_or_else(|_| {
-            Err(PortError::Transient(
-                "reading its context took too long".into(),
-            ))
-        })?;
-        tick.mirrors.insert(workspace.id, Some(mirrors.clone()));
-        Ok(mirrors)
+        if !missing.is_empty() {
+            if tick.waited >= CONTEXTS_WITHIN {
+                return Err(PortError::Transient(
+                    "the tick waited too long for other contexts, this workspace goes before them at the next".into(),
+                ));
+            }
+            self.memory.take_turn(workspace.id);
+            let since = Instant::now();
+            // Each ticket that reads one of them would wait for the same failure again.
+            for repo in &missing {
+                tick.mirrors.insert((workspace.id, (*repo).clone()), None);
+            }
+            let mut failure = None;
+            let reading = stream::iter(missing)
+                .map(|repo| self.ports.workspaces.mirror(workspace.id, repo))
+                .buffered(MIRRORS_AT_ONCE);
+            let read = tokio::time::timeout(MIRRORS_WITHIN, async {
+                let mut reading = std::pin::pin!(reading);
+                while let Some(mirror) = reading.next().await {
+                    match mirror {
+                        Ok(mirror) => {
+                            let key = (workspace.id, mirror.repo.clone());
+                            tick.mirrors.insert(key, Some(mirror));
+                        }
+                        Err(error) => failure = failure.take().or(Some(error)),
+                    }
+                }
+            })
+            .await;
+            tick.waited += since.elapsed();
+            if read.is_err() {
+                return Err(PortError::Transient(
+                    "reading its context took too long".into(),
+                ));
+            }
+            if let Some(error) = failure {
+                return Err(error);
+            }
+        }
+        Ok(repositories
+            .into_iter()
+            .filter_map(|repo| known(tick, repo).flatten())
+            .collect())
     }
 
     /// Lets `run` reach its model, with what it may spend.

@@ -350,7 +350,8 @@ reach the schema's version alone:
 | `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | | |
 | `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | |
 | `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT, UPDATE (connection_id) | | SELECT | SELECT | |
-| `projects` | SELECT, INSERT | SELECT | | | | |
+| `projects` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
+| `project_repositories` | SELECT, INSERT, DELETE | SELECT | | | | |
 | `connection_repositories` | SELECT | SELECT, INSERT, DELETE | | | | |
 | `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | | | |
 | `provider_models` | SELECT, INSERT, DELETE | SELECT | | | | |
@@ -366,7 +367,7 @@ reach the schema's version alone:
 | `pullers` | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | | SELECT, INSERT, DELETE, UPDATE (seen_at) | |
 | `puller_workspaces` | | SELECT, INSERT, DELETE | | | SELECT, INSERT, DELETE | |
 | `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | | |
-| `runs` | | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure) | | | | |
+| `runs` | SELECT (workspace_id, forge, repository_path, ended_at) | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure) | | | | |
 | `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | SELECT (id), INSERT (cloudevent) | |
 | `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | | |
 | `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | | |

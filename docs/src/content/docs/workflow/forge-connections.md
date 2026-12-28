@@ -176,7 +176,7 @@ When two attempts to switch in a row find no other connection, Fournil stops the
 since nothing could publish what they do. They end as `connection_unusable`, which uses up no attempt, though what they
 cost still counts in their budget.
 
-A run reads every repository its workspace attaches, so none starts in the whole workspace until a
+A run reads every repository of its ticket's projects, so none starts in these projects until a
 connection serves each of them, or the ones left out are detached. The runs already going on the other
 repositories finish. The *Repositories* page shows which connection is unusable.
 

@@ -2,7 +2,7 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
-import { sampleData, sampleDataAs } from "../fake/data";
+import { PAYMENTS, sampleData, sampleDataAs, sampleDataWithPayments } from "../fake/data";
 
 describe("Nav", () => {
   it("counts the tickets that need a person", async () => {
@@ -37,10 +37,28 @@ describe("Nav", () => {
     expect(screen.getByRole("link", { name: "Runs" })).toBeInTheDocument();
   });
 
-  it("tags the project it shows", async () => {
+  it("leaves the only project unsaid", async () => {
     renderAt("/w/acme/history");
+    await screen.findByRole("heading", { name: "History", level: 1 });
+    await screen.findByRole("link", { name: /^Runs .*live$/ });
 
-    expect(await screen.findByRole("link", { name: "Fournil shop" })).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Project" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Projects" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/shop/)).not.toBeInTheDocument();
+  });
+
+  it("switches the pages to another project", async () => {
+    const user = userEvent.setup();
+    renderAt("/w/acme/history", sampleDataWithPayments());
+    const project = await screen.findByRole("combobox", { name: "Project" });
+
+    await user.selectOptions(project, "Payments");
+
+    expect(await screen.findByText("Acme / Payments")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Tickets" })).toHaveAttribute(
+      "href",
+      `/w/acme/tickets?project=${PAYMENTS}`,
+    );
   });
 
   it("lists the other workspaces and the way to create one", async () => {

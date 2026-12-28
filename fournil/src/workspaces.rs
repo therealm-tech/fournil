@@ -12,9 +12,7 @@ use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::repository::Usage;
 use domain::run::{MirrorSpec, Model, ModelAccess, Prices, RunModel};
-use domain::workspace::{
-    Defaults, Directory, Managed, ModelChoice, Profile, Project, Stay, Workspace,
-};
+use domain::workspace::{Defaults, Directory, Managed, ModelChoice, Profile, Stay, Workspace};
 use engine_pi::Pi;
 use scheduler::ports::Unavailable;
 use store_postgres::Database;
@@ -95,19 +93,13 @@ impl Workspaces {
         let store = self.database.profiles();
         let defaults = store.defaults(id).await.map_err(port)?;
         let profiles = store.profiles(id, EVERYTHING).await.map_err(port)?.items;
-        let workspaces = self.database.workspaces();
-        let project = workspaces
-            .default_project(id)
-            .await
-            .map_err(port)?
-            .ok_or_else(|| PortError::NotFound(format!("the project of the workspace {id}")))?;
+        let projects = self.database.projects().list(id).await.map_err(port)?;
         Ok(Workspace {
             id,
-            project: Project {
-                id: project.id,
-                name: project.name,
-                context: BTreeSet::new(),
-            },
+            projects: projects
+                .into_iter()
+                .map(|project| (project.id, attached(project.repositories)))
+                .collect(),
             defaults: defaults.and_then(|d| defaults_of(&d.settings, d.budget)),
             profiles: profiles
                 .into_iter()
@@ -115,6 +107,11 @@ impl Workspaces {
                 .collect(),
         })
     }
+}
+
+fn attached(repositories: BTreeMap<RepoRef, bool>) -> BTreeSet<RepoRef> {
+    let attached = repositories.into_iter().filter(|(_, attached)| *attached);
+    attached.map(|(repo, _)| repo).collect()
 }
 
 impl scheduler::ports::Workspaces for Workspaces {
@@ -127,21 +124,19 @@ impl scheduler::ports::Workspaces for Workspaces {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => entry.insert(self.workspace(holding.workspace_id).await?),
             };
-            match holding.usage {
-                Usage::Context => {
-                    workspace.project.context.insert(holding.repo);
-                }
-                Usage::Managed => {
-                    let managed = Managed {
-                        stay: Stay {
-                            workspace: holding.workspace_id,
-                            since: holding.attached_at,
-                        },
-                        connected: holding.connected,
-                        settings: holding.settings,
-                    };
-                    directory.repositories.insert(holding.repo, managed);
-                }
+            // One in no project was detached since the holdings were read.
+            if holding.usage == Usage::Managed
+                && workspace.projects_of(&holding.repo).next().is_some()
+            {
+                let managed = Managed {
+                    stay: Stay {
+                        workspace: holding.workspace_id,
+                        since: holding.attached_at,
+                    },
+                    connected: holding.connected,
+                    settings: holding.settings,
+                };
+                directory.repositories.insert(holding.repo, managed);
             }
         }
         Ok(directory)
@@ -402,9 +397,24 @@ mod tests {
 
         let shop = RepoRef::new("github.com", "acme/shop");
         assert!(directory.managed_by(acme).eq([&shop]));
-        let project = &directory.workspaces[&acme].project;
-        assert_eq!(project.name, "Acme");
-        assert_eq!(project.context, [docs].into());
+        let projects = &directory.workspaces[&acme].projects;
+        assert!(projects.values().eq([&[docs, shop.clone()].into()]));
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn reads_the_projects_a_repository_is_in(pool: PgPool) {
+        let (database, acme, _, _) = acme(&pool).await;
+        let shop = RepoRef::new("github.com", "acme/shop");
+        let projects = database.projects();
+        let default = projects.list(acme).await.unwrap()[0].id;
+        let payments = projects.create(acme, "Payments").await.unwrap();
+        let both = [default, payments].into();
+        projects.assign(acme, &shop, &both).await.unwrap();
+
+        let directory = workspaces(database, None).await.directory().await.unwrap();
+
+        let workspace = directory.workspace_of(&shop).unwrap();
+        assert_eq!(workspace.projects_of(&shop).collect::<BTreeSet<_>>(), both);
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

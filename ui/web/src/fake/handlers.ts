@@ -8,6 +8,7 @@ import type {
   CreateForgeConnectionRequest,
   CreateModelProviderRequest,
   CreateProfileRequest,
+  CreateProjectRequest,
   CreateTokenRequest,
   DefaultsResponse,
   EventResponse,
@@ -41,6 +42,7 @@ import type {
   UpdateForgeConnectionRequest,
   UpdateModelProviderRequest,
   UpdateProfileRequest,
+  UpdateProjectRequest,
   UpdateUserRequest,
   UserResponse,
   WorkspaceResponse,
@@ -143,10 +145,20 @@ function costOf(runs: RunResponse[]): CostGroupResponse["cost"] {
 /** The API's handlers, serving `data` with the filters the contract declares. */
 export function createHandlers(data: FakeData) {
   const ticket = (id: string) => data.tickets.find((t) => t.id === id);
-  const repositoryIds = (projectName: string | null) =>
+  const repositoryIds = (projectId: string | null) =>
     data.repositories
-      .filter((r) => projectName === null || r.projectName === projectName)
+      .filter((r) => projectId === null || r.projectIds.includes(projectId))
       .map((r) => r.id);
+
+  /** Puts the repository in `projectIds` but `left`, or in the default project. */
+  const assign = (repository: RepositoryResponse, projectIds: string[], left?: string) => {
+    const kept = projectIds.filter((id) => id !== left);
+    const fallback = data.projects.filter((p) => p.isDefault).map((p) => p.id);
+    repository.projectIds = kept.length > 0 ? kept : fallback;
+  };
+
+  const nameTaken = (name: string, but?: string) =>
+    data.projects.some((p) => p.id !== but && p.name.toLowerCase() === name.toLowerCase());
 
   const me = () => data.session.user?.id ?? "";
 
@@ -776,7 +788,7 @@ export function createHandlers(data: FakeData) {
           forgeKind: connection.kind === "gitlabToken" ? "gitlab" : "github",
           path,
           url: `${connection.url}/${path}`,
-          projectName: "shop",
+          projectIds: data.projects.filter((p) => p.isDefault).map((p) => p.id),
           usage: body.usage,
           connectionId: connection.id,
           activeRuns: 0,
@@ -827,21 +839,68 @@ export function createHandlers(data: FakeData) {
       HttpResponse.json<Page<ProjectResponse>>(paginate(data.projects, new URL(request.url))),
     ),
 
-    http.get(`${W}/projects/:projectName`, ({ params }) => {
-      const project = data.projects.find((p) => p.name === params.projectName);
+    http.get(`${W}/projects/:projectId`, ({ params }) => {
+      const project = data.projects.find((p) => p.id === params.projectId);
       return project ? HttpResponse.json<ProjectResponse>(project) : notFound("project");
+    }),
+
+    http.post(`${W}/projects`, async ({ request }) => {
+      const { name } = (await request.json()) as CreateProjectRequest;
+      if (nameTaken(name)) return problem(409, "name-taken");
+      const [first] = data.projects;
+      if (first === undefined) return notFound("project");
+      const id = crypto.randomUUID();
+      data.projects.push({ ...first, id, name, isDefault: false, repositories: 0 });
+      return HttpResponse.json({ id }, { status: 201 });
+    }),
+
+    http.put(`${W}/projects/:projectId`, async ({ params, request }) => {
+      const { name } = (await request.json()) as UpdateProjectRequest;
+      const project = data.projects.find((p) => p.id === params.projectId);
+      if (project === undefined) return notFound("project");
+      if (nameTaken(name, project.id)) return problem(409, "name-taken");
+      project.name = name;
+      return noContent();
+    }),
+
+    http.delete(`${W}/projects/:projectId`, ({ params }) => {
+      const id = String(params.projectId);
+      const held = data.repositories.filter((r) => r.projectIds.includes(id));
+      const busy = held.find((r) => r.activeRuns > 0);
+      if (busy) return problem(409, "run-in-progress", busy.path);
+      data.projects = data.projects.filter((p) => p.id !== id);
+      for (const repository of held) assign(repository, repository.projectIds, id);
+      return noContent();
+    }),
+
+    http.put(`${W}/default-project`, async ({ request }) => {
+      const { projectId } = (await request.json()) as { projectId: string };
+      for (const project of data.projects) project.isDefault = project.id === projectId;
+      return noContent();
+    }),
+
+    http.put(`${W}/repositories/:repositoryId/projects`, async ({ params, request }) => {
+      const { projectIds } = (await request.json()) as { projectIds: string[] };
+      const repository = data.repositories.find((r) => r.id === params.repositoryId);
+      if (repository === undefined) return notFound("repository");
+      const leaves = repository.projectIds.some((id) => !projectIds.includes(id));
+      if (leaves && repository.activeRuns > 0) {
+        return problem(409, "run-in-progress", repository.path);
+      }
+      assign(repository, projectIds);
+      return noContent();
     }),
 
     http.get(`${W}/repositories`, ({ params, request }) => {
       const holder = workspace(params)?.id;
       const url = new URL(request.url);
-      const project = url.searchParams.get("projectName");
+      const project = url.searchParams.get("projectId");
       const usage = url.searchParams.get("usage");
       const q = url.searchParams.get("q")?.toLowerCase();
       const repositories = attachedTo(data, holder).filter(
         (r) =>
           (usage === null || r.usage === usage) &&
-          (project === null || r.projectName === project) &&
+          (project === null || r.projectIds.includes(project)) &&
           (!q || r.path.toLowerCase().includes(q)),
       );
       return HttpResponse.json<Page<RepositoryResponse>>(paginate(repositories, url));
@@ -857,7 +916,7 @@ export function createHandlers(data: FakeData) {
     http.get(`${W}/tickets`, ({ params, request }) => {
       const url = new URL(request.url);
       const shown = forReader(params);
-      const inProject = repositoryIds(url.searchParams.get("projectName"));
+      const inProject = repositoryIds(url.searchParams.get("projectId"));
       const attention = flag(url, "attention");
       const states = oneOf(url, "state");
       const repositories = oneOf(url, "repositoryId");
@@ -887,7 +946,7 @@ export function createHandlers(data: FakeData) {
 
     http.get(`${W}/runs`, ({ request }) => {
       const url = new URL(request.url);
-      const inProject = repositoryIds(url.searchParams.get("projectName"));
+      const inProject = repositoryIds(url.searchParams.get("projectId"));
       const repositories = oneOf(url, "repositoryId");
       const ticketId = url.searchParams.get("ticketId");
       const active = flag(url, "active");
@@ -919,7 +978,7 @@ export function createHandlers(data: FakeData) {
     http.get(`${W}/messages`, ({ params, request }) => {
       if (workspace(params)?.role === "viewer") return forbidden();
       const url = new URL(request.url);
-      const project = url.searchParams.get("projectName");
+      const project = url.searchParams.get("projectId");
       const repositories = oneOf(url, "repositoryId");
       const ticketId = url.searchParams.get("ticketId");
       const runId = url.searchParams.get("runId");
@@ -931,7 +990,7 @@ export function createHandlers(data: FakeData) {
         (runId === null || s.runId === runId);
       const messages = data.messages.filter(
         (m) =>
-          (project === null || m.projectName === project) &&
+          (project === null || m.projectIds.includes(project)) &&
           (!q || m.text.toLowerCase().includes(q)) &&
           ((direction !== "received" && side(m)) || (direction !== "sent" && m.reads.some(side))),
       );

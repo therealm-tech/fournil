@@ -46,7 +46,7 @@ function StateButton({
 }) {
   const { data: count } = useTicketCount(
     { ...choice.query, ...filters },
-    filters.projectName !== undefined,
+    filters.projectId !== undefined,
   );
   return (
     <button
@@ -116,13 +116,13 @@ function ProfileFilter({
 /** Every ticket Fournil worked on in the project, in any state, the open ones first. */
 export function Tickets() {
   const { get, set } = useFilters();
-  const { project, error } = useProject();
+  const { project, shownName, error } = useProject();
   const state = stateChoice(get("state"));
   const profileName = get("profile");
   const repositoryId = get("repositoryId");
   const q = get("q");
   const filters: TicketsQuery = {
-    ...(project ? { projectName: project.name } : {}),
+    ...(project ? { projectId: project.id } : {}),
     ...(profileName ? { profileName } : {}),
     ...(repositoryId ? { repositoryId } : {}),
     ...(q ? { q } : {}),
@@ -136,7 +136,7 @@ export function Tickets() {
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          <Eyebrow project={project} />
+          <Eyebrow project={shownName} />
           <h1>Tickets</h1>
         </div>
         <div className="page-actions">
@@ -162,7 +162,7 @@ export function Tickets() {
           <ProfileFilter value={profileName} onChange={(profile) => set({ profile })} />
           <div className="picker-slot">
             <RepoPicker
-              projectName={project?.name}
+              projectId={project?.id}
               selected={splitList(repositoryId)}
               onChange={(ids) => set({ repositoryId: joinList(ids) })}
             />

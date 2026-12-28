@@ -375,6 +375,11 @@ impl Accounts {
 
     /// The workspaces' model providers, on the same database.
     #[must_use]
+    pub fn projects(&self) -> crate::projects::Projects {
+        crate::projects::Projects::new(self.pool.clone())
+    }
+
+    #[must_use]
     pub fn providers(&self) -> crate::providers::ModelProviders {
         crate::providers::ModelProviders::new(self.pool.clone())
     }

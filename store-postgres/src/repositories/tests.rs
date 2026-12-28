@@ -226,6 +226,7 @@ async fn keeps_the_stay_and_the_settings_of_a_repository_attached_again(pool: Pg
         allowed_authors: Some(vec!["ada".into()]),
         sensitive_paths: vec!["infra/**".into()],
         priority_labels: vec!["P0".into(), "P1".into()],
+        allowed_paths: vec!["docs/**".into()],
     };
     let updated = repositories.update_settings(acme, &shop(), &settings).await;
 

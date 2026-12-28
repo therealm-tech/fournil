@@ -10,6 +10,7 @@ SELECT
     r.allowed_authors,
     r.sensitive_paths,
     r.priority_labels,
+    r.allowed_paths,
     c.unusable_reason IS NULL AS connected
 FROM workspace_repositories AS r
 INNER JOIN forge_connections AS c ON r.connection_id = c.id

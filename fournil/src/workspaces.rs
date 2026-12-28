@@ -118,6 +118,7 @@ impl scheduler::ports::Workspaces for Workspaces {
     async fn directory(&self) -> PortResult<Directory> {
         self.reseal().await;
         let holdings = self.forges.refresh().await?;
+        let mut guards = self.database.repositories().guards().await.map_err(port)?;
         let mut directory = Directory::default();
         for holding in holdings {
             let workspace = match directory.workspaces.entry(holding.workspace_id) {
@@ -130,13 +131,19 @@ impl scheduler::ports::Workspaces for Workspaces {
                 continue;
             }
             if holding.usage == Usage::Managed {
+                let of = (holding.workspace_id, holding.repo.clone());
+                let Some(guard) = guards.remove(&of) else {
+                    // Detached since the holdings were read.
+                    continue;
+                };
                 let managed = Managed {
                     stay: Stay {
                         workspace: holding.workspace_id,
                         since: holding.attached_at,
                     },
                     connected: holding.connected,
-                    settings: holding.settings,
+                    settings: guard.settings,
+                    workspace_paths: guard.workspace_paths,
                 };
                 directory.repositories.insert(holding.repo, managed);
             }
@@ -280,6 +287,7 @@ mod tests {
     use store_postgres::testing::attach;
 
     use domain::config::{AllowedHosts, Component};
+    use domain::repository::RepositorySettings;
 
     use super::*;
     use crate::forges::Refusals;
@@ -309,7 +317,7 @@ mod tests {
             .id;
         let acme = database
             .workspaces()
-            .create("acme", "Acme", owner)
+            .create("acme", "Acme", owner, &[])
             .await
             .unwrap()
             .id;
@@ -537,5 +545,32 @@ mod tests {
             credential.map(|o| o.credential),
             Some(Secret::new("ep-secret"))
         );
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn hands_the_scheduler_the_paths_of_the_workspace_and_of_the_repository(pool: PgPool) {
+        let (database, acme, _, _) = acme(&pool).await;
+        let shop = RepoRef::new("github.com", "acme/shop");
+        let settings = RepositorySettings {
+            allowed_paths: vec!["infra/dev/**".into()],
+            ..RepositorySettings::default()
+        };
+        let paths = ["infra/**".to_owned()];
+        let repositories = database.repositories();
+        repositories
+            .update_settings(acme, &shop, &settings)
+            .await
+            .unwrap();
+        database
+            .workspaces()
+            .set_sensitive_paths(acme, &paths)
+            .await
+            .unwrap();
+
+        let directory = workspaces(database, None).await.directory().await.unwrap();
+
+        let managed = &directory.repositories[&shop];
+        assert_eq!(managed.workspace_paths, paths);
+        assert_eq!(managed.settings, settings);
     }
 }

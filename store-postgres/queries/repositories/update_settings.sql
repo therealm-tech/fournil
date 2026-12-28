@@ -4,7 +4,8 @@ SET
     auto_merge = $5,
     allowed_authors = $6,
     sensitive_paths = $7,
-    priority_labels = $8
+    priority_labels = $8,
+    allowed_paths = $9
 WHERE
     workspace_id = $1
     AND forge = $2

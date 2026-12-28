@@ -40,7 +40,7 @@ pub(crate) async fn workspace(pool: &PgPool, slug: &str) -> (Uuid, Uuid) {
         .user
         .id;
     let workspace = Workspaces::new(pool.clone())
-        .create(slug, slug, owner)
+        .create(slug, slug, owner, &[])
         .await
         .unwrap();
     (workspace.id, owner)

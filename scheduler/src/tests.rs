@@ -160,6 +160,8 @@ enum Down {
     Models,
     /// The forge, for the comments alone.
     Comments,
+    /// The update of a pull request on its default branch.
+    Update,
 }
 
 /// The forges, the artifact store and the runner as one tick finds them.
@@ -261,6 +263,7 @@ fn managed_by(workspace: Uuid) -> Managed {
             since: ready_at() - jiff::SignedDuration::from_hours(24),
         },
         connected: true,
+        workspace_paths: domain::config::default_sensitive_paths(),
         settings: RepositorySettings::default(),
     }
 }
@@ -772,6 +775,9 @@ fn answers(
                 calls.published.push(run.clone());
                 calls.chains.push(cause.clone());
                 Report::Published(publication.clone())
+            }
+            Command::Update { .. } if failing == Some(Down::Update) => {
+                return Err(down("the push is refused"));
             }
             Command::Update { .. } if updates.len() > 1 => Report::Updated(updates.remove(0)),
             Command::Update { .. } => Report::Updated(updates[0].clone()),
@@ -2783,6 +2789,30 @@ mod review {
     }
 
     #[tokio::test]
+    async fn merges_any_change_in_a_workspace_that_emptied_its_sensitive_paths() {
+        let mut world = in_review().runs([reviewed("r1", 10, Verdict::Approve)]);
+        world.changes.files.push(".github/workflows/ci.yaml".into());
+        let shop = world.directory.repositories.get_mut(&shop()).unwrap();
+        shop.workspace_paths.clear();
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::Merging));
+    }
+
+    #[tokio::test]
+    async fn merges_a_change_on_a_path_the_repository_allows() {
+        let mut world = in_review().runs([reviewed("r1", 10, Verdict::Approve)]);
+        world.changes.files.push(".github/workflows/ci.yaml".into());
+        let shop = world.directory.repositories.get_mut(&shop()).unwrap();
+        shop.settings.allowed_paths = vec![".github/workflows/**".into()];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::Merging));
+    }
+
+    #[tokio::test]
     async fn leaves_an_approved_change_for_a_person_without_a_required_check() {
         let mut world = in_review().runs([reviewed("r1", 10, Verdict::Approve)]);
         world.required_check = false;
@@ -3007,6 +3037,30 @@ mod merging {
         let calls = world.tick().await;
 
         assert_eq!(calls.label(), Some(TicketState::Running));
+    }
+
+    #[tokio::test]
+    async fn needs_a_human_when_a_path_of_the_change_becomes_sensitive() {
+        let mut world = merging();
+        let shop = world.directory.repositories.get_mut(&shop()).unwrap();
+        shop.workspace_paths = vec!["**".into()];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
+    #[tokio::test]
+    async fn takes_auto_merge_off_a_sensitive_change_whose_update_fails() {
+        let mut world = merging();
+        world.changes.files.push("mise.toml".into());
+        world.down = Some(Down::Update);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
     }
 
     #[tokio::test]

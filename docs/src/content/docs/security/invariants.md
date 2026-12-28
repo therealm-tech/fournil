@@ -62,15 +62,12 @@ whatever the test suite says.
   out of `merging`, and while a person's change request waits for the budget. A forge that refuses
   to turn it off holds the push and the ticket. What a push gets until the scheduler sees it is a
   [limitation](/security/limitations/).
-- **Sensitive paths keep auto-merge from being enabled**, they do not forbid the change. They
-  are the paths through which an agent could widen its own power or get around the gates: CI
-  definitions, `CODEOWNERS`, `.gitmodules`, `.gitattributes`, dependency manifests, `.agents/`, `.pi/`, `AGENTS.md`, `.claude/`,
-  `CLAUDE.md`, `mise.toml`, and any Fournil settings in the repository. The built-in list is
-  `DEFAULT_SENSITIVE_PATHS` in
-  [domain/src/repository.rs](https://github.com/therealm-tech/fournil/blob/main/domain/src/repository.rs); a
-  repository's [sensitive paths](/use/workspaces/#repositories) add to it, and a file whose name is
-  not UTF-8 counts as one. What the branch writes in `.gitmodules` or `.gitattributes` hides no file
-  from that check, nor from the reviewer.
+- **Sensitive paths keep auto-merge from being enabled**, they do not forbid the change. The list is
+  the [workspace's](/use/workspaces/#sensitive-paths), which its owners and admins may empty; a
+  repository's settings add paths to it or allow files off it, and only an owner or an admin
+  changes either. A file whose name is not UTF-8 always counts as one. No file of a repository changes the list,
+  and what the branch writes in `.gitmodules` or `.gitattributes` hides no file from that check, nor from the
+  reviewer.
 - **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
   dependency closed as not planned, or in a repository that shares no project with the
   ticket's, sends the dependent ticket to `needs-human`.

@@ -108,6 +108,67 @@ records only the operator's own people create.
 allowed_hosts = ["gitlab.com", "*.git.internal.example", "llm.internal.example", "gpu.internal.example:8443"]
 ```
 
+## `sensitive_paths`
+
+What a new workspace starts with as its [sensitive paths](/use/workspaces/#sensitive-paths), the
+files whose change a person merges. Each workspace has its own copy from then on: a change here
+reaches no workspace that exists, and shows in its settings as a difference.
+
+| Key | Type | Default | Applies to | Description |
+| --- | --- | --- | --- | --- |
+| `sensitive_paths` | list of strings | the list below | `standalone`, `ui` | Globs: `**` stands for any number of directories, `*` for any part of a name. Up to 100, each at most 255 bytes and 16 names deep. Set, it replaces the default whole: empty, a new workspace guards nothing. |
+
+```toml
+sensitive_paths = [
+  ".github/workflows/**",
+  ".github/actions/**",
+  ".gitlab-ci.yml",
+  ".gitlab/ci/**",
+  "**/CODEOWNERS",
+  "**/.gitmodules",
+  "**/.gitattributes",
+  "**/Cargo.toml",
+  "**/Cargo.lock",
+  "**/package.json",
+  "**/package-lock.json",
+  "**/pnpm-lock.yaml",
+  "**/yarn.lock",
+  "**/pyproject.toml",
+  "**/uv.lock",
+  "**/requirements*.txt",
+  "**/go.mod",
+  "**/go.sum",
+  "**/.claude",
+  "**/.claude/**",
+  "**/CLAUDE.md",
+  "**/.agents",
+  "**/.agents/**",
+  "**/.pi",
+  "**/.pi/**",
+  "**/AGENTS.md",
+  "mise.toml",
+  "mise.*.toml",
+  ".mise.toml",
+  ".mise.*.toml",
+  "mise.lock",
+  "mise",
+  "mise/**",
+  ".mise",
+  ".mise/**",
+  ".config",
+  ".config/mise",
+  ".config/mise.toml",
+  ".config/mise.*.toml",
+  ".config/mise.lock",
+  ".config/mise/**",
+  ".tool-versions",
+]
+```
+
+The default holds the paths through which an agent could widen its own power or get around the
+gates: CI definitions, code owners, git attributes and submodules, dependency manifests, agents'
+instructions and the tools a run installs.
+
 ## `[engines.pi]`
 
 The settings of the engine, [pi](/architecture/runs/#engine).

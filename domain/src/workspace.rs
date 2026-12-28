@@ -91,6 +91,9 @@ pub struct Managed {
     /// Whether the connection it is reached through serves.
     pub connected: bool,
     pub settings: RepositorySettings,
+    /// The workspace's sensitive paths, read at the same instant as the settings: a glob moved
+    /// from one list to the other is always in one.
+    pub workspace_paths: Vec<String>,
 }
 
 /// Every workspace that holds a repository, and which one manages each.

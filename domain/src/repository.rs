@@ -2,6 +2,7 @@
 //! auto-merge off.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::num::NonZeroU32;
 
 /// What a workspace attaches a repository for.
@@ -21,11 +22,13 @@ pub struct RepositorySettings {
     pub auto_merge: bool,
     /// When set, only the issues of these accounts become tickets.
     pub allowed_authors: Option<Vec<String>>,
-    /// Globs on top of [`DEFAULT_SENSITIVE_PATHS`].
+    /// Globs on top of the workspace's.
     pub sensitive_paths: Vec<String>,
     /// The labels that put a ticket ahead of the others, the most urgent first: the place of a
     /// label is its rank.
     pub priority_labels: Vec<String>,
+    /// Globs of the files the workspace's sensitive paths leave alone in this repository.
+    pub allowed_paths: Vec<String>,
 }
 
 impl Default for RepositorySettings {
@@ -36,39 +39,49 @@ impl Default for RepositorySettings {
             allowed_authors: None,
             sensitive_paths: Vec::new(),
             priority_labels: Vec::new(),
+            allowed_paths: Vec::new(),
         }
     }
 }
 
-/// The paths through which an agent could widen its own power or get around the gates.
-/// Touching one turns auto-merge off for the pull request.
-pub const DEFAULT_SENSITIVE_PATHS: &[&str] = &[
-    ".github/workflows/**",
-    ".github/actions/**",
-    ".gitlab-ci.yml",
-    ".gitlab/ci/**",
-    "**/CODEOWNERS",
-    "**/.gitmodules",
-    "**/.gitattributes",
-    "**/Cargo.toml",
-    "**/Cargo.lock",
-    "**/package.json",
-    "**/package-lock.json",
-    "**/pnpm-lock.yaml",
-    "**/yarn.lock",
-    "**/pyproject.toml",
-    "**/uv.lock",
-    "**/requirements*.txt",
-    "**/go.mod",
-    "**/go.sum",
-    "**/.claude/**",
-    "**/CLAUDE.md",
-    "**/.agents/**",
-    "**/.pi/**",
-    "**/AGENTS.md",
-    "mise.toml",
-    "mise.lock",
-];
+/// The most globs one list holds.
+pub const MAX_GLOBS: usize = 100;
+
+/// How much matching one list of changed files is worth, in bytes compared: a hundred globs over
+/// thousands of files take a fraction of it.
+const MATCHING: usize = 100_000_000;
+
+/// Whether `glob` is one a list may hold: on one line, shallow enough to match quickly, and
+/// written so that it can match something. `infra/` or `/infra/**` would guard nothing.
+#[must_use]
+pub fn is_glob(glob: &str) -> bool {
+    let name =
+        |name: &str| !matches!(name, "" | "." | "..") && (name == "**" || !name.contains("**"));
+    glob.len() <= 255
+        && glob.trim() == glob
+        && !glob.contains(char::is_control)
+        && glob.split('/').count() <= 16
+        && glob.split('/').all(name)
+}
+
+/// Why a person merges a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sensitive<'a> {
+    File(&'a str),
+    /// It has too many files to match them all.
+    TooLarge,
+}
+
+impl fmt::Display for Sensitive<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(file) => write!(f, "{file} is a sensitive path"),
+            Self::TooLarge => {
+                f.write_str("the change is too large to match against the sensitive paths")
+            }
+        }
+    }
+}
 
 impl RepositorySettings {
     /// The rank of a ticket whose issue carries `labels`, the most urgent of theirs, 0 coming
@@ -81,40 +94,57 @@ impl RepositorySettings {
             .position(|label| carried.contains(&label.to_lowercase()))
     }
 
-    pub fn sensitive_paths(&self) -> impl Iterator<Item = &str> {
-        DEFAULT_SENSITIVE_PATHS
-            .iter()
-            .copied()
-            .chain(self.sensitive_paths.iter().map(String::as_str))
+    /// The changed `files` on a sensitive path of the repository or of its `workspace`, and those
+    /// whose name is not text, which no glob can name.
+    #[must_use]
+    pub fn sensitive_files<'a>(
+        &self,
+        workspace: &[String],
+        files: &'a [String],
+    ) -> Vec<Sensitive<'a>> {
+        let (workspace, own) = (split(workspace), split(&self.sensitive_paths));
+        let allowed = split(&self.allowed_paths);
+        let mut left = MATCHING;
+        let mut sensitive = Vec::new();
+        for file in files {
+            let path: Vec<_> = file.split('/').collect();
+            let mut on = |globs: &[Vec<&str>]| globs.iter().any(|g| matches(g, &path, &mut left));
+            let guarded = file.contains(char::REPLACEMENT_CHARACTER)
+                || on(&own)
+                || (on(&workspace) && !on(&allowed));
+            if left == 0 {
+                sensitive.push(Sensitive::TooLarge);
+                break;
+            }
+            if guarded {
+                sensitive.push(Sensitive::File(file));
+            }
+        }
+        sensitive
     }
+}
 
-    /// The changed `files` that match one of the repository's sensitive paths, and those whose name
-    /// is not text, which no glob can name.
-    pub fn sensitive_files<'a>(&self, files: &'a [String]) -> Vec<&'a str> {
-        files
-            .iter()
-            .map(String::as_str)
-            .filter(|file| {
-                file.contains(char::REPLACEMENT_CHARACTER)
-                    || self.sensitive_paths().any(|glob| glob_matches(glob, file))
-            })
-            .collect()
-    }
+fn split(globs: &[String]) -> Vec<Vec<&str>> {
+    globs.iter().map(|glob| glob.split('/').collect()).collect()
 }
 
 /// `**` stands for any number of directories, none included, and `*` for any part of a name.
 /// A trailing `/**` matches what is inside the directory, not a file of that name. Both the globs
-/// and the names come from people fournil does not trust: neither may make this slow.
-fn glob_matches(glob: &str, path: &str) -> bool {
-    let glob: Vec<_> = glob.split('/').collect();
-    let path: Vec<_> = path.split('/').collect();
+/// and the names come from people fournil does not trust: what comparing them costs is taken from
+/// `left`, and nothing matches once it is spent.
+fn matches(glob: &[&str], path: &[&str], left: &mut usize) -> bool {
     let (mut at, mut name) = (0, 0);
     // The last `**` met, and the first name it does not stand for.
     let mut any = None;
     while name < path.len() {
-        match glob.get(at) {
-            Some(&"**") if at + 1 == glob.len() => return true,
-            Some(&"**") => {
+        let pattern = glob.get(at).copied();
+        *left = left.saturating_sub(8 + pattern.map_or(0, str::len) + path[name].len());
+        if *left == 0 {
+            return false;
+        }
+        match pattern {
+            Some("**") if at + 1 == glob.len() => return true,
+            Some("**") => {
                 any = Some((at, name));
                 at += 1;
             }
@@ -155,6 +185,15 @@ fn name_matches(pattern: &str, name: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn glob_matches(glob: &str, path: &str) -> bool {
+        let (glob, path): (Vec<_>, Vec<_>) = (glob.split('/').collect(), path.split('/').collect());
+        matches(&glob, &path, &mut MATCHING.clone())
+    }
+
+    fn on(files: &[String]) -> Vec<Sensitive<'_>> {
+        files.iter().map(|file| Sensitive::File(file)).collect()
+    }
+
     fn guarding_infra() -> RepositorySettings {
         RepositorySettings {
             sensitive_paths: vec!["infra/**".into()],
@@ -162,15 +201,49 @@ mod tests {
         }
     }
 
+    fn workspace() -> Vec<String> {
+        crate::config::default_sensitive_paths()
+    }
+
     #[test]
-    fn adds_the_repositorys_sensitive_paths_to_the_defaults() {
-        let settings = guarding_infra();
+    fn leaves_alone_the_files_the_repository_allows() {
+        let settings = RepositorySettings {
+            allowed_paths: vec!["docs/**".into()],
+            ..RepositorySettings::default()
+        };
+        let files = ["docs/package.json".to_owned(), "package.json".to_owned()];
 
-        let paths: Vec<_> = settings.sensitive_paths().collect();
+        let sensitive = settings.sensitive_files(&workspace(), &files);
 
-        assert_eq!(paths.len(), DEFAULT_SENSITIVE_PATHS.len() + 1);
-        assert!(paths.contains(&"infra/**"));
-        assert!(paths.contains(&"**/CLAUDE.md"));
+        assert_eq!(sensitive, [Sensitive::File("package.json")]);
+    }
+
+    #[test]
+    fn allows_no_file_the_repository_itself_holds_sensitive() {
+        let settings = RepositorySettings {
+            allowed_paths: vec!["**".into()],
+            ..guarding_infra()
+        };
+        let files = ["infra/dns.tf".to_owned(), "mise.toml".to_owned()];
+
+        let sensitive = settings.sensitive_files(&workspace(), &files);
+
+        assert_eq!(sensitive, [Sensitive::File("infra/dns.tf")]);
+    }
+
+    #[test]
+    fn holds_nothing_sensitive_in_a_workspace_that_emptied_its_list() {
+        let files = ["mise.toml".to_owned()];
+
+        let sensitive = RepositorySettings::default().sensitive_files(&[], &files);
+
+        assert_eq!(sensitive, []);
+    }
+
+    #[test]
+    fn takes_no_glob_too_deep_to_match_quickly() {
+        assert!(is_glob(&("**/".repeat(15) + "a")));
+        assert!(!is_glob(&("**/".repeat(16) + "a")));
     }
 
     #[test]
@@ -191,9 +264,9 @@ mod tests {
         .map(String::from)
         .to_vec();
 
-        let sensitive = guarding_infra().sensitive_files(&files);
+        let sensitive = guarding_infra().sensitive_files(&workspace(), &files);
 
-        assert_eq!(sensitive, &files[..7]);
+        assert_eq!(sensitive, on(&files[..7]));
     }
 
     #[test]
@@ -208,9 +281,9 @@ mod tests {
         .map(String::from)
         .to_vec();
 
-        let sensitive = RepositorySettings::default().sensitive_files(&files);
+        let sensitive = RepositorySettings::default().sensitive_files(&workspace(), &files);
 
-        assert_eq!(sensitive, files);
+        assert_eq!(sensitive, on(&files));
     }
 
     fn ranking(labels: &[&str]) -> RepositorySettings {
@@ -280,12 +353,66 @@ mod tests {
     }
 
     #[test]
+    fn leaves_to_a_person_a_change_too_large_to_match_against_globs_made_to_be_slow() {
+        let slow = |i: usize| format!("**/{}{i}", "a*/".repeat(14));
+        let settings = RepositorySettings {
+            sensitive_paths: (0..MAX_GLOBS).map(slow).collect(),
+            ..RepositorySettings::default()
+        };
+        let files = vec!["a/".repeat(2048) + "b"; 100_000];
+
+        let sensitive = settings.sensitive_files(&[], &files);
+
+        assert_eq!(sensitive, [Sensitive::TooLarge]);
+    }
+
+    #[test]
+    fn matches_every_file_of_a_large_change_against_full_lists() {
+        let list = |name: &str| {
+            (0..MAX_GLOBS)
+                .map(|i| format!("**/{name}-{i}/**"))
+                .collect()
+        };
+        let settings = RepositorySettings {
+            sensitive_paths: list("own"),
+            ..RepositorySettings::default()
+        };
+        let workspace: Vec<String> = list("shared");
+        let files: Vec<_> = (0..3000).map(|i| format!("src/shop/cart/{i}.rs")).collect();
+
+        let sensitive = settings.sensitive_files(&workspace, &files);
+
+        assert_eq!(sensitive, []);
+    }
+
+    #[test]
+    fn takes_no_glob_written_so_that_it_guards_nothing() {
+        for glob in [
+            "",
+            "infra/",
+            "/infra/**",
+            "./infra/**",
+            "infra//**",
+            "../a",
+            "infra/**.tf",
+        ] {
+            assert!(!is_glob(glob), "{glob}");
+        }
+        for glob in ["infra/**", "**/*.tf", "app/[slug]/page.tsx", "infra"] {
+            assert!(is_glob(glob), "{glob}");
+        }
+    }
+
+    #[test]
     fn takes_a_name_that_is_not_text_for_a_sensitive_path() {
         let files = ["src/\u{fffd}.rs".to_owned(), "src/é.rs".to_owned()];
 
-        let settings = RepositorySettings::default();
-        let sensitive = settings.sensitive_files(&files);
+        let settings = RepositorySettings {
+            allowed_paths: vec!["**".into()],
+            ..RepositorySettings::default()
+        };
+        let sensitive = settings.sensitive_files(&workspace(), &files);
 
-        assert_eq!(sensitive, ["src/\u{fffd}.rs"]);
+        assert_eq!(sensitive, [Sensitive::File("src/\u{fffd}.rs")]);
     }
 }

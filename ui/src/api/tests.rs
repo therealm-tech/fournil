@@ -277,6 +277,7 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/workspaces/{workspaceSlug}/runs",
             "/api/v1/workspaces/{workspaceSlug}/runs/{runId}",
             "/api/v1/workspaces/{workspaceSlug}/runs/{runId}/transcript",
+            "/api/v1/workspaces/{workspaceSlug}/sensitive-paths",
             "/api/v1/workspaces/{workspaceSlug}/tickets",
             "/api/v1/workspaces/{workspaceSlug}/tickets/{ticketId}",
             "/api/v1/workspaces/{workspaceSlug}/updates",

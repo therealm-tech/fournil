@@ -142,6 +142,7 @@ describe("Repositories", () => {
     await user.type(runs, "5");
     await user.click(screen.getByRole("checkbox", { name: /^Merge pull requests/ }));
     await user.type(screen.getByRole("textbox", { name: "Sensitive paths" }), "deploy/**\nkeys/**");
+    await user.type(screen.getByRole("textbox", { name: "Allowed paths" }), "docs/**");
     await user.type(screen.getByRole("textbox", { name: "Only issues opened by" }), "ada, lin");
     await user.type(screen.getByRole("textbox", { name: "Priority labels" }), "priority: high\nP1");
 
@@ -156,6 +157,7 @@ describe("Repositories", () => {
       allowedAuthors: ["ada", "lin"],
       sensitivePaths: ["deploy/**", "keys/**"],
       priorityLabels: ["priority: high", "P1"],
+      allowedPaths: ["docs/**"],
     });
   });
 

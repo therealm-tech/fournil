@@ -854,7 +854,7 @@ async fn refuses_to_link_an_identity_to_an_account_whose_sessions_dropped(pool: 
 async fn workspace_of(accounts: &Accounts, user: Uuid) -> Uuid {
     accounts
         .workspaces()
-        .create(&user.simple().to_string(), "Mine", user)
+        .create(&user.simple().to_string(), "Mine", user, &[])
         .await
         .unwrap()
         .id

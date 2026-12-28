@@ -37,7 +37,8 @@ empty or the forge does not answer. A workspace holds up to 200 repositories, bo
 | Runs at once | 1 | How many of its tickets run in parallel, up to 100. |
 | Priority labels | none | The repository's own labels that put a ticket ahead of the others, the most urgent first. Up to 100. See [the order tickets start in](/workflow/ticket-lifecycle/#the-order-tickets-start-in). |
 | Merge pull requests that pass their checks and review | off | Enables the forge's native auto-merge once every gate passes. Needs a required CI check on the repository. |
-| Sensitive paths | none | Globs that keep auto-merge off for a pull request touching them, on top of the [built-in ones](/security/invariants/). `**` stands for any number of directories, `*` for any part of a name. Up to 100, each at most 16 names deep. |
+| Sensitive paths | none | Globs of files whose change a person merges, on top of the [workspace's](#sensitive-paths). Up to 100, each at most 16 names deep. |
+| Allowed paths | none | Globs of files the workspace's sensitive paths leave alone in this repository, with the same limits. A file on one of the repository's own sensitive paths stays sensitive. |
 | Only issues opened by | anyone | The forge accounts whose issues become tickets. |
 
 *Detach* cancels the runs going on the repository, once confirmed. Its labels, branches and pull
@@ -61,6 +62,33 @@ no longer shares a project with waits for a person, and one in progress whose ag
 no longer shares a project with goes on in a new conversation, from the issue and the last answers or changes
 requested. When its run was stopped before its end, it has the issue alone. What a project bounds is in
 [Workspaces](/workflow/workspaces/#projects).
+
+## Sensitive paths
+
+A pull request that touches a sensitive path is never merged by Fournil: a person merges it. Owners
+and admins edit the workspace's list under *Settings*, as globs, one per line, from the root of the repository:
+
+| Glob | Matches |
+| --- | --- |
+| `infra/**` | every file under `infra` at the root |
+| `**/infra/**` | every file under any directory named `infra` |
+| `**/*.tf` | every `.tf` file; `*.tf` alone, those at the root only |
+
+`**` stands for any number of directories, `*` for any part of a name. Every other character stands for
+itself, `?`, `[` and `{` included, and case counts.
+
+A workspace starts with a copy of the instance's
+[list](/reference/configuration/#sensitive_paths), which it no longer follows. The page shows how
+the two differ, and *Use the instance's list* takes it again. A change applies
+from Fournil's next pass, to the pull requests already waiting to merge too: it takes auto-merge off
+those that touch a path just added, which the forge may merge
+[before that](/security/limitations/).
+
+:::caution[An empty list guards nothing]
+The list may be emptied, and any repository can allow files off it. Where auto-merge is on, a change to
+the CI that checks it, or to the instructions of the agents that write and review the next ones,
+then merges on the agent reviewer's approval alone.
+:::
 
 ## Members
 

@@ -238,6 +238,15 @@ pages it concerns explain the design it follows from.
 - **Fournil does not turn auto-merge back on while a ticket stays in `merging`**: it cannot tell
   its own turn-off from a person's. A ticket there whose auto-merge went off, then whose change
   request was withdrawn, waits for a person to merge it.
+- **Fournil guards only the sensitive paths a workspace keeps**: where its owners or admins removed
+  the paths of CI definitions or agents' instructions, or a repository allows them, and auto-merge
+  is on, a change to them merges once the agent reviewer approves it. The runs that follow read
+  those instructions.
+- **A sensitive path added while a pull request waits to merge may come too late**: Fournil
+  measures the change and turns auto-merge off over the passes that follow, and the forge merges in
+  between if its checks end. Turn auto-merge off on the forge to be sure.
+- **A change too large to match counts as sensitive**: past a fixed amount of matching, thousands
+  of files against full lists of globs, a person merges it.
 - **Fournil never takes a pull request out of GitHub's merge queue**: turning auto-merge off acts on
   one still waiting to enter it.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a

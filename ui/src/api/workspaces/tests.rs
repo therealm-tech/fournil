@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::auth::tests::{Browser, Instance};
 
 mod isolation;
+mod sensitive_paths;
 mod updates;
 
 pub(crate) const SHOP: &str = "github.com%3Aacme%2Fshop";

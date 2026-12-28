@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use store_postgres::workspaces::{Membership, Workspace, WorkspaceRole};
 use validator::{Validate, ValidationError};
 
+use super::repositories::globs;
 use super::shared::{Time, body};
 use super::{FROM_UI, SCHEME_SESSION, TAG_WORKSPACES, from_ui, problem, read};
 use crate::access::{Browser, Seat, Signed};
@@ -160,7 +161,12 @@ async fn create_workspace(
     let workspace = auth
         .accounts()
         .workspaces()
-        .create(&request.slug, request.name.trim(), caller.user.id)
+        .create(
+            &request.slug,
+            request.name.trim(),
+            caller.user.id,
+            &state.config().sensitive_paths,
+        )
         .await?;
     tracing::info!(user = %caller.user.id, workspace = %workspace.id, "created a workspace");
     Ok((
@@ -208,11 +214,84 @@ async fn delete_workspace(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// The globs whose change keeps auto-merge off in every repository of the workspace, unless the
+/// repository allows it.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SensitivePathsResponse {
+    pub paths: Vec<String>,
+    /// Those a new workspace of the instance starts with, for comparison.
+    pub instance_paths: Vec<String>,
+}
+
+/// The whole list, which may be empty.
+#[derive(Debug, Deserialize, JsonSchema, Validate)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateSensitivePathsRequest {
+    /// `**` stands for any number of directories, `*` for any part of a name.
+    #[validate(length(max = 100), custom(function = globs))]
+    pub paths: Vec<String>,
+}
+
+async fn get_sensitive_paths(
+    State(state): State<AppState>,
+    seat: Seat,
+) -> Result<Json<SensitivePathsResponse>, ApiError> {
+    let workspaces = state.auth()?.accounts().workspaces();
+    let paths = workspaces
+        .sensitive_paths(seat.workspace.id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("workspace".into()))?;
+    Ok(Json(SensitivePathsResponse {
+        paths,
+        instance_paths: state.config().sensitive_paths.clone(),
+    }))
+}
+
+async fn update_sensitive_paths(
+    State(state): State<AppState>,
+    seat: Seat,
+    headers: HeaderMap,
+    request: Result<Json<UpdateSensitivePathsRequest>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    seat.may_change(WorkspaceRole::Admin)?;
+    let auth = from_ui(&state, &headers)?;
+    let request = body(request)?;
+    let workspaces = auth.accounts().workspaces();
+    if !workspaces
+        .set_sensitive_paths(seat.workspace.id, &request.paths)
+        .await?
+    {
+        return Err(ApiError::NotFound("workspace".into()));
+    }
+    tracing::info!(user = %seat.caller.user.id, workspace = %seat.workspace.id, paths = ?request.paths, "changed the sensitive paths");
+    Ok(StatusCode::NO_CONTENT)
+}
+
 const CHANGE: &str = "`forbidden` for a role below the operation's, `session-required` for an \
                       API token, `cross-site` for any page but the UI's own.";
 
 pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new()
+        .api_route(
+            "/workspaces/{workspaceSlug}/sensitive-paths",
+            get_with(get_sensitive_paths, |op| {
+                read(
+                    op.tag(TAG_WORKSPACES)
+                        .summary("Read a workspace's sensitive paths"),
+                )
+            })
+            .put_with(update_sensitive_paths, |op| {
+                problem::<403>(
+                    op.tag(TAG_WORKSPACES)
+                        .summary("Replace a workspace's sensitive paths")
+                        .description("Owners and admins. The next pass over the tickets follows.")
+                        .security_requirement(SCHEME_SESSION)
+                        .response::<204, ()>(),
+                    CHANGE,
+                )
+            }),
+        )
         .api_route(
             "/workspaces",
             get_with(list_workspaces, |op| {

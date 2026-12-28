@@ -32,6 +32,7 @@ import type {
   RepositorySettings,
   RunResponse,
   RunSummaryResponse,
+  SensitivePathsResponse,
   SessionResponse,
   TicketResponse,
   TicketSummaryResponse,
@@ -43,6 +44,7 @@ import type {
   UpdateModelProviderRequest,
   UpdateProfileRequest,
   UpdateProjectRequest,
+  UpdateSensitivePathsRequest,
   UpdateUserRequest,
   UserResponse,
   WorkspaceResponse,
@@ -110,6 +112,7 @@ const DEFAULT_SETTINGS: RepositorySettings = {
   allowedAuthors: null,
   sensitivePaths: [],
   priorityLabels: [],
+  allowedPaths: [],
 };
 
 /** The repositories attached to the workspace `id`. */
@@ -834,6 +837,19 @@ export function createHandlers(data: FakeData) {
           };
         });
       return HttpResponse.json<Page<ReachableRepositoryResponse>>(paginate(items, url));
+    }),
+
+    http.get(`${W}/sensitive-paths`, () =>
+      HttpResponse.json<SensitivePathsResponse>(data.sensitivePaths),
+    ),
+
+    http.put(`${W}/sensitive-paths`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const { paths } = (await request.json()) as UpdateSensitivePathsRequest;
+      data.sensitivePaths = { ...data.sensitivePaths, paths };
+      return noContent();
     }),
 
     http.get(`${W}/projects`, ({ request }) =>

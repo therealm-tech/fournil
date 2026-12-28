@@ -1136,6 +1136,7 @@ where
         let required_check = self.ports.forge.repository(repo).await?.required_check;
         let failing = gates::failing(&gates::Inputs {
             repository: tick.settings(repo),
+            workspace_paths: &tick.managed(repo).workspace_paths,
             required_check,
             pull_request,
             changes: &changes,
@@ -1201,21 +1202,25 @@ where
                 .await;
         }
         // Both at once: one after the other, they would take a pass more.
-        let head = pull_request.head.clone();
         let id = &ticket.issue.ticket;
+        let update = Command::Update {
+            pull_request: pull_request.id.clone(),
+            head: pull_request.head.clone(),
+        };
+        let head = pull_request.head.clone();
         self.file(tick, id, &Command::Changes { head }, Pace::Routine)
             .await?;
-        let update = self.update(tick, id, pull_request).await?;
+        let filed = self.file(tick, id, &update, Pace::Routine).await;
         let changes = self
             .changes(tick, id, &pull_request.head, Pace::Routine)
             .await?;
-        let repository = tick.settings(&ticket.issue.ticket.repo);
-        let sensitive = repository
-            .sensitive_files(&changes.files)
+        let managed = tick.managed(&id.repo);
+        let sensitive = managed
+            .settings
+            .sensitive_files(&managed.workspace_paths, &changes.files)
             .first()
-            .map(|f| (*f).to_owned());
-        if let Some(file) = sensitive {
-            let reason = format!("{file}, a sensitive path, changed after the approval");
+            .map(|why| format!("{why}: a person merges it"));
+        if let Some(reason) = sensitive {
             return self
                 .needs_human(
                     tick,
@@ -1227,7 +1232,9 @@ where
                 )
                 .await;
         }
-        match update {
+        // After the paths: an update that fails must not leave auto-merge on over a sensitive one.
+        filed?;
+        match self.update(tick, id, pull_request).await? {
             Update::UpToDate { head } if history.approved_head() == Some(&head) => {
                 if !pull_request.auto_merge {
                     warn!(ticket = %ticket.issue.ticket, url = %pull_request.url, "approved and up to date, but auto-merge is off: a person merges");

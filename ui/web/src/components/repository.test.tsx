@@ -23,6 +23,7 @@ function withTwinOnGitLab(): FakeData {
       allowedAuthors: null,
       sensitivePaths: [],
       priorityLabels: [],
+      allowedPaths: [],
     },
   });
   data.holders["gitlab.acme.example:acme/web"] = ACME;

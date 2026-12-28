@@ -424,6 +424,7 @@ export const zRepositoryPath = z.object({
  */
 export const zRepositorySettingsBody = z.object({
     allowedAuthors: z.array(z.string()).min(1).max(100).nullish(),
+    allowedPaths: z.array(z.string()).max(100),
     autoMerge: z.boolean(),
     concurrency: z.int().gte(1).lte(100),
     priorityLabels: z.array(z.string()).max(100),
@@ -454,6 +455,15 @@ export const zRunPath = z.object({
  */
 export const zSeatPath = z.object({
     workspaceSlug: z.string()
+});
+
+/**
+ * The globs whose change keeps auto-merge off in every repository of the workspace, unless the
+ * repository allows it.
+ */
+export const zSensitivePathsResponse = z.object({
+    instancePaths: z.array(z.string()),
+    paths: z.array(z.string())
 });
 
 export const zTicketPath = z.object({
@@ -982,6 +992,13 @@ export const zUpdateResponse = z.union([
     })
 ]);
 
+/**
+ * The whole list, which may be empty.
+ */
+export const zUpdateSensitivePathsRequest = z.object({
+    paths: z.array(z.string()).max(100)
+});
+
 export const zUpdateUserRequest = z.object({
     active: z.boolean().nullish(),
     admin: z.boolean().nullish()
@@ -1309,6 +1326,30 @@ export const zDeleteApiV1TokensByTokenIdPath = z.object({
  * no content
  */
 export const zDeleteApiV1TokensByTokenIdResponse = z.void();
+
+export const zGetApiV1WorkspacesByWorkspaceSlugSensitivePathsPath = z.object({
+    workspaceSlug: z.string()
+});
+
+/**
+ * The globs whose change keeps auto-merge off in every repository of the workspace, unless the
+ * repository allows it.
+ */
+export const zGetApiV1WorkspacesByWorkspaceSlugSensitivePathsResponse = zSensitivePathsResponse;
+
+/**
+ * The whole list, which may be empty.
+ */
+export const zPutApiV1WorkspacesByWorkspaceSlugSensitivePathsBody = zUpdateSensitivePathsRequest;
+
+export const zPutApiV1WorkspacesByWorkspaceSlugSensitivePathsPath = z.object({
+    workspaceSlug: z.string()
+});
+
+/**
+ * no content
+ */
+export const zPutApiV1WorkspacesByWorkspaceSlugSensitivePathsResponse = z.void();
 
 export const zGetApiV1WorkspacesResponse = z.array(zWorkspaceResponse);
 

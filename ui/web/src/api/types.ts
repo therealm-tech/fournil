@@ -75,5 +75,7 @@ export type CreateProfileRequest = z.input<typeof schemas.zCreateProfileRequest>
 export type UpdateProfileRequest = z.input<typeof schemas.zUpdateProfileRequest>;
 export type ReachableRepositoryResponse = z.infer<typeof schemas.zReachableRepositoryResponse>;
 export type RepositoryUsage = z.infer<typeof schemas.zUsageResponse>;
+export type UpdateSensitivePathsRequest = z.input<typeof schemas.zUpdateSensitivePathsRequest>;
+export type SensitivePathsResponse = z.infer<typeof schemas.zSensitivePathsResponse>;
 export type RepositorySettings = z.infer<typeof schemas.zRepositorySettingsBody>;
 export type AttachRepositoriesRequest = z.input<typeof schemas.zAttachRepositoriesRequest>;

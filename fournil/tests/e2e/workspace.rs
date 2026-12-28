@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use domain::config::default_sensitive_paths;
 use domain::config::{Component, OperatorConfig};
 use domain::connection::{CredentialFacts, ReachableRepository};
 use domain::repository::{RepositorySettings, Usage};
@@ -63,7 +64,12 @@ pub async fn seed(config: &OperatorConfig, reach: &Reach, repository: Repository
         }
     }
     let workspace = workspaces
-        .create(&format!("e2e-{suffix}"), "End to end", owner)
+        .create(
+            &format!("e2e-{suffix}"),
+            "End to end",
+            owner,
+            &default_sensitive_paths(),
+        )
         .await
         .unwrap()
         .id;

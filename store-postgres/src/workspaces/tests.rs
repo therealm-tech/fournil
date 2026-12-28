@@ -48,7 +48,7 @@ async fn acme_with(pool: &PgPool, role: WorkspaceRole) -> (Workspaces, Workspace
     let workspaces = Workspaces::new(pool.clone());
     let owner = user(pool, "mara@acme.example").await;
     let other = user(pool, "lin@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", owner).await.unwrap();
+    let acme = workspaces.create("acme", "Acme", owner, &[]).await.unwrap();
     invite(&workspaces, &acme, owner, role, 7).await;
     workspaces.join(&[7; 32], other, now()).await.unwrap();
     (workspaces, acme, owner, other)
@@ -79,7 +79,7 @@ async fn makes_its_creator_the_owner(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
 
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    let acme = workspaces.create("acme", "Acme", mara, &[]).await.unwrap();
 
     assert_eq!(
         workspaces.role_of(acme.id, mara).await.unwrap(),
@@ -91,9 +91,9 @@ async fn makes_its_creator_the_owner(pool: PgPool) {
 async fn refuses_a_slug_another_workspace_has(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
-    workspaces.create("acme", "Acme", mara).await.unwrap();
+    workspaces.create("acme", "Acme", mara, &[]).await.unwrap();
 
-    let second = workspaces.create("acme", "Acme again", mara).await;
+    let second = workspaces.create("acme", "Acme again", mara, &[]).await;
 
     assert!(matches!(second, Err(SlugError::Taken)), "{second:?}");
 }
@@ -102,7 +102,7 @@ async fn refuses_a_slug_another_workspace_has(pool: PgPool) {
 async fn finds_a_renamed_workspace_by_its_old_slug(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    let acme = workspaces.create("acme", "Acme", mara, &[]).await.unwrap();
     workspaces
         .rename(acme.id, "acme-corp", "Acme Corp")
         .await
@@ -117,13 +117,13 @@ async fn finds_a_renamed_workspace_by_its_old_slug(pool: PgPool) {
 async fn keeps_an_old_slug_from_another_workspace(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    let acme = workspaces.create("acme", "Acme", mara, &[]).await.unwrap();
     workspaces
         .rename(acme.id, "acme-corp", "Acme Corp")
         .await
         .unwrap();
 
-    let squatter = workspaces.create("acme", "Not Acme", mara).await;
+    let squatter = workspaces.create("acme", "Not Acme", mara, &[]).await;
 
     assert!(matches!(squatter, Err(SlugError::Taken)), "{squatter:?}");
 }
@@ -132,14 +132,14 @@ async fn keeps_an_old_slug_from_another_workspace(pool: PgPool) {
 async fn keeps_the_slugs_of_a_deleted_workspace(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    let acme = workspaces.create("acme", "Acme", mara, &[]).await.unwrap();
     workspaces
         .rename(acme.id, "acme-corp", "Acme Corp")
         .await
         .unwrap();
     workspaces.delete(acme.id, now()).await.unwrap();
 
-    let squatter = workspaces.create("acme", "Not Acme", mara).await;
+    let squatter = workspaces.create("acme", "Not Acme", mara, &[]).await;
 
     assert!(matches!(squatter, Err(SlugError::Taken)), "{squatter:?}");
 }
@@ -148,7 +148,7 @@ async fn keeps_the_slugs_of_a_deleted_workspace(pool: PgPool) {
 async fn finds_no_workspace_by_a_slug_of_a_deleted_one(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    let acme = workspaces.create("acme", "Acme", mara, &[]).await.unwrap();
     workspaces.delete(acme.id, now()).await.unwrap();
 
     let found = workspaces.by_slug("acme").await.unwrap();
@@ -160,7 +160,7 @@ async fn finds_no_workspace_by_a_slug_of_a_deleted_one(pool: PgPool) {
 async fn takes_back_one_of_its_own_old_slugs(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    let acme = workspaces.create("acme", "Acme", mara, &[]).await.unwrap();
     workspaces
         .rename(acme.id, "acme-corp", "Acme Corp")
         .await
@@ -283,7 +283,7 @@ async fn lists_the_ways_a_member_signs_in(pool: PgPool) {
 async fn starts_with_a_project_named_after_it(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    let acme = workspaces.create("acme", "Acme", mara, &[]).await.unwrap();
 
     let projects = Projects::new(pool).list(acme.id).await.unwrap();
 
@@ -298,7 +298,7 @@ async fn starts_with_a_project_named_after_it(pool: PgPool) {
 async fn frees_the_repositories_of_a_deleted_workspace(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
+    let acme = workspaces.create("acme", "Acme", mara, &[]).await.unwrap();
     let shop = RepoRef::new("github.com", "acme/shop");
     attach(&pool, acme.id, &shop, Usage::Managed, now()).await;
 
@@ -430,4 +430,41 @@ async fn refuses_an_invitation_from_an_admin_demoted_meanwhile(pool: PgPool) {
         matches!(invited, Err(MemberError::Forbidden)),
         "{invited:?}"
     );
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn changes_the_sensitive_paths_of_one_workspace_alone(pool: PgPool) {
+    let workspaces = Workspaces::new(pool.clone());
+    let mara = user(&pool, "mara@acme.example").await;
+    let start = ["mise.toml".to_owned()];
+    let acme = workspaces.create("acme", "Acme", mara, &start).await;
+    let globex = workspaces.create("globex", "Globex", mara, &start).await;
+    let (acme, globex) = (acme.unwrap().id, globex.unwrap().id);
+
+    let changed = workspaces.set_sensitive_paths(acme, &[]).await.unwrap();
+
+    assert!(changed);
+    let paths = workspaces.sensitive_paths(acme).await.unwrap();
+    assert_eq!(paths, Some(vec![]));
+    let others = workspaces.sensitive_paths(globex).await.unwrap();
+    assert_eq!(others, Some(start.to_vec()));
+}
+
+#[sqlx::test(migrations = false)]
+async fn keeps_the_files_guarded_in_a_workspace_from_before_the_lists(pool: PgPool) {
+    const BEFORE_LISTS: i64 = 20_270_110_000_000;
+    let id = Uuid::now_v7();
+    crate::MIGRATOR.run_to(BEFORE_LISTS, &pool).await.unwrap();
+    sqlx::query("INSERT INTO workspaces (id, slug, display_name) VALUES ($1, 'acme', 'Acme')")
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    crate::MIGRATOR.run(&pool).await.unwrap();
+
+    let workspaces = Workspaces::new(pool);
+    let paths = workspaces.sensitive_paths(id).await.unwrap().unwrap();
+    assert!(paths.contains(&".github/workflows/**".to_owned()));
+    assert!(paths.contains(&"**/CLAUDE.md".to_owned()));
 }

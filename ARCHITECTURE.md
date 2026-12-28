@@ -12,7 +12,7 @@ repositories it manages, on GitHub and GitLab forges, decides the next step of e
 takes it. The forges are the source of truth for the state of the work. A coding agent writes the
 code in a sandbox that holds no forge credential; Fournil publishes what the agent wrote, has
 another agent review it, and merges it when the gates pass. A ticket runs on its `fournil::ready`
-label alone, in the order the labels were applied.
+label alone, the most urgent first by its repository's priority labels, then the longest ready.
 
 ## Crates
 

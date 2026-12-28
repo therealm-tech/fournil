@@ -12,7 +12,7 @@ merged pull request.
 ## Description
 
 You discuss a change with an AI, which turns it into tickets. You label the ones to do, and
-Fournil takes them in that order: a coding agent implements each one, another reviews the change,
+Fournil takes the most urgent first: a coding agent implements each one, another reviews the change,
 and it is merged once CI is green.
 
 It works on GitHub and GitLab, runs its agents on the host, in containers or in Kubernetes pods,

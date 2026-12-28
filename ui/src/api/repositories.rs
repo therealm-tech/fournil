@@ -105,6 +105,10 @@ pub struct RepositorySettingsBody {
     /// stands for any number of directories, `*` for any part of a name.
     #[validate(length(max = 100), custom(function = entries), custom(function = globs))]
     pub sensitive_paths: Vec<String>,
+    /// The labels that put a ticket ahead of the others, the most urgent first, case ignored. A
+    /// ticket that carries none of them comes after those that do.
+    #[validate(length(max = 100), custom(function = entries), custom(function = distinct))]
+    pub priority_labels: Vec<String>,
 }
 
 fn entries(values: &[String]) -> Result<(), ValidationError> {
@@ -128,6 +132,16 @@ fn globs(values: &[String]) -> Result<(), ValidationError> {
     }
 }
 
+/// A label ranked twice would have a place it never takes.
+fn distinct(values: &[String]) -> Result<(), ValidationError> {
+    let labels: BTreeSet<_> = values.iter().map(|label| label.to_lowercase()).collect();
+    if labels.len() == values.len() {
+        Ok(())
+    } else {
+        Err(ValidationError::new("distinct").with_message("each one once, case ignored".into()))
+    }
+}
+
 impl From<&RepositorySettings> for RepositorySettingsBody {
     fn from(settings: &RepositorySettings) -> Self {
         Self {
@@ -135,6 +149,7 @@ impl From<&RepositorySettings> for RepositorySettingsBody {
             auto_merge: settings.auto_merge,
             allowed_authors: settings.allowed_authors.clone(),
             sensitive_paths: settings.sensitive_paths.clone(),
+            priority_labels: settings.priority_labels.clone(),
         }
     }
 }
@@ -146,6 +161,7 @@ impl From<RepositorySettingsBody> for RepositorySettings {
             auto_merge: settings.auto_merge,
             allowed_authors: settings.allowed_authors,
             sensitive_paths: settings.sensitive_paths,
+            priority_labels: settings.priority_labels,
         }
     }
 }
@@ -486,6 +502,18 @@ pub fn routes() -> ApiRouter<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_a_priority_label_ranked_twice() {
+        let settings = RepositorySettingsBody {
+            priority_labels: vec!["P1".into(), "p1".into()],
+            ..RepositorySettingsBody::from(&RepositorySettings::default())
+        };
+
+        let errors = settings.validate().unwrap_err();
+
+        assert!(errors.errors().contains_key("priority_labels"), "{errors}");
+    }
 
     #[test]
     fn refuses_a_glob_too_deep_to_match_quickly() {

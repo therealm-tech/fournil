@@ -108,6 +108,8 @@ pub struct Tracked {
     pub depends_on: Vec<TicketId>,
     /// The profiles its labels name, those a maintainer applied alone.
     pub profiles: Vec<String>,
+    /// Every label it carries, whoever applied it.
+    pub labels: Vec<String>,
 }
 
 impl From<&Issue> for Tracked {
@@ -123,6 +125,7 @@ impl From<&Issue> for Tracked {
                 .filter(|label| label.counts())
                 .map(|label| label.name.clone())
                 .collect(),
+            labels: issue.labels.clone(),
         }
     }
 }
@@ -191,6 +194,7 @@ mod tests {
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
                 profile_labels: vec![],
+                labels: vec![],
             },
             dependencies: vec![],
             comments: vec![],

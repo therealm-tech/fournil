@@ -794,6 +794,25 @@ async fn waits_only_on_the_dependencies_not_merged() {
 }
 
 #[tokio::test]
+async fn ranks_a_ticket_by_its_repositorys_priority_labels() {
+    let mut urgent = issue(1, "t", TicketState::Queued);
+    urgent.labels = vec!["bug".into(), "p1".into()];
+    let ui =
+        Fixture::new(Vec::new()).forge(tracked(vec![urgent, issue(2, "t", TicketState::Queued)]));
+
+    let page = ui.body("/api/v1/workspaces/acme/tickets").await;
+
+    let priorities: Vec<_> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["issue"].clone(), t["priority"].clone()))
+        .collect();
+    assert!(priorities.contains(&(json!(1), json!({"label": "P1", "rank": 2}))));
+    assert!(priorities.contains(&(json!(2), json!(null))));
+}
+
+#[tokio::test]
 async fn keeps_the_tickets_that_entered_their_state_since_the_time_asked_for() {
     let ui = Fixture::new(vec![
         moved("e1", 1, None, "issue_closed", "2026-12-01T10:00:00Z"),

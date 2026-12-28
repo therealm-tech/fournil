@@ -310,6 +310,11 @@ export const zPickedBudgetResponse = z.object({
     perTicketUsd: z.number().nullish()
 });
 
+export const zPriorityResponse = z.object({
+    label: z.string(),
+    rank: z.int().gte(0)
+});
+
 /**
  * The body of every error.
  */
@@ -421,6 +426,7 @@ export const zRepositorySettingsBody = z.object({
     allowedAuthors: z.array(z.string()).min(1).max(100).nullish(),
     autoMerge: z.boolean(),
     concurrency: z.int().gte(1).lte(100),
+    priorityLabels: z.array(z.string()).max(100),
     sensitivePaths: z.array(z.string()).max(100)
 });
 
@@ -788,6 +794,7 @@ export const zTicketResponse = z.object({
     dependsOn: z.array(z.string()),
     id: z.string(),
     issue: z.int().gte(0),
+    priority: zPriorityResponse.nullish(),
     profileName: z.string().nullish(),
     pullRequest: zPullRequestResponse.nullish(),
     readyAt: zTime.nullish(),
@@ -815,6 +822,7 @@ export const zTicketSummaryResponse = z.object({
     dependsOn: z.array(z.string()),
     id: z.string(),
     issue: z.int().gte(0),
+    priority: zPriorityResponse.nullish(),
     profileName: z.string().nullish(),
     pullRequest: zPullRequestResponse.nullish(),
     readyAt: zTime.nullish(),

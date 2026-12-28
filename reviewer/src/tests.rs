@@ -31,6 +31,7 @@ fn issue() -> Issue {
         depends_on: Vec::new(),
         unresolved_depends_on: Vec::new(),
         profile_labels: vec![],
+        labels: vec![],
     }
 }
 

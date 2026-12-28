@@ -69,6 +69,7 @@ pub fn issue(number: u64, title: &str, state: TicketState) -> Issue {
         depends_on: Vec::new(),
         unresolved_depends_on: Vec::new(),
         profile_labels: vec![],
+        labels: vec![],
     }
 }
 

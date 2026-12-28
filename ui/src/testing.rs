@@ -106,6 +106,7 @@ pub fn scope() -> Scope {
                 usage: Usage::Managed,
                 settings: RepositorySettings {
                     concurrency: concurrency.try_into().unwrap(),
+                    priority_labels: vec!["P0".into(), "P1".into()],
                     ..RepositorySettings::default()
                 },
             },

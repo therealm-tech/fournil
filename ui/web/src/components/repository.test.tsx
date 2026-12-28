@@ -17,7 +17,13 @@ function withTwinOnGitLab(): FakeData {
     usage: "managed",
     connectionId: null,
     activeRuns: 0,
-    settings: { concurrency: 1, autoMerge: true, allowedAuthors: null, sensitivePaths: [] },
+    settings: {
+      concurrency: 1,
+      autoMerge: true,
+      allowedAuthors: null,
+      sensitivePaths: [],
+      priorityLabels: [],
+    },
   });
   data.holders["gitlab.acme.example:acme/web"] = ACME;
   return data;

@@ -35,6 +35,7 @@ empty or the forge does not answer. A workspace holds up to 200 repositories, bo
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Runs at once | 1 | How many of its tickets run in parallel, up to 100. |
+| Priority labels | none | The repository's own labels that put a ticket ahead of the others, the most urgent first. Up to 100. See [the order tickets start in](/workflow/ticket-lifecycle/#the-order-tickets-start-in). |
 | Merge pull requests that pass their checks and review | off | Enables the forge's native auto-merge once every gate passes. Needs a required CI check on the repository. |
 | Sensitive paths | none | Globs that keep auto-merge off for a pull request touching them, on top of the [built-in ones](/security/invariants/). `**` stands for any number of directories, `*` for any part of a name. Up to 100, each at most 16 names deep. |
 | Only issues opened by | anyone | The forge accounts whose issues become tickets. |

@@ -15,7 +15,8 @@ INSERT INTO
         pull_request_url,
         pull_request_state,
         pull_request_ci,
-        pull_request_auto_merge
+        pull_request_auto_merge,
+        labels
     )
 SELECT
     $1 AS forge,
@@ -33,7 +34,8 @@ SELECT
     $13 AS pull_request_url,
     $14 AS pull_request_state,
     $15 AS pull_request_ci,
-    $16 AS pull_request_auto_merge
+    $16 AS pull_request_auto_merge,
+    $17 AS labels
 WHERE
     EXISTS (
         SELECT 1
@@ -58,4 +60,5 @@ ON CONFLICT (forge, repository_path, issue) DO UPDATE
         pull_request_url = excluded.pull_request_url,
         pull_request_state = excluded.pull_request_state,
         pull_request_ci = excluded.pull_request_ci,
-        pull_request_auto_merge = excluded.pull_request_auto_merge
+        pull_request_auto_merge = excluded.pull_request_auto_merge,
+        labels = excluded.labels

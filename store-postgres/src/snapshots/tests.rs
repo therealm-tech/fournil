@@ -73,6 +73,7 @@ fn read(repo: RepoRef, body: &str) -> RepositoryObservation {
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
                 profile_labels: vec![],
+                labels: vec![],
             },
             dependencies: vec![],
             comments: vec![],

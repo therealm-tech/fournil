@@ -1,6 +1,7 @@
 //! What a workspace sets for a repository it manages, and the paths of it whose change keeps
 //! auto-merge off.
 
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 /// What a workspace attaches a repository for.
@@ -22,6 +23,9 @@ pub struct RepositorySettings {
     pub allowed_authors: Option<Vec<String>>,
     /// Globs on top of [`DEFAULT_SENSITIVE_PATHS`].
     pub sensitive_paths: Vec<String>,
+    /// The labels that put a ticket ahead of the others, the most urgent first: the place of a
+    /// label is its rank.
+    pub priority_labels: Vec<String>,
 }
 
 impl Default for RepositorySettings {
@@ -31,6 +35,7 @@ impl Default for RepositorySettings {
             auto_merge: false,
             allowed_authors: None,
             sensitive_paths: Vec::new(),
+            priority_labels: Vec::new(),
         }
     }
 }
@@ -66,6 +71,16 @@ pub const DEFAULT_SENSITIVE_PATHS: &[&str] = &[
 ];
 
 impl RepositorySettings {
+    /// The rank of a ticket whose issue carries `labels`, the most urgent of theirs, 0 coming
+    /// first; `None` with no priority label. The case is ignored, as GitHub does.
+    #[must_use]
+    pub fn priority(&self, labels: &[String]) -> Option<usize> {
+        let carried: BTreeSet<_> = labels.iter().map(|label| label.to_lowercase()).collect();
+        self.priority_labels
+            .iter()
+            .position(|label| carried.contains(&label.to_lowercase()))
+    }
+
     pub fn sensitive_paths(&self) -> impl Iterator<Item = &str> {
         DEFAULT_SENSITIVE_PATHS
             .iter()
@@ -196,6 +211,40 @@ mod tests {
         let sensitive = RepositorySettings::default().sensitive_files(&files);
 
         assert_eq!(sensitive, files);
+    }
+
+    fn ranking(labels: &[&str]) -> RepositorySettings {
+        RepositorySettings {
+            priority_labels: labels.iter().map(|label| (*label).to_owned()).collect(),
+            ..RepositorySettings::default()
+        }
+    }
+
+    #[test]
+    fn ranks_a_ticket_by_the_most_urgent_of_its_priority_labels() {
+        let settings = ranking(&["P0", "P1", "P2"]);
+
+        let rank = settings.priority(&["bug".into(), "P2".into(), "P1".into()]);
+
+        assert_eq!(rank, Some(1));
+    }
+
+    #[test]
+    fn gives_no_rank_to_a_ticket_without_a_priority_label() {
+        let settings = ranking(&["P0", "P1"]);
+
+        let rank = settings.priority(&["bug".into(), "P10".into()]);
+
+        assert_eq!(rank, None);
+    }
+
+    #[test]
+    fn recognises_a_priority_label_whatever_its_case() {
+        let settings = ranking(&["Priority: High"]);
+
+        let rank = settings.priority(&["priority: high".into()]);
+
+        assert_eq!(rank, Some(0));
     }
 
     #[test]

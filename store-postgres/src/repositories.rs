@@ -103,6 +103,7 @@ struct SettingsRow {
     auto_merge: bool,
     allowed_authors: Option<Vec<String>>,
     sensitive_paths: Vec<String>,
+    priority_labels: Vec<String>,
 }
 
 impl From<SettingsRow> for RepositorySettings {
@@ -115,6 +116,7 @@ impl From<SettingsRow> for RepositorySettings {
             auto_merge: row.auto_merge,
             allowed_authors: row.allowed_authors,
             sensitive_paths: row.sensitive_paths,
+            priority_labels: row.priority_labels,
         }
     }
 }
@@ -320,6 +322,7 @@ impl Repositories {
             .bind(settings.auto_merge)
             .bind(&settings.allowed_authors)
             .bind(&settings.sensitive_paths)
+            .bind(&settings.priority_labels)
             .execute(&self.pool)
             .await?;
         Ok(done.rows_affected() > 0)

@@ -26,6 +26,9 @@ const FOLLOW_UP: Duration = Duration::from_secs(10);
 /// than people write, and little enough that no ticket fills the memory or the database.
 const MAX_TEXT: usize = 4 * 1024 * 1024;
 
+/// Longer than any marker fournil writes: past it, a stranger hides text in a made-up one.
+const MAX_MARKER: usize = 256;
+
 /// The most text the changes requested on a pull request may hold together.
 const MAX_REVIEW: usize = 1024 * 1024;
 
@@ -452,7 +455,10 @@ fn trim(observed: &mut TicketObservation) {
         if issue.takes_answers_of(&comment.author) {
             return true;
         }
-        let marker = comment.marker().map(str::to_owned);
+        let marker = comment
+            .marker()
+            .filter(|marker| marker.len() <= MAX_MARKER)
+            .map(str::to_owned);
         let kept = marker.is_some();
         comment.body = marker.unwrap_or_default();
         kept
@@ -926,6 +932,17 @@ mod tests {
         trim(&mut ticket);
 
         assert_eq!(ticket.comments, [answer]);
+    }
+
+    #[test]
+    fn leaves_out_a_made_up_marker_that_hides_text() {
+        let hidden = format!("<!-- fournil:{} -->", "a".repeat(MAX_MARKER));
+        let flood = comment("stranger", Access::Read, &hidden);
+        let mut ticket = observed(vec![flood], vec![]);
+
+        trim(&mut ticket);
+
+        assert_eq!(ticket.comments, []);
     }
 
     #[test]

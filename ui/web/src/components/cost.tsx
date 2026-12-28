@@ -1,9 +1,9 @@
-import type { CostResponse } from "../api/types";
+import type { CostResponse, TicketSummaryResponse } from "../api/types";
 import { bareUsd, plural, tokens, usd } from "../format";
 import { share } from "../spend";
 import { Meter } from "./tile";
 
-function Partial() {
+export function Partial() {
   return (
     <span
       className="partial"
@@ -59,39 +59,36 @@ export function BudgetBar({
   if (limitUsd === null || limitUsd === undefined) return null;
   const ratio = share(cost, limitUsd);
   if (ratio === undefined) return null;
-  return (
-    <div className="bar run" aria-hidden="true">
-      <div style={{ width: `${Math.min(100, Math.round(ratio * 100))}%` }} />
-    </div>
-  );
+  return <Meter ratio={ratio} tone={ratio >= 1 ? "alert" : "ember"} size="s" />;
 }
 
-/**
- * What a ticket spent against the dollars it may spend, the runs with no price counted apart and
- * never as nothing.
- */
-export function SpentOfBudget({
-  cost,
-  limitUsd,
-}: {
-  cost: CostResponse;
-  limitUsd: number | null | undefined;
-}) {
-  if (limitUsd === null || limitUsd === undefined) return <Cost cost={cost} />;
-  const ratio = share(cost, limitUsd);
+/** "$3" or "$2.50": a limit, without the cents nobody set. */
+export function limit(usdValue: number): string {
+  return usd(usdValue).replace(/\.00$/, "");
+}
+
+/** What a ticket spent, against its budget when it has one. */
+export function Spent({ ticket }: { ticket: TicketSummaryResponse }) {
+  const { cost, budgetUsd } = ticket;
+  const priced = cost.usd !== null && cost.usd !== undefined;
+  const ratio = budgetUsd === null || budgetUsd === undefined ? undefined : share(cost, budgetUsd);
   return (
     <div className="stack">
       <span className="num">
-        {usd(cost.usd ?? 0)}
-        <span className="meta"> / {usd(limitUsd)}</span>
+        {!priced ? tokens(cost.tokens) : cost.usd === 0 ? "$0" : usd(cost.usd ?? 0)}
+        {priced && budgetUsd ? <span className="meta"> of {limit(budgetUsd)}</span> : null}
         {!cost.complete && <Partial />}
       </span>
-      {cost.unpricedRuns > 0 ? (
-        <span className="meta">+ {plural(cost.unpricedRuns, "run")} without a price</span>
-      ) : null}
-      {ratio === undefined ? null : (
+      {ratio !== undefined && (
         <Meter ratio={ratio} tone={ratio >= 1 ? "alert" : "ember"} size="s" />
       )}
+      {!priced ? (
+        <span className="meta">no price</span>
+      ) : cost.unpricedRuns > 0 ? (
+        <span className="meta">+ {plural(cost.unpricedRuns, "run")} without a price</span>
+      ) : ratio === undefined && cost.tokens > 0 ? (
+        <span className="meta num">{tokens(cost.tokens)}</span>
+      ) : null}
     </div>
   );
 }

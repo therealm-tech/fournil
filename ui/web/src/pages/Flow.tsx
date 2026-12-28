@@ -465,7 +465,7 @@ function NowTiles({ flow, tickets }: { flow: FlowModel; tickets: TicketSummaryRe
   const capacity = flow.lanes.reduce((sum, lane) => sum + lane.repository.concurrency, 0);
   return (
     <dl className="tiles inline" aria-label="Now">
-      <Tile label="In flight" value={counts.build + counts.ci + counts.review + counts.person} />
+      <Tile label="In flight" value={tickets.length - flow.queue.length} />
       <Tile
         label="Slots busy"
         value={<span className="ember-text">{used}</span>}

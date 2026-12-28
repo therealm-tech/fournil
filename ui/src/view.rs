@@ -14,7 +14,7 @@ use domain::ticket::{DependencyStatus, TicketId, TicketState};
 use uuid::Uuid;
 
 use crate::forge::ForgeSnapshot;
-use crate::index::{EventIndex, LoggedEvent, Run, TicketHistory};
+use crate::index::{EventIndex, LoggedEvent, Run, Stuck, TicketHistory};
 
 pub struct View<'a> {
     pub config: &'a OperatorConfig,
@@ -163,16 +163,6 @@ impl Standing {
             Self::Closed => "closed",
             Self::Untracked => "untracked",
         }
-    }
-
-    #[must_use]
-    pub fn needs_a_person(self) -> bool {
-        matches!(
-            self,
-            Self::Tracked(
-                TicketState::WaitingUser | TicketState::NeedsHuman | TicketState::AwaitingMerge
-            )
-        )
     }
 }
 
@@ -487,9 +477,41 @@ impl<'a> View<'a> {
         change.to.as_deref()?.parse().ok()
     }
 
+    /// Whether a person must act on the ticket, which stands at `standing`.
+    #[must_use]
+    pub fn needs_a_person(&self, ticket: &TicketId, standing: Standing) -> bool {
+        matches!(
+            standing,
+            Standing::Tracked(
+                TicketState::WaitingUser | TicketState::NeedsHuman | TicketState::AwaitingMerge
+            )
+        ) || self.stuck(ticket, standing).is_some()
+    }
+
+    /// The alert that the ticket is blocked for too long, while it is.
+    #[must_use]
+    pub fn stuck(&self, ticket: &TicketId, standing: Standing) -> Option<Stuck> {
+        if standing != Standing::Tracked(TicketState::Blocked) {
+            return None;
+        }
+        self.history(ticket)?.stuck
+    }
+
+    /// The tickets `ticket` depends on that are not known to be merged.
+    pub fn waits_on(&self, ticket: &TicketId) -> impl Iterator<Item = &'a TicketId> {
+        self.live(ticket)
+            .and_then(|f| f.issue(ticket))
+            .into_iter()
+            .flat_map(|issue| &issue.depends_on)
+            .filter(|dependency| self.standing(dependency) != Standing::Merged)
+    }
+
     /// When the ticket entered where it stands, as the log recorded it.
     #[must_use]
     pub fn since(&self, ticket: &TicketId, standing: Standing) -> Option<jiff::Timestamp> {
+        if let Some(blocked) = self.stuck(ticket, standing).and_then(|s| s.blocked_since) {
+            return Some(blocked);
+        }
         let history = self.history(ticket)?;
         let change = history.state.as_ref()?;
         let matches = match standing {

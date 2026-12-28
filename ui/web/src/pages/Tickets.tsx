@@ -1,6 +1,7 @@
-import { useCosts, useRepositoryIndex, useTicketPages } from "../api/queries";
+import { useCosts, useTicketCount, useTicketPages } from "../api/queries";
 import type { TicketsQuery } from "../api/types";
 import { OPEN_STATES } from "../board";
+import { Eyebrow } from "../components/Eyebrow";
 import { RepoPicker } from "../components/RepoPicker";
 import { Failure, Loading } from "../components/states";
 import { TicketTable } from "../components/TicketTable";
@@ -32,10 +33,40 @@ function stateChoice(value: string | undefined): StateOption {
   return STATE_CHOICES.find((choice) => choice.id === value) ?? OPEN;
 }
 
+function StateButton({
+  choice,
+  filters,
+  pressed,
+  onSelect,
+}: {
+  choice: StateOption;
+  filters: TicketsQuery;
+  pressed: boolean;
+  onSelect: (choice: StateChoice) => void;
+}) {
+  const { data: count } = useTicketCount(
+    { ...choice.query, ...filters },
+    filters.projectName !== undefined,
+  );
+  return (
+    <button
+      type="button"
+      className="toggle"
+      aria-pressed={pressed}
+      onClick={() => onSelect(choice.id)}
+    >
+      {choice.label} {count === undefined ? null : <span className="count">{count}</span>}
+    </button>
+  );
+}
+
 function StateFilter({
+  filters,
   selected,
   onSelect,
 }: {
+  /** The page's other filters, which the counts keep to. */
+  filters: TicketsQuery;
   selected: StateChoice;
   onSelect: (choice: StateChoice) => void;
 }) {
@@ -43,15 +74,13 @@ function StateFilter({
     <fieldset className="row choices">
       <legend className="visually-hidden">State</legend>
       {STATE_CHOICES.map((choice) => (
-        <button
+        <StateButton
           key={choice.id}
-          type="button"
-          className="toggle"
-          aria-pressed={selected === choice.id}
-          onClick={() => onSelect(choice.id)}
-        >
-          {choice.label}
-        </button>
+          choice={choice}
+          filters={filters}
+          pressed={selected === choice.id}
+          onSelect={onSelect}
+        />
       ))}
     </fieldset>
   );
@@ -73,7 +102,7 @@ function ProfileFilter({
         value={value ?? ""}
         onChange={(event) => onChange(event.target.value)}
       >
-        <option value="">All</option>
+        <option value="">All profiles</option>
         {profiles.data?.items.map(({ key }) => (
           <option key={key} value={key}>
             {key}
@@ -92,17 +121,14 @@ export function Tickets() {
   const profileName = get("profile");
   const repositoryId = get("repositoryId");
   const q = get("q");
-  const query: TicketsQuery = {
-    ...state.query,
+  const filters: TicketsQuery = {
     ...(project ? { projectName: project.name } : {}),
     ...(profileName ? { profileName } : {}),
     ...(repositoryId ? { repositoryId } : {}),
     ...(q ? { q } : {}),
   };
-  const pages = useTicketPages(query, PAGE, project !== undefined);
-  const repository = useRepositoryIndex(project?.name);
+  const pages = useTicketPages({ ...state.query, ...filters }, PAGE, project !== undefined);
   const tickets = pages.data?.pages.flatMap((page) => page.items) ?? [];
-  const total = pages.data?.pages[0]?.total;
 
   if (error) return <Failure error={error} />;
 
@@ -110,10 +136,8 @@ export function Tickets() {
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          {project && <span className="meta">{project.name}</span>}
-          <h1>
-            Tickets <span className="meta-l">{total ?? ""}</span>
-          </h1>
+          <Eyebrow project={project} />
+          <h1>Tickets</h1>
         </div>
         <div className="page-actions">
           <div className="field find">
@@ -128,8 +152,9 @@ export function Tickets() {
           </div>
         </div>
       </div>
-      <div className="stack">
+      <div className="section">
         <StateFilter
+          filters={filters}
           selected={state.id}
           onSelect={(choice) => set({ state: choice === "open" ? undefined : choice })}
         />
@@ -150,7 +175,7 @@ export function Tickets() {
         ) : pages.data === undefined ? (
           <Loading />
         ) : (
-          <TicketTable tickets={tickets} repository={repository} empty="No ticket matches." />
+          <TicketTable tickets={tickets} label="Tickets" empty="No ticket matches." />
         )}
         {pages.hasNextPage && (
           <button type="button" className="button more" onClick={() => pages.fetchNextPage()}>

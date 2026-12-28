@@ -50,8 +50,12 @@ pub struct TicketSummaryResponse {
     /// or the defaults', gives a ticket; `null` for no limit.
     pub budget_usd: Option<f64>,
     pub active_run_id: Option<String>,
-    /// The tickets it waits on, from `Depends-on:` and the forge's own links.
+    /// When `fournil::ready` was last applied; `null` once the forge no longer tracks it.
+    pub ready_at: Option<Time>,
+    /// The tickets it depends on, from `Depends-on:` and the forge's own links.
     pub depends_on: Vec<String>,
+    /// Those of `dependsOn` that are not merged.
+    pub waits_on: Vec<String>,
     /// Set while a person must act, which they do on the forge.
     pub attention: Option<AttentionResponse>,
 }
@@ -116,6 +120,8 @@ pub struct AttentionResponse {
     pub questions: Vec<String>,
     /// Why fournil stopped, or why the pull request waits for a person.
     pub detail: Option<String>,
+    /// The code of what moved the ticket to its state, as `ticket.moved` events write it.
+    pub trigger: Option<String>,
     pub since: Time,
     /// When fournil reminds the issue's author, for `questions`.
     pub reminder_at: Option<Time>,
@@ -130,6 +136,8 @@ pub enum AttentionReason {
     Stopped,
     /// `awaiting-merge`: every gate passed but auto-merge is off; a person merges.
     ToMerge,
+    /// `blocked` for longer than `timing.stuck_after`: a person moves what it waits on.
+    Stuck,
 }
 
 /// A ticket, with what only its own page shows.
@@ -161,6 +169,8 @@ pub struct TicketsQuery {
     /// Comma-separated profile names, as `profileName` writes them; `defaults` for the tickets
     /// on the workspace defaults.
     pub profile_name: Option<String>,
+    /// Only the tickets that entered their state then or later.
+    pub since: Option<Time>,
     /// Matches part of the title, or the issue number.
     pub q: Option<String>,
 }
@@ -242,6 +252,20 @@ fn attention(
     let since = since
         .or_else(|| history.and_then(|h| h.last_event_at))
         .unwrap_or(view.now);
+    let trigger = history
+        .and_then(|h| h.state.as_ref())
+        .filter(|change| change.to.as_deref() == Some(standing.as_str()))
+        .and_then(|change| change.trigger.clone());
+    if let Some(stuck) = view.stuck(ticket, standing) {
+        return Some(AttentionResponse {
+            reason: AttentionReason::Stuck,
+            questions: Vec::new(),
+            detail: None,
+            trigger,
+            since: Time(stuck.reported_at),
+            reminder_at: None,
+        });
+    }
     match standing {
         Standing::Tracked(TicketState::WaitingUser) => {
             let questions = history.and_then(|h| h.questions.as_ref());
@@ -251,6 +275,7 @@ fn attention(
                     .filter(|_| view.reads_agents)
                     .map_or_default(|q| q.0.clone()),
                 detail: None,
+                trigger,
                 since: Time(since),
                 reminder_at: questions.and_then(|q| {
                     reminder_after(q.1, view.config.timing.reminder_interval, view.now)
@@ -263,6 +288,7 @@ fn attention(
             detail: history
                 .filter(|_| view.reads_agents)
                 .and_then(|h| h.escalation.clone()),
+            trigger,
             since: Time(since),
             reminder_at: None,
         }),
@@ -270,6 +296,7 @@ fn attention(
             reason: AttentionReason::ToMerge,
             questions: Vec::new(),
             detail: None,
+            trigger,
             since: Time(since),
             reminder_at: None,
         }),
@@ -306,6 +333,8 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
             .rev()
             .find(|r| r.is_active())
             .map(|r| r.id.clone()),
+        ready_at: issue.and_then(|i| i.ready_at).map(Time),
+        waits_on: view.waits_on(ticket).map(ticket_id).collect(),
         depends_on: issue.map_or_default(|i| i.depends_on.iter().map(ticket_id).collect()),
         attention: attention(view, ticket, standing, since),
     }
@@ -363,7 +392,7 @@ async fn list_tickets(
                         .is_some_and(|p| !p.contains(view.profile_of(ticket).unwrap_or(DEFAULTS)))
                     || query
                         .attention
-                        .is_some_and(|a| a != standing.needs_a_person())
+                        .is_some_and(|a| a != view.needs_a_person(ticket, standing))
                 {
                     return None;
                 }
@@ -375,6 +404,12 @@ async fn list_tickets(
                     }
                 }
                 let since = view.since(ticket, standing);
+                if query
+                    .since
+                    .is_some_and(|from| since.is_none_or(|at| at < from.0))
+                {
+                    return None;
+                }
                 let changed = since.or_else(|| view.history(ticket).and_then(|h| h.last_event_at));
                 Some((changed, ticket))
             })

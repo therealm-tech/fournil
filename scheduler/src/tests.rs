@@ -4151,6 +4151,131 @@ mod run_queue {
         assert_eq!(calls.started_one().role, Role::SpecCheck);
     }
 
+    fn remark(body: &str) -> ReviewComment {
+        ReviewComment {
+            path: None,
+            line: None,
+            body: body.into(),
+        }
+    }
+
+    /// A ticket the reviewer sent back to its author, whose run did not start.
+    fn sent_back_for_nothing(last: Manifest) -> World {
+        let comments = vec![remark("Missing tests.")];
+        let mut world = World::new().with(observed(1, TicketState::Running)).runs([
+            last,
+            reviewed("r1", 10, Verdict::RequestChanges { comments }),
+        ]);
+        world.asked = vec![over(starting("a2", 1), Some("the remote hung up"))];
+        world
+    }
+
+    #[tokio::test]
+    async fn asks_again_for_the_changes_of_a_review_whose_author_did_not_start() {
+        let world = sent_back_for_nothing(done_run("a1", 1));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, []);
+        let spec = calls.started_one();
+        assert_eq!(spec.role, Role::Author);
+        assert_eq!(spec.resume, Some(SessionId("a1-session".into())));
+        assert_eq!(
+            spec.input,
+            RunInput::FollowUp(Feedback::ChangesRequested {
+                comments: vec![remark("Missing tests.")]
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn never_reviews_the_same_head_again_however_often_the_author_does_not_start() {
+        let world = sent_back_for_nothing(done_run("a1", 1));
+
+        let calls = world.ticks(4).await;
+
+        assert_eq!(calls.labels, []);
+        let roles: Vec<_> = calls.started.iter().map(|s| s.role).collect();
+        assert_eq!(roles, [Role::Author; 4]);
+    }
+
+    #[tokio::test]
+    async fn asks_for_the_changes_of_a_review_that_followed_a_flaky_ci() {
+        let flaky = AuthorOutcome::Flaky {
+            reason: "the registry timed out".into(),
+        };
+        let mut world = sent_back_for_nothing(run("a1", Role::Author, 1, authored(flaky)));
+        world.open_pull_request = Some(pull_request(CiStatus::Green));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.started_one().role, Role::Author);
+    }
+
+    #[tokio::test]
+    async fn adds_what_a_person_requested_while_the_author_did_not_start() {
+        let mut world = sent_back_for_nothing(done_run("a1", 1));
+        let mut pr = pull_request(CiStatus::Green);
+        pr.change_requests = vec![
+            change_request(0, vec![remark("Seen by a1.")]),
+            change_request(30, vec![remark("Use a decimal.")]),
+        ];
+        world.open_pull_request = Some(pr);
+
+        let calls = world.tick().await;
+
+        assert_eq!(
+            calls.started_one().input,
+            RunInput::FollowUp(Feedback::ChangesRequested {
+                comments: vec![remark("Missing tests."), remark("Use a decimal.")]
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn publishes_the_changes_the_author_made_for_a_review() {
+        let world = sent_back_for_nothing(done_run("a1", 1)).runs([done_run("a2", 20)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::Publishing));
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn waits_for_the_last_attempt_still_going_when_it_is_dated_before_the_review() {
+        let world = sent_back_for_nothing(done_run("a1", 1))
+            .runs([done_run("a2", 7), run("a3", Role::Author, 8, None)])
+            .alive("a3");
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
+    async fn needs_a_human_once_authors_dated_before_the_review_spent_the_attempts() {
+        let world =
+            sent_back_for_nothing(done_run("a1", 1)).runs([done_run("a2", 7), done_run("a3", 8)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
+    #[tokio::test]
+    async fn needs_a_human_when_the_budget_leaves_nothing_for_the_changes_of_a_review() {
+        let world = sent_back_for_nothing(done_run("a1", 1));
+
+        let calls = world.tick_under(dollars(1.0)).await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
     #[tokio::test]
     async fn keeps_a_run_whose_usage_it_cannot_count_yet() {
         let mut world = World::new().runs([failed_run("a1", 1)]);

@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::future::Future;
 
 use serde::{Deserialize, Serialize};
@@ -63,6 +64,40 @@ pub struct PullRequest {
     pub ci: CiStatus,
     pub change_requests: Vec<ChangeRequest>,
     pub auto_merge: bool,
+}
+
+/// The most text the changes requested on a pull request may hold together.
+pub const MAX_REQUESTED_TEXT: usize = 1024 * 1024;
+
+impl PullRequest {
+    /// Cuts the requested changes to `MAX_REQUESTED_TEXT`, those of the accounts with the least
+    /// access first. Says whether it cut anything.
+    pub fn cap_change_requests(&mut self) -> bool {
+        let mut requests: Vec<_> = self.change_requests.iter_mut().collect();
+        requests.sort_by_key(|request| Reverse(request.author.access));
+        let mut left = MAX_REQUESTED_TEXT;
+        let mut cut = false;
+        for comment in requests.into_iter().flat_map(|r| &mut r.comments) {
+            let end = comment.body.floor_char_boundary(left);
+            cut |= end < comment.body.len();
+            comment.body.truncate(end);
+            left -= end;
+        }
+        cut
+    }
+
+    /// What people requested after `since`, or at any time without one. `None` when nobody did: a
+    /// change request may hold no comment.
+    #[must_use]
+    pub fn requested_since(&self, since: Option<jiff::Timestamp>) -> Option<Vec<ReviewComment>> {
+        let mut requests = self
+            .change_requests
+            .iter()
+            .filter(|c| since.is_none_or(|since| c.submitted_at > since))
+            .peekable();
+        requests.peek()?;
+        Some(requests.flat_map(|c| c.comments.clone()).collect())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,5 @@
 //! Reads the forge and turns what it finds into observations.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -11,7 +10,7 @@ use domain::observation::{
     TicketRecord, Tracked,
 };
 use domain::ports::event_log::EventLog;
-use domain::ports::forge::{ChangeRequests, PullRequestState, Tickets};
+use domain::ports::forge::{ChangeRequests, MAX_REQUESTED_TEXT, PullRequestState, Tickets};
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::ticket::{DependencyStatus, Issue, TicketId, TicketState};
@@ -41,9 +40,6 @@ const MAX_TEXT: usize = 4 * 1024 * 1024;
 
 /// Longer than any marker fournil writes: past it, a stranger hides text in a made-up one.
 const MAX_MARKER: usize = 256;
-
-/// The most text the changes requested on a pull request may hold together.
-const MAX_REVIEW: usize = 1024 * 1024;
 
 /// Where the puller keeps what it read, for the scheduler and the web UI.
 #[cfg_attr(test, mockall::automock)]
@@ -774,18 +770,8 @@ fn trim(observed: &mut TicketObservation) {
     let Some(pull_request) = &mut observed.pull_request else {
         return;
     };
-    let mut requests: Vec<_> = pull_request.change_requests.iter_mut().collect();
-    requests.sort_by_key(|request| Reverse(request.author.access));
-    let mut left = MAX_REVIEW;
-    let mut cut = false;
-    for comment in requests.into_iter().flat_map(|r| &mut r.comments) {
-        let end = comment.body.floor_char_boundary(left);
-        cut |= end < comment.body.len();
-        comment.body.truncate(end);
-        left -= end;
-    }
-    if cut {
-        warn!(ticket = %issue.ticket, max = MAX_REVIEW, "the requested changes hold too much text, cutting it short");
+    if pull_request.cap_change_requests() {
+        warn!(ticket = %issue.ticket, max = MAX_REQUESTED_TEXT, "the requested changes hold too much text, cutting it short");
     }
 }
 
@@ -1422,7 +1408,7 @@ mod tests {
 
     #[test]
     fn cuts_short_what_a_stranger_requests_before_what_a_maintainer_does() {
-        let flood = change_request(Access::Read, "é".repeat(MAX_REVIEW));
+        let flood = change_request(Access::Read, "é".repeat(MAX_REQUESTED_TEXT));
         let asked = change_request(Access::Write, "Rename it.".into());
         let mut ticket = observed(vec![], vec![flood, asked.clone()]);
 
@@ -1430,7 +1416,7 @@ mod tests {
 
         let requests = ticket.pull_request.unwrap().change_requests;
         assert_eq!(requests[1], asked);
-        assert!(requests[0].comments[0].body.len() <= MAX_REVIEW - "Rename it.".len());
+        assert!(requests[0].comments[0].body.len() <= MAX_REQUESTED_TEXT - "Rename it.".len());
     }
 
     #[tokio::test]

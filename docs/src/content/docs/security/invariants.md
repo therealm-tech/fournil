@@ -112,9 +112,11 @@ whatever the test suite says.
 - **What a run starts from is readable by its runner alone.** Its git tokens and its gateway token
   cross the database sealed, for that run, its workspace and its ticket, to a key the database never
   holds, and are erased from the row once a runner claims it.
-- **A runner opens no stored credential.** `fournil runner` is given the key of the runs and no other, the
-  scheduler refuses to seal the runs to the key of the stored credentials or of the model gateway, and the
-  runner's database role reads no credential of a provider, of a forge connection nor of a lease.
+- **A runner opens no sealed credential but what its runs start from.** `fournil runner` needs the key of
+  the runs and no other, the scheduler refuses to seal the runs to a key that opens the stored credentials or to the model
+  gateway's, and the runner's database role reads no credential of a provider, of a forge connection nor of a
+  lease. The git token a run comes with is its connection's, or one drawn from it: see the
+  [limitations](/security/limitations/).
 - **Only the scheduler's loop, in `fournil standalone`, `fournil controller` or `fournil scheduler`, opens a
   model credential.** The puller and the publisher open the forge connections' credentials alone: their
   database roles read no model provider, though the [private key is the

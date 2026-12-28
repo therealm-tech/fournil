@@ -194,7 +194,7 @@ What every runner shares. See [Runs](/architecture/runs/) and
 | `runner.identity.email` | string | `fournil@localhost` | `standalone`, every runner | The email the agents' commits are from. |
 | `runner.public_key_file` | path | none | `scheduler`, `controller` | The X25519 public key of the [runners apart](/architecture/components/#the-runners), in PEM, which the scheduler seals what each run starts from to. Without it, a scheduler with no runner in its process starts no run. The keys of `model_providers` and of the model gateway are refused. `fournil standalone` draws a key pair of its own and ignores it. |
 | `runner.private_key_file` | path | none | `runner` | The private key of `runner.public_key_file`, in PEM (PKCS#8), the same for every [`fournil runner`](/reference/command-line/#fournil-runner), which refuses to start without it. Give it to nothing else. |
-| `runner.stop_grace` | duration | `10s` | `standalone`, every runner | How long an engine asked to stop has before it is killed. |
+| `runner.stop_grace` | duration | `10s` | `standalone`, every runner | How long an engine asked to stop has before it is killed. Past ten seconds, a runner cut off from the database [may stop too late](/security/limitations/). |
 
 ```toml
 [runner]

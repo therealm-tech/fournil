@@ -97,29 +97,44 @@ pub fn gateway_key(config: &OperatorConfig, path: &Path) -> Result<SealingKey, R
     Ok(key)
 }
 
-/// The private key of the runners, which opens the runs asked of them. The scheduler refuses the
-/// public one of a key that serves another purpose: a runner may not even have the others.
+/// The private key of the runners, which opens the runs asked of them. The scheduler, which has the
+/// other keys, is the one that refuses a key they share; a runner has the gateway's public one.
 ///
 /// # Errors
 ///
-/// No key, or one that cannot be read.
+/// No key, one that cannot be read, or the gateway's.
 pub fn runners_key(config: &OperatorConfig) -> Result<OpeningKey, RunKeyError> {
     let path = config.runner.private_key_file.as_deref();
     let path = path.ok_or(RunKeyError::NoPrivateKey)?;
-    Ok(OpeningKey::read(path)?)
+    let key = OpeningKey::read(path)?;
+    if let Ok((_, gateway)) = gateway(config)
+        && SealingKey::read(gateway)? == *key.sealing_key()
+    {
+        return Err(RunKeyError::Gateway(path.to_owned()));
+    }
+    Ok(key)
 }
 
+/// Refuses `key`, read at `path`, when it opens the stored credentials: a scheduler is given the
+/// private keys of `[model_providers]` alone, a web UI their public one.
 fn refuse_stored(
     config: &OperatorConfig,
     path: &Path,
     key: &SealingKey,
 ) -> Result<(), RunKeyError> {
-    match &config.model_providers.public_key_file {
-        Some(stored) if SealingKey::read(stored)? == *key => {
-            Err(RunKeyError::Stored(path.to_owned()))
-        }
-        _ => Ok(()),
+    let stored = &config.model_providers;
+    let mut same = match &stored.public_key_file {
+        Some(public) => SealingKey::read(public)? == *key,
+        None => false,
+    };
+    let private = stored.private_key_file.iter();
+    for private in private.chain(&stored.previous_private_key_files) {
+        same |= OpeningKey::read(private)?.sealing_key() == key;
     }
+    if same {
+        return Err(RunKeyError::Stored(path.to_owned()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -215,6 +230,34 @@ mod tests {
         let read = RunnersApart::read(&config);
 
         assert!(matches!(read, Err(RunKeyError::Stored(_))), "{read:?}");
+    }
+
+    #[test]
+    fn refuses_the_stored_credentials_key_when_only_its_private_part_is_configured() {
+        for previous in [false, true] {
+            let (keys, mut config) = keys_config("stored");
+            let stored = &mut config.model_providers;
+            stored.public_key_file = None;
+            if previous {
+                stored.previous_private_key_files = vec![keys.private("stored")];
+            } else {
+                stored.private_key_file = Some(keys.private("stored"));
+            }
+
+            let read = RunnersApart::read(&config);
+
+            let refused = matches!(read, Err(RunKeyError::Stored(_)));
+            assert!(refused, "previous: {previous}, {read:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_to_run_with_the_gateway_s_private_key() {
+        let (_keys, config) = keys_config("gateway");
+
+        let read = runners_key(&config);
+
+        assert!(matches!(read, Err(RunKeyError::Gateway(_))));
     }
 
     #[test]

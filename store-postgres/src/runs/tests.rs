@@ -217,6 +217,23 @@ async fn ends_a_run_no_runner_of_its_key_can_claim(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn counts_the_runs_no_runner_claims(pool: PgPool) {
+    let (runs, asked, _) = queue(&pool).await;
+    ask(&asked, &run_spec("r1", 7)).await.unwrap();
+    runs.claim(&[], &[]).await.unwrap();
+    ask(&asked, &run_spec("r2", 8)).await.unwrap();
+    let just_filed = asked.overdue().await.unwrap();
+    sqlx::query("UPDATE runs SET filed_at = now() - interval '1 hour'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let overdue = asked.overdue().await.unwrap();
+
+    assert_eq!((just_filed, overdue), (0, 1));
+}
+
+#[sqlx::test]
 async fn holds_no_run_ended_without_its_runner(pool: PgPool) {
     let (runs, asked, _) = queue(&pool).await;
     ask(&asked, &run_spec("r1", 7)).await.unwrap();

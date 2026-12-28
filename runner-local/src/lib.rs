@@ -369,8 +369,7 @@ where
 {
     /// A runner whose runs reach their model through `gateway`.
     pub fn new(config: LocalRunnerConfig, engine: E, artifacts: A, gateway: G) -> Self {
-        let base_env = BaseEnv::new(config.identity.clone());
-        let host = Processes::new(config.mise.clone(), base_env);
+        let host = Processes::new(config.mise.clone(), config.identity.clone());
         Self::with_host(config, host, engine, artifacts, gateway)
     }
 }

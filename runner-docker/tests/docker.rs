@@ -334,7 +334,7 @@ async fn sees_the_container_of_another_runner_and_leaves_it(pool: PgPool) {
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn removes_the_container_a_dead_runner_left(pool: PgPool) {
+async fn removes_the_container_of_a_run_another_runner_started(pool: PgPool) {
     let fx = Fixture::new(pool);
     let (dead, other) = (fx.runner("sleep 60").await, fx.runner("echo done").await);
     dead.start(fx.spec("left")).await.unwrap();

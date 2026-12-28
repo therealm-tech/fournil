@@ -44,19 +44,34 @@ pages it concerns explain the design it follows from.
   so.
 - **A stopped runner keeps its mirrors.** Each runner erases those of the repositories no workspace
   attaches any more, a deleted workspace's included, within a minute, but one that never starts
-  again erases none: erase the `runner/cache` directory of its state directory.
+  again erases none, nor the workspaces of the runs it was following when it was killed: erase the `runner`
+  directory of its state directory.
 - **A dead runner's run may go on for a while.** Its pod or container is removed by the next sweep of
   another runner, up to a minute and a half after the death, and its session may be resumed in the
-  meantime: the first one can still call its model, within its budget, until its lease is closed, but its
-  outcome is read by no one. With no other runner, it goes on until one starts, or until the
+  meantime: the first one can still call its model, within its budget, until its lease is closed, but no
+  runner reads its outcome. With no other runner, it goes on until one starts, or until the
   `deadline` of its pod or container.
 - **A run cut off can write after its workspace is deleted.** What a runner that lost the database writes
   of its runs once it reaches it again can outlive the purge.
 - **The runs of `fournil runner` have no broker**: their agents neither read nor post the messages of
   their projects. `fournil standalone` serves them to its own runs alone.
-- **The runner's role is believed about every run.** Whoever holds it can end the runs of every workspace, write
-  a run's manifest and its commits, and read the transcripts and the bundles of all of them: what keeps
-  one runner to its own runs is its code, not the database. The gates of a pull request still stand.
+- **A run's git token reaches more than the run.** It is the connection's own token on GitLab or with a
+  GitHub personal access token, and with a GitHub App a token of an hour for every repository of the
+  installation, with all the app's permissions. No agent gets it, but a runner taken over holds those of
+  the runs it claims, and can act on the forge with them without the publisher. Connect GitHub with an App
+  rather than a personal access token.
+- **The runner's role is believed about every run.** Whoever holds it can end the runs of every workspace,
+  write a run's manifest and its commits, and read the transcripts and the bundles of all of them: what keeps
+  one runner to its own runs is its code, not the database. It can write the approval of a reviewer that never
+  ran, and so have its own commits merged where auto-merge is on: only the forge's rules, the CI and the
+  sensitive paths still stand. It can replace the session another run resumes. It can also set back what a
+  run or a day has spent, which lifts their budgets, or close the lease of every run.
+- **An outage of the database interrupts the runs.** A runner stops them after 15 seconds without an
+  answer, and when the database is still away half a minute later, what each did since its session was last
+  recorded is lost. The next run resumes from there.
+- **A `runner.stop_grace` over ten seconds can have two agents on a ticket.** A runner cut off from the
+  database begins to stop its runs 16 seconds after the last answer, and the scheduler has them resumed
+  after 30.
 - **A puller that reaches no forge keeps its workspaces.** It shows it is alive, so the others do not
   take them: their repositories stay unreachable until it is stopped.
 - **A run that never starts is asked for without end**, and costs no attempt. A ticket that was answered

@@ -1,15 +1,19 @@
 //! Runners of their own, each with its directory and its key alone, on the same database: what one
 //! leaves reaches the others through PostgreSQL and nothing else.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use domain::config::GitIdentity;
 use domain::outcome::{AuthorOutcome, Outcome};
+use domain::ports::PortResult;
 use domain::ports::artifacts::ArtifactStore as _;
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
 use domain::ports::gateway::{Metered, MockModelGateway};
-use domain::run::{CommitId, RunEnd, SessionId};
-use runner_local::{LocalRunner, LocalRunnerConfig};
+use domain::run::{CommitId, RunDirs, RunEnd, SessionId};
+use runner_local::host::{Host, Layout};
+use runner_local::{Directory, Env, Git, HostRunner, LocalRunnerConfig, Processes};
 use store_postgres::artifacts::PgArtifactStore;
 use tokio::runtime::Runtime;
 
@@ -23,6 +27,42 @@ const ENDLESS: &str = "mkdir -p \"$STATE/sessions/s1\"; echo said > \"$STATE/ses
 /// Says what it finds of a session, and that it ran.
 const QUICK: &str = "echo ran >> \"$OUT\"; cat \"$STATE/sessions/s1/t.jsonl\" >> \"$OUT\" 2>/dev/null; \
                      echo needs_input";
+
+/// Processes whose places, like containers, outlive the runner that started them.
+#[derive(Clone)]
+struct Lasting {
+    processes: Processes,
+    places: Arc<Mutex<BTreeSet<RunId>>>,
+}
+
+impl Host for Lasting {
+    type Place = Directory;
+
+    fn dirs(&self, layout: &Layout) -> RunDirs {
+        self.processes.dirs(layout)
+    }
+
+    async fn prepare(
+        &self,
+        git: &Git,
+        layout: &Layout,
+        invocation: Invocation,
+        env: Env,
+    ) -> PortResult<Directory> {
+        self.places.lock().unwrap().insert(layout.run.clone());
+        self.processes.prepare(git, layout, invocation, env).await
+    }
+
+    fn places(&self) -> impl Future<Output = PortResult<Vec<RunId>>> + Send {
+        let places = self.places.lock().unwrap().iter().cloned().collect();
+        std::future::ready(Ok(places))
+    }
+
+    fn discard(&self, run: &RunId) -> impl Future<Output = PortResult<()>> + Send {
+        self.places.lock().unwrap().remove(run);
+        std::future::ready(Ok(()))
+    }
+}
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
@@ -100,6 +140,8 @@ struct Factory {
     key: OpeningKey,
     asked: SealedRuns,
     artifacts: PgArtifactStore,
+    /// What every replica starts its runs on, as a Docker host.
+    host: Lasting,
 }
 
 /// A runner in a runtime of its own, whose end is that of a killed process: nothing it had
@@ -137,6 +179,10 @@ impl Factory {
         Self {
             asked: Runs::new(scheduler.clone()).sealed_to(key.sealing_key().clone()),
             artifacts: PgArtifactStore::new(scheduler),
+            host: Lasting {
+                processes: Processes::new("mise".into(), GitIdentity::default()),
+                places: Arc::default(),
+            },
             pool,
             dir,
             base,
@@ -149,12 +195,12 @@ impl Factory {
         let mut config = LocalRunnerConfig::new(self.dir.path().join(name));
         config.stop_grace = Duration::from_millis(200);
         let engine = engine(script, self.dir.path().join("out"));
-        let (pool, key) = (self.pool.clone(), self.key.clone());
+        let (pool, key, host) = (self.pool.clone(), self.key.clone(), self.host.clone());
         let runtime = Runtime::new().unwrap();
         runtime.spawn(async move {
             let pool = as_component(&pool, Component::Runner).await;
             let artifacts = PgArtifactStore::new(pool.clone());
-            let runner = LocalRunner::new(config, engine, artifacts, gateway());
+            let runner = HostRunner::with_host(config, host, engine, artifacts, gateway());
             let runs = Runs::new(pool.clone()).held_with(key);
             serve(
                 &runs,
@@ -229,7 +275,9 @@ impl Factory {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn a_run_whose_runner_is_killed_is_interrupted_and_resumed_by_another(pool: PgPool) {
+async fn a_run_whose_runner_is_killed_is_interrupted_cleaned_up_and_resumed_by_another(
+    pool: PgPool,
+) {
     let factory = Factory::new(pool).await;
     let first = factory.replica("first", ENDLESS);
     factory.ask("r1", 7, None).await;
@@ -237,12 +285,15 @@ async fn a_run_whose_runner_is_killed_is_interrupted_and_resumed_by_another(pool
     factory.until_session_is_stored("r1").await;
 
     first.kill();
+    let left = factory.host.places().await.unwrap();
     factory.end_abandoned().await;
     let interrupted = factory.until("r1", |run| run.ended).await;
     let _second = factory.replica("second", QUICK);
     factory.ask("r2", 7, Some("s1")).await;
     let resumed = factory.until("r2", |run| run.ended).await;
 
+    assert_eq!(left, [RunId("r1".into())]);
+    assert!(!factory.host.places().await.unwrap().contains(&left[0]));
     assert_eq!(interrupted.failure, None);
     assert_eq!(factory.end("r1").await, None);
     assert_eq!(resumed.failure, None);

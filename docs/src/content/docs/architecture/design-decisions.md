@@ -291,13 +291,14 @@ would draw no boundary the firewall does not already draw.
 ## The runner is the process that holds the least it can
 
 Whoever starts containers or pods holds a powerful right: a Docker socket is close to root on its host. `fournil runner` puts that right in a
-process that nothing calls, no agent reaches, and that has no key of a stored credential: taken over, it gives the tokens of
-its runs, not the forges nor the models of every workspace. It takes its work from the database, as the
+process that nothing calls, no agent reaches, and that has no key of a stored credential: taken over, it gives the git tokens of
+the runs it claims, not the models nor the forges of the workspaces that run nothing. It takes its work from the database, as the
 other components do, so nothing has to find it, and adding a runner is starting one.
 
 A lease per run, rather than a lock per runner, lets several runners share the runs and one that dies
 lose only its own. The scheduler judges the silence, on the database's clock, because it alone may ask
-for the run that resumes the session. A runner that cannot renew stops first, at half that time, so that two agents do not work on the ticket at once.
+for the run that resumes the session. A runner that cannot renew stops first, at half that time, which leaves its
+engines the time to stop before another agent works on the ticket.
 
 A runner shares no volume with another: the mirrors are caches each makes for itself, and a session is in the
 artifact store. Sharing them would tie the runners to one machine, or to a file system whose locks

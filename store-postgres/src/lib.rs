@@ -39,6 +39,7 @@ pub mod workspaces;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use domain::config::{Component, DatabaseConfig};
 use serde_json::Value;
@@ -394,6 +395,21 @@ async fn connect(options: PgConnectOptions) -> Result<PgPool, DatabaseError> {
         .connect_with(options)
         .await
         .map_err(|source| DatabaseError::Connect { user, source })
+}
+
+/// A pool of its own, connected as `pool` is once it is used, of `connections` at most, each
+/// statement of which the server ends after `limit`, and each transaction idle that long.
+pub(crate) fn pool_apart(pool: &PgPool, connections: u32, limit: Duration) -> PgPool {
+    let limit_ms = limit.as_millis().to_string();
+    let options = (*pool.connect_options()).clone().options([
+        ("statement_timeout", limit_ms.as_str()),
+        ("lock_timeout", limit_ms.as_str()),
+        ("idle_in_transaction_session_timeout", limit_ms.as_str()),
+    ]);
+    PgPoolOptions::new()
+        .max_connections(connections)
+        .acquire_timeout(limit)
+        .connect_lazy_with(options)
 }
 
 fn connect_options(

@@ -13,7 +13,7 @@ use std::time::Duration;
 use domain::budget::{Tokens, Usage};
 use domain::ports::gateway::{Metered, SharedDay};
 use domain::run::Usd;
-use sqlx::postgres::{PgListener, PgPoolOptions};
+use sqlx::postgres::PgListener;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -205,17 +205,8 @@ impl Leases {
     /// long: one whose client vanished would otherwise lock its rows until TCP gives up on it.
     #[must_use]
     pub fn apart(&self, connections: u32, limit: Duration) -> Self {
-        let limit_ms = limit.as_millis().to_string();
-        let options = (*self.pool.connect_options()).clone().options([
-            ("statement_timeout", limit_ms.as_str()),
-            ("lock_timeout", limit_ms.as_str()),
-            ("idle_in_transaction_session_timeout", limit_ms.as_str()),
-        ]);
         Self {
-            pool: PgPoolOptions::new()
-                .max_connections(connections)
-                .acquire_timeout(limit)
-                .connect_lazy_with(options),
+            pool: crate::pool_apart(&self.pool, connections, limit),
         }
     }
 

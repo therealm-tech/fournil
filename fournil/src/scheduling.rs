@@ -325,6 +325,14 @@ async fn end_abandoned(asked: &SealedRuns) {
     if let Err(error) = asked.end_abandoned().await {
         warn!(%error, "cannot end the runs no runner follows");
     }
+    match asked.overdue().await {
+        Ok(0) => {}
+        Ok(runs) => warn!(
+            runs,
+            "no runner has claimed these runs for five minutes: is one up, with the private key of `runner.public_key_file`?"
+        ),
+        Err(error) => warn!(%error, "cannot count the runs that wait for a runner"),
+    }
 }
 
 /// What asks the forges about the connections themselves: the repositories each reaches, and whether

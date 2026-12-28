@@ -33,6 +33,9 @@ pub const BEAT: Duration = Duration::from_secs(5);
 /// How long a runner may be silent on a run before the run is ended without it.
 pub const PATIENCE: Duration = Duration::from_secs(30);
 
+/// How long a run may wait for a runner before it looks like none can claim it.
+pub const OVERDUE: Duration = Duration::from_mins(5);
+
 #[derive(Debug, thiserror::Error)]
 enum SpecError {
     #[error(transparent)]
@@ -54,6 +57,9 @@ pub struct Runs {
 #[derive(Debug, Clone)]
 pub struct HeldRuns {
     pool: PgPool,
+    /// For the renewals alone: they wait behind no other work of the process, which would stop
+    /// runs that go well.
+    renewals: PgPool,
     key: OpeningKey,
     runner: Uuid,
 }
@@ -136,6 +142,7 @@ impl Runs {
     pub fn held_with(&self, key: OpeningKey) -> HeldRuns {
         HeldRuns {
             pool: self.pool.clone(),
+            renewals: crate::pool_apart(&self.pool, 1, BEAT),
             key,
             runner: Uuid::now_v7(),
         }
@@ -203,7 +210,7 @@ impl HeldRuns {
         let held: Vec<(String, bool)> = sqlx::query_as(include_str!("../queries/runs/renew.sql"))
             .bind(ids(runs))
             .bind(self.runner)
-            .fetch_all(&self.pool)
+            .fetch_all(&self.renewals)
             .await?;
         Ok(held
             .into_iter()
@@ -280,6 +287,21 @@ impl SealedRuns {
             .map_err(unavailable)?;
         self.runs.notify().await;
         Ok(())
+    }
+
+    /// How many runs have waited for a runner of this key for more than [`OVERDUE`].
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn overdue(&self) -> StoreResult<i64> {
+        Ok(
+            sqlx::query_scalar(include_str!("../queries/runs/overdue.sql"))
+                .bind(self.key.to_bytes())
+                .bind(OVERDUE.as_secs_f64())
+                .fetch_one(&self.runs.pool)
+                .await?,
+        )
     }
 
     /// Ends the runs nobody follows, which only the holder of the instance lock may do: those a

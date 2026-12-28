@@ -183,10 +183,12 @@ The runner then records there that the run started, that it ended, or why it nev
   renewed for 30 seconds: their runner died, or the answer to its claim was lost. Such a run is
   `interrupted`, and its session is resumed by the next one.
 - **A runner cut off stops its runs before that.** One the database has not answered for 15 seconds
-  interrupts them itself, ten seconds later at most, before the scheduler has them resumed. It also
+  interrupts them itself, before the scheduler has them resumed. It also
   interrupts a run it finds ended without it.
 - **A run asked of runners that are gone ends**: the public key of a row tells whom it was sealed to,
   and before each tick the scheduler ends those no runner claimed whose key is not the one it seals to.
+- **A run no runner claims waits.** After five minutes, the scheduler warns of it at each tick: no
+  runner is up, or those that are have another private key.
 
 ## The runners
 
@@ -196,7 +198,8 @@ runners: a session is resumed from the artifact store, on whichever runner claim
 
 What it holds is what it takes to start a run: the engine's socket or the right to create pods, exec in
 them and create their Secrets in the runs' namespace, and the private key that opens the runs asked for,
-each with its own git token, gateway token and URL. It is given no key of a model provider, of a forge
+each with its gateway token and URL and its git token, which
+[reaches more than the run](/security/limitations/). It is given no key of a model provider, of a forge
 connection nor of the model gateway, and its [database role](#database-roles) reads none of their
 credentials, sealed or not.
 

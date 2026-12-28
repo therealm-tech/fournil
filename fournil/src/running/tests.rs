@@ -260,14 +260,17 @@ fn followed() -> (Following, CancellationToken) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn lets_a_run_go_before_the_scheduler_ends_it_when_the_database_is_silent() {
+async fn stops_a_run_before_the_scheduler_ends_it_when_the_database_is_silent() {
     let (following, lost) = followed();
+    let since = Instant::now();
 
-    tokio::time::advance(LET_GO).await;
-    following.let_go();
+    tokio::select! {
+        never = let_go(&following) => match never {},
+        () = lost.cancelled() => {}
+    }
 
-    assert!(lost.is_cancelled());
-    assert!(LET_GO + BEAT + ANSWER < PATIENCE);
+    let stop_grace = domain::config::RunnerConfig::default().stop_grace;
+    assert!(since.elapsed() + stop_grace < PATIENCE);
 }
 
 #[tokio::test(start_paused = true)]

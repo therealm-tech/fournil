@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use domain::config::GitIdentity;
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
 use domain::run::{CommitId, RunDirs, RunId};
@@ -47,8 +48,13 @@ pub struct Processes {
 }
 
 impl Processes {
-    pub(crate) fn new(mise: PathBuf, base_env: BaseEnv) -> Self {
-        Self { mise, base_env }
+    /// Processes with the tools `mise` installs, whose commits are from `identity`.
+    #[must_use]
+    pub fn new(mise: PathBuf, identity: GitIdentity) -> Self {
+        Self {
+            mise,
+            base_env: BaseEnv::new(identity),
+        }
     }
 
     /// Installs the tools of the workspace's mise configuration, with no more than the agent

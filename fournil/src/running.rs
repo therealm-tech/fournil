@@ -37,9 +37,11 @@ const RETRY: Duration = Duration::from_secs(5);
 
 /// How long the database has to answer that this runner still holds its runs.
 const ANSWER: Duration = Duration::from_secs(5);
-/// How long a run goes on without that answer: past it, this runner stops the run before the
-/// scheduler takes it for abandoned and resumes its session elsewhere.
+/// How long a run goes on without that answer: past it, this runner stops the run, which takes
+/// `stop_grace` more, before the scheduler takes it for abandoned and resumes its session elsewhere.
 const LET_GO: Duration = PATIENCE.checked_div(2).expect("two is not zero");
+/// How often a run held for too long without an answer is looked for.
+const LOOK: Duration = Duration::from_secs(1);
 
 /// How often the containers and the mirrors nobody needs are looked for.
 const SWEEP: Duration = Duration::from_mins(1);
@@ -173,6 +175,7 @@ pub async fn serve<R: Runner + 'static>(
     tokio::select! {
         worked = work(runs, &runner, &following, &woken, shutdown) => worked,
         never = hold(runs, &following, &woken) => match never {},
+        never = let_go(&following) => match never {},
         never = sweep(runs, repositories, &*runner) => match never {},
     }
 }
@@ -196,7 +199,12 @@ async fn work<R: Runner + 'static>(
             && let Some(full) = starts.full()
         {
             let held_at = Instant::now();
-            match runs.claim(&full, &served).await {
+            // One that answers too late leaves a run nobody renews, which the scheduler ends.
+            let claimed = tokio::select! {
+                claimed = answered(runs.claim(&full, &served)) => claimed,
+                () = shutdown.cancelled() => break,
+            };
+            match claimed {
                 Ok(Some(spec)) => {
                     let ends = Ends {
                         stop: CancellationToken::new(),
@@ -220,7 +228,7 @@ async fn work<R: Runner + 'static>(
                 }
                 Ok(None) => break,
                 Err(error) => {
-                    warn!(%error, "cannot read the runs to start");
+                    warn!(error, "cannot read the runs to start");
                     break;
                 }
             }
@@ -244,6 +252,15 @@ async fn work<R: Runner + 'static>(
     Ok(())
 }
 
+/// What the database answers within [`ANSWER`], or why it did not: a connection cut without a word
+/// would keep a loop waiting for ever.
+async fn answered<T>(question: impl Future<Output = StoreResult<T>>) -> Result<T, String> {
+    match tokio::time::timeout(ANSWER, question).await {
+        Ok(answer) => answer.map_err(|error| error.to_string()),
+        Err(_) => Err("the database takes too long to answer".to_owned()),
+    }
+}
+
 /// Shows the database that this runner still follows its runs, and stops those it says are no
 /// longer wanted, or no longer this runner's.
 async fn hold(runs: &HeldRuns, following: &Following, woken: &Notify) -> Infallible {
@@ -251,12 +268,10 @@ async fn hold(runs: &HeldRuns, following: &Following, woken: &Notify) -> Infalli
         let asked = following.runs();
         if !asked.is_empty() {
             let at = Instant::now();
-            match tokio::time::timeout(ANSWER, runs.renew(&asked)).await {
-                Ok(Ok(held)) => following.renewed(&asked, &held, at),
-                Ok(Err(error)) => warn!(%error, "cannot show that the runs are still followed"),
-                Err(_) => warn!("the database takes too long to answer that the runs are followed"),
+            match answered(runs.renew(&asked)).await {
+                Ok(held) => following.renewed(&asked, &held, at),
+                Err(error) => warn!(error, "cannot show that the runs are still followed"),
             }
-            following.let_go();
         }
         tokio::select! {
             () = tokio::time::sleep(BEAT) => {}
@@ -265,18 +280,26 @@ async fn hold(runs: &HeldRuns, following: &Following, woken: &Notify) -> Infalli
     }
 }
 
+/// Stops the runs held for too long without an answer, even while one is waited for.
+async fn let_go(following: &Following) -> Infallible {
+    loop {
+        tokio::time::sleep(LOOK).await;
+        following.let_go();
+    }
+}
+
 async fn sweep(runs: &HeldRuns, repositories: &Repositories, runner: &impl Runner) -> Infallible {
     loop {
         if let Err(error) = discard(runs, runner).await {
             warn!(error, "cannot remove what the runs nobody follows left");
         }
-        match repositories.attached().await {
+        match answered(repositories.attached()).await {
             Ok(attached) => {
                 if let Err(error) = runner.keep_mirrors(&attached).await {
                     warn!(%error, "cannot list the runner's mirrors");
                 }
             }
-            Err(error) => warn!(%error, "cannot read the repositories the workspaces attach"),
+            Err(error) => warn!(error, "cannot read the repositories the workspaces attach"),
         }
         tokio::time::sleep(SWEEP).await;
     }
@@ -289,7 +312,7 @@ async fn discard(runs: &HeldRuns, runner: &impl Runner) -> Result<(), String> {
     if unfollowed.is_empty() {
         return Ok(());
     }
-    let live = runs.live(&unfollowed).await.map_err(|e| e.to_string())?;
+    let live = answered(runs.live(&unfollowed)).await?;
     for run in unfollowed.iter().filter(|run| !live.contains(run)) {
         match runner.discard(run).await {
             Ok(()) => info!(%run, "removed what a run nobody follows left"),

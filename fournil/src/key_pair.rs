@@ -6,7 +6,7 @@ use store_postgres::credentials::{KeyError, OpeningKey};
 
 #[derive(Debug, clap::Args)]
 pub struct Args {
-    /// Where to write the private key, which `fournil standalone` opens the credentials with
+    /// Where to write the private key, which the scheduler opens the credentials with
     #[arg(long, env = "FOURNIL_KEY_PAIR_PRIVATE_KEY_FILE")]
     pub private_key_file: PathBuf,
     /// Where to write the public key, which `fournil ui` seals the credentials to

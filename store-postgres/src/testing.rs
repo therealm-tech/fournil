@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use domain::config::{Component, DatabaseConfig, RoleConfig};
 use domain::event::RunStarted;
+use domain::observation::{Snapshot, TicketRecord};
 use domain::outcome::Role;
 use domain::ports::gateway::GatewayAccess;
 use domain::repo::RepoRef;
@@ -28,8 +29,11 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
+use crate::observations::Observations;
+use crate::pullers::Share;
 use crate::repositories::Repositories;
 use crate::roles;
+use crate::snapshots::Snapshots;
 
 /// A pool on `pool`'s database whose sessions act as `fournil_test_<component>`, granted that
 /// component's tables.
@@ -256,4 +260,28 @@ pub fn announcement(spec: &RunSpec) -> RunStarted {
         budget_id: None,
         title: Some("Add a file".into()),
     }
+}
+
+/// Keeps `pass` as a puller of its own would, alone with every workspace, then leaves.
+pub async fn keep_pass(pool: &PgPool, snapshots: &Snapshots, pass: &Snapshot) {
+    let share = Share::new(pool.clone());
+    share.take().await.unwrap();
+    let kept = snapshots.keep(&share, pass).await.unwrap();
+    share.leave().await.unwrap();
+    assert!(kept, "the puller was taken for dead");
+}
+
+/// Keeps `records` as a puller of its own would, alone with every workspace, then leaves.
+pub async fn record_pass(
+    pool: &PgPool,
+    observations: &Observations,
+    at: Timestamp,
+    records: &[TicketRecord],
+    gone: &[TicketId],
+) {
+    let share = Share::new(pool.clone());
+    share.take().await.unwrap();
+    let kept = observations.record(&share, at, records, gone).await;
+    share.leave().await.unwrap();
+    assert!(kept.unwrap(), "the puller was taken for dead");
 }

@@ -124,8 +124,8 @@ resets the count anyway, so moving a repository frees nothing a maintainer could
 ## Deleting a workspace
 
 Deleting a workspace records, in the transaction that deletes it, one row of `repository_purges` per
-stay of a repository in it: the repository, and when the stay began and ended. `fournil standalone`
-takes the pending purges before each pass
+stay of a repository in it: the repository, and when the stay began and ended. The scheduler
+takes the pending purges before each tick
 ([fournil/src/purge.rs](https://github.com/therealm-tech/fournil/blob/main/fournil/src/purge.rs)):
 it cancels the workspace's runs still going, on any repository since each may copy the mirror of
 this one, and leaves the rest to a later pass until they ended; then it erases from the database each

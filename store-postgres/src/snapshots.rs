@@ -3,7 +3,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 use domain::event::Cause;
 use domain::observation::{RepositoryObservation, Snapshot};
@@ -15,6 +15,7 @@ use sqlx::types::time::OffsetDateTime;
 use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::accounts::{StoreResult, offset, timestamp};
+use crate::pullers::Share;
 use crate::wakeups::Wakeups;
 use crate::{size, storable};
 
@@ -63,34 +64,32 @@ impl Snapshots {
         Ok(timestamp(now))
     }
 
-    /// Keeps `snapshot` in place of the earlier one, then wakes who listens. A repository no
-    /// workspace holds keeps the ids of its tracked tickets alone, so that removing a label
-    /// still stops a run left going there. One the database refuses is kept as unreachable:
-    /// what a stranger wrote on its issues holds back no other.
+    /// Keeps `snapshot` over what was kept of its repositories, then wakes who listens. Those
+    /// `share` no longer holds are left out, which another puller reads or no workspace manages.
+    /// One the database refuses is kept as unreachable: what a stranger wrote on its issues holds
+    /// back no other.
+    ///
+    /// Returns whether the puller was still one of those that share the workspaces: nothing is kept
+    /// otherwise.
     ///
     /// # Errors
     ///
     /// The database's: the earlier snapshot stays then.
-    pub async fn keep(&self, snapshot: &Snapshot) -> StoreResult<()> {
+    pub async fn keep(&self, share: &Share, snapshot: &Snapshot) -> StoreResult<bool> {
         let cause = document(&snapshot.cause)?;
+        let read = snapshot.repositories.iter().map(|r| &r.repo);
+        let read: Vec<_> = read.chain(&snapshot.unreachable).cloned().collect();
         let mut tx = self.pool.begin().await?;
-        let held: BTreeSet<RepoRef> =
-            sqlx::query_as::<_, (String, String)>(include_str!("../queries/snapshots/held.sql"))
-                .fetch_all(&mut *tx)
-                .await?
-                .iter()
-                .map(|(forge, path)| RepoRef::new(forge, path))
-                .collect();
-        sqlx::query(include_str!("../queries/snapshots/clear.sql"))
-            .execute(&mut *tx)
-            .await?;
+        let Some(mine) = share.hold(&mut tx, &read).await? else {
+            return Ok(false);
+        };
         for observed in &snapshot.repositories {
             let repo = &observed.repo;
-            let observation = if held.contains(repo) {
-                document(observed)?
-            } else {
-                document(&without_text(observed))?
-            };
+            if !mine.contains(repo) {
+                tracing::debug!(%repo, "the puller holds the repository no more, leaving it out");
+                continue;
+            }
+            let observation = document(observed)?;
             let size = size(&observation)?;
             let fits = size <= self.max_document;
             if !fits {
@@ -103,7 +102,7 @@ impl Snapshots {
                 cause: &cause,
                 observation: fits.then_some(observation),
             };
-            match row.insert(&mut savepoint).await {
+            match row.upsert(&mut savepoint).await {
                 Ok(()) => savepoint.commit().await?,
                 Err(error @ sqlx::Error::Database(_)) => {
                     tracing::warn!(%repo, %error, "the database refuses what the repository holds, its tickets wait");
@@ -112,20 +111,20 @@ impl Snapshots {
                         observation: None,
                         ..row
                     }
-                    .insert(&mut tx)
+                    .upsert(&mut tx)
                     .await?;
                 }
                 Err(error) => return Err(error.into()),
             }
         }
-        for repo in &snapshot.unreachable {
+        for repo in snapshot.unreachable.iter().filter(|r| mine.contains(*r)) {
             Row {
                 repo,
                 snapshot,
                 cause: &cause,
                 observation: None,
             }
-            .insert(&mut tx)
+            .upsert(&mut tx)
             .await?;
         }
         tx.commit().await?;
@@ -143,17 +142,29 @@ impl Snapshots {
             unreachable = snapshot.unreachable.len(),
             "snapshot kept"
         );
-        Ok(())
+        Ok(true)
     }
 
-    /// The snapshots whose pass started after `after`, oldest first, one per pass.
+    /// What the pullers kept of each repository since the date `seen` gives it, or since `start`
+    /// for the others, by the start of the pass that read it: one snapshot per pass, oldest
+    /// first.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn after(&self, after: Timestamp) -> StoreResult<Vec<Snapshot>> {
+    pub async fn after(
+        &self,
+        start: Timestamp,
+        seen: &BTreeMap<RepoRef, Timestamp>,
+    ) -> StoreResult<Vec<Snapshot>> {
+        let forges: Vec<_> = seen.keys().map(|repo| repo.forge.0.clone()).collect();
+        let paths: Vec<_> = seen.keys().map(|repo| repo.path.clone()).collect();
+        let dates: Vec<_> = seen.values().copied().map(offset).collect();
         let rows: Vec<SnapshotRow> = sqlx::query_as(include_str!("../queries/snapshots/after.sql"))
-            .bind(offset(after))
+            .bind(offset(start))
+            .bind(forges)
+            .bind(paths)
+            .bind(dates)
             .fetch_all(&self.pool)
             .await?;
         let mut snapshots: Vec<Snapshot> = Vec::new();
@@ -211,7 +222,7 @@ struct Row<'a> {
 }
 
 impl Row<'_> {
-    async fn insert(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+    async fn upsert(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
         sqlx::query(include_str!("../queries/snapshots/keep.sql"))
             .bind(&self.repo.forge.0)
             .bind(&self.repo.path)
@@ -225,15 +236,6 @@ impl Row<'_> {
 }
 
 /// `observed` with every tracked ticket named and none described.
-fn without_text(observed: &RepositoryObservation) -> RepositoryObservation {
-    let described = observed.tickets.iter().map(|t| t.issue.ticket.clone());
-    RepositoryObservation {
-        repo: observed.repo.clone(),
-        tickets: Vec::new(),
-        unreadable: described.chain(observed.unreadable.clone()).collect(),
-    }
-}
-
 fn document(value: &impl Serialize) -> Result<Value, sqlx::Error> {
     serde_json::to_value(value)
         .map(storable)

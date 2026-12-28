@@ -56,23 +56,23 @@ with HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) in its base mode,
 DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and AES-256-GCM, to the public key of
 `model_providers.public_key_file`: each seal draws an ephemeral key from the OS, and the info
 `fournil model credentials v2` keeps it apart from any other use of the key pair. The web UI is
-given only the public key, which seals and opens nothing; the loop of `fournil standalone` holds
+given only the public key, which seals and opens nothing; the scheduler holds
 the private key, which alone opens. A row keeps the public key its credential is sealed to beside the
 encapsulated key and the ciphertext. The associated data binds the ciphertext to its row and to
 where it goes: `fournil-provider`, the workspace's id, the provider's id, its kind and its base
 URL, so a ciphertext copied to another row or workspace, or left on a row whose kind or base URL
-changed, does not open. `fournil standalone` opens a credential with the kind and base URL it reads
+changed, does not open. The scheduler opens a credential with the kind and base URL it reads
 in the same query, and the run reaches its provider with those. Without the public key file, the
 web UI starts and every change to a provider answers 409 `no-credentials-key`; a file that holds
 no X25519 public key in PEM, or a low-order point that seals nothing, stops it at start-up.
 [Design decisions](/architecture/design-decisions/#credentials-are-sealed-to-a-public-key) say why.
 
-Before each tick, `fournil standalone` seals again to its current public key every credential
+Before each tick, the scheduler seals again to its current public key every credential
 sealed otherwise, which it opens with a key of `previous_private_key_files`, or with the symmetric
 key of `legacy_key_file` under AES-256-GCM, derived with HKDF-SHA256 and the info
 `fournil model credentials v1`. Only a row still holding what it read changes, so a credential
 replaced meanwhile keeps its replacement. One that no configured key opens stays as it is, and
-`fournil standalone` logs it once. [Deploy Fournil](/operate/deploy/#rotating-the-credentials-key-pair)
+the scheduler logs it once. [Deploy Fournil](/operate/deploy/#rotating-the-credentials-key-pair)
 gives the steps of a rotation.
 
 ## Models and prices

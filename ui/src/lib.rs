@@ -195,7 +195,7 @@ fn app(state: AppState, cors: Option<CorsLayer>) -> axum::Router {
 
 /// Serves the UI and its API until `shutdown` completes: writes the configuration's super
 /// admin to `accounts`, reads the Anthropic models of `catalogue` once, indexes the event log
-/// of the database, follows it, and follows there what `fournil standalone` reads of the forges.
+/// of the database, follows it, and follows there what the puller reads of the forges.
 ///
 /// # Errors
 ///

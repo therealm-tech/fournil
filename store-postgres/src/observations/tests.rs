@@ -6,7 +6,7 @@ use uuid::Uuid;
 use super::*;
 use crate::accounts::Accounts;
 use crate::repositories::Repositories;
-use crate::testing::{as_component, attach};
+use crate::testing::{as_component, attach, record_pass};
 use crate::workspaces::Workspaces;
 
 const HASH: &str =
@@ -83,11 +83,7 @@ fn merged(path: &str, issue: u64) -> TicketRecord {
 async fn gives_the_web_ui_what_the_scheduler_kept(pool: PgPool) {
     acme(&pool).await;
     let records = [running("acme/shop", 1), merged("acme/shop", 2)];
-    observations(&pool)
-        .await
-        .record(at(5), &records, &[])
-        .await
-        .unwrap();
+    record_pass(&pool, &observations(&pool).await, at(5), &records, &[]).await;
     let ui = Observations::new(as_component(&pool, Component::Ui).await);
 
     let mut kept = ui.all().await.unwrap();
@@ -101,15 +97,9 @@ async fn gives_the_web_ui_what_the_scheduler_kept(pool: PgPool) {
 async fn puts_a_later_record_over_the_earlier_one(pool: PgPool) {
     acme(&pool).await;
     let observations = observations(&pool).await;
-    observations
-        .record(at(5), &[running("acme/shop", 1)], &[])
-        .await
-        .unwrap();
+    record_pass(&pool, &observations, at(5), &[running("acme/shop", 1)], &[]).await;
 
-    observations
-        .record(at(6), &[merged("acme/shop", 1)], &[])
-        .await
-        .unwrap();
+    record_pass(&pool, &observations, at(6), &[merged("acme/shop", 1)], &[]).await;
 
     let kept = observations.all().await.unwrap();
     assert_eq!(
@@ -130,7 +120,7 @@ async fn follows_a_closed_ticket_only_while_the_forge_tracks_it_again(pool: PgPo
         merged("acme/shop", 2),
         merged("acme/shop", 3),
     ];
-    observations.record(at(5), &records, &[]).await.unwrap();
+    record_pass(&pool, &observations, at(5), &records, &[]).await;
 
     let known = observations.known(&[ticket("acme/shop", 3)]).await;
 
@@ -148,10 +138,14 @@ async fn keeps_nothing_of_a_repository_no_workspace_holds(pool: PgPool) {
     acme(&pool).await;
     let observations = observations(&pool).await;
 
-    observations
-        .record(at(5), &[running("acme/secret", 1)], &[])
-        .await
-        .unwrap();
+    record_pass(
+        &pool,
+        &observations,
+        at(5),
+        &[running("acme/secret", 1)],
+        &[],
+    )
+    .await;
 
     assert_eq!(observations.all().await.unwrap(), []);
 }
@@ -160,16 +154,13 @@ async fn keeps_nothing_of_a_repository_no_workspace_holds(pool: PgPool) {
 async fn forgets_the_tickets_of_a_deleted_workspace_at_the_next_pass(pool: PgPool) {
     let acme = acme(&pool).await;
     let observations = observations(&pool).await;
-    observations
-        .record(at(5), &[running("acme/shop", 1)], &[])
-        .await
-        .unwrap();
+    record_pass(&pool, &observations, at(5), &[running("acme/shop", 1)], &[]).await;
     Workspaces::new(pool.clone())
         .delete(acme, at(6))
         .await
         .unwrap();
 
-    observations.record(at(7), &[], &[]).await.unwrap();
+    record_pass(&pool, &observations, at(7), &[], &[]).await;
 
     assert_eq!(observations.all().await.unwrap(), []);
 }
@@ -178,16 +169,13 @@ async fn forgets_the_tickets_of_a_deleted_workspace_at_the_next_pass(pool: PgPoo
 async fn forgets_the_tickets_of_a_detached_repository_at_the_next_pass(pool: PgPool) {
     let acme = acme(&pool).await;
     let observations = observations(&pool).await;
-    observations
-        .record(at(5), &[running("acme/shop", 1)], &[])
-        .await
-        .unwrap();
+    record_pass(&pool, &observations, at(5), &[running("acme/shop", 1)], &[]).await;
     Repositories::new(pool.clone())
         .detach(acme, &RepoRef::new("github.com", "acme/shop"), at(6))
         .await
         .unwrap();
 
-    observations.record(at(7), &[], &[]).await.unwrap();
+    record_pass(&pool, &observations, at(7), &[], &[]).await;
 
     assert_eq!(observations.all().await.unwrap(), []);
 }
@@ -197,12 +185,9 @@ async fn removes_a_ticket_gone_from_its_forge(pool: PgPool) {
     acme(&pool).await;
     let observations = observations(&pool).await;
     let records = [running("acme/shop", 1), running("acme/shop", 2)];
-    observations.record(at(5), &records, &[]).await.unwrap();
+    record_pass(&pool, &observations, at(5), &records, &[]).await;
 
-    observations
-        .record(at(6), &[], &[ticket("acme/shop", 1)])
-        .await
-        .unwrap();
+    record_pass(&pool, &observations, at(6), &[], &[ticket("acme/shop", 1)]).await;
 
     let kept = observations.all().await.unwrap();
     assert_eq!(kept.len(), 1);
@@ -220,7 +205,7 @@ async fn keeps_a_ticket_whose_texts_hold_a_nul(pool: PgPool) {
     tracked.profiles = vec!["fa\0st".into()];
     tracked.depends_on = vec![ticket("ac\0me/shop", 7)];
 
-    observations.record(at(5), &[odd], &[]).await.unwrap();
+    record_pass(&pool, &observations, at(5), &[odd], &[]).await;
 
     let kept = observations.all().await.unwrap();
     assert_eq!(kept[0].record.title, "Add\u{FFFD}a cart");
@@ -230,10 +215,7 @@ async fn keeps_a_ticket_whose_texts_hold_a_nul(pool: PgPool) {
 async fn hands_nothing_a_former_holder_left_over_to_the_next_pass(pool: PgPool) {
     let acme = acme(&pool).await;
     let observations = observations(&pool).await;
-    observations
-        .record(at(5), &[running("acme/shop", 1)], &[])
-        .await
-        .unwrap();
+    record_pass(&pool, &observations, at(5), &[running("acme/shop", 1)], &[]).await;
     Repositories::new(pool.clone())
         .detach(acme, &RepoRef::new("github.com", "acme/shop"), at(6))
         .await
@@ -250,4 +232,26 @@ async fn hands_nothing_a_former_holder_left_over_to_the_next_pass(pool: PgPool) 
     let known = observations.known(&[ticket("acme/shop", 1)]).await.unwrap();
 
     assert_eq!(known, []);
+}
+
+#[sqlx::test]
+async fn leaves_out_what_a_puller_taken_for_dead_read(pool: PgPool) {
+    acme(&pool).await;
+    let observations = observations(&pool).await;
+    let dead = Share::new(pool.clone());
+    dead.take().await.unwrap();
+    dead.leave().await.unwrap();
+    record_pass(&pool, &observations, at(6), &[merged("acme/shop", 1)], &[]).await;
+
+    let kept = observations
+        .record(&dead, at(5), &[running("acme/shop", 1)], &[])
+        .await;
+
+    assert!(!kept.unwrap());
+    let record = merged("acme/shop", 1);
+    assert_eq!(
+        observations.all().await.unwrap(),
+        [Observed { at: at(6), record }]
+    );
+    assert_eq!(observations.last_pass().await.unwrap(), Some(at(6)));
 }

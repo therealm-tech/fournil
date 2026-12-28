@@ -1,1 +1,0 @@
-DELETE FROM repository_snapshots

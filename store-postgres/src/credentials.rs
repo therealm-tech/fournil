@@ -408,7 +408,7 @@ impl OpeningKey {
     }
 }
 
-/// The keys `fournil standalone` opens credentials with: the current private key, the previous ones
+/// The keys the scheduler opens credentials with: the current private key, the previous ones
 /// of a rotation, and the symmetric key. Only the current key's public key seals.
 #[derive(Debug, Clone)]
 pub struct Keyring {

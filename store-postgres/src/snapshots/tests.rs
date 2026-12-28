@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::accounts::Accounts;
-use crate::testing::{as_component, attach};
+use crate::testing::{as_component, attach, keep_pass};
 use crate::workspaces::Workspaces;
 
 const HASH: &str =
@@ -88,15 +88,23 @@ fn taken(minute: i64, repositories: Vec<RepositoryObservation>) -> Snapshot {
     }
 }
 
+/// `pass`, had it read `repositories` alone.
+fn taken_as(pass: &Snapshot, repositories: Vec<RepositoryObservation>) -> Snapshot {
+    Snapshot {
+        repositories,
+        ..pass.clone()
+    }
+}
+
 #[sqlx::test]
 async fn gives_back_the_pass_it_kept(pool: PgPool) {
     acme(&pool).await;
     let snapshots = snapshots(&pool).await;
     let mut pass = taken(5, vec![read(shop(), "In euros.")]);
     pass.unreachable = vec![billing()];
-    snapshots.keep(&pass).await.unwrap();
+    keep_pass(&pool, &snapshots, &pass).await;
 
-    let kept = snapshots.after(at(4)).await.unwrap();
+    let kept = snapshots.after(at(4), &BTreeMap::new()).await.unwrap();
 
     assert_eq!(kept, [pass]);
 }
@@ -106,55 +114,66 @@ async fn gives_no_pass_that_started_at_the_given_time_or_before(pool: PgPool) {
     acme(&pool).await;
     let snapshots = snapshots(&pool).await;
     let pass = taken(5, vec![read(shop(), "")]);
-    snapshots.keep(&pass).await.unwrap();
+    keep_pass(&pool, &snapshots, &pass).await;
 
-    let kept = snapshots.after(at(5)).await.unwrap();
+    let kept = snapshots.after(at(5), &BTreeMap::new()).await.unwrap();
 
     assert_eq!(kept, []);
 }
 
 #[sqlx::test]
-async fn keeps_the_last_pass_alone(pool: PgPool) {
+async fn keeps_the_last_pass_over_each_repository_alone(pool: PgPool) {
     acme(&pool).await;
     let snapshots = snapshots(&pool).await;
     let first = taken(5, vec![read(shop(), ""), read(billing(), "")]);
-    let second = taken(6, vec![read(shop(), "In euros.")]);
-    snapshots.keep(&first).await.unwrap();
-    snapshots.keep(&second).await.unwrap();
+    let second = taken(6, vec![read(billing(), ""), read(shop(), "In euros.")]);
+    keep_pass(&pool, &snapshots, &first).await;
+    keep_pass(&pool, &snapshots, &second).await;
 
-    let kept = snapshots.after(at(0)).await.unwrap();
+    let kept = snapshots.after(at(0), &BTreeMap::new()).await.unwrap();
 
     assert_eq!(kept, [second]);
 }
 
 #[sqlx::test]
-async fn keeps_the_ticket_ids_alone_of_a_repository_no_workspace_holds(pool: PgPool) {
+async fn gives_a_repository_again_only_past_the_date_it_was_seen_at(pool: PgPool) {
     acme(&pool).await;
     let snapshots = snapshots(&pool).await;
-    let other = RepoRef::new("github.com", "acme/secret");
-    let pass = taken(5, vec![read(other.clone(), "In euros.")]);
-    snapshots.keep(&pass).await.unwrap();
+    let pass = taken(5, vec![read(shop(), ""), read(billing(), "")]);
+    keep_pass(&pool, &snapshots, &pass).await;
+    let seen = BTreeMap::from([(shop(), at(5))]);
 
-    let kept = snapshots.after(at(0)).await.unwrap();
+    let kept = snapshots.after(at(0), &seen).await.unwrap();
 
-    let observed = kept[0].repository(&other).unwrap();
-    assert_eq!(observed.tickets, []);
-    let ids: Vec<_> = observed.unreadable.iter().map(|t| t.issue.0).collect();
-    assert_eq!(ids, [1, 2]);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].repositories, [read(billing(), "")]);
 }
 
 #[sqlx::test]
-async fn keeps_the_ticket_ids_alone_of_a_repository_only_read_as_context(pool: PgPool) {
+async fn leaves_out_a_repository_no_workspace_holds(pool: PgPool) {
+    acme(&pool).await;
+    let snapshots = snapshots(&pool).await;
+    let other = RepoRef::new("github.com", "acme/secret");
+    let pass = taken(5, vec![read(other, "In euros."), read(shop(), "")]);
+    keep_pass(&pool, &snapshots, &pass).await;
+
+    let kept = snapshots.after(at(0), &BTreeMap::new()).await.unwrap();
+
+    assert_eq!(kept, [taken_as(&pass, vec![read(shop(), "")])]);
+}
+
+#[sqlx::test]
+async fn leaves_out_a_repository_only_read_as_context(pool: PgPool) {
     let acme = acme(&pool).await;
     let docs = RepoRef::new("github.com", "acme/docs");
     attach(&pool, acme, &docs, Usage::Context, at(0)).await;
     let snapshots = snapshots(&pool).await;
-    let pass = taken(5, vec![read(docs.clone(), "In euros.")]);
-    snapshots.keep(&pass).await.unwrap();
+    let pass = taken(5, vec![read(docs, "In euros.")]);
+    keep_pass(&pool, &snapshots, &pass).await;
 
-    let kept = snapshots.after(at(0)).await.unwrap();
+    let kept = snapshots.after(at(0), &BTreeMap::new()).await.unwrap();
 
-    assert_eq!(kept[0].repository(&docs).unwrap().tickets, []);
+    assert_eq!(kept, []);
 }
 
 #[sqlx::test]
@@ -164,9 +183,9 @@ async fn keeps_the_other_repositories_when_one_is_too_large(pool: PgPool) {
     snapshots.max_document = 10_000;
     let flooded = read(shop(), &"a".repeat(10_000));
     let pass = taken(5, vec![flooded, read(billing(), "")]);
-    snapshots.keep(&pass).await.unwrap();
+    keep_pass(&pool, &snapshots, &pass).await;
 
-    let kept = snapshots.after(at(0)).await.unwrap();
+    let kept = snapshots.after(at(0), &BTreeMap::new()).await.unwrap();
 
     assert_eq!(kept[0].unreachable, [shop()]);
     assert_eq!(kept[0].repositories, [read(billing(), "")]);
@@ -184,9 +203,9 @@ async fn keeps_the_other_repositories_when_the_database_refuses_one(pool: PgPool
     .unwrap();
     let snapshots = snapshots(&pool).await;
     let pass = taken(5, vec![read(shop(), "too much"), read(billing(), "")]);
-    snapshots.keep(&pass).await.unwrap();
+    keep_pass(&pool, &snapshots, &pass).await;
 
-    let kept = snapshots.after(at(0)).await.unwrap();
+    let kept = snapshots.after(at(0), &BTreeMap::new()).await.unwrap();
 
     assert_eq!(kept[0].unreachable, [shop()]);
     assert_eq!(kept[0].repositories, [read(billing(), "")]);
@@ -198,9 +217,9 @@ async fn keeps_a_pass_whose_issue_holds_a_nul(pool: PgPool) {
     let snapshots = snapshots(&pool).await;
     let pass = taken(5, vec![read(shop(), "a\0b")]);
 
-    snapshots.keep(&pass).await.unwrap();
+    keep_pass(&pool, &snapshots, &pass).await;
 
-    let kept = snapshots.after(at(0)).await.unwrap();
+    let kept = snapshots.after(at(0), &BTreeMap::new()).await.unwrap();
 
     assert_eq!(kept[0].repositories, [read(shop(), "a\u{FFFD}b")]);
 }
@@ -210,14 +229,14 @@ async fn takes_a_repository_it_cannot_read_back_as_unreachable(pool: PgPool) {
     acme(&pool).await;
     let snapshots = snapshots(&pool).await;
     let pass = taken(5, vec![read(shop(), ""), read(billing(), "")]);
-    snapshots.keep(&pass).await.unwrap();
+    keep_pass(&pool, &snapshots, &pass).await;
     sqlx::query("UPDATE repository_snapshots SET observation = '{}' WHERE repository_path = $1")
         .bind(shop().path)
         .execute(&pool)
         .await
         .unwrap();
 
-    let kept = snapshots.after(at(0)).await.unwrap();
+    let kept = snapshots.after(at(0), &BTreeMap::new()).await.unwrap();
 
     assert_eq!(kept[0].unreachable, [shop()]);
     assert_eq!(kept[0].repositories, [read(billing(), "")]);
@@ -227,7 +246,7 @@ async fn takes_a_repository_it_cannot_read_back_as_unreachable(pool: PgPool) {
 async fn hides_the_issues_from_the_web_ui(pool: PgPool) {
     let ui = Snapshots::new(as_component(&pool, Component::Ui).await);
 
-    let read = ui.after(at(0)).await;
+    let read = ui.after(at(0), &BTreeMap::new()).await;
 
     assert!(read.is_err(), "{read:?}");
 }
@@ -237,7 +256,7 @@ async fn wakes_who_listens_once_a_pass_is_kept(pool: PgPool) {
     acme(&pool).await;
     let snapshots = snapshots(&pool).await;
     let mut wakeups = snapshots.wakeups().await.unwrap();
-    snapshots.keep(&taken(5, vec![])).await.unwrap();
+    keep_pass(&pool, &snapshots, &taken(5, vec![])).await;
 
     let woken = wakeups.wait().await;
 

@@ -87,8 +87,9 @@ connects as the scheduler's role, the UI's and the model gateway's, and `fournil
 each role with its own password file. The [configuration reference](/reference/configuration/) lists every other key:
 the runners, the timings, the chat webhooks, the login providers and the
 [hosts](/reference/configuration/#allowed_hosts) a workspace may connect to, such as a GitLab
-instance. A key pair seals the workspaces' model and forge credentials: the web UI is given only its public key, which seals, and the
-loop of `fournil standalone`, and `fournil publisher`, its private key, which alone opens them.
+instance. A key pair seals the workspaces' model and forge credentials: the web UI is given only its
+public key, which seals, and the puller, the scheduler and the publisher its private key, which alone
+opens them.
 
 ```sh
 fournil key-pair --private-key-file /run/secrets/fournil-model-credentials.pem --public-key-file /run/secrets/fournil-model-credentials.pub
@@ -104,19 +105,27 @@ component runs as:
 for role in scheduler ui gateway; do openssl rand -base64 -out "/run/secrets/postgres-$role-password" 24; done
 ```
 
+`fournil controller` and `fournil scheduler` connect as the scheduler's role. `fournil puller` and
+`fournil publisher` each have one of their own, and so a password more: `[database.roles.puller]` and
+`[database.roles.publisher]`.
+
 ### Rotating the credentials key pair
 
 1. Write a new key pair with `fournil key-pair`.
-2. Give `fournil standalone` the new pair in `model_providers.public_key_file` and
-   `private_key_file`, the former private key in `previous_private_key_files`, and restart it.
-   Before each tick, it seals every credential again to the new public key, and logs how many.
-3. Give a `fournil ui` of its own, if one runs, the new public key, and restart it.
-4. Once a tick has passed since, with no warning in the log of `fournil standalone` that it cannot
+2. Add the new private key to `model_providers.previous_private_key_files` of every `fournil
+   standalone`, `controller`, `scheduler`, `puller` and `publisher`, those waiting for their turn
+   included, and restart them. Go on once all have: one that lacks the new key opens nothing that the
+   next step seals to it.
+3. Give them the new private key in `private_key_file` and the former one in
+   `previous_private_key_files`, give every `fournil standalone` and `fournil ui` the new public key in
+   `public_key_file`, and restart them all. Before each tick, the scheduler at work seals every
+   credential again to its current public key, and logs how many.
+4. Once a tick has passed since, with no warning in its log that it cannot
    seal a credential again, remove the former key from `previous_private_key_files`, restart
-   `fournil standalone`, and destroy the former private key.
+   them all, and destroy the former private key.
 
 Forge connection tokens are sealed again the same way. A credential no configured key opens
-stays as it is: `fournil standalone` logs it once, a run on its provider goes to a person, and its
+stays as it is: the scheduler logs it once, a run on its provider goes to a person, and its
 forge connection is marked unusable at its next check. A rotation keeps a leaked private key from
 opening what is sealed afterwards, not what a copy of the database already holds: the remedy for a
 leak is a rotation and a new credential for every provider and forge connection.
@@ -155,7 +164,7 @@ fournil standalone
 
 It first checks that `fournil migrate` brought the database to the schema of its build, then
 serves [the web UI](/operate/web-ui/) on `127.0.0.1:8080`. Only one `fournil standalone` works on
-a database at a time: a second one refuses to start. It then polls the forges every
+a database at a time: a second one serves the web UI and waits for the first to stop. It then polls the forges every
 [`timing.poll_interval`](/reference/configuration/#timing) and moves each ticket a step further.
 `SIGTERM` or `SIGINT` stops the web UI and the loops together, once the pass, the tick and the publisher's commands under way have ended: it stops the agents still running,
 and the next `fournil standalone` resumes their sessions.

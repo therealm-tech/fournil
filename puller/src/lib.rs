@@ -48,10 +48,14 @@ const MAX_REVIEW: usize = 1024 * 1024;
 /// Where the puller keeps what it read, for the scheduler and the web UI.
 #[cfg_attr(test, mockall::automock)]
 pub trait Observations: Send + Sync {
+    /// The workspaces whose repositories this puller reads in its next pass: the other pullers have
+    /// the rest.
+    fn share(&self) -> impl Future<Output = PortResult<BTreeSet<Uuid>>> + Send;
+
     /// The time on the clock the scheduler compares a pass with.
     fn now(&self) -> impl Future<Output = PortResult<jiff::Timestamp>> + Send;
 
-    /// Hands `snapshot` to the scheduler, in place of the earlier one.
+    /// Hands `snapshot` to the scheduler, in place of the earlier one of its repositories.
     fn publish(&self, snapshot: &Snapshot) -> impl Future<Output = PortResult<()>> + Send;
 
     /// The records of `tracked`, and of every other ticket the forge may still say something
@@ -86,7 +90,7 @@ pub trait Holdings: Send + Sync {
     fn managed(&self) -> impl Future<Output = PortResult<Vec<Managed>>> + Send;
 }
 
-/// Reads every repository a workspace manages, and never decides anything.
+/// Reads its share of the repositories the workspaces manage, and never decides anything.
 pub struct Puller<F, L, O, H> {
     forge: F,
     events: L,
@@ -268,9 +272,22 @@ where
         }
     }
 
-    /// One pass over the forges, handed to the scheduler. `None` when the database could not
-    /// date it or take it: the scheduler waits for the next one.
+    /// One pass over the puller's share of the repositories, handed to the scheduler. `None` when
+    /// it has none, or when the database could not share or list them, date the pass or take it:
+    /// the scheduler waits for the next one.
     pub async fn pass(&mut self) -> Option<Pass> {
+        let workspaces = match self.observations.share().await {
+            Ok(workspaces) => workspaces,
+            Err(error) => {
+                warn!(%error, "cannot share the workspaces with the other pullers, skipping the pass");
+                return None;
+            }
+        };
+        if workspaces.is_empty() {
+            debug!("no workspace for this puller, skipping the pass");
+            self.last_seen.clear();
+            return None;
+        }
         // Before the first read: the scheduler leaves out a pass that may have read a ticket
         // before it wrote to it.
         let now = match self.observations.now().await {
@@ -280,7 +297,15 @@ where
                 return None;
             }
         };
-        let pass = self.pull(now).await;
+        let mut managed = match self.holdings.managed().await {
+            Ok(managed) => managed,
+            Err(error) => {
+                warn!(%error, "cannot read which repositories the workspaces manage, skipping the pass");
+                return None;
+            }
+        };
+        managed.retain(|m| workspaces.contains(&m.workspace));
+        let pass = self.pull(now, &managed).await;
         if let Err(error) = self.observations.publish(&pass.snapshot).await {
             warn!(%error, "cannot hand the pass to the scheduler, which waits for the next");
             return None;
@@ -290,16 +315,16 @@ where
 
     /// One pass over the forges. A repository or a ticket that cannot be read is reported as
     /// such, never as gone.
-    async fn pull(&mut self, now: jiff::Timestamp) -> Pass {
-        let managed = match self.holdings.managed().await {
-            Ok(managed) => managed,
-            Err(error) => {
-                warn!(%error, "cannot read which repositories the workspaces manage, reading none");
-                Vec::new()
-            }
-        };
-        let mut turns = managed
+    async fn pull(&mut self, now: jiff::Timestamp, managed: &[Managed]) -> Pass {
+        let managed: BTreeMap<_, _> = managed
             .iter()
+            .map(|m| (m.repo.clone(), m.clone()))
+            .collect();
+        // Another puller may have seen those of the others move meanwhile.
+        self.last_seen
+            .retain(|ticket, _| managed.contains_key(&ticket.repo));
+        let mut turns = managed
+            .values()
             .map(|m| (m.connection, Turn::new(self.connection_time)))
             .collect::<BTreeMap<_, _>>();
         let (read, unreachable) = self.read_repositories(&managed, &mut turns).await;
@@ -307,7 +332,6 @@ where
         for turn in turns.values_mut() {
             turn.renew(self.connection_time);
         }
-        let managed: BTreeMap<_, _> = managed.into_iter().map(|m| (m.repo.clone(), m)).collect();
         let tracked: BTreeSet<_> = read
             .iter()
             .flat_map(|r| &r.issues)
@@ -443,12 +467,12 @@ where
     /// Reads the repositories of every connection at once, those of one connection in turn.
     async fn read_repositories(
         &mut self,
-        managed: &[Managed],
+        managed: &BTreeMap<RepoRef, Managed>,
         turns: &mut BTreeMap<Uuid, Turn>,
     ) -> (Vec<RepositoryRead>, Vec<RepoRef>) {
         let forge = &self.forge;
         let mut rotations = std::mem::take(&mut self.repositories);
-        let reads = by_connection(managed.iter().collect(), turns, |m| m.connection);
+        let reads = by_connection(managed.values().collect(), turns, |m| m.connection);
         let reads = reads
             .into_iter()
             .map(|(connection, turn, repos)| {
@@ -869,6 +893,29 @@ mod tests {
         ])
     }
 
+    /// Observations that leave this puller the `workspaces`.
+    fn sharing(workspaces: &[u128]) -> MockObservations {
+        let mine: BTreeSet<_> = workspaces.iter().copied().map(Uuid::from_u128).collect();
+        let mut observations = MockObservations::new();
+        observations.expect_share().returning(move || {
+            let mine = mine.clone();
+            Box::pin(async move { Ok(mine) })
+        });
+        observations
+    }
+
+    /// Observations of a puller alone, which date a pass and take it.
+    fn alone() -> MockObservations {
+        let mut observations = sharing(&[1, 2]);
+        observations
+            .expect_now()
+            .returning(|| Box::pin(async { Ok(now()) }));
+        observations
+            .expect_publish()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        observations
+    }
+
     fn now() -> jiff::Timestamp {
         "2026-12-13T10:00:00Z".parse().unwrap()
     }
@@ -943,7 +990,7 @@ mod tests {
     #[tokio::test]
     async fn hands_the_scheduler_a_pass_dated_before_its_first_read() {
         let mut order = mockall::Sequence::new();
-        let mut observations = MockObservations::new();
+        let mut observations = sharing(&[1, 2]);
         observations
             .expect_now()
             .times(1)
@@ -970,7 +1017,7 @@ mod tests {
 
     #[tokio::test]
     async fn asks_the_forges_nothing_when_it_cannot_date_the_pass() {
-        let mut observations = MockObservations::new();
+        let mut observations = sharing(&[1, 2]);
         observations
             .expect_now()
             .returning(|| Box::pin(async { Err(unavailable()) }));
@@ -983,9 +1030,79 @@ mod tests {
         assert!(pass.is_none());
     }
 
+    #[tokio::test]
+    async fn asks_the_forges_nothing_when_it_cannot_read_what_the_workspaces_manage() {
+        let mut forge = MockForge::new();
+        forge.expect_tracked_issues().never();
+        let mut holdings = MockHoldings::new();
+        holdings
+            .expect_managed()
+            .returning(|| Box::pin(async { Err(unavailable()) }));
+        let mut puller = Puller::new(forge, quiet_log(), alone(), holdings);
+
+        let pass = puller.pass().await;
+
+        assert!(pass.is_none());
+    }
+
+    /// Two workspaces, one that manages the shop and one that manages the billing.
+    fn two_workspaces() -> MockHoldings {
+        holding(vec![managed(shop(), 1, 1), managed(billing(), 2, 2)])
+    }
+
+    #[tokio::test]
+    async fn reads_its_share_of_the_workspaces_alone() {
+        let mut observations = sharing(&[2]);
+        observations
+            .expect_now()
+            .returning(|| Box::pin(async { Ok(now()) }));
+        observations
+            .expect_publish()
+            .returning(|_| Box::pin(async { Ok(()) }));
+        let mut forge = MockForge::new();
+        forge
+            .expect_tracked_issues()
+            .with(eq(billing()))
+            .times(1)
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        let mut puller = Puller::new(forge, quiet_log(), observations, two_workspaces());
+
+        let pass = puller.pass().await.unwrap();
+
+        assert_eq!(pass.snapshot.repositories.len(), 1);
+        assert_eq!(pass.snapshot.unreachable, []);
+    }
+
+    #[tokio::test]
+    async fn asks_the_forges_nothing_when_the_other_pullers_have_every_workspace() {
+        let mut forge = MockForge::new();
+        forge.expect_tracked_issues().never();
+        let mut puller = Puller::new(forge, quiet_log(), sharing(&[]), holdings());
+
+        let pass = puller.pass().await;
+
+        assert!(pass.is_none());
+    }
+
+    #[tokio::test]
+    async fn logs_again_a_ticket_it_gets_back_from_another_puller() {
+        let forge = forge_with(vec![issue(shop(), 1, TicketState::Queued)]);
+        let mut events = MockEventLog::new();
+        events
+            .expect_append()
+            .times(2)
+            .returning(|_| Box::pin(async { Ok(EventId::generate()) }));
+        let mut puller = Puller::new(forge, events, forgetful(), holdings());
+        let (shop, billing) = (managed(shop(), 1, 1), managed(billing(), 1, 1));
+
+        puller.pull(now(), std::slice::from_ref(&shop)).await;
+        puller.pull(now(), &[billing]).await;
+        puller.pull(now(), &[shop]).await;
+    }
+
     /// Observations that know no ticket and keep whatever they are given.
     fn forgetful() -> MockObservations {
-        let mut observations = MockObservations::new();
+        let mut observations = alone();
         observations
             .expect_known()
             .returning(|_| Box::pin(async { Ok(vec![]) }));
@@ -999,7 +1116,7 @@ mod tests {
     fn knowing(known: Vec<TicketRecord>) -> (MockObservations, Arc<Mutex<Vec<TicketRecord>>>) {
         let kept = Arc::new(Mutex::new(Vec::new()));
         let written = Arc::clone(&kept);
-        let mut observations = MockObservations::new();
+        let mut observations = alone();
         observations.expect_known().returning(move |_| {
             let known = known.clone();
             Box::pin(async move { Ok(known) })
@@ -1036,7 +1153,7 @@ mod tests {
         ]);
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         let repos: Vec<_> = snapshot
             .repositories
@@ -1063,7 +1180,7 @@ mod tests {
         });
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         assert_eq!(snapshot.unreachable, [billing()]);
         assert!(!snapshot.observed(&billing()));
@@ -1085,7 +1202,7 @@ mod tests {
             .returning(|_| Box::pin(async { Ok(vec![]) }));
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         assert_eq!(snapshot.unreachable, [billing(), shop()]);
         assert!(snapshot.observed(&auth()));
@@ -1099,7 +1216,7 @@ mod tests {
         forge.expect_dependency().never();
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         let observed = snapshot.ticket(&ticket(shop(), 1)).unwrap();
         assert_eq!(
@@ -1122,7 +1239,7 @@ mod tests {
             .returning(|_| Box::pin(async { Ok(DependencyStatus::Merged) }));
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         let observed = snapshot.ticket(&ticket(shop(), 1)).unwrap();
         assert_eq!(
@@ -1143,7 +1260,7 @@ mod tests {
         let holdings = holding(vec![managed(shop(), 1, 1), managed(auth(), 2, 2)]);
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings);
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         let observed = snapshot.ticket(&ticket(shop(), 1)).unwrap();
         let statuses: Vec<_> = observed.dependencies.iter().map(|d| d.status).collect();
@@ -1164,7 +1281,7 @@ mod tests {
         let holdings = holding(vec![managed(shop(), 1, 1), managed(billing(), 2, 2)]);
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings);
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         assert_eq!(snapshot.unreachable, [shop()]);
         assert!(snapshot.observed(&billing()));
@@ -1182,9 +1299,9 @@ mod tests {
             Box::pin(async move { Ok(managed) })
         });
         let mut puller = Puller::new(forge_with(vec![]), quiet_log(), forgetful(), holdings);
-        puller.pull(now()).await;
+        puller.pass().await;
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         assert!(snapshot.observed(&shop()));
         assert!(!snapshot.observed(&auth()));
@@ -1216,7 +1333,7 @@ mod tests {
             });
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         let comments = [1, 2].map(|n| {
             snapshot
@@ -1338,7 +1455,7 @@ mod tests {
         });
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         let with_pull_request: Vec<_> = snapshot
             .tickets()
@@ -1361,7 +1478,7 @@ mod tests {
             .returning(|_| Box::pin(async { Err(unavailable()) }));
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         let repo = snapshot.repository(&shop()).unwrap();
         assert_eq!(repo.unreadable, [ticket(shop(), 1)]);
@@ -1376,7 +1493,7 @@ mod tests {
         let forge = forge_with(vec![flooded, issue(shop(), 2, TicketState::Ready)]);
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         let repo = snapshot.repository(&shop()).unwrap();
         assert_eq!(repo.unreadable, [ticket(shop(), 1)]);
@@ -1401,9 +1518,9 @@ mod tests {
             .returning(|_| Box::pin(async { Ok(EventId::generate()) }));
         let forge = forge_with(vec![issue(shop(), 1, TicketState::Ready)]);
         let mut puller = Puller::new(forge, events, forgetful(), holdings());
-        puller.pull(now()).await;
+        puller.pass().await;
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         assert!(snapshot.tracks(&ticket(shop(), 1)));
     }
@@ -1418,7 +1535,7 @@ mod tests {
         let (observations, kept) = knowing(vec![]);
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         assert_eq!(*kept.lock().unwrap(), [record(1, Some(TicketState::Ci))]);
@@ -1439,7 +1556,7 @@ mod tests {
         let (observations, kept) = knowing(vec![record(1, Some(TicketState::Merging))]);
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         let kept = kept.lock().unwrap();
@@ -1463,7 +1580,7 @@ mod tests {
         let (observations, kept) = knowing(vec![record(1, Some(TicketState::Ci))]);
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         let kept = kept.lock().unwrap();
@@ -1484,7 +1601,7 @@ mod tests {
         let (observations, kept) = knowing(vec![record(1, Some(TicketState::Ci))]);
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         assert_eq!(*kept.lock().unwrap(), []);
@@ -1501,7 +1618,7 @@ mod tests {
         let (observations, kept) = knowing(vec![record(1, None), record(2, None)]);
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         assert_eq!(*kept.lock().unwrap(), [record(1, None), record(2, None)]);
@@ -1530,7 +1647,7 @@ mod tests {
         let (observations, kept) = knowing(vec![settled]);
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         assert_eq!(
@@ -1545,7 +1662,7 @@ mod tests {
         forge
             .expect_dependency()
             .returning(|_| Box::pin(async { Err(PortError::NotFound("acme/shop#1".into())) }));
-        let mut observations = MockObservations::new();
+        let mut observations = alone();
         observations
             .expect_known()
             .returning(|_| Box::pin(async { Ok(vec![record(1, None)]) }));
@@ -1556,7 +1673,7 @@ mod tests {
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
     }
 
@@ -1569,7 +1686,7 @@ mod tests {
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
         puller.follow_up = Duration::ZERO;
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         assert_eq!(*kept.lock().unwrap(), [record(1, None)]);
@@ -1589,7 +1706,7 @@ mod tests {
         let (observations, kept) = knowing(vec![unanswered.clone()]);
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         assert_eq!(*kept.lock().unwrap(), [unanswered]);
@@ -1607,7 +1724,7 @@ mod tests {
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
         puller.left = Some(ticket(shop(), 2));
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
     }
 
@@ -1617,7 +1734,7 @@ mod tests {
         let mut puller = Puller::new(forge_with(vec![]), quiet_log(), observations, holdings());
         puller.follow_up = Duration::ZERO;
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         assert_eq!(puller.left, Some(ticket(shop(), 1)));
@@ -1638,7 +1755,7 @@ mod tests {
         let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
         puller.follow_up = Duration::from_millis(500);
 
-        let pass = puller.pull(now()).await;
+        let pass = puller.pass().await.unwrap();
         puller.keep(&pass).await;
 
         assert_eq!(puller.left, Some(ticket(shop(), 2)));
@@ -1665,7 +1782,7 @@ mod tests {
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
         let started = tokio::time::Instant::now();
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         assert_eq!(started.elapsed(), CONNECTION_TIME);
         assert_eq!(snapshot.unreachable, [billing(), shop()]);
@@ -1677,11 +1794,11 @@ mod tests {
         mut puller: Puller<MockForge, MockEventLog, MockObservations, MockHoldings>,
         read: impl Fn(&Snapshot) -> T,
     ) -> Vec<T> {
-        puller.pull(now()).await;
-        puller.pull(now()).await;
+        puller.pass().await;
+        puller.pass().await;
         let mut seen = Vec::new();
         for _ in 0..4 {
-            seen.push(read(&puller.pull(now()).await.snapshot));
+            seen.push(read(&puller.pass().await.unwrap().snapshot));
         }
         seen
     }
@@ -1817,7 +1934,7 @@ mod tests {
         let holdings = holding(repos.collect());
         let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings);
 
-        let snapshot = puller.pull(now()).await.snapshot;
+        let snapshot = puller.pass().await.unwrap().snapshot;
 
         assert_eq!(snapshot.unreachable.len(), 5);
     }

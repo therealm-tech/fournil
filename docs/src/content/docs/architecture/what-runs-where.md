@@ -6,14 +6,14 @@ sidebar:
 ---
 
 Fournil is one binary with several commands. `fournil standalone` runs every component in one
-process, the web UI included, and is the only command that decides the work; `fournil publisher` does
-on the forges what it decided, beside its own publisher; `fournil ui` serves the web UI alone,
-`fournil gateway` serves the model gateway to the run pods, `fournil messages` prints the broker's
-messages from the event log, `fournil events` exports that log, `fournil migrate` prepares the
-database, and `fournil key-pair` writes the key pair that seals the workspaces' credentials, of which
-`fournil ui` reads only the public key, `fournil publisher` the private one and `fournil standalone`
-both. `fournil ui` shares nothing with `fournil standalone` but the database, so they may run on
-different machines. `fournil messages` and `fournil events` need the database alone.
+process, the web UI included, and is the only command that runs agents; `fournil controller`, `fournil
+puller`, `fournil scheduler` and `fournil publisher` run [some of its roles](#the-roles-apart); `fournil ui` serves the
+web UI alone, `fournil gateway` serves the model gateway to the run pods, `fournil messages` prints
+the broker's messages from the event log, `fournil events` exports that log, `fournil migrate`
+prepares the database, and `fournil key-pair` writes the key pair that seals the workspaces'
+credentials, of which `fournil ui` reads only the public key. `fournil ui` shares nothing with
+`fournil standalone` but the database, so they may run on different machines. `fournil messages` and
+`fournil events` need the database alone.
 
 What differs between the [execution modes](/operate/deploy/#pick-an-execution-mode) is where
 each run goes, and what stands between it and the rest.
@@ -105,3 +105,38 @@ flowchart TB
 A run pod has no service account token and no Secret but its own, and reaches DNS, the model
 gateway, the broker and the internet. [Run sandbox](/security/sandbox/) details what each
 runner gives a run.
+
+## The roles apart
+
+The puller, the scheduler and the publisher talk through PostgreSQL alone, in one process or in
+several. `fournil controller` groups the three, with the reviewer, the purger and the notifier the scheduler
+carries.
+
+```mermaid
+flowchart TB
+  forges["forges"]
+  subgraph controller["fournil controller, or a process each"]
+    puller["fournil puller<br/>several, one per workspace at a time"]
+    scheduler["fournil scheduler<br/>one at a time, the others wait"]
+    publisher["fournil publisher<br/>several, one command per ticket at a time"]
+  end
+  db[("PostgreSQL")]
+  forges -->|"poll"| puller
+  puller -->|"snapshots"| db
+  db <-->|"snapshots, commands, runs"| scheduler
+  db <-->|"commands, reports"| publisher
+  scheduler -->|"labels, comments"| forges
+  publisher -->|"push, merge"| forges
+```
+
+| Command | Replicas | Needs beside the database and the configuration |
+| --- | --- | --- |
+| `fournil puller` | share the workspaces | the private key of `[model_providers]` |
+| `fournil scheduler` | one works, the others wait for the [instance lock](/architecture/components/#the-instance-lock) | the private key of `[model_providers]`, the webhooks, pi |
+| `fournil publisher` | share the tickets | the private key of `[model_providers]`, a `state_dir` of its own |
+| `fournil controller` | as each of the three | all of these |
+
+None of them runs an agent: only `fournil standalone` has a runner, and it starts runs while it holds
+the instance lock itself. A `fournil puller` or a `fournil publisher` beside it takes a part of its work; a
+`fournil scheduler` or a `fournil controller` that takes the lock before it leaves the tickets that need a
+run waiting.

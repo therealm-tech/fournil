@@ -15,12 +15,17 @@ use tracing::{debug, info, warn};
 /// databases of one server never meet.
 const KEY: i64 = 0x0066_6f75_726e_696c;
 
+/// Has the server end the session about 20 seconds after the network or the machine of this
+/// instance went away. Left to the system's defaults, it keeps the lock for hours, and the
+/// instance in reserve waits as long. This instance sees the lock lost well before.
+const OUTLIVES_NO_NETWORK: &str = "SELECT \
+     set_config('tcp_keepalives_idle', '5', false), \
+     set_config('tcp_keepalives_interval', '5', false), \
+     set_config('tcp_keepalives_count', '3', false), \
+     set_config('tcp_user_timeout', '20000', false)";
+
 #[derive(Debug, thiserror::Error)]
 pub enum LockError {
-    #[error(
-        "another `fournil standalone` holds the instance lock on this database: only one may be active"
-    )]
-    Held,
     #[error("cannot take the instance lock")]
     Database(#[source] sqlx::Error),
     #[error("the database did not answer within {0:?}")]
@@ -89,28 +94,42 @@ pub struct InstanceLock {
 }
 
 impl InstanceLock {
-    /// Takes the lock on a new connection to `options`' database.
+    /// Takes the lock on a new connection to `options`' database; `None` when another session
+    /// holds it.
     ///
     /// # Errors
     ///
-    /// [`LockError::Held`] when another session holds it, or why the database could not be
-    /// asked.
-    pub async fn acquire(
+    /// Why the database could not be asked.
+    pub async fn try_acquire(
         options: PgConnectOptions,
         heartbeat: Heartbeat,
-    ) -> Result<Self, LockError> {
-        let connection = try_lock(&options, heartbeat.timeout)
-            .await?
-            .ok_or(LockError::Held)?;
+    ) -> Result<Option<Self>, LockError> {
+        let connection = try_lock(&options, heartbeat.timeout).await?;
+        Ok(connection.map(|connection| Self::held(connection, options, heartbeat)))
+    }
+
+    /// Takes the lock like [`InstanceLock::try_acquire`], as soon as no other session holds it;
+    /// `None` when `stop` is cancelled first. A database that does not answer is asked again.
+    pub async fn wait(
+        options: PgConnectOptions,
+        heartbeat: Heartbeat,
+        stop: &CancellationToken,
+    ) -> Option<Self> {
+        info!("another instance holds the instance lock, waiting for it to stop");
+        let connection = take_once_free(&options, heartbeat, stop).await?;
+        Some(Self::held(connection, options, heartbeat))
+    }
+
+    fn held(connection: PgConnection, options: PgConnectOptions, heartbeat: Heartbeat) -> Self {
         info!("instance lock taken");
         let (held, lease) = watch::channel(true);
         let stop = CancellationToken::new();
         let task = tokio::spawn(keep(connection, options, heartbeat, held, stop.clone()));
-        Ok(Self {
+        Self {
             lease: Lease(lease),
             stop,
             task,
-        })
+        }
     }
 
     #[must_use]
@@ -146,6 +165,9 @@ async fn try_lock(
             .fetch_one(&mut connection)
             .await?;
         if taken {
+            sqlx::query(OUTLIVES_NO_NETWORK)
+                .execute(&mut connection)
+                .await?;
             return Ok(Some(connection));
         }
         connection.close().await?;
@@ -183,7 +205,7 @@ async fn keep(
         drop(connection);
         held.send_replace(false);
         warn!(%error, "instance lock lost: no run starts until it is held again");
-        let Some(again) = take_again(&options, heartbeat, &stop).await else {
+        let Some(again) = take_once_free(&options, heartbeat, &stop).await else {
             return;
         };
         connection = again;
@@ -209,7 +231,8 @@ async fn watch_connection(
     }
 }
 
-async fn take_again(
+/// Asks for the lock at each beat, until no other session holds it.
+async fn take_once_free(
     options: &PgConnectOptions,
     heartbeat: Heartbeat,
     stop: &CancellationToken,
@@ -286,45 +309,72 @@ mod tests {
             .unwrap();
     }
 
-    #[sqlx::test]
-    async fn refuses_a_second_instance_on_the_same_database(pool: PgPool) {
-        let _first = InstanceLock::acquire(options(&pool), BRISK).await.unwrap();
+    /// Takes the lock, once it is free.
+    async fn acquired(pool: &PgPool) -> InstanceLock {
+        let never = CancellationToken::new();
+        let waiting = InstanceLock::wait(options(pool), BRISK, &never);
+        tokio::time::timeout(Duration::from_secs(10), waiting)
+            .await
+            .expect("the lock never got free")
+            .unwrap()
+    }
 
-        let second = InstanceLock::acquire(options(&pool), BRISK).await;
-
-        assert!(matches!(second, Err(LockError::Held)), "{second:?}");
+    /// A second instance asks for the lock for a while, then stops.
+    async fn waits_in_vain(pool: &PgPool) -> bool {
+        let stop = CancellationToken::new();
+        let waiting = InstanceLock::wait(options(pool), BRISK, &stop);
+        let stopping = async {
+            tokio::time::sleep(BRISK.every * 10).await;
+            stop.cancel();
+        };
+        let (second, ()) = tokio::join!(waiting, stopping);
+        second.is_none()
     }
 
     #[sqlx::test]
-    async fn frees_the_lock_once_released(pool: PgPool) {
-        let first = InstanceLock::acquire(options(&pool), BRISK).await.unwrap();
+    async fn keeps_a_second_instance_waiting_until_it_stops(pool: PgPool) {
+        let _first = acquired(&pool).await;
+
+        let waited = waits_in_vain(&pool).await;
+
+        assert!(waited, "two instances hold the lock");
+    }
+
+    #[sqlx::test]
+    async fn refuses_the_lock_another_instance_holds(pool: PgPool) {
+        let _first = acquired(&pool).await;
+
+        let second = InstanceLock::try_acquire(options(&pool), BRISK).await;
+
+        assert!(second.unwrap().is_none());
+    }
+
+    #[sqlx::test]
+    async fn gives_the_lock_to_the_instance_waiting_once_released(pool: PgPool) {
+        let first = acquired(&pool).await;
+        let second = tokio::spawn({
+            let pool = pool.clone();
+            async move { acquired(&pool).await }
+        });
+        tokio::time::sleep(BRISK.every * 3).await;
+
         first.release().await;
 
-        let again = InstanceLock::acquire(options(&pool), BRISK).await;
-
-        assert!(again.is_ok(), "{again:?}");
+        assert!(second.await.unwrap().lease().is_held());
     }
 
     #[sqlx::test]
     async fn frees_the_lock_soon_after_a_drop(pool: PgPool) {
-        drop(InstanceLock::acquire(options(&pool), BRISK).await.unwrap());
+        drop(acquired(&pool).await);
 
-        let again = async {
-            loop {
-                match InstanceLock::acquire(options(&pool), BRISK).await {
-                    Err(LockError::Held) => tokio::time::sleep(BRISK.every).await,
-                    taken => return taken,
-                }
-            }
-        };
+        let again = acquired(&pool).await;
 
-        let again = tokio::time::timeout(Duration::from_secs(10), again).await;
-        assert!(matches!(again, Ok(Ok(_))), "{again:?}");
+        assert!(again.lease().is_held());
     }
 
     #[sqlx::test]
     async fn reads_lost_once_its_connection_drops(pool: PgPool) {
-        let lock = InstanceLock::acquire(options(&pool), BRISK).await.unwrap();
+        let lock = acquired(&pool).await;
         let mut lease = lock.lease();
 
         let _other = take_over(&pool).await;
@@ -334,7 +384,7 @@ mod tests {
 
     #[sqlx::test]
     async fn stays_lost_while_another_session_holds_the_lock(pool: PgPool) {
-        let lock = InstanceLock::acquire(options(&pool), BRISK).await.unwrap();
+        let lock = acquired(&pool).await;
         let mut lease = lock.lease();
         let _other = take_over(&pool).await;
         until(&mut lease, false).await;
@@ -346,7 +396,7 @@ mod tests {
 
     #[sqlx::test]
     async fn holds_the_lock_again_once_the_other_session_frees_it(pool: PgPool) {
-        let lock = InstanceLock::acquire(options(&pool), BRISK).await.unwrap();
+        let lock = acquired(&pool).await;
         let mut lease = lock.lease();
         let mut other = take_over(&pool).await;
         until(&mut lease, false).await;
@@ -358,7 +408,6 @@ mod tests {
             .unwrap();
 
         until(&mut lease, true).await;
-        let third = InstanceLock::acquire(options(&pool), BRISK).await;
-        assert!(matches!(third, Err(LockError::Held)), "{third:?}");
+        assert!(waits_in_vain(&pool).await, "two instances hold the lock");
     }
 }

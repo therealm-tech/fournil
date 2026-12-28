@@ -1,0 +1,3 @@
+SELECT id FROM pullers
+WHERE id = $1
+FOR KEY SHARE

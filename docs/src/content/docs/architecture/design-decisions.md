@@ -99,15 +99,35 @@ not written, such as a replica after a failover, would have it post the same ale
 
 The puller and the scheduler run in loops of their own and share nothing but a table, even in one
 process: a hand-over in memory would be a second path, and the one between two processes, seldom
-used, would break unseen. The snapshot is replaced at each pass rather than queued: a scheduler that
+used, would break unseen. The snapshot of a repository is replaced at each pass rather than queued: a scheduler that
 falls behind needs the forges as they are, never the passes it missed.
 
 The scheduler could act on a snapshot read before its own last change, since the two loops overlap.
-It leaves such a pass out whole rather than ticket by ticket, because a step reads more than its
-ticket: the concurrency limit counts the others of the repository. It costs the
+It leaves out what such a pass read of a repository whole rather than ticket by ticket, because a step reads more than its
+ticket: the concurrency limit counts the others of the repository. It goes no further than the
+repository: with several pullers, each at its own pace, a tick on the pass of one would otherwise
+throw away that of another, again and again. It costs the
 passes that start before a tick on a snapshot ends, or less than two seconds after: one at most,
 unless a tick or those two seconds outlast `timing.poll_interval`. A tick on no snapshot moves no
 ticket, so it leaves no pass out.
+
+## Pullers share the workspaces, schedulers take turns
+
+A second puller is worth having for the time a pass takes and for the day the first one dies, so
+the workspaces are divided between those alive. A puller keeps its workspaces from one pass to the
+next rather than taking the next one due: it remembers what it last saw of each ticket, and would log
+again what another already did. One row per puller says it is alive, rather than one per workspace: a
+beat costs the same whatever it holds, and a puller lost loses everything at once. The division is by
+number of workspaces, which is simple to predict and does not follow their size.
+
+Two schedulers have nothing to share: a label has no compare-and-swap, and a budget is counted in one
+place. The second waits instead of refusing to start, so that a replica in reserve takes over by itself: about
+a second after the first stops or is killed, and some 20 seconds after its machine or its network
+is lost, when the server ends its session.
+
+A role started alone connects as its own database role, with its own grants. Grouped, the roles share
+one process, and so one memory: a role each would keep nothing from anyone, and would cost the
+operator a password more for each. They connect as the scheduler.
 
 ## The scheduler asks for runs through the database too
 
@@ -408,11 +428,18 @@ otherwise ignore.
 
 ## Credentials are sealed to a public key
 
-The web UI seals a credential when a team adds it, and only the loop of `fournil standalone` opens
-one, to start a run. Sealing to a public key gives each the key it needs: the UI's code, which
+The web UI seals a credential when a team adds it, and only the roles that use it open it: the
+scheduler a model credential, to start a run, and it, the puller and the publisher a forge
+connection's, to reach the forge. Sealing to a public key gives each the key it needs: the UI's code, which
 every signed-in person reaches, can replace a credential and is given no key that reads the stored
 ones, and a copy of the database
 whose credentials are all sealed to the public key opens with nothing short of the private key.
+
+One key pair serves model and forge credentials. A second one for the forges would keep a puller or a
+publisher from holding a key that opens model credentials, at the price of one more pair for every
+operator to make, mount and rotate, whether or not their roles run apart. The database's grants
+separate them instead: neither role reads a model provider's row
+([Limitations](/security/limitations/)).
 
 HPKE ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180)) is the standard for one message
 sealed to a public key with associated data, which binds a credential to its row and base URL; a

@@ -14,7 +14,7 @@ whatever the test suite says.
   allowlist of authors.
 - **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
   and merges. The mirrors are fetched outside it and reach the agent read-only.
-- **The web UI calls no forge about a ticket.** `fournil standalone` reads the forges and keeps what
+- **The web UI calls no forge about a ticket.** The puller reads the forges and keeps what
   they said in the database, where the UI's role may only read it.
 - **Only a workspace's owners and admins set what its agents read**, among what the workspace's own
   forge connections reach. A context declared in a repository is refused.
@@ -53,6 +53,8 @@ whatever the test suite says.
 - **An approval moves a ticket forward only for the commit the reviewer read.** With
   [another head](/architecture/runs/#every-loop-resumes-the-author), a ticket in `review` or
   `merging` goes back to `ci`, then to a new review.
+- **A workspace is held by one puller at a time**, and the snapshot and the ticket records of a
+  puller that no longer holds it are dropped.
 - **The publisher decides nothing.** Its role can neither file a command nor start a run: it does what
   the scheduler asked, one command at a time per ticket.
 - **Auto-merge follows the approval.** Fournil enables it on the approved commit alone, which the
@@ -107,8 +109,10 @@ whatever the test suite says.
 - **What a run starts from is readable by its runner alone.** Its git tokens and its gateway token
   cross the database sealed, for that run, its workspace and its ticket, to a key the database never
   holds, and are erased from the row once a runner claims it.
-- **Only the loop of `fournil standalone` opens a model credential or a forge connection's
-  token.** The web UI, served by `fournil ui` or by `fournil standalone`, seals one to the public
+- **Only the scheduler's loop, in `fournil standalone`, `fournil controller` or `fournil scheduler`, opens a
+  model credential.** The puller and the publisher open the forge connections' credentials alone: their
+  database roles read no model provider, though the [private key is the
+  same](/security/limitations/). The web UI, served by `fournil ui` or by `fournil standalone`, seals one to the public
   key and is given no private key; the private key never enters the database.
 - **Fournil never handles a model provider login.** The credential of a workspace's provider
   lives in the database, sealed to the operator's key and, while a run uses it, to the model

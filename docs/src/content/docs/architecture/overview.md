@@ -8,7 +8,7 @@ sidebar:
 Fournil is a reconciler. On every tick it reads the issues and pull requests of the repositories it
 manages, on GitHub and GitLab, decides the next step of each ticket, and takes
 it. The forges are the source of truth for the state of the work. Fournil runs against a PostgreSQL
-database, which holds the lock that keeps a single `fournil standalone` active and the history of
+database, which holds the lock that keeps a single scheduler active and the history of
 what it did. A coding agent writes the code in a sandbox that holds no forge credential; Fournil
 publishes what the agent wrote, has another agent review it, and merges it when the gates pass.
 

@@ -5,7 +5,6 @@
 mod tests;
 
 use std::collections::{BTreeSet, HashMap};
-use std::error::Error;
 use std::fs::{File, TryLockError};
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
@@ -34,6 +33,7 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::forges::{Forges, keyring};
+use crate::ticking::chain;
 
 /// How many commands one publisher works on at once, each holding a connection to the database.
 const AT_ONCE: usize = 4;
@@ -274,21 +274,6 @@ async fn execute(mut claim: Claim, publisher: Arc<impl Publishes>) {
     if let Err(error) = claim.finish(outcome).await {
         warn!(%ticket, key, %error, "cannot store what the command gave, it is done again");
     }
-}
-
-/// `error` with its causes, which do not go through the queue otherwise.
-fn chain(error: &dyn Error) -> String {
-    let mut text = error.to_string();
-    let mut source = error.source();
-    while let Some(cause) = source {
-        let cause_text = cause.to_string();
-        if !text.ends_with(&cause_text) {
-            text.push_str(": ");
-            text.push_str(&cause_text);
-        }
-        source = cause.source();
-    }
-    text
 }
 
 async fn sweep(

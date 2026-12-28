@@ -3438,6 +3438,29 @@ mod publisher_queue {
     }
 
     #[tokio::test]
+    async fn calls_for_no_early_pass_on_a_moved_head_while_the_day_s_budget_is_spent() {
+        let mut world = requested_on_a_spent_day();
+        observed_pull_request(&mut world).head = CommitId("pushed-since".into());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off.first(), Some(&0));
+        assert!(!calls.urgent.contains(&true), "{:?}", calls.urgent);
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off_in_ci_when_a_person_requests_changes() {
+        let mut world = in_state(TicketState::Ci);
+        observed_pull_request(&mut world).auto_merge = true;
+        observed_pull_request(&mut world).change_requests = vec![change_request(20, vec![])];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, [(ticket(1), TicketState::Running)]);
+    }
+
+    #[tokio::test]
     async fn keeps_the_conflict_a_publication_found_while_the_day_s_budget_is_spent() {
         let mut world = World::new()
             .with(observed(1, TicketState::Publishing))

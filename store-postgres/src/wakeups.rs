@@ -49,7 +49,7 @@ impl Wakeups {
                     self.listener = Some(listener);
                 }
                 Err(error) => {
-                    tracing::warn!(channel, %error, "cannot listen to the database, looking at it every {POLL:?}");
+                    tracing::warn!(channel, %error, "cannot listen to the database, trying again in {POLL:?}");
                     self.retry_at = Instant::now() + POLL;
                 }
             }

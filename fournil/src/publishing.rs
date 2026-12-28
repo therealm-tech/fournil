@@ -4,7 +4,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 use std::error::Error;
 use std::fs::{File, TryLockError};
 use std::panic::AssertUnwindSafe;
@@ -26,7 +26,7 @@ use store_postgres::accounts::StoreError;
 use store_postgres::commands::{Claim, Commands};
 use store_postgres::workspaces::Workspaces;
 use store_postgres::{Database, DatabaseError};
-use tokio::task::JoinSet;
+use tokio::task::{self, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
@@ -35,8 +35,8 @@ use crate::forges::{Forges, ForgesError};
 /// How many commands one publisher works on at once, each holding a connection to the database.
 const AT_ONCE: usize = 4;
 
-/// How many of them may be of one repository, whose clone does one at a time: a remote that hangs
-/// leaves room for the others.
+/// From how many of them on a repository gets no other command that uses its clone, which does one
+/// at a time: a remote that hangs leaves room for the others.
 const PER_REPOSITORY: usize = 2;
 
 /// How long a command may take: past it, it fails, and the scheduler files it again.
@@ -187,18 +187,21 @@ async fn work(
 ) -> Result<(), StoreError> {
     let mut filed = commands.filed().await?;
     let mut under_way = JoinSet::new();
-    let mut repositories: BTreeMap<RepoRef, usize> = BTreeMap::new();
+    let mut repositories: HashMap<task::Id, RepoRef> = HashMap::new();
     while !shutdown.is_cancelled() {
         if under_way.len() < AT_ONCE {
             let busy: Vec<_> = repositories
-                .iter()
-                .filter(|(_, commands)| **commands >= PER_REPOSITORY)
-                .map(|(repo, _)| repo.clone())
+                .values()
+                .filter(|repo| {
+                    repositories.values().filter(|r| r == repo).count() >= PER_REPOSITORY
+                })
+                .cloned()
                 .collect();
             match commands.claim(&busy).await {
                 Ok(Some(claim)) => {
-                    *repositories.entry(claim.ticket.repo.clone()).or_default() += 1;
-                    under_way.spawn(execute(claim, Arc::clone(publisher)));
+                    let repo = claim.ticket.repo.clone();
+                    let task = under_way.spawn(execute(claim, Arc::clone(publisher)));
+                    repositories.insert(task.id(), repo);
                     continue;
                 }
                 Ok(None) => {}
@@ -214,14 +217,16 @@ async fn work(
             biased;
             () = shutdown.cancelled() => {}
             // The end of a command frees the next one of its ticket.
-            Some(ended) = under_way.join_next() => {
-                let repo = ended.expect("a command that panics fails, and is never aborted");
-                if let Some(commands) = repositories.get_mut(&repo) {
-                    *commands -= 1;
-                    if *commands == 0 {
-                        repositories.remove(&repo);
+            Some(ended) = under_way.join_next_with_id() => {
+                let id = match ended {
+                    Ok((id, ())) => id,
+                    Err(error) => {
+                        warn!(%error, "a command's claim panicked, the command is done again");
+                        pause(shutdown).await;
+                        error.id()
                     }
-                }
+                };
+                repositories.remove(&id);
             }
             _ = filed.wait(), if !full => {}
         }
@@ -243,8 +248,7 @@ async fn pause(shutdown: &CancellationToken) {
     }
 }
 
-/// Does the command of `claim`, and returns its repository.
-async fn execute(mut claim: Claim, publisher: Arc<impl Publishes>) -> RepoRef {
+async fn execute(mut claim: Claim, publisher: Arc<impl Publishes>) {
     let ticket = claim.ticket.clone();
     let command = claim.command.clone();
     let cause = claim.cause.clone();
@@ -255,7 +259,7 @@ async fn execute(mut claim: Claim, publisher: Arc<impl Publishes>) -> RepoRef {
         AssertUnwindSafe(publisher.execute(&ticket, &command, &cause)).catch_unwind(),
     );
     let Some(ended) = claim.hold(work).await else {
-        return ticket.repo;
+        return;
     };
     let outcome = match ended {
         Ok(Ok(Ok(report))) => {
@@ -273,7 +277,6 @@ async fn execute(mut claim: Claim, publisher: Arc<impl Publishes>) -> RepoRef {
     if let Err(error) = claim.finish(outcome).await {
         warn!(%ticket, key, %error, "cannot store what the command gave, it is done again");
     }
-    ticket.repo
 }
 
 /// `error` with its causes, which do not go through the queue otherwise.

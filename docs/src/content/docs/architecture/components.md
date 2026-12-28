@@ -145,13 +145,15 @@ has the means to.
 
 - **One command at a time per ticket.** A publisher claims the oldest unfinished command of a ticket
   with `SELECT … FOR UPDATE SKIP LOCKED`, and works on up to four tickets at once, two of a
-  repository at most, so that a remote that hangs leaves room for the others. A ticket's commands are
+  repository at most for what uses its clone, so that a remote that hangs leaves room for the others
+  and for turning auto-merge off. A ticket's commands are
   done in the order they were filed.
 - **A command belongs to a publisher as long as its transaction lasts.** The publisher shows it every
   five seconds that it is still there. When its connection ends, or after 30 seconds of silence, the
   command is another publisher's to do again, which leaves the forge as doing it once, but for a CI run
   again. A publisher that finds its connection lost drops the work. One that is stopped ends its
-  commands first. A git transfer that stalls fails after a minute, and any command after ten.
+  commands first. A git transfer that stalls fails after a minute, a TLS handshake after five, and
+  any command after ten.
 - **A command is filed once.** Its key names the run or the head of the pull request it is about, so
   a report about one head never answers a question about another.
 - **No report outlives its question.** When a step ends, the scheduler deletes all its ticket's

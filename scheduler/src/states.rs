@@ -731,12 +731,17 @@ where
         ticket: &TicketObservation,
         history: &History<'_>,
     ) -> Result<(), Error> {
+        // Before a change request sends the ticket back to its author, or has it wait for the
+        // next day's budget.
+        if let Some(observed) = &ticket.pull_request
+            && observed.state == PullRequestState::Open
+            && observed.auto_merge
+        {
+            self.turn_auto_merge_off(tick, ticket, Pace::Urgent).await?;
+        }
         let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
             return Ok(());
         };
-        if pull_request.auto_merge {
-            self.turn_auto_merge_off(tick, ticket, Pace::Urgent).await?;
-        }
         match pull_request.ci {
             CiStatus::Green | CiStatus::None => {
                 self.transition(tick, ticket, TicketState::Ci, Trigger::CiGreen, None)
@@ -1053,7 +1058,15 @@ where
             && observed.state == PullRequestState::Open
             && history.approved_head() != Some(&observed.head)
         {
-            self.turn_auto_merge_off(tick, ticket, Pace::Urgent).await?;
+            // Asked even when it shows as off, as the forge may have been read before it went on;
+            // but then without an early pass, or each would call for the next while the day's
+            // budget is spent.
+            let pace = if observed.auto_merge {
+                Pace::Urgent
+            } else {
+                Pace::Routine
+            };
+            self.turn_auto_merge_off(tick, ticket, pace).await?;
         }
         let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
             return Ok(());

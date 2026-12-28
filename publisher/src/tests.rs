@@ -329,6 +329,23 @@ async fn rebases_and_pushes_a_branch_behind_the_default_branch() {
 }
 
 #[tokio::test]
+async fn publishes_beside_a_branch_whose_name_ends_with_the_tickets() {
+    let origin = Origin::new();
+    let base = origin.head("main").unwrap();
+    origin.commit("someone/fournil/42", "notes.txt", "notes\n");
+    let (path, bundle) = origin.bundle(&base, "fournil/42", "cart.txt", "cart\n");
+    let (forge, _) = opening_forge(&origin);
+    let (publisher, _) = publisher(&origin, forge, artifacts_with(&run(), &path));
+
+    publisher
+        .publish(&ticket(), TITLE, &manifest(bundle.clone()), &cause())
+        .await
+        .unwrap();
+
+    assert_eq!(origin.head("fournil/42"), Some(bundle.tip));
+}
+
+#[tokio::test]
 async fn overwrites_no_push_that_came_while_it_rebased() {
     let origin = Arc::new(Origin::new());
     origin.commit("fournil/42", "cart.txt", "cart\n");

@@ -313,3 +313,48 @@ async fn passes_over_the_repositories_that_are_busy(pool: PgPool) {
 
     assert_eq!(claim.unwrap().ticket, other);
 }
+
+#[sqlx::test]
+async fn turns_auto_merge_off_in_a_repository_that_is_busy(pool: PgPool) {
+    let (scheduler, publisher) = queues(&pool).await;
+    let disable = Command::DisableAutoMerge {
+        pull_request: PullRequestId {
+            repo: ticket(1).repo,
+            number: 7,
+        },
+    };
+    ask(&scheduler, &ticket(1), &disable).await.unwrap();
+
+    let claim = publisher.claim(&[ticket(1).repo]).await.unwrap();
+
+    assert_eq!(claim.unwrap().command, disable);
+}
+
+#[sqlx::test]
+async fn keeps_what_uses_the_clone_from_a_repository_that_is_busy(pool: PgPool) {
+    let (scheduler, publisher) = queues(&pool).await;
+    let pull_request = PullRequestId {
+        repo: ticket(1).repo,
+        number: 7,
+    };
+    let head = CommitId("tip".into());
+    let commands = [
+        Command::Publish {
+            run: RunId("a1".into()),
+            title: "Add a cart".into(),
+        },
+        Command::Update {
+            pull_request,
+            head: head.clone(),
+        },
+        Command::Changes { head: head.clone() },
+        Command::Review { head },
+    ];
+    for (issue, command) in (1..).zip(&commands) {
+        ask(&scheduler, &ticket(issue), command).await.unwrap();
+    }
+
+    let claim = publisher.claim(&[ticket(1).repo]).await.unwrap();
+
+    assert!(claim.is_none());
+}

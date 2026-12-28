@@ -72,6 +72,10 @@ pages it concerns explain the design it follows from.
   can come back on, for the approved commit alone, after it was turned off. Fournil turns it off again
   when it sees it in `ci` or `review`, but not while the author works on a change a person requested:
   the forge may then merge the commit the reviewer approved.
+- **Two repositories whose remotes hang can hold the publisher for ten minutes**: their commands take
+  its four places, and every other one waits, turning auto-merge off included.
+- **A publication replaces what a person pushed to the ticket's branch while its author worked.** Only
+  a push that comes during the publication itself makes it fail.
 - **A change whose diff exceeds 64 MiB stays in `review`**, with a warning in the logs at each try:
   the queue does not hold it, and no person is told.
 - **Stopping Fournil can take ten minutes**, the time a command of the publisher may last. What

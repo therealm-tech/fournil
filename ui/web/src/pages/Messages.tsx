@@ -174,14 +174,14 @@ export function Messages() {
   const direction = isDirection(get("direction")) ? (get("direction") as MessageDirection) : "all";
   const [text, setText] = useState(q ?? "");
   const pages = useMessagePages({
-    ...(project ? { projectName: project.name } : {}),
+    ...(project ? { projectId: project.id } : {}),
     ...(repositoryId ? { repositoryId } : {}),
     ...(ticketId ? { ticketId } : {}),
     ...(runId ? { runId } : {}),
     ...(q ? { q } : {}),
     direction,
   });
-  const repository = useRepositoryIndex(project?.name);
+  const repository = useRepositoryIndex(project?.id);
   const messages = pages.data?.pages.flatMap((page) => page.items) ?? [];
   const total = pages.data?.pages[0]?.total ?? 0;
   const subject: Subject = { repositoryIds: splitList(repositoryId), ticketId, runId };
@@ -256,7 +256,7 @@ export function Messages() {
         <div className="filters">
           <div className="picker-slot">
             <RepoPicker
-              projectName={project?.name}
+              projectId={project?.id}
               selected={subject.repositoryIds}
               onChange={(ids) => set({ repositoryId: joinList(ids) })}
             />

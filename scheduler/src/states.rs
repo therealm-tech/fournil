@@ -29,7 +29,7 @@ use domain::run::{
 use domain::ticket::{Comment, DependencyStatus, TicketState};
 use tracing::{debug, info, warn};
 
-use crate::history::{History, RunStatus};
+use crate::history::{History, Reach, RunStatus};
 use crate::ports::{Publisher, StuckAlerts, Workspaces};
 use crate::publishing::Pace;
 use crate::{Error, NoRun, Scheduler, Tick, comments, gates, older_than, plan, trust, workable};
@@ -53,29 +53,56 @@ impl Request {
         Self {
             role,
             resume: None,
-            input: RunInput::Ticket(TicketText {
-                title: ticket.issue.title.clone(),
-                body: ticket.issue.body.clone(),
-            }),
+            input: RunInput::Ticket(text_of(ticket)),
         }
     }
 
-    /// Continues the session of the last run of `role`; a run that recorded no session, or that
-    /// another workspace made, starts over from the ticket.
+    /// Continues the session of the last run of `role`, or starts over from the ticket when
+    /// [`History::session_of`] has none to continue.
     fn resume(
         role: Role,
         ticket: &TicketObservation,
         history: &History<'_>,
         feedback: Feedback,
     ) -> Self {
-        match history.session_of(role) {
-            Some(session) => Self {
+        if let Some(session) = history.session_of(role) {
+            return Self {
                 role,
                 resume: Some(session.clone()),
                 input: RunInput::FollowUp(feedback),
-            },
-            None => Self::fresh(role, ticket),
+            };
         }
+        match history.out_of_reach(role) {
+            // Why an attempt failed is the word of an agent, which the forge never showed.
+            Some(before) if !matches!(feedback, Feedback::Retry { .. }) => Self {
+                role,
+                resume: None,
+                input: RunInput::Restart {
+                    ticket: text_of(ticket),
+                    questions: questions_of(before),
+                    feedback,
+                },
+            },
+            _ => Self::fresh(role, ticket),
+        }
+    }
+}
+
+fn text_of(ticket: &TicketObservation) -> TicketText {
+    TicketText {
+        title: ticket.issue.title.clone(),
+        body: ticket.issue.body.clone(),
+    }
+}
+
+fn questions_of(run: &Manifest) -> Vec<String> {
+    match &run.end {
+        Some(RunEnd::Finished {
+            outcome:
+                Outcome::Author(AuthorOutcome::NeedsInput { questions })
+                | Outcome::SpecCheck(SpecCheckOutcome::NeedsInput { questions }),
+        }) => questions.clone(),
+        _ => Vec::new(),
     }
 }
 
@@ -85,6 +112,17 @@ struct Loop {
     trigger: fn(Allowance) -> Trigger,
     feedback: Feedback,
     what: &'static str,
+}
+
+fn reach(tick: &Tick<'_>, repo: &RepoRef) -> Reach {
+    let workspace = tick.plan().workspace;
+    Reach {
+        repositories: workspace.beside(repo).into_iter().cloned().collect(),
+        projects: workspace
+            .projects_of(repo)
+            .map(|project| project.to_string())
+            .collect(),
+    }
 }
 
 /// Whether the ticket spent its budget's amount per ticket. A run that ended with its budget
@@ -139,7 +177,8 @@ where
         }
         let active = tick.active.clone();
         let stay = tick.stay(&ticket.issue.ticket.repo);
-        let history = History::new(&manifests, ticket.issue.ready_at, stay, &active);
+        let reach = reach(tick, &ticket.issue.ticket.repo);
+        let history = History::new(&manifests, ticket.issue.ready_at, stay, &active, reach);
         debug!(
             ticket = %ticket.issue.ticket,
             state = %ticket.issue.state,
@@ -215,7 +254,8 @@ where
         .await?;
         let active = tick.active.clone();
         let stay = tick.stay(&ticket.issue.ticket.repo);
-        let history = History::new(manifests, ticket.issue.ready_at, stay, &active);
+        let reach = reach(tick, &ticket.issue.ticket.repo);
+        let history = History::new(manifests, ticket.issue.ready_at, stay, &active, reach);
         self.start_spec_check(
             tick,
             ticket,
@@ -1474,8 +1514,12 @@ where
                 mirrors,
             },
             input: request.input,
-            broker_project: (request.role == Role::Author)
-                .then(|| tick.plan().workspace.project.id.to_string()),
+            broker_projects: if request.role == Role::Author {
+                let projects = tick.plan().workspace.projects_of(&id.repo);
+                projects.map(|project| project.to_string()).collect()
+            } else {
+                vec![]
+            },
         };
         let started = RunStarted {
             ticket: id.into(),
@@ -1497,14 +1541,14 @@ where
         Ok(Ok(run))
     }
 
-    /// The ticket's repository and the other repositories its workspace reads.
+    /// The ticket's repository and the others of its projects.
     async fn workspace(
         &mut self,
         tick: &mut Tick<'_>,
         repo: &RepoRef,
     ) -> Result<(Target, Vec<MirrorSpec>), Error> {
         let (target, mirrors): (Vec<_>, Vec<_>) = self
-            .mirrors(tick)
+            .mirrors(tick, repo)
             .await?
             .into_iter()
             .partition(|m| m.repo == *repo);
@@ -1522,6 +1566,7 @@ where
     fn prerequisites(tick: &Tick<'_>, ticket: &TicketObservation) -> Prerequisites {
         let id = &ticket.issue.ticket;
         let workspace = tick.stay(&id.repo).workspace;
+        let beside = tick.plan().workspace.beside(&id.repo);
         if let Some(entry) = ticket.issue.unresolved_depends_on.first() {
             return Prerequisites::Unsatisfiable(format!(
                 "the dependency {entry} is no issue's address"
@@ -1531,6 +1576,12 @@ where
             if !tick.directory.manages(workspace, &dependency.ticket.repo) {
                 return Prerequisites::Unsatisfiable(format!(
                     "the dependency {} is in a repository the workspace does not manage",
+                    dependency.ticket
+                ));
+            }
+            if !beside.contains(&dependency.ticket.repo) {
+                return Prerequisites::Unsatisfiable(format!(
+                    "the dependency {} is in a repository that shares no project with this one",
                     dependency.ticket
                 ));
             }

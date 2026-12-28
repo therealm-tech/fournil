@@ -217,7 +217,7 @@ export function Run() {
   const { data: repository } = useRepository(run.data?.repositoryId);
   return (
     <main className="page">
-      <BackLink parent={href("/runs", { project: repository?.projectName })} parentLabel="Runs" />
+      <BackLink parent={href("/runs", { project: repository?.projectIds[0] })} parentLabel="Runs" />
       <Loaded query={run}>
         {(current) => (
           <>

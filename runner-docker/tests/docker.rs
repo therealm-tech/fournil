@@ -229,7 +229,7 @@ impl Fixture {
                 title: "Probe".into(),
                 body: "Probe the container.".into(),
             }),
-            broker_project: None,
+            broker_projects: vec![],
         }
     }
 

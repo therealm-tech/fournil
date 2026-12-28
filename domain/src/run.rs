@@ -277,8 +277,7 @@ pub struct TargetSpec {
     pub checkout: String,
 }
 
-/// A repository the agent may read: another managed repository of the project, or its
-/// context. The runner updates its mirror to `head` before the run and lists it in the
+/// A repository the agent may read: another one of the ticket's projects, managed or context. The runner updates its mirror to `head` before the run and lists it in the
 /// workspace's catalogue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorSpec {
@@ -335,6 +334,14 @@ pub enum RunInput {
     Ticket(TicketText),
     /// A session resumed, for the spec check or the author.
     FollowUp(Feedback),
+    /// A conversation started over, whose session read what this run may not: what sends the
+    /// ticket back comes with it.
+    Restart {
+        ticket: TicketText,
+        /// Those `feedback` answers, if it does.
+        questions: Vec<String>,
+        feedback: Feedback,
+    },
     /// A reviewer run, on the base commit.
     Review {
         ticket: TicketText,
@@ -359,9 +366,10 @@ pub struct RunSpec {
     pub resume: Option<SessionId>,
     pub workspace: WorkspaceSpec,
     pub input: RunInput,
-    /// The project whose broker the run may use: set for an author run of a project that has
-    /// one.
-    pub broker_project: Option<String>,
+    /// The projects whose tickets the run shares facts with through the broker: those of its
+    /// ticket for an author, none for the other roles.
+    #[serde(default)]
+    pub broker_projects: Vec<String>,
 }
 
 impl RunSpec {
@@ -429,6 +437,9 @@ pub struct Manifest {
     /// role, or in a manifest written before it was recorded.
     #[serde(default)]
     pub reviewed: Option<CommitId>,
+    /// The projects whose messages the run could read.
+    #[serde(default)]
+    pub broker_projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

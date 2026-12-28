@@ -81,11 +81,11 @@ function Line({ event }: { event: EventResponse }) {
 
 export function History() {
   const { get, set } = useFilters();
-  const { project, error } = useProject();
+  const { project, shownName, error } = useProject();
   const repositoryId = get("repositoryId");
   const kind = get("event");
   const query: EventsQuery = {
-    ...(project ? { projectName: project.name } : {}),
+    ...(project ? { projectId: project.id } : {}),
     ...(repositoryId ? { repositoryId } : {}),
     ...(kind === ATTENTION ? { needsAttention: true } : {}),
     ...(isCategory(kind) ? { type: categoryTypes(kind) } : {}),
@@ -99,12 +99,12 @@ export function History() {
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          <Eyebrow project={project} />
+          <Eyebrow project={shownName} />
           <h1>History</h1>
         </div>
         <div className="picker-slot">
           <RepoPicker
-            projectName={project?.name}
+            projectId={project?.id}
             selected={splitList(repositoryId)}
             onChange={(ids) => set({ repositoryId: joinList(ids) })}
           />

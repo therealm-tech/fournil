@@ -8,8 +8,8 @@ sidebar:
 What the design does not handle, as it stands. Each limitation is a property of the system; the
 pages it concerns explain the design it follows from.
 
-- **A transcript can quote any repository of its run's context.** A run reads every repository its
-  workspace attached, as context included, and its transcript can quote them to every member who may
+- **A transcript can quote any repository of its run's context.** A run reads every repository
+  that shares a project with its ticket's, as context included, and its transcript can quote them to every member who may
   read it, whatever that member's own rights on the forge.
 - **Fournil sends no mail.** Invitation and reset links reach a person through an admin, and an
   email proves nothing about who holds it.
@@ -157,9 +157,21 @@ pages it concerns explain the design it follows from.
 - **No atomic change across repositories.** Linked tickets merge one at a time, in dependency
   order.
 - **Context repositories are read, not built.** Nothing is installed and no test runs in them.
-- **No dependency outside the project.** A ticket that depends on one goes to a person.
-- **A wide context costs fetches and disk**: every repository a workspace attaches is mirrored for that
-  workspace alone, and fetched before each run. A start is stopped after ten minutes, and the next one
+- **No dependency between repositories that share no project.** A ticket with one goes to a person.
+- **A repository in two projects links them.** Its agents read the repositories and the messages of
+  both, and can repeat in a commit or a message of one what they read in the other. A project keeps
+  apart the runs of repositories that share none; it hides nothing from the workspace's members.
+- **A run keeps until its end what it started with.** A repository leaves a project while no run is in
+  progress on it, but the runs of the other repositories of the project keep its mirror. The
+  scheduler reads the projects once per tick: a run the tick under way starts later, which a slow
+  forge can delay by minutes, has the mirrors and the messages of the projects as they were.
+- **A message stays in the projects it was posted in**, and is read there after the repository of its
+  author has left them.
+- **A commit keeps what its author read.** Taking a repository out of a project ends the conversations
+  that read it, not the commits, the pull requests, the questions, the reviews and
+  the messages they left, which a later run may be given.
+- **A wide context costs fetches and disk**: every repository that shares a project with the ticket's is
+  mirrored for the workspace alone, and fetched before each run. A start is stopped after ten minutes, and the next one
   keeps only the mirrors already fetched: a run whose copies alone, or one of whose fetches, take
   longer never starts.
 - **The first workspace to attach a repository manages it.** Any account that administers it on the
@@ -271,8 +283,8 @@ pages it concerns explain the design it follows from.
   connection for the repository: they start again from the last pushed work once a check passes. A run
   stopped this way uses up no attempt, so with a connection that comes and goes only the budgets bound
   what such runs cost.
-- **An unusable connection holds back its whole workspace.** No run starts there while a repository it
-  attaches, a context included, has no connection that serves it.
+- **An unusable connection holds back whole projects.** No run starts on a repository while one that
+  shares a project with it, a context included, has no connection that serves it.
 - **A switch changes who Fournil is on the forge.** The pull requests it opens and the comments it
   posts from then on come from the other connection's account, with that account's rights, which can
   be a person's.

@@ -172,7 +172,7 @@ fn posted(id: &str, issue: u64, text: &str) -> LoggedEvent {
         &about(
             "acme/shop",
             issue,
-            &json!({"project": "shop", "runId": "r1", "role": "author", "text": text}),
+            &json!({"projects": [crate::testing::PROJECT], "runId": "r1", "role": "author", "text": text}),
         ),
     )
 }
@@ -185,7 +185,7 @@ fn read_by(id: &str, repository: &str, issue: u64, run: &str, messages: &[&str])
         &about(
             repository,
             issue,
-            &json!({"project": "shop", "runId": run, "role": "author", "messageIds": messages}),
+            &json!({"projects": [crate::testing::PROJECT], "runId": run, "role": "author", "messageIds": messages}),
         ),
     )
 }
@@ -252,6 +252,7 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/workspaces/{workspaceSlug}/budgets",
             "/api/v1/workspaces/{workspaceSlug}/budgets/{budgetId}",
             "/api/v1/workspaces/{workspaceSlug}/costs",
+            "/api/v1/workspaces/{workspaceSlug}/default-project",
             "/api/v1/workspaces/{workspaceSlug}/defaults",
             "/api/v1/workspaces/{workspaceSlug}/events",
             "/api/v1/workspaces/{workspaceSlug}/forge-connections",
@@ -268,9 +269,10 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/workspaces/{workspaceSlug}/profiles",
             "/api/v1/workspaces/{workspaceSlug}/profiles/{profileName}",
             "/api/v1/workspaces/{workspaceSlug}/projects",
-            "/api/v1/workspaces/{workspaceSlug}/projects/{projectName}",
+            "/api/v1/workspaces/{workspaceSlug}/projects/{projectId}",
             "/api/v1/workspaces/{workspaceSlug}/repositories",
             "/api/v1/workspaces/{workspaceSlug}/repositories/{repositoryId}",
+            "/api/v1/workspaces/{workspaceSlug}/repositories/{repositoryId}/projects",
             "/api/v1/workspaces/{workspaceSlug}/repositories/{repositoryId}/settings",
             "/api/v1/workspaces/{workspaceSlug}/runs",
             "/api/v1/workspaces/{workspaceSlug}/runs/{runId}",

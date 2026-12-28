@@ -6,6 +6,7 @@ use domain::ports::artifacts::ArtifactStore as _;
 use domain::run::RunId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use validator::Validate;
 
 use super::shared::{CostResponse, Page, PageQuery, Time};
@@ -105,7 +106,7 @@ pub enum TranscriptEntryKind {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RunsQuery {
-    pub project_name: Option<String>,
+    pub project_id: Option<Uuid>,
     /// Comma-separated repository ids.
     pub repository_id: Option<String>,
     pub ticket_id: Option<String>,
@@ -183,10 +184,7 @@ async fn list_runs(
                     let Some(repo) = &run.repository else {
                         return false;
                     };
-                    query
-                        .project_name
-                        .as_ref()
-                        .is_none_or(|n| view.project_of(repo).is_some_and(|p| p == n))
+                    view.within(repo, query.project_id)
                         && repositories
                             .as_ref()
                             .is_none_or(|r| r.contains(repository_id(repo).as_str()))

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Link, useLocation } from "react-router";
 import { useLogOut } from "../api/accounts";
 import { useRunCount, useSession, useTicketCount } from "../api/queries";
@@ -26,6 +27,8 @@ interface Item {
   freeText?: boolean;
   /** In the workspace section, shown to members and viewers too. */
   everyone?: boolean;
+  /** Hidden while the workspace has one project. */
+  severalProjects?: boolean;
 }
 
 const ITEMS: readonly Item[] = [
@@ -47,6 +50,7 @@ const ITEMS: readonly Item[] = [
 const SETTINGS: readonly Item[] = [
   { label: "Members", path: "/members", icon: "members", matches: [] },
   { label: "Repositories", path: "/repositories", icon: "repositories", matches: [] },
+  { label: "Projects", path: "/projects", icon: "projects", matches: [], severalProjects: true },
   { label: "Forge connections", path: "/connections", icon: "connections", matches: [] },
   { label: "Model providers", path: "/providers", icon: "providers", matches: [] },
   { label: "Profiles", path: "/profiles", icon: "profiles", matches: [] },
@@ -54,10 +58,10 @@ const SETTINGS: readonly Item[] = [
   { label: "Settings", path: "/settings", icon: "settings", matches: [] },
 ];
 
-function useCounters(projectName: string | undefined): Counters {
-  const enabled = projectName !== undefined;
-  const { data: attention } = useTicketCount({ projectName, attention: true }, enabled);
-  const { data: liveRuns } = useRunCount({ projectName, active: true }, enabled);
+function useCounters(projectId: string | undefined): Counters {
+  const enabled = projectId !== undefined;
+  const { data: attention } = useTicketCount({ projectId, attention: true }, enabled);
+  const { data: liveRuns } = useRunCount({ projectId, active: true }, enabled);
   return { attention, liveRuns };
 }
 
@@ -147,6 +151,30 @@ function WorkspaceSwitcher({ current }: { current: WorkspaceResponse | undefined
   );
 }
 
+/** The project the pages show, once the workspace has several. */
+function ProjectSwitcher() {
+  const id = useId();
+  const { set } = useFilters();
+  const { project, projects, shownName } = useProject();
+  if (shownName === undefined) return null;
+  return (
+    <div className="field project-switcher">
+      <label htmlFor={id}>Project</label>
+      <select
+        id={id}
+        value={project?.id}
+        onChange={(event) => set({ project: event.target.value, repositoryId: undefined })}
+      >
+        {projects?.map((choice) => (
+          <option key={choice.id} value={choice.id}>
+            {choice.name}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 function NavLinks({
   slug,
   items,
@@ -187,11 +215,15 @@ function NavLinks({
 
 function WorkspaceNav({ workspace }: { workspace: WorkspaceResponse }) {
   const { get } = useFilters();
-  const { project } = useProject();
-  const counters = useCounters(project?.name);
+  const { project, shownName } = useProject();
+  const counters = useCounters(project?.id);
   const chosen = get("project");
   const items = ITEMS.filter((item) => !item.freeText || readsTranscripts(workspace.role));
-  const settings = SETTINGS.filter((item) => item.everyone || managesWorkspace(workspace.role));
+  const settings = SETTINGS.filter(
+    (item) =>
+      (item.everyone || managesWorkspace(workspace.role)) &&
+      (!item.severalProjects || shownName !== undefined),
+  );
   return (
     <>
       <WorkspaceLink
@@ -199,9 +231,10 @@ function WorkspaceNav({ workspace }: { workspace: WorkspaceResponse }) {
         className="brand"
       >
         <Logo />
-        Fournil {project ? <span className="project-tag">{project.name}</span> : null}
+        Fournil
       </WorkspaceLink>
       <WorkspaceSwitcher key={workspace.slug} current={workspace} />
+      <ProjectSwitcher />
       <NavLinks slug={workspace.slug} items={items} label="Main" counters={counters} />
       <div className="nav-section">
         <span className="nav-heading">Workspace</span>

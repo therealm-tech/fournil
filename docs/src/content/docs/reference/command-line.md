@@ -124,7 +124,7 @@ database to the schema of its build.
 
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
-| `FOURNIL_MESSAGES_PROJECT` | `--project` | all | Only the messages of this project. |
+| `FOURNIL_MESSAGES_PROJECT` | `--project` | all | Only the messages of this project, by its id. |
 | `FOURNIL_MESSAGES_FORGE` | `--forge` | all | Only the messages posted from this forge. |
 | `FOURNIL_MESSAGES_REPOSITORY` | `--repository` | all | Only the messages posted from this repository, its path on its forge. |
 | `FOURNIL_MESSAGES_ISSUE` | `--issue` | all | Only the messages posted from this issue. |

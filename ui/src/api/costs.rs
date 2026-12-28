@@ -7,6 +7,7 @@ use axum::extract::{Query, State};
 use jiff::tz::TimeZone;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use validator::Validate;
 
 use super::shared::{CostResponse, Page, PageQuery, Time};
@@ -35,6 +36,8 @@ pub enum CostGrouping {
     Day,
     Ticket,
     Repository,
+    /// By project id. A run counts in every project of its repository, so the groups may add up
+    /// to more than what was spent.
     Project,
     /// The profile a run counts against, `defaults` for the workspace defaults.
     Profile,
@@ -44,7 +47,7 @@ pub enum CostGrouping {
 #[serde(rename_all = "camelCase")]
 pub struct CostsQuery {
     pub group_by: CostGrouping,
-    pub project_name: Option<String>,
+    pub project_id: Option<Uuid>,
     /// Comma-separated repository ids.
     pub repository_id: Option<String>,
     pub ticket_id: Option<String>,
@@ -54,19 +57,19 @@ pub struct CostsQuery {
     pub until: Option<Time>,
 }
 
-/// The group a run counts in, `None` when it has no value for the grouping.
-fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
-    match grouping {
+/// The groups a run counts in: every project of its repository, one group at most otherwise.
+fn keys(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Vec<String> {
+    let key = match grouping {
         CostGrouping::Day => Some(TimeZone::UTC.to_datetime(run.started_at).date().to_string()),
         CostGrouping::Ticket => run.ticket.as_ref().map(ticket_id),
         CostGrouping::Repository => run.repository.as_ref().map(repository_id),
-        CostGrouping::Project => run
-            .repository
-            .as_ref()
-            .and_then(|r| view.project_of(r))
-            .map(str::to_owned),
+        CostGrouping::Project => {
+            let projects = run.repository.iter().flat_map(|r| view.projects_of(r));
+            return projects.map(|project| project.id.to_string()).collect();
+        }
         CostGrouping::Profile => Some(run.profile.as_deref().unwrap_or(DEFAULTS).to_owned()),
-    }
+    };
+    key.into_iter().collect()
 }
 
 async fn list_costs(
@@ -92,10 +95,7 @@ async fn list_costs(
             let Some(repo) = &run.repository else {
                 continue;
             };
-            let kept = query
-                .project_name
-                .as_ref()
-                .is_none_or(|n| view.project_of(repo).is_some_and(|p| p == n))
+            let kept = view.within(repo, query.project_id)
                 && repositories
                     .as_ref()
                     .is_none_or(|r| r.contains(repository_id(repo).as_str()))
@@ -108,7 +108,7 @@ async fn list_costs(
             if !kept {
                 continue;
             }
-            if let Some(key) = key(view, run, &query.group_by) {
+            for key in keys(view, run, &query.group_by) {
                 groups.entry(key).or_default().add(run);
             }
         }

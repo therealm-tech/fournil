@@ -67,6 +67,11 @@ export const ICONS = {
       <path d="M5 17a3 3 0 0 1 3-3h11" />
     </Icon>
   ),
+  projects: (
+    <Icon>
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </Icon>
+  ),
   members: (
     <Icon>
       <circle cx="9" cy="8" r="3.5" />

@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 use aide::axum::ApiRouter;
@@ -10,6 +11,7 @@ use domain::repo::{ForgeKind, RepoRef};
 use domain::repository::{RepositorySettings, Usage};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use store_postgres::projects::ProjectError;
 use store_postgres::workspaces::WorkspaceRole;
 use uuid::Uuid;
 use validator::{Validate, ValidationError};
@@ -76,7 +78,8 @@ pub struct RepositoryResponse {
     /// `owner/name` on GitHub, `group/subgroup/project` on GitLab.
     pub path: String,
     pub url: String,
-    pub project_name: String,
+    /// The projects it is in, or was in when it was detached.
+    pub project_ids: Vec<String>,
     pub usage: UsageResponse,
     /// The forge connection it is reached through; absent once it is detached.
     pub connection_id: Option<String>,
@@ -159,10 +162,19 @@ pub struct AttachRepositoriesRequest {
     pub paths: Vec<String>,
 }
 
+/// The projects a repository is in, all replaced.
+#[derive(Debug, Deserialize, JsonSchema, Validate)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AssignProjectsRequest {
+    /// The default project alone when empty.
+    #[validate(length(max = 50))]
+    pub project_ids: BTreeSet<Uuid>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoriesQuery {
-    pub project_name: Option<String>,
+    pub project_id: Option<Uuid>,
     pub usage: Option<UsageResponse>,
     /// Those reached through one forge connection.
     pub connection_id: Option<Uuid>,
@@ -188,7 +200,10 @@ fn repository(view: &View<'_>, repo: &RepoRef, attached: Option<&Attached>) -> R
         forge_kind: repo.forge.kind().into(),
         path: repo.path.clone(),
         url: repo.web_url(),
-        project_name: view.scope.project.clone(),
+        project_ids: view
+            .projects_of(repo)
+            .map(|project| project.id.to_string())
+            .collect(),
         usage: usage.into(),
         connection_id: attached.map(|a| a.connection.to_string()),
         active_runs: u32::try_from(active_runs).unwrap_or(u32::MAX),
@@ -211,10 +226,7 @@ async fn list_repositories(
             .scope
             .attached()
             .filter(|(repo, attached)| {
-                query
-                    .project_name
-                    .as_ref()
-                    .is_none_or(|n| *n == view.scope.project)
+                view.within(repo, query.project_id)
                     && query.usage.is_none_or(|u| attached.usage == u.into())
                     && query.connection_id.is_none_or(|c| attached.connection == c)
                     && needle
@@ -309,6 +321,37 @@ async fn update_settings(
         repository = %repo,
         ?settings,
         "changed a repository's settings"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn assign_projects(
+    State(state): State<AppState>,
+    seat: Seat,
+    Path(path): Path<RepositoryPath>,
+    headers: HeaderMap,
+    request: Result<Json<AssignProjectsRequest>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    seat.may_change(WorkspaceRole::Admin)?;
+    let auth = from_ui(&state, &headers)?;
+    let repo = named(&path)?;
+    let projects = body(request)?.project_ids;
+    let assigned = auth
+        .accounts()
+        .projects()
+        .assign(seat.workspace.id, &repo, &projects)
+        .await;
+    assigned.map_err(|error| match error {
+        ProjectError::UnknownProject => ApiError::field("projectIds", error.to_string()),
+        ProjectError::UnknownRepository => not_found(&path),
+        error => error.into(),
+    })?;
+    tracing::info!(
+        user = %seat.caller.user.id,
+        workspace = %seat.workspace.id,
+        repository = %repo,
+        ?projects,
+        "changed a repository's projects"
     );
     Ok(StatusCode::NO_CONTENT)
 }
@@ -414,6 +457,28 @@ pub fn routes() -> ApiRouter<AppState> {
                 let op = problem::<403>(op, ADMINS);
                 let op = problem::<404>(op, "The workspace manages no such repository.");
                 problem::<422>(op, "`invalid`: a value outside its range.")
+            }),
+        )
+        .api_route(
+            "/repositories/{repositoryId}/projects",
+            put_with(assign_projects, |op| {
+                let op = op
+                    .tag(TAG_REPOSITORIES)
+                    .summary("Choose a repository's projects")
+                    .description(
+                        "Owners and admins. For a repository attached to the workspace. A ticket \
+                         not started that depends on one with which it no longer shares a project \
+                         goes to a person.",
+                    )
+                    .security_requirement(SCHEME_SESSION)
+                    .response::<204, ()>();
+                let op = problem::<403>(op, ADMINS);
+                let op = problem::<404>(op, "The workspace has no such repository.");
+                let op = problem::<409>(
+                    op,
+                    "`run-in-progress`: it would leave a project while a run is in progress on it.",
+                );
+                problem::<422>(op, "`invalid`: a project the workspace does not have.")
             }),
         )
 }

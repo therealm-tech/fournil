@@ -12,6 +12,7 @@ import { useUpdates } from "../api/updates";
 import { attentionLabel, countByGroup, OPEN_STATES } from "../board";
 import { useNow } from "../clock";
 import { Cost } from "../components/cost";
+import { Eyebrow } from "../components/Eyebrow";
 import { LOGO_VIEW_BOX, LogoArt } from "../components/logo";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, runPath, ticketPath } from "../components/refs";
@@ -485,10 +486,10 @@ function Latest({
   repositoryId: string | undefined;
 }) {
   const now = useNow(30_000);
-  const repository = useRepositoryIndex(project.name);
+  const repository = useRepositoryIndex(project.id);
   const pages = useEventPages(
     {
-      projectName: project.name,
+      projectId: project.id,
       ...(repositoryId ? { repositoryId } : {}),
     },
     LATEST,
@@ -498,7 +499,7 @@ function Latest({
     <section className="panel" aria-labelledby="flow-latest">
       <h2 id="flow-latest">
         Latest
-        <WorkspaceLink className="meta" to={href("/history", { project: project.name })}>
+        <WorkspaceLink className="meta" to={href("/history", { project: project.id })}>
           History
         </WorkspaceLink>
       </h2>
@@ -545,10 +546,10 @@ function LiveFlow({
   repositoryId: string | undefined;
 }) {
   const now = useNow(60_000);
-  const scope = { projectName: project.name, ...(repositoryId ? { repositoryId } : {}) };
+  const scope = { projectId: project.id, ...(repositoryId ? { repositoryId } : {}) };
   const tickets = useAllTickets({ ...scope, state: OPEN_STATES });
   const latest = useTicketPages({ ...scope, state: "merged" }, MAX_PAGE);
-  const repositories = useRepositories(project.name);
+  const repositories = useRepositories(project.id);
   const merged = latest.data?.pages[0];
   const queries = [tickets, latest, repositories];
   const failed = queries.find((query) => query.error)?.error;
@@ -569,8 +570,8 @@ function LiveFlow({
     now,
   });
   const byId = new Map(tickets.data.map((ticket) => [ticket.id, ticket.issue]));
-  const board = href("/", { project: project.name, repositoryId });
-  const attention = href("/attention", { project: project.name, repositoryId });
+  const board = href("/", { project: project.id, repositoryId });
+  const attention = href("/attention", { project: project.id, repositoryId });
   return (
     <>
       <NowTiles flow={flow} tickets={tickets.data} />
@@ -578,7 +579,7 @@ function LiveFlow({
         flow={flow}
         issueOf={(id) => byId.get(id)}
         board={board}
-        merged={href("/tickets", { project: project.name, repositoryId, state: "merged" })}
+        merged={href("/tickets", { project: project.id, repositoryId, state: "merged" })}
         attention={attention}
       />
       <Latest project={project} repositoryId={repositoryId} />
@@ -599,7 +600,7 @@ function LiveMark() {
 /** The project's tickets, from the queue to their merge, as a production line. */
 export function Flow() {
   const { get, set } = useFilters();
-  const { project, error } = useProject();
+  const { project, shownName, error } = useProject();
   const repositoryId = get("repositoryId");
 
   if (error) return <Failure error={error} />;
@@ -608,14 +609,14 @@ export function Flow() {
     <main className="page">
       <div className="page-head">
         <div className="page-title">
-          <span className="meta">{project.name}</span>
+          <Eyebrow project={shownName} />
           <h1>Live flow</h1>
         </div>
         <div className="page-actions">
           <LiveMark />
           <div className="picker-slot">
             <RepoPicker
-              projectName={project.name}
+              projectId={project.id}
               selected={splitList(repositoryId)}
               onChange={(ids) => set({ repositoryId: joinList(ids) })}
             />

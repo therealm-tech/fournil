@@ -11,6 +11,7 @@ use domain::ports::forge::PullRequestState;
 use domain::ticket::{TicketId, TicketState};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 use validator::Validate;
 
 use super::shared::{AttemptsResponse, CostResponse, Page, PageQuery, Time};
@@ -159,7 +160,7 @@ pub struct TicketResponse {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct TicketsQuery {
-    pub project_name: Option<String>,
+    pub project_id: Option<Uuid>,
     /// Comma-separated repository ids.
     pub repository_id: Option<String>,
     /// Comma-separated states, as `state` writes them.
@@ -372,8 +373,7 @@ async fn list_tickets(
             .tickets()
             .into_iter()
             .filter_map(|ticket| {
-                let project = view.project_of(&ticket.repo)?;
-                if query.project_name.as_ref().is_some_and(|n| n != project)
+                if !view.within(&ticket.repo, query.project_id)
                     || repositories
                         .as_ref()
                         .is_some_and(|r| !r.contains(repository_id(&ticket.repo).as_str()))

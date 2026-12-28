@@ -41,7 +41,11 @@ const UI: &[Grant] = &[
     grant("workspace_slugs", "SELECT, INSERT, UPDATE"),
     grant("workspace_members", READ_WRITE),
     grant("member_invitations", READ_WRITE),
-    grant("projects", "SELECT, INSERT"),
+    grant(
+        "projects",
+        "SELECT, INSERT, DELETE, UPDATE (display_name, is_default)",
+    ),
+    grant("project_repositories", "SELECT, INSERT, DELETE"),
     grant("workspace_repositories", "SELECT, INSERT, UPDATE"),
     grant("connection_repositories", "SELECT"),
     grant("model_providers", READ_WRITE),
@@ -61,6 +65,11 @@ const UI: &[Grant] = &[
     grant("event_log", "SELECT"),
     grant("run_manifests", "SELECT"),
     grant("run_state", "SELECT"),
+    // Whether a run is in progress on a repository, which keeps it in its projects.
+    grant(
+        "runs",
+        "SELECT (workspace_id, forge, repository_path, ended_at)",
+    ),
 ];
 
 /// The scheduler reads the workspaces before each tick, checks their forge connections again and lists what they reach,
@@ -72,6 +81,7 @@ const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
     grant("projects", "SELECT"),
+    grant("project_repositories", "SELECT"),
     grant("workspace_repositories", "SELECT, UPDATE (connection_id)"),
     grant("connection_repositories", "SELECT, INSERT, DELETE"),
     grant("budgets", "SELECT"),

@@ -198,6 +198,8 @@ export function ModelFailure({ error }: { error: unknown }) {
           return `In use by ${error.detail ?? "the defaults or a profile"}. Move them to another model first.`;
         case "budget-in-use":
           return `In use by ${error.detail ?? "the defaults or a profile"}. Give them another budget first.`;
+        case "run-in-progress":
+          return `A run is in progress on ${error.detail ?? "a repository"}. Try again once it ends.`;
         case "unpriced-profiles":
           return `Profiles with a budget would follow a model with no price: ${error.detail ?? ""}.`;
         case "credential-unreadable":

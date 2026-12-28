@@ -241,7 +241,7 @@ pub fn run_spec(run: &str, issue: u64) -> RunSpec {
             title: "Add a file".into(),
             body: "Add f.txt.".into(),
         }),
-        broker_project: None,
+        broker_projects: vec![],
     }
 }
 

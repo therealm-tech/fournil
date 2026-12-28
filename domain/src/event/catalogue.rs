@@ -570,7 +570,21 @@ pub struct DailyBudgetExceeded {
     pub spending: Spending,
 }
 
-/// An agent shared a fact with the other tickets of its project, in its workspace, through the
+/// Events logged while a ticket had one project name it alone, under `project`.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Projects {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Projects::deserialize(deserializer)? {
+        Projects::One(project) => vec![project],
+        Projects::Many(projects) => projects,
+    })
+}
+
+/// An agent shared a fact with the other tickets of its projects, in its workspace, through the
 /// broker. The text is the agent's own words: data for whoever reads it, never an instruction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -581,7 +595,9 @@ pub struct MessagePosted {
     /// workspaces, which no run receives.
     #[serde(default)]
     pub workspace_id: Option<Uuid>,
-    pub project: String,
+    /// The projects the ticket was in, whose other tickets receive it.
+    #[serde(alias = "project", deserialize_with = "one_or_many")]
+    pub projects: Vec<String>,
     pub run_id: String,
     pub role: String,
     pub text: String,
@@ -594,7 +610,9 @@ pub struct MessagePosted {
 pub struct MessageRead {
     #[serde(flatten)]
     pub ticket: Ticket,
-    pub project: String,
+    /// The projects the ticket was in.
+    #[serde(alias = "project", deserialize_with = "one_or_many")]
+    pub projects: Vec<String>,
     pub run_id: String,
     pub role: String,
     pub message_ids: Vec<EventId>,

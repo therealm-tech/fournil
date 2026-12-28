@@ -18,6 +18,7 @@ pub mod leases;
 mod lock;
 pub mod observations;
 pub mod profiles;
+pub mod projects;
 pub mod providers;
 pub mod pullers;
 pub mod purges;
@@ -159,6 +160,11 @@ impl Database {
     #[must_use]
     pub fn repositories(&self) -> repositories::Repositories {
         repositories::Repositories::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn projects(&self) -> projects::Projects {
+        projects::Projects::new(self.pool.clone())
     }
 
     #[must_use]

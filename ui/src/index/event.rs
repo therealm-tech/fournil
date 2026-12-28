@@ -94,6 +94,16 @@ impl LoggedEvent {
         self.data.get(field).and_then(Value::as_str)
     }
 
+    /// The projects a broker message was shared in. One posted while a ticket had one project
+    /// names it alone, under `project`.
+    pub fn projects(&self) -> impl Iterator<Item = &str> {
+        let many = self.data.get("projects").and_then(Value::as_array);
+        many.into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .chain(self.text("project"))
+    }
+
     pub fn timestamp(&self, field: &str) -> Option<jiff::Timestamp> {
         self.text(field)?.parse().ok()
     }

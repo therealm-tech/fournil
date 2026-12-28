@@ -50,7 +50,7 @@ person had to act on.
 
 ## Through the API
 
-The same lists are `GET /api/v1/workspaces/<slug>/tickets`, filtered by `projectName`,
+The same lists are `GET /api/v1/workspaces/<slug>/tickets`, filtered by `projectId`,
 `repositoryId`, `state`, `since` for those that entered their state then or later, `attention` for
 the tickets waiting on a person, `profileName`, `defaults` naming the tickets on the workspace
 defaults, and `q`, part of a title or an issue number; one ticket is `GET /api/v1/workspaces/<slug>/tickets/<ticketId>`. The reference at `/docs` on the UI's

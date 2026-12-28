@@ -61,7 +61,7 @@ fn spec(role: Role, input: RunInput) -> RunSpec {
             mirrors: Vec::new(),
         },
         input,
-        broker_project: None,
+        broker_projects: vec![],
     }
 }
 
@@ -308,6 +308,31 @@ fn hands_back_the_requested_changes_with_their_location() {
             .unwrap()
             .contains("- `src/cli.rs:3`: Name the flag `--format`.")
     );
+}
+
+#[test]
+fn starts_over_with_the_ticket_the_questions_and_what_sends_it_back() {
+    let input = RunInput::Restart {
+        ticket: TicketText {
+            title: "Add a cart".into(),
+            body: "With a total.".into(),
+        },
+        questions: vec!["Which currency?".into()],
+        feedback: Feedback::ChangesRequested {
+            comments: vec![ReviewComment {
+                path: None,
+                line: None,
+                body: "Round the total.".into(),
+            }],
+        },
+    };
+
+    let invocation = engine().invocation(&spec(Role::Author, input), &dirs(), None);
+
+    let stdin = invocation.stdin.unwrap();
+    assert!(stdin.contains("# Ticket: Add a cart\n\nWith a total."));
+    assert!(stdin.contains("- Which currency?"));
+    assert!(stdin.contains("- Round the total."));
 }
 
 #[test]

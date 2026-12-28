@@ -5,6 +5,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::accounts::Accounts;
+use crate::projects::Projects;
 use crate::repositories::Repositories;
 use crate::testing::attach;
 
@@ -284,9 +285,13 @@ async fn starts_with_a_project_named_after_it(pool: PgPool) {
     let mara = user(&pool, "mara@acme.example").await;
     let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
 
-    let project = workspaces.default_project(acme.id).await.unwrap();
+    let projects = Projects::new(pool).list(acme.id).await.unwrap();
 
-    assert_eq!(project.map(|p| p.name).as_deref(), Some("Acme"));
+    let projects: Vec<_> = projects
+        .iter()
+        .map(|p| (p.name.as_str(), p.is_default))
+        .collect();
+    assert_eq!(projects, [("Acme", true)]);
 }
 
 #[sqlx::test]

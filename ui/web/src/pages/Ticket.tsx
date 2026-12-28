@@ -234,7 +234,7 @@ export function Ticket() {
   const { data: repository } = useRepository(ticket.data?.repositoryId);
   return (
     <main className="page">
-      <BackLink parent={href("/", { project: repository?.projectName })} parentLabel="Board" />
+      <BackLink parent={href("/", { project: repository?.projectIds[0] })} parentLabel="Board" />
       <Loaded query={ticket}>
         {(current) => (
           <>

@@ -8,6 +8,7 @@ use std::num::NonZeroU32;
 use domain::budget::Usage;
 use domain::lifecycle::Allowance;
 use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
+use domain::repo::RepoRef;
 use domain::run::{CommitId, Manifest, RunEnd, RunId, SessionId, Usd};
 use domain::workspace::Stay;
 
@@ -36,6 +37,28 @@ pub struct History<'a> {
     /// The runs of the ticket still going, those started before its last `ready` included.
     going: Vec<&'a Manifest>,
     active: &'a BTreeSet<RunId>,
+    reach: Reach,
+}
+
+/// What the ticket's next run may read: the repositories that share a project with its own, and
+/// the projects whose messages it receives.
+#[derive(Debug, Clone, Default)]
+pub struct Reach {
+    pub repositories: BTreeSet<RepoRef>,
+    pub projects: BTreeSet<String>,
+}
+
+impl Reach {
+    /// Whether `run` could read nothing beyond it.
+    fn covers(&self, run: &Manifest) -> bool {
+        run.mirrors
+            .iter()
+            .all(|mirror| self.repositories.contains(&mirror.repo))
+            && run
+                .broker_projects
+                .iter()
+                .all(|project| self.projects.contains(project))
+    }
 }
 
 impl<'a> History<'a> {
@@ -47,6 +70,7 @@ impl<'a> History<'a> {
         ready_at: Option<jiff::Timestamp>,
         stay: Stay,
         active: &'a BTreeSet<RunId>,
+        reach: Reach,
     ) -> Self {
         let mut runs: Vec<_> = manifests
             .iter()
@@ -63,16 +87,27 @@ impl<'a> History<'a> {
             own,
             going,
             active,
+            reach,
         }
     }
 
     /// The session the next run of `role` continues: its latest run's, unless another workspace
-    /// made that run.
+    /// made that run, or it could read what the next one may not: a session carries it over.
     #[must_use]
     pub fn session_of(&self, role: Role) -> Option<&'a SessionId> {
         self.last_of(role)
             .filter(|m| self.own.iter().any(|own| own.run == m.run))
+            .filter(|m| self.reach.covers(m))
             .and_then(|m| m.session.as_ref())
+    }
+
+    /// The latest run of `role`, when the workspace made it and its session may not be continued
+    /// because it could read what the next one may not.
+    #[must_use]
+    pub fn out_of_reach(&self, role: Role) -> Option<&'a Manifest> {
+        self.last_of(role)
+            .filter(|m| self.own.iter().any(|own| own.run == m.run))
+            .filter(|m| !self.reach.covers(m))
     }
 
     #[must_use]
@@ -249,6 +284,7 @@ mod tests {
             end,
             bundle: None,
             reviewed: None,
+            broker_projects: Vec::new(),
         }
     }
 
@@ -308,7 +344,7 @@ mod tests {
         ];
         let active = BTreeSet::new();
 
-        let history = History::new(&manifests, Some(at(9)), ever(), &active);
+        let history = History::new(&manifests, Some(at(9)), ever(), &active, Reach::default());
 
         assert_eq!(history.last().map(|m| m.run.0.as_str()), Some("new"));
         assert_eq!(history.usage().cost, Some(Usd(1.0)));
@@ -324,7 +360,7 @@ mod tests {
         ];
         let active = BTreeSet::new();
 
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
 
         assert_eq!(history.attempts(), 1);
         assert_eq!(history.failures_in_a_row(Role::Author), 0);
@@ -338,7 +374,7 @@ mod tests {
             run("ended", Role::Author, 12, Some(failed()), 0.0),
         ];
         let active = BTreeSet::from([RunId("live".into())]);
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
 
         let statuses = manifests.each_ref().map(|m| history.status(m));
 
@@ -365,7 +401,7 @@ mod tests {
             run("a3", Role::Author, 14, None, 0.0),
         ];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
 
         let attempts = history.attempts();
 
@@ -379,7 +415,7 @@ mod tests {
             run("a2", Role::Author, 10, Some(failed()), 1.0),
         ];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
 
         let allowances = [3, 2].map(|n| history.allowance(Some(Usd(10.0)), attempts(n)));
 
@@ -394,7 +430,7 @@ mod tests {
             run("review", Role::Reviewer, 10, None, 3.0),
         ];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
 
         let allowance = history.allowance(Some(Usd(10.0)), attempts(3));
 
@@ -407,7 +443,7 @@ mod tests {
         unpriced.usage.cost = None;
         let manifests = [unpriced];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
 
         let allowances =
             [Some(Usd(10.0)), None].map(|amount| history.allowance(amount, attempts(3)));
@@ -427,7 +463,7 @@ mod tests {
             run("r5", Role::Reviewer, 13, Some(RunEnd::BudgetSpent), 0.0),
         ];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
 
         let failures = history.failures_in_a_row(Role::Reviewer);
 
@@ -443,7 +479,7 @@ mod tests {
         });
         let manifests = [first, run("a2", Role::Author, 10, Some(failed()), 0.0)];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
 
         let published = history.published();
 
@@ -458,7 +494,7 @@ mod tests {
             charged(0xac, run("a3", Role::Author, 11, Some(failed()), 1.0)),
         ];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
 
         let counted = (history.attempts(), history.usage().cost);
 
@@ -471,7 +507,25 @@ mod tests {
         theirs.session = Some(SessionId("s1".into()));
         let manifests = [theirs];
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, ever(), &active);
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
+
+        let session = history.session_of(Role::Author);
+
+        assert_eq!(session, None);
+    }
+
+    #[test]
+    fn resumes_no_session_that_read_the_messages_of_a_project_left_since() {
+        let mut before = charged(0xac, run("a1", Role::Author, 9, Some(questions()), 0.0));
+        before.session = Some(SessionId("s1".into()));
+        before.broker_projects = vec!["left".into(), "kept".into()];
+        let manifests = [before];
+        let active = BTreeSet::new();
+        let reach = Reach {
+            projects: ["kept".to_owned()].into(),
+            ..Reach::default()
+        };
+        let history = History::new(&manifests, None, ever(), &active, reach);
 
         let session = history.session_of(Role::Author);
 
@@ -489,7 +543,7 @@ mod tests {
             ..ever()
         };
         let active = BTreeSet::new();
-        let history = History::new(&manifests, None, stay, &active);
+        let history = History::new(&manifests, None, stay, &active, Reach::default());
 
         let spent = history.usage().cost;
 

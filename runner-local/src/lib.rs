@@ -525,14 +525,14 @@ where
             .is_ok_and(|files| !files.is_empty())
     }
 
-    /// The run's access to its project's broker within its workspace, when its spec names one.
+    /// The run's access to the broker, for the projects its spec names, if any.
     async fn open_broker(&self, spec: &RunSpec) -> PortResult<Option<BrokerAccess>> {
-        let Some(project) = &spec.broker_project else {
+        if spec.broker_projects.is_empty() {
             return Ok(None);
-        };
+        }
         let grant = Grant {
             workspace: spec.charge.workspace,
-            project: project.clone(),
+            projects: spec.broker_projects.clone(),
             ticket: spec.ticket.clone(),
             run: spec.run.clone(),
             role: spec.role,
@@ -619,9 +619,10 @@ where
             ended_at: None,
             end: None,
             bundle: None,
+            broker_projects: spec.broker_projects.clone(),
             reviewed: match &spec.input {
                 RunInput::Review { head, .. } => Some(head.clone()),
-                RunInput::Ticket(_) | RunInput::FollowUp(_) => None,
+                RunInput::Ticket(_) | RunInput::FollowUp(_) | RunInput::Restart { .. } => None,
             },
         };
         self.artifacts.save_manifest(&manifest).await?;

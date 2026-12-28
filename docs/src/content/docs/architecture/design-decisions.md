@@ -199,6 +199,23 @@ read-only one, could be exfiltrated and would reach everything it sees. Which re
 its workspace's owners and admins: a repository declaring its own context would let a pull request
 widen what the next agent reads.
 
+## A project bounds what an agent reads
+
+A project is a set of repositories that work together: an agent reads those of its ticket's
+projects, exchanges messages there, and a ticket depends on another there. One boundary for the
+three is one thing to choose, and to check. A repository may be in several, since a shared library
+belongs with each of the services that use it; a ticket then belongs to all of them, rather than to
+one someone would have to pick on every issue.
+
+A repository leaves a project only while no run is in progress on it. A run reads the mirrors, and
+holds the broker's channels, that it started with, and cutting it off from them midway would leave
+an agent without what its task rests on. Refusing, rather than cancelling the runs, leaves
+the choice to whoever asked.
+
+Every workspace has a default project, so that no repository is ever outside all of them, with an
+agent that reads nothing but its own. A team that needs a single one never hears of projects: the
+web UI names them from the second on.
+
 ## The forge says who may attach a repository
 
 A team attaches its repositories with its own forge account, without asking the operator. Managing
@@ -294,20 +311,20 @@ pushes, which the agent cannot.
 
 ## Agents share facts through the broker, not requests
 
-Tickets of one project often meet at
+Tickets that share a project often meet at
 a contract, an API one repository serves and another calls, while they run in parallel. A fact
 posted once and kept in the log costs nothing to the agents it does not concern and survives any
 restart; a request would make one agent wait on another, which `Depends-on:` already expresses
-and the forge enforces. A message stays within its project and its workspace.
+and the forge enforces. A message stays within the projects of the ticket that posts it, in one workspace.
 
 ## The broker is the sandbox's only way to the other agents, and it is an MCP server
 
 An engine already speaks
 MCP, so the broker needs nothing engine-specific beyond mounting a server. It carries text and
-acts on nothing: no forge call, no other project's data, nothing a run could use to widen its
+acts on nothing: no forge call, no data of a project the run's repository is not in, nothing a run could use to widen its
 power. A token per run, revoked when the run ends, makes it safe to reach from a runner that
 isolates the agent, whatever else that runner exposes. A message travels from one agent to every
-other of the project, so it is the one way an injected prompt could spread: every message is
+other whose ticket shares a project with it, so it is the one way an injected prompt could spread: every message is
 framed as untrusted data, the reviewer never sees one, and only the author, whose change the
 reviewer and the CI still check, can post one.
 

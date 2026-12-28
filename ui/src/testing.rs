@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::access::Caller;
 use crate::index::LoggedEvent;
-use crate::view::{Attached, Scope};
+use crate::view::{Attached, Scope, ScopeProject};
 
 /// One document of the log, as the writer appends it.
 pub fn document(id: &str, kind: &str, time: &str, data: &Value) -> Value {
@@ -89,11 +89,13 @@ pub fn unpriced_run_ended(id: &str, run: &str, issue: u64, tokens: u64, time: &s
     )
 }
 
+/// The project of the test seats' workspace.
+pub const PROJECT: Uuid = Uuid::from_u128(0xac);
+
 /// The repositories of the test seats' workspace, `acme/shop`, `acme/billing` and `acme/blog` on
 /// GitHub, managed since ever in its project `shop`.
 pub fn scope() -> Scope {
     let mut scope = Scope::of(Uuid::nil());
-    "shop".clone_into(&mut scope.project);
     for (path, concurrency) in [("acme/shop", 2), ("acme/billing", 1), ("acme/blog", 1)] {
         let repo = RepoRef::new("github.com", path);
         scope.add(repo.clone(), jiff::Timestamp::MIN, None);
@@ -109,6 +111,12 @@ pub fn scope() -> Scope {
             },
         );
     }
+    scope.projects = vec![ScopeProject {
+        id: PROJECT,
+        name: "shop".into(),
+        is_default: true,
+        repositories: scope.attached().map(|(repo, _)| repo.clone()).collect(),
+    }];
     scope
 }
 

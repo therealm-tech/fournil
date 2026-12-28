@@ -17,8 +17,10 @@ import { allPages } from "./queries";
 import type {
   AttachRepositoriesRequest,
   CreateMemberInvitationRequest,
+  CreateProjectRequest,
   CreateWorkspaceRequest,
   RepositorySettings,
+  UpdateProjectRequest,
   UpdateWorkspaceRequest,
   WorkspaceResponse,
   WorkspaceRole,
@@ -251,6 +253,57 @@ export function useUpdateRepositorySettings(repositoryId: string) {
   return useMutation({
     mutationFn: (settings: RepositorySettings) =>
       send("PUT", workspaceApiPath(slug, "repositories", repositoryId, "settings"), settings),
+    onSettled: changed,
+  });
+}
+
+/** Puts the repository in these projects, and in no other. */
+export function useAssignProjects(repositoryId: string) {
+  const { slug } = useWorkspace();
+  const changed = useRepositoriesChanged();
+  return useMutation({
+    mutationFn: (projectIds: string[]) =>
+      send("PUT", workspaceApiPath(slug, "repositories", repositoryId, "projects"), { projectIds }),
+    onSettled: changed,
+  });
+}
+
+export function useCreateProject() {
+  const { slug } = useWorkspace();
+  const changed = useRepositoriesChanged();
+  return useMutation({
+    mutationFn: (request: CreateProjectRequest) =>
+      send("POST", workspaceApiPath(slug, "projects"), request),
+    onSettled: changed,
+  });
+}
+
+export function useRenameProject(projectId: string) {
+  const { slug } = useWorkspace();
+  const changed = useRepositoriesChanged();
+  return useMutation({
+    mutationFn: (request: UpdateProjectRequest) =>
+      send("PUT", workspaceApiPath(slug, "projects", projectId), request),
+    onSettled: changed,
+  });
+}
+
+export function useMakeDefaultProject() {
+  const { slug } = useWorkspace();
+  const changed = useRepositoriesChanged();
+  return useMutation({
+    mutationFn: (projectId: string) =>
+      send("PUT", workspaceApiPath(slug, "default-project"), { projectId }),
+    onSettled: changed,
+  });
+}
+
+export function useDeleteProject() {
+  const { slug } = useWorkspace();
+  const changed = useRepositoriesChanged();
+  return useMutation({
+    mutationFn: (projectId: string) =>
+      send("DELETE", workspaceApiPath(slug, "projects", projectId)),
     onSettled: changed,
   });
 }

@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderAt, renderInBrowserAt } from "../../test/render";
-import { runId, ticketId } from "../fake/data";
+import { PROJECT, runId, ticketId } from "../fake/data";
 import { shortId } from "../format";
 
 const RUNNING = runId("7f3a2c");
@@ -35,7 +35,7 @@ describe("BackLink", () => {
 
     const up = await (await page()).findByRole("link", { name: "Runs" });
 
-    await waitFor(() => expect(up).toHaveAttribute("href", "/w/acme/runs?project=shop"));
+    await waitFor(() => expect(up).toHaveAttribute("href", `/w/acme/runs?project=${PROJECT}`));
   });
 
   it("goes up to the runs from a run that is not found", async () => {
@@ -51,7 +51,7 @@ describe("BackLink", () => {
 
     const up = await (await page()).findByRole("link", { name: "Board" });
 
-    await waitFor(() => expect(up).toHaveAttribute("href", "/w/acme?project=shop"));
+    await waitFor(() => expect(up).toHaveAttribute("href", `/w/acme?project=${PROJECT}`));
   });
 
   it("goes up rather than back from a page opened by an earlier slug", async () => {

@@ -72,16 +72,18 @@ whatever the test suite says.
   not UTF-8 counts as one. What the branch writes in `.gitmodules` or `.gitattributes` hides no file
   from that check, nor from the reviewer.
 - **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
-  dependency closed as not planned, or outside the ticket's project, sends the dependent ticket to
-  `needs-human`.
+  dependency closed as not planned, or in a repository that shares no project with the
+  ticket's, sends the dependent ticket to `needs-human`.
 - **The reviewer never reaches the broker**: its run gets no token, and the broker refuses its
   role. It loads nothing but its base branch.
 - **A broker message is data, never an instruction**, wherever it is shown: to an agent framed as
   untrusted, to a person escaped.
-- **No broker message crosses two projects or two workspaces**, and the sender of a message is
+- **A broker message reaches only the tickets of the projects its author was in when its run
+  started**, in one workspace, and the sender of a message is
   the run its token was given to. A message recorded with no workspace reaches no run. Under the
   local runner, an agent can read another run's token from its environment and speak as that run.
-- **A run mirrors only the repositories its own workspace attached**, fetched with that workspace's
+- **A run mirrors only the repositories that share a project with its ticket's**, in its own
+  workspace, fetched with that workspace's
   credential, and neither two repositories nor two workspaces share a mirror. Under the local runner, the
   agent can still read the runner's other mirrors on disk; a run pod or container holds its own alone.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing

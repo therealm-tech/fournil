@@ -22,6 +22,7 @@ import { Members } from "./pages/Members";
 import { Messages } from "./pages/Messages";
 import { NewWorkspace } from "./pages/NewWorkspace";
 import { Profiles } from "./pages/Profiles";
+import { Projects } from "./pages/Projects";
 import { Providers as ModelProviders } from "./pages/Providers";
 import { Repositories } from "./pages/Repositories";
 import { Reset } from "./pages/Reset";
@@ -90,6 +91,7 @@ export function AppRoutes() {
           <Route element={<ManagersOnly />}>
             <Route path="members" element={<Members />} />
             <Route path="repositories" element={<Repositories />} />
+            <Route path="projects" element={<Projects />} />
             <Route path="connections" element={<Connections />} />
             <Route path="connections/github-app" element={<GithubAppCallback />} />
             <Route path="providers" element={<ModelProviders />} />

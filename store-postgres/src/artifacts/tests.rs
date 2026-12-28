@@ -36,6 +36,7 @@ fn manifest(id: &str, issue: u64, started_at: &str) -> Manifest {
         model: Model("claude-opus-5-5".into()),
         base: CommitId("abc123".into()),
         reviewed: None,
+        broker_projects: Vec::new(),
         mirrors: Vec::new(),
         session: None,
         usage: Usage::default(),

@@ -4,6 +4,7 @@ SELECT
     forge,
     repository_path,
     issue,
+    filed_at,
     announcement,
     cause,
     started_at,

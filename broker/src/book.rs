@@ -6,7 +6,7 @@ use domain::ports::event_log::Position;
 use domain::ticket::TicketId;
 use uuid::Uuid;
 
-/// How many of a project's latest messages a ticket can still receive.
+/// How many of the latest messages of each of its projects a ticket can still receive.
 pub const WINDOW: usize = 20;
 
 #[derive(Debug, Clone)]
@@ -14,7 +14,7 @@ struct Posted {
     id: EventId,
     time: jiff::Timestamp,
     workspace: Option<Uuid>,
-    project: String,
+    projects: Vec<String>,
     from: TicketId,
     run: String,
     text: String,
@@ -48,7 +48,7 @@ impl Book {
                 id: event.id,
                 time: event.time,
                 workspace: posted.workspace_id,
-                project: posted.project.clone(),
+                projects: posted.projects.clone(),
                 from: posted.ticket.id(),
                 run: posted.run_id.clone(),
                 text: posted.text.clone(),
@@ -68,23 +68,30 @@ impl Book {
     }
 
     /// The messages `reader` has not read among the [`WINDOW`] latest that the other tickets
-    /// of `project` posted while they were open, from runs of `workspace`, oldest first. A
-    /// ticket let go takes its messages with it: once merged, what they said is on the default
-    /// branch.
-    pub fn unread(&self, workspace: Uuid, project: &str, reader: &TicketId) -> Vec<BrokerMessage> {
+    /// of each of `projects` posted while they were open, from runs of `workspace`, oldest first,
+    /// each once. A ticket let go takes its messages with it: once merged, what they said is on
+    /// the default branch.
+    pub fn unread(
+        &self,
+        workspace: Uuid,
+        projects: &[String],
+        reader: &TicketId,
+    ) -> Vec<BrokerMessage> {
         let read = self.read.get(reader);
         let live: Vec<&Posted> = self
             .messages
             .iter()
-            .filter(|m| {
-                m.workspace == Some(workspace)
-                    && m.project == project
-                    && m.from != *reader
-                    && self.is_live(m)
+            .filter(|m| m.workspace == Some(workspace) && m.from != *reader && self.is_live(m))
+            .collect();
+        let reachable: HashSet<EventId> = projects
+            .iter()
+            .flat_map(|project| {
+                let posted = live.iter().rev().filter(|m| m.projects.contains(project));
+                posted.take(WINDOW).map(|m| m.id)
             })
             .collect();
-        live[live.len().saturating_sub(WINDOW)..]
-            .iter()
+        live.iter()
+            .filter(|m| reachable.contains(&m.id))
             .filter(|m| read.is_none_or(|read| !read.contains(&m.id)))
             .map(|m| BrokerMessage {
                 id: m.id,
@@ -116,6 +123,10 @@ mod tests {
 
     use super::*;
 
+    fn shop() -> Vec<String> {
+        vec!["shop".into()]
+    }
+
     fn acme() -> Uuid {
         Uuid::from_u128(0xac)
     }
@@ -135,13 +146,13 @@ mod tests {
         NewEvent::new(Source::Broker, at(second), &Cause::start(), kind).stored(EventId::generate())
     }
 
-    fn posted_in(project: &str, second: u32, from: u64, text: &str) -> Event {
+    fn posted_in(projects: &[&str], second: u32, from: u64, text: &str) -> Event {
         event(
             second,
             MessagePosted {
                 ticket: (&ticket(from)).into(),
                 workspace_id: Some(acme()),
-                project: project.into(),
+                projects: projects.iter().map(|p| (*p).to_owned()).collect(),
                 run_id: format!("run-of-{from}"),
                 role: "author".into(),
                 text: text.into(),
@@ -150,7 +161,7 @@ mod tests {
     }
 
     fn posted(second: u32, from: u64, text: &str) -> Event {
-        posted_in("shop", second, from, text)
+        posted_in(&["shop"], second, from, text)
     }
 
     fn read(by: u64, messages: &[&Event]) -> Event {
@@ -158,7 +169,7 @@ mod tests {
             59,
             MessageRead {
                 ticket: Ticket::from(&ticket(by)),
-                project: "shop".into(),
+                projects: shop(),
                 run_id: format!("run-of-{by}"),
                 role: "author".into(),
                 message_ids: messages.iter().map(|m| m.id).collect(),
@@ -213,16 +224,16 @@ mod tests {
             &posted(3, 1, "mine"),
         ]);
 
-        let unread = book.unread(acme(), "shop", &ticket(1));
+        let unread = book.unread(acme(), &shop(), &ticket(1));
 
         assert_eq!(texts(&unread), ["first", "second"]);
     }
 
     #[test]
     fn never_lets_a_message_cross_into_another_project() {
-        let book = book(&[&posted_in("blog", 1, 2, "elsewhere")]);
+        let book = book(&[&posted_in(&["blog"], 1, 2, "elsewhere")]);
 
-        let unread = book.unread(acme(), "shop", &ticket(1));
+        let unread = book.unread(acme(), &shop(), &ticket(1));
 
         assert!(unread.is_empty(), "{unread:?}");
     }
@@ -232,7 +243,7 @@ mod tests {
         let first = posted(1, 2, "first");
         let book = book(&[&first, &posted(2, 2, "second"), &read(1, &[&first])]);
 
-        let unread = book.unread(acme(), "shop", &ticket(1));
+        let unread = book.unread(acme(), &shop(), &ticket(1));
 
         assert_eq!(texts(&unread), ["second"]);
     }
@@ -245,7 +256,7 @@ mod tests {
             &posted(3, 2, "after"),
         ]);
 
-        let unread = book.unread(acme(), "shop", &ticket(1));
+        let unread = book.unread(acme(), &shop(), &ticket(1));
 
         assert_eq!(texts(&unread), ["after"]);
     }
@@ -257,7 +268,7 @@ mod tests {
             .collect();
         let book = book(&events.iter().collect::<Vec<_>>());
 
-        let unread = book.unread(acme(), "shop", &ticket(1));
+        let unread = book.unread(acme(), &shop(), &ticket(1));
 
         assert_eq!(unread.len(), WINDOW);
         assert_eq!(unread[0].text, "5");
@@ -270,5 +281,39 @@ mod tests {
         let count = book.posted_by("run-of-2");
 
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn delivers_a_message_shared_by_two_projects_once() {
+        let message = posted_in(&["shop", "payments"], 1, 2, "currency is required");
+        let book = book(&[&message]);
+        let projects = ["shop".to_owned(), "payments".to_owned()];
+
+        let unread = book.unread(acme(), &projects, &ticket(1));
+
+        assert_eq!(texts(&unread), ["currency is required"]);
+    }
+
+    #[test]
+    fn delivers_nothing_of_a_project_the_reader_is_not_in() {
+        let message = posted_in(&["payments"], 1, 2, "currency is required");
+        let book = book(&[&message]);
+
+        let unread = book.unread(acme(), &shop(), &ticket(1));
+
+        assert_eq!(texts(&unread), [""; 0]);
+    }
+
+    #[test]
+    fn lets_no_project_crowd_out_the_messages_of_another() {
+        let mut messages = vec![posted_in(&["payments"], 0, 2, "currency is required")];
+        messages.extend((1..=20).map(|n| posted_in(&["shop"], n, 3, "noise")));
+        let book = book(&messages.iter().collect::<Vec<_>>());
+        let projects = ["shop".to_owned(), "payments".to_owned()];
+
+        let unread = book.unread(acme(), &projects, &ticket(1));
+
+        assert_eq!(unread.len(), WINDOW + 1);
+        assert_eq!(texts(&unread)[0], "currency is required");
     }
 }

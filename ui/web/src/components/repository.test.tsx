@@ -2,7 +2,7 @@ import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
-import { ACME, type FakeData, runId, sampleData } from "../fake/data";
+import { ACME, type FakeData, PROJECT, runId, sampleData } from "../fake/data";
 
 /** The sample data, plus a repository acme holds on the GitLab forge with the same path as acme/web. */
 function withTwinOnGitLab(): FakeData {
@@ -13,7 +13,7 @@ function withTwinOnGitLab(): FakeData {
     forgeKind: "gitlab",
     path: "acme/web",
     url: "https://gitlab.acme.example/acme/web",
-    projectName: "shop",
+    projectIds: [PROJECT],
     usage: "managed",
     connectionId: null,
     activeRuns: 0,

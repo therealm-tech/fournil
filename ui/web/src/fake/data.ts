@@ -77,7 +77,8 @@ export const SMALL_BUDGET = "0193c4e2-0000-7000-8000-0000000000b2";
 
 export const GITHUB_CONNECTION = "0193c4e2-0000-7000-8000-0000000000c1";
 
-const PROJECT = "shop";
+export const PROJECT = "0193c4e2-0000-7000-8000-0000000000d1";
+export const PAYMENTS = "0193c4e2-0000-7000-8000-0000000000d2";
 
 const MARA: UserResponse = {
   id: "0193c4e2-0000-7000-8000-000000000002",
@@ -138,7 +139,7 @@ function repository(name: string, concurrency: number, activeRuns: number): Repo
     forgeKind: "github",
     path: `acme/${name}`,
     url: `https://github.com/acme/${name}`,
-    projectName: PROJECT,
+    projectIds: [PROJECT],
     usage: "managed",
     connectionId: GITHUB_CONNECTION,
     activeRuns,
@@ -440,7 +441,7 @@ export function sampleData(): FakeData {
   const messages: MessageResponse[] = [
     {
       id: "message-2",
-      projectName: PROJECT,
+      projectIds: [PROJECT],
       ticketId: paginate,
       repositoryId: repositoryId("api"),
       runId: runId("2c9e41"),
@@ -459,7 +460,7 @@ export function sampleData(): FakeData {
     },
     {
       id: "message-1",
-      projectName: PROJECT,
+      projectIds: [PROJECT],
       ticketId: webhook,
       repositoryId: repositoryId("worker"),
       runId: runId("7f3a2c"),
@@ -765,7 +766,9 @@ export function sampleData(): FakeData {
     ],
     projects: [
       {
-        name: PROJECT,
+        id: PROJECT,
+        name: "shop",
+        isDefault: true,
         repositories: 3,
         defaultModels: true,
         budgets: {
@@ -782,6 +785,17 @@ export function sampleData(): FakeData {
     messages,
     events,
   };
+}
+
+/** The sample data with a second project, `Payments`, which holds `acme/worker` alone. */
+export function sampleDataWithPayments(): FakeData {
+  const data = sampleData();
+  const [shop] = data.projects;
+  if (shop) data.projects.push({ ...shop, id: PAYMENTS, name: "Payments", isDefault: false });
+  for (const repository of data.repositories) {
+    if (repository.id === repositoryId("worker")) repository.projectIds = [PAYMENTS];
+  }
+  return data;
 }
 
 /** The sample data, its first workspace, `acme`, seen with `role`. */

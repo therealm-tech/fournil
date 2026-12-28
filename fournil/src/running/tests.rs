@@ -194,7 +194,7 @@ async fn stops_the_runs_still_going_when_fournil_stops(pool: PgPool) {
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn ends_a_run_claimed_and_never_followed(pool: PgPool) {
     let (runs, asked, key) = one_asked(&pool).await;
-    runs.claim(&key, &[]).await.unwrap();
+    runs.claim(&key, &[], &[]).await.unwrap();
 
     let run = serve_until(&runs, &key, going(), once(&asked, |run| run.ended)).await;
 
@@ -215,7 +215,7 @@ fn stuck() -> (MockRunner, Arc<Mutex<Vec<RunId>>>) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn keeps_places_for_the_other_workspaces_while_the_runs_of_one_start(pool: PgPool) {
+async fn starts_the_runs_of_each_workspace_in_turn_and_two_of_one_at_most(pool: PgPool) {
     let (runs, asked, key) = one_asked(&pool).await;
     for (id, issue, workspace) in [("r2", 8, 1), ("r3", 9, 1), ("other", 10, 2)] {
         let mut spec = run_spec(id, issue);
@@ -238,7 +238,7 @@ async fn keeps_places_for_the_other_workspaces_while_the_runs_of_one_start(pool:
         .iter()
         .map(|run| run.0.clone())
         .collect();
-    assert_eq!(given, ["r1", "r2", "other"]);
+    assert_eq!(given, ["r1", "other", "r2"]);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -258,7 +258,7 @@ async fn stops_a_run_that_takes_too_long_to_start(pool: PgPool) {
         stopped.cancel();
         Box::pin(async { Ok(()) })
     });
-    let spec = runs.claim(&key, &[]).await.unwrap().unwrap();
+    let spec = runs.claim(&key, &[], &[]).await.unwrap().unwrap();
     let place = Arc::new(Starts::default()).take(spec.charge.workspace);
     let (stop, shutdown) = (CancellationToken::new(), CancellationToken::new());
 

@@ -13,6 +13,6 @@ WHERE
     AND ended_at IS NULL
     AND recipient = $1
     AND workspace_id <> all($2)
-ORDER BY filed_at, run_id
+ORDER BY array_position($3, workspace_id) NULLS FIRST, filed_at, run_id
 LIMIT 1
 FOR UPDATE SKIP LOCKED

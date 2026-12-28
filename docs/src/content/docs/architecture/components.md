@@ -133,8 +133,8 @@ for a pass that starts after that. Both dates come from the database's clock, th
 ### The runs asked for
 
 The scheduler never calls the runner. It files each run it wants as a row of `runs`, and the runner's
-own loop claims it: the oldest first, with `SELECT … FOR UPDATE SKIP LOCKED`, four starting at once,
-two of one workspace at most. A start that takes ten minutes is stopped, and its place given to another.
+own loop claims it, with `SELECT … FOR UPDATE SKIP LOCKED`: the workspaces take turns, each with its
+oldest run first. Four start at once, two of one workspace at most. A start that takes ten minutes is stopped, and its place given to another.
 The runner then records there that the run started, that it ended, or why it never started.
 
 - **What a run starts from is sealed.** The row carries the run's whole specification, its git tokens
@@ -145,7 +145,8 @@ The runner then records there that the run started, that it ended, or why it nev
   going before it starts, and its ticket waits until it does.
 - **A cancel is a mark on the row.** A run no runner claimed ends at once. The runner stops the others
   as soon as it is notified, or within five seconds, and the scheduler sees the end at a later tick.
-- **A run that did not start is asked for again**, and the logs say why it did not. One that was to go
+- **A run that did not start is asked for again**, and the logs say why it did not. An author sent
+  back by a review is the [exception](/security/limitations/). One that was to go
   on from a person's replies first puts its ticket back in `waiting-user`, without asking the
   questions again, so that every reply counts, those posted since included. One whose engine alone did
   not start has a manifest: it is a crashed attempt, and the next one is not given the replies.

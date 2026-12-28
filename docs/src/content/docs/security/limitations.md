@@ -38,9 +38,12 @@ pages it concerns explain the design it follows from.
   took it, which resumes them, a spec check or a review so stopped counting as an attempt.
 - **A run that never starts is asked for without end**, and costs no attempt. A ticket that was answered
   then goes back and forth between `waiting-user` and `running`, which fills the issue's history, and
-  only the logs tell why.
-- **Two workspaces whose starts hang can hold back the others for ten minutes**, again and again: each
-  takes two of the four places. A fetch that stalls fails after a minute, a TLS handshake after five,
+  only the logs tell why. When a review asked for changes and the author's run does not start, the
+  ticket goes through its publication and CI again, then to another review of the same commit, which
+  costs one more review and does not know what the first one asked for.
+- **Two workspaces whose starts hang hold back the others for ten minutes at a time**: each takes two
+  of the four places. The workspaces take turns, so another waits for one start of each workspace
+  before it, not for all their runs. A fetch that stalls fails after a minute, a TLS handshake after five,
   and only the logs tell.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
   workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
@@ -133,7 +136,8 @@ pages it concerns explain the design it follows from.
 - **Context repositories are read, not built.** Nothing is installed and no test runs in them.
 - **No dependency outside the project.** A ticket that depends on one goes to a person.
 - **A wide context costs fetches and disk**: every repository a workspace attaches is mirrored for that
-  workspace alone, and fetched before each run.
+  workspace alone, and fetched before each run. A run whose repositories take more than ten minutes
+  to fetch and copy never starts.
 - **The first workspace to attach a repository manages it.** Any account that administers it on the
   forge can be the first, and another workspace then finds it taken, without being told by whom.
 - **A right lost on the forge shows late.** Fournil checks that the account administers a repository

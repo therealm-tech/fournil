@@ -103,6 +103,9 @@ pub async fn serve<R: Runner + 'static>(
     let runner = Arc::new(runner);
     let mut changed = runs.changed().await?;
     let starts = Arc::new(Starts::default());
+    // The workspaces whose runs were claimed, the latest last: they take turns, or one that asks
+    // for many runs would start them all before the others.
+    let mut served: Vec<Uuid> = Vec::new();
     let mut tasks = JoinSet::new();
     let mut going: HashMap<task::Id, (RunId, CancellationToken)> = HashMap::new();
     while !shutdown.is_cancelled() {
@@ -116,11 +119,14 @@ pub async fn serve<R: Runner + 'static>(
         while !shutdown.is_cancelled()
             && let Some(full) = starts.full()
         {
-            match runs.claim(key, &full).await {
+            match runs.claim(key, &full, &served).await {
                 Ok(Some(spec)) => {
                     let stop = CancellationToken::new();
                     let run = spec.run.clone();
-                    let place = starts.take(spec.charge.workspace);
+                    let workspace = spec.charge.workspace;
+                    served.retain(|id| *id != workspace);
+                    served.push(workspace);
+                    let place = starts.take(workspace);
                     let follow = follow(
                         runs.clone(),
                         Arc::clone(&runner),

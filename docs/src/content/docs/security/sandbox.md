@@ -51,7 +51,7 @@ the run's home for the agent's.
 
 The Docker runner, [runner-docker](https://github.com/therealm-tech/fournil/tree/main/runner-docker), starts each run in a container of its own on
 one host, through the Docker Engine API, which Podman also serves, at the Unix socket the
-operator names. It follows the Kubernetes runner's scheme, from the same image: the container's
+operator names, in the newest version of the API that both it and the engine know. It follows the Kubernetes runner's scheme, from the same image: the container's
 first process sleeps until the run's deadline, after which the container ends and the engine
 removes it whatever becomes of Fournil; the runner copies the run in as one archive through an
 exec, installs the tools for the runs that get them, starts the engine through another exec, and

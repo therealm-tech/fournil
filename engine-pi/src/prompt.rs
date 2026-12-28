@@ -131,6 +131,11 @@ pub fn message(spec: &RunSpec, mirrors: &Path, broker: Option<&BrokerAccess>) ->
     let mut text = match &spec.input {
         RunInput::Ticket(ticket) => ticket_text(ticket),
         RunInput::FollowUp(feedback) => feedback_text(feedback, spec),
+        RunInput::Restart {
+            ticket,
+            questions,
+            feedback,
+        } => restart_text(ticket, questions, &feedback_text(feedback, spec)),
         RunInput::Review { ticket, diff, .. } => {
             format!(
                 "{}\n# The change\n\n```diff\n{diff}\n```\n",
@@ -181,6 +186,22 @@ fn longest_backtick_run(text: &str) -> usize {
 
 fn ticket_text(ticket: &TicketText) -> String {
     format!("# Ticket: {}\n\n{}\n", ticket.title, ticket.body)
+}
+
+fn restart_text(ticket: &TicketText, questions: &[String], feedback: &str) -> String {
+    let mut text = ticket_text(ticket);
+    text.push_str(
+        "\n# Where it stands\n\nYou worked on this ticket in an earlier conversation, which you no \
+         longer have. What it committed is on the branch.\n",
+    );
+    if !questions.is_empty() {
+        text.push_str("\nYou asked:\n\n");
+        for question in questions {
+            let _ = writeln!(text, "- {question}");
+        }
+    }
+    let _ = write!(text, "\n{feedback}");
+    text
 }
 
 fn feedback_text(feedback: &Feedback, spec: &RunSpec) -> String {

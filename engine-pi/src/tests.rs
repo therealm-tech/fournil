@@ -311,6 +311,31 @@ fn hands_back_the_requested_changes_with_their_location() {
 }
 
 #[test]
+fn starts_over_with_the_ticket_the_questions_and_what_sends_it_back() {
+    let input = RunInput::Restart {
+        ticket: TicketText {
+            title: "Add a cart".into(),
+            body: "With a total.".into(),
+        },
+        questions: vec!["Which currency?".into()],
+        feedback: Feedback::ChangesRequested {
+            comments: vec![ReviewComment {
+                path: None,
+                line: None,
+                body: "Round the total.".into(),
+            }],
+        },
+    };
+
+    let invocation = engine().invocation(&spec(Role::Author, input), &dirs(), None);
+
+    let stdin = invocation.stdin.unwrap();
+    assert!(stdin.contains("# Ticket: Add a cart\n\nWith a total."));
+    assert!(stdin.contains("- Which currency?"));
+    assert!(stdin.contains("- Round the total."));
+}
+
+#[test]
 fn asks_to_rebase_a_conflict_onto_the_base_commit() {
     let input = RunInput::FollowUp(Feedback::RebaseConflict {
         files: vec!["src/cli.rs".into()],

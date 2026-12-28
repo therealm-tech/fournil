@@ -334,6 +334,14 @@ pub enum RunInput {
     Ticket(TicketText),
     /// A session resumed, for the spec check or the author.
     FollowUp(Feedback),
+    /// A conversation started over, whose session read what this run may not: what was said on
+    /// the forge comes with the ticket.
+    Restart {
+        ticket: TicketText,
+        /// Those `feedback` answers, if it does.
+        questions: Vec<String>,
+        feedback: Feedback,
+    },
     /// A reviewer run, on the base commit.
     Review {
         ticket: TicketText,

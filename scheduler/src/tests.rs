@@ -1566,6 +1566,26 @@ mod waiting_user {
     }
 
     #[tokio::test]
+    async fn starts_over_with_the_reply_when_the_asker_read_what_is_out_of_reach_since() {
+        let reply = comment(2, account("grace", Access::Triage), 20, "In euros.");
+        let mut asker = asked_by(Role::Author);
+        asker.broker_projects = vec!["left".into()];
+        let world = World::new()
+            .with(waiting(vec![reply.clone()]))
+            .runs([asker]);
+
+        let calls = world.tick().await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.resume, None);
+        assert!(matches!(
+            &spec.input,
+            RunInput::Restart { questions, feedback: Feedback::Answers { replies }, .. }
+                if *questions == ["Which currency?"] && *replies == [reply]
+        ));
+    }
+
+    #[tokio::test]
     async fn resumes_the_author_from_its_base_with_a_reply_from_a_maintainer() {
         let reply = comment(2, account("grace", Access::Triage), 20, "In euros.");
         let world = World::new()
@@ -2556,6 +2576,29 @@ mod ci {
                 comments: vec![remark]
             })
         );
+    }
+
+    #[tokio::test]
+    async fn starts_over_with_the_changes_requested_when_the_author_read_what_is_out_of_reach_since()
+     {
+        let mut pr = pull_request(CiStatus::Green);
+        pr.change_requests = vec![change_request(30, vec![])];
+        let mut world = in_ci(pr);
+        for manifest in &mut world.manifests {
+            manifest.broker_projects = vec!["left".into()];
+        }
+
+        let calls = world.tick().await;
+
+        let spec = calls.started_one();
+        assert_eq!(spec.resume, None);
+        assert!(matches!(
+            spec.input,
+            RunInput::Restart {
+                feedback: Feedback::ChangesRequested { .. },
+                ..
+            }
+        ));
     }
 
     #[tokio::test]

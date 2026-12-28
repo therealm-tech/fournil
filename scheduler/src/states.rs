@@ -53,10 +53,7 @@ impl Request {
         Self {
             role,
             resume: None,
-            input: RunInput::Ticket(TicketText {
-                title: ticket.issue.title.clone(),
-                body: ticket.issue.body.clone(),
-            }),
+            input: RunInput::Ticket(text_of(ticket)),
         }
     }
 
@@ -68,14 +65,44 @@ impl Request {
         history: &History<'_>,
         feedback: Feedback,
     ) -> Self {
-        match history.session_of(role) {
-            Some(session) => Self {
+        if let Some(session) = history.session_of(role) {
+            return Self {
                 role,
                 resume: Some(session.clone()),
                 input: RunInput::FollowUp(feedback),
-            },
-            None => Self::fresh(role, ticket),
+            };
         }
+        match history.out_of_reach(role) {
+            // Why an attempt failed is the word of an agent, which the forge never showed.
+            Some(before) if !matches!(feedback, Feedback::Retry { .. }) => Self {
+                role,
+                resume: None,
+                input: RunInput::Restart {
+                    ticket: text_of(ticket),
+                    questions: questions_of(before),
+                    feedback,
+                },
+            },
+            _ => Self::fresh(role, ticket),
+        }
+    }
+}
+
+fn text_of(ticket: &TicketObservation) -> TicketText {
+    TicketText {
+        title: ticket.issue.title.clone(),
+        body: ticket.issue.body.clone(),
+    }
+}
+
+fn questions_of(run: &Manifest) -> Vec<String> {
+    match &run.end {
+        Some(RunEnd::Finished {
+            outcome:
+                Outcome::Author(AuthorOutcome::NeedsInput { questions })
+                | Outcome::SpecCheck(SpecCheckOutcome::NeedsInput { questions }),
+        }) => questions.clone(),
+        _ => Vec::new(),
     }
 }
 

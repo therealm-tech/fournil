@@ -101,6 +101,15 @@ impl<'a> History<'a> {
             .and_then(|m| m.session.as_ref())
     }
 
+    /// The latest run of `role`, when the workspace made it and its session may not be continued
+    /// because it could read what the next one may not.
+    #[must_use]
+    pub fn out_of_reach(&self, role: Role) -> Option<&'a Manifest> {
+        self.last_of(role)
+            .filter(|m| self.own.iter().any(|own| own.run == m.run))
+            .filter(|m| !self.reach.covers(m))
+    }
+
     #[must_use]
     pub fn status(&self, run: &'a Manifest) -> RunStatus<'a> {
         status(run, self.active)

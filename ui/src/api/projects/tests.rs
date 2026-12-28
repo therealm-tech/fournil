@@ -205,10 +205,15 @@ async fn lists_the_messages_shared_in_a_project(pool: PgPool) {
     assert_eq!(totals, [1, 0]);
 }
 
-/// Each change to `project` of `workspace`, and to the projects of the shop.
-fn changes(workspace: &str, project: &str) -> [(Method, String, Option<Value>); 4] {
+/// A new project, each change to `project` of `workspace`, and to the projects of the shop.
+fn changes(workspace: &str, project: &str) -> [(Method, String, Option<Value>); 5] {
     let at = |path: &str| format!("/api/v1/workspaces/{workspace}/{path}");
     [
+        (
+            Method::POST,
+            at("projects"),
+            Some(json!({"name": "Another"})),
+        ),
         (
             Method::PUT,
             at(&format!("projects/{project}")),
@@ -243,7 +248,7 @@ async fn lets_neither_a_viewer_nor_a_token_change_projects(pool: PgPool) {
         }
     }
 
-    assert_eq!(answers, [StatusCode::FORBIDDEN; 8]);
+    assert_eq!(answers, [StatusCode::FORBIDDEN; 10]);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

@@ -141,7 +141,9 @@ repositories. A ticket whose author has not started, in
 `spec-check`, `blocked` or `queued`, and that depends on one it no longer shares a project with, goes to
 `needs-human` when Fournil next checks its dependencies. One further on goes on: its dependencies were
 merged already. The next run of a ticket resumes no session of a run that read a repository, or the
-messages of a project, out of its reach since: it starts from the issue. A repository detached stays in its projects, so that the workspace
+messages of a project, out of its reach since: it starts from the issue, with what the forge
+showed that sends it back to work, the questions and their answers, the changes requested or the CI's
+failures. The broker does not hand it again the messages the earlier run had read. A repository detached stays in its projects, so that the workspace
 finds its past tickets where they were, and joins the default one alone when it is attached again.
 
 ## The workspace a ticket runs for

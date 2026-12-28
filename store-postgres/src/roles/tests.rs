@@ -30,7 +30,8 @@ fn forbidden(component: Component) -> &'static str {
         Component::Ui => "SELECT id FROM repository_purges",
         Component::Scheduler => "UPDATE repository_purges SET workspace_id = id",
         Component::Puller | Component::Publisher => "SELECT ciphertext FROM model_providers",
-        Component::Runner | Component::Broker => "SELECT id FROM workspaces",
+        Component::Runner => "SELECT id FROM workspaces",
+        Component::Broker => "SELECT cloudevent FROM event_log",
         Component::Gateway => "UPDATE gateway_leases SET budget_usd = NULL",
     }
 }
@@ -98,7 +99,16 @@ async fn lets_the_roles_apart_from_the_scheduler_reach_no_other_table(pool: PgPo
     migrate_with(&pool, &roles.config(&pool)).await.unwrap();
 
     let own = [
-        (Component::Broker, &["_sqlx_migrations"][..]),
+        (
+            Component::Broker,
+            &[
+                "_sqlx_migrations",
+                "broker_events",
+                "broker_grants",
+                "broker_messages",
+                "broker_readings",
+            ][..],
+        ),
         (
             Component::Gateway,
             &[

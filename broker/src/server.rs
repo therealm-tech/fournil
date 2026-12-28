@@ -1,17 +1,17 @@
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use domain::ports::broker::{BrokerMessage, Grant};
-use domain::ports::event_log::{EventHistory, EventLog};
 use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
-use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
+use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{Json, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
@@ -19,11 +19,14 @@ use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
-use crate::MessageBroker;
+use crate::{MessageBroker, Refusal};
 
 const PATH: &str = "/mcp";
 /// Room for the largest message, JSON-RPC and escaping included.
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
+
+/// How long a replica that stops waits for the calls under way.
+const DRAIN: Duration = Duration::from_secs(10);
 
 /// What every message comes with: the text is another agent's, and may be an injection.
 pub const NOTICE: &str = "Messages other agents of your projects posted while working on their \
@@ -82,6 +85,16 @@ impl Inbox {
     }
 }
 
+/// What the agent is told of a call it was refused.
+fn refused(grant: &Grant, refusal: &Refusal) -> String {
+    if let Refusal::Log(error) = refusal {
+        tracing::warn!(run = %grant.run, %error, "the broker cannot reach the database");
+    } else {
+        tracing::debug!(run = %grant.run, %refusal, "call refused");
+    }
+    refusal.to_string()
+}
+
 /// The run's grant, which the token check put on the request.
 fn grant(parts: &axum::http::request::Parts) -> Result<Grant, String> {
     parts
@@ -91,21 +104,14 @@ fn grant(parts: &axum::http::request::Parts) -> Result<Grant, String> {
         .ok_or_else(|| "this run is not admitted to the broker".to_owned())
 }
 
-/// The broker's MCP tools, for one session of one run.
-pub(crate) struct Tools<L> {
-    broker: MessageBroker<L>,
-}
-
-impl<L> Clone for Tools<L> {
-    fn clone(&self) -> Self {
-        Self {
-            broker: self.broker.clone(),
-        }
-    }
+/// The broker's MCP tools.
+#[derive(Clone)]
+pub(crate) struct Tools {
+    broker: MessageBroker,
 }
 
 #[tool_router]
-impl<L: EventLog + EventHistory + 'static> Tools<L> {
+impl Tools {
     #[tool(
         description = "Shares one fact about your change with the other tickets of your projects, such as a contract that changes. Nobody answers it.",
         annotations(
@@ -122,10 +128,7 @@ impl<L: EventLog + EventHistory + 'static> Tools<L> {
         let grant = grant(&parts)?;
         match self.broker.post(&grant, &params.message).await {
             Ok(id) => Ok(Json(Posted { id: id.to_string() })),
-            Err(refusal) => {
-                tracing::debug!(run = %grant.run, %refusal, "message refused");
-                Err(refusal.to_string())
-            }
+            Err(refusal) => Err(refused(&grant, &refusal)),
         }
     }
 
@@ -146,7 +149,7 @@ impl<L: EventLog + EventHistory + 'static> Tools<L> {
             .broker
             .deliver(&grant)
             .await
-            .map_err(|error| crate::Refusal::from(error).to_string())?;
+            .map_err(|refusal| refused(&grant, &refusal))?;
         Ok(Json(Inbox::of(&messages)))
     }
 }
@@ -154,7 +157,7 @@ impl<L: EventLog + EventHistory + 'static> Tools<L> {
 // `tool_handler` generates an `async fn list_tools` that awaits nothing.
 #[allow(clippy::unused_async_trait_impl)]
 #[tool_handler]
-impl<L: EventLog + EventHistory + 'static> ServerHandler for Tools<L> {
+impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new(
@@ -167,8 +170,8 @@ impl<L: EventLog + EventHistory + 'static> ServerHandler for Tools<L> {
 
 /// Lets a request through only with the bearer token of a run the broker admitted, and gives
 /// the tools that run's grant: the agent never says who it is.
-async fn authenticate<L: EventLog + EventHistory + 'static>(
-    State(broker): State<MessageBroker<L>>,
+async fn authenticate(
+    State(broker): State<MessageBroker>,
     mut request: Request,
     next: Next,
 ) -> Response {
@@ -177,9 +180,20 @@ async fn authenticate<L: EventLog + EventHistory + 'static>(
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "));
-    let Some(grant) = token.and_then(|t| broker.admitted(t)) else {
-        tracing::debug!("broker request without a valid token");
-        return StatusCode::UNAUTHORIZED.into_response();
+    let admitted = match token {
+        Some(token) => broker.admitted(token).await,
+        None => Ok(None),
+    };
+    let grant = match admitted {
+        Ok(Some(grant)) => grant,
+        Ok(None) => {
+            tracing::debug!("broker request without a valid token");
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        Err(error) => {
+            tracing::warn!(%error, "cannot check a run's token");
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
     };
     request.extensions_mut().insert(grant);
     next.run(request).await
@@ -204,8 +218,13 @@ pub async fn bind_loopback() -> io::Result<(TcpListener, String)> {
 /// `address` cannot be bound.
 pub async fn bind(address: SocketAddr, base: &str) -> io::Result<(TcpListener, String)> {
     let listener = TcpListener::bind(address).await?;
-    let url = format!("{}{PATH}", base.trim_end_matches('/'));
-    Ok((listener, url))
+    Ok((listener, url(base)))
+}
+
+/// The broker's MCP URL under `base`.
+#[must_use]
+pub fn url(base: &str) -> String {
+    format!("{}{PATH}", base.trim_end_matches('/'))
 }
 
 /// The `host:port` of `url`, which the runs send as `Host`.
@@ -214,19 +233,24 @@ fn authority(url: &str) -> Option<String> {
     Some(uri.authority()?.as_str().to_owned())
 }
 
-/// Serves `broker` on `listener` until `stop` is cancelled.
+/// Serves `broker` on `listener` until `stop` is cancelled, then waits a while for the calls under
+/// way.
 ///
 /// # Errors
 ///
 /// The listener fails.
-pub async fn serve<L: EventLog + EventHistory + 'static>(
+pub async fn serve_runs(
     listener: TcpListener,
-    broker: MessageBroker<L>,
+    broker: MessageBroker,
     stop: CancellationToken,
 ) -> io::Result<()> {
     // rmcp admits only the loopback's names in `Host` by default, against DNS rebinding: the
     // runs name the broker by the authority of its URL, a Service's name on the pod network.
+    // Without sessions, which rmcp keeps in the process: a run's next request may reach another
+    // replica.
     let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
         .with_cancellation_token(stop.child_token())
         .with_max_request_body_bytes(MAX_REQUEST_BYTES)
         .with_allowed_hosts(
@@ -240,15 +264,23 @@ pub async fn serve<L: EventLog + EventHistory + 'static>(
     };
     let mcp = StreamableHttpService::new(
         move || Ok(tools.clone()),
-        Arc::new(LocalSessionManager::default()),
+        Arc::new(NeverSessionManager::default()),
         config,
     );
     // The MCP endpoint is JSON-RPC, not a REST API: there is nothing to document in OpenAPI.
     let router = axum::Router::new()
         .nest_service(PATH, mcp)
-        .layer(middleware::from_fn_with_state(broker, authenticate::<L>));
+        .layer(middleware::from_fn_with_state(broker, authenticate));
     tracing::info!(address = %listener.local_addr()?, "broker serving");
-    axum::serve(listener, router)
-        .with_graceful_shutdown(stop.cancelled_owned())
-        .await
+    let served = axum::serve(listener, router)
+        .with_graceful_shutdown(stop.clone().cancelled_owned())
+        .into_future();
+    let overdue = async {
+        stop.cancelled().await;
+        tokio::time::sleep(DRAIN).await;
+    };
+    tokio::select! {
+        served = served => served,
+        () = overdue => Ok(()),
+    }
 }

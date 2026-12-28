@@ -7,25 +7,27 @@ publish = false
 
 [dependencies]
 axum.workspace = true
+clap.workspace = true
 domain = { path = "../domain" }
-jiff.workspace = true
 rand.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 schemars.workspace = true
 serde.workspace = true
-subtle.workspace = true
+sha2 = "=0.11.3"
+store-postgres = { path = "../store-postgres" }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["net"] }
+tokio = { workspace = true, features = ["macros", "net", "time"] }
 tokio-util.workspace = true
 tracing.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
-domain = { path = "../domain", features = ["mock"] }
-mockall.workspace = true
 reqwest.workspace = true
 rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
 serde_json.workspace = true
+sqlx.workspace = true
+store-postgres = { path = "../store-postgres", features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+uuid.workspace = true
 
 [lints]
 workspace = true

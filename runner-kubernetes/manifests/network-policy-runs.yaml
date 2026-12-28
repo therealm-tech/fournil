@@ -37,7 +37,12 @@ spec:
           podSelector:
             matchLabels:
               app.kubernetes.io/name: fournil
-              app.kubernetes.io/component: reconciler
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values:
+                  - reconciler
+                  - broker
       ports:
         - protocol: TCP
           port: 7070

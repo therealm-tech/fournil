@@ -72,7 +72,11 @@ From a clone of the repository:
    (`terminationGracePeriodSeconds`): a replica ends its calls under way for up to a minute.
 
 5. Give run pods a Service in front of Fournil's pod on the port of the
-   [broker](/architecture/broker/), and set its URL in `runner.kubernetes.broker`.
+   [broker](/architecture/broker/), and set its URL in `runner.kubernetes.broker`. To run the broker in
+   pods of its own, leave `listen` out of that section, run
+   [`fournil broker`](/reference/command-line/#fournil-broker) from Fournil's image in one pod or several of the
+   `fournil` namespace, labelled `app.kubernetes.io/name: fournil` and `app.kubernetes.io/component: broker`,
+   and put the Service in front of them. Mount the configuration and the password of the broker's database role there, and no other secret.
 
 6. Keep the database owner's password and each role's in Secrets of their own, and run
    [`fournil migrate`](/operate/deploy/#migrating-the-database) once, as a Job from Fournil's

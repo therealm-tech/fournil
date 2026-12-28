@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
-use domain::ports::broker::MockBroker;
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
 use domain::ports::gateway::{GatewayAccess, Metered, MockModelGateway};
 use domain::ports::runner::Runner;
@@ -36,7 +35,7 @@ const CREDENTIAL: &str = "FOURNIL_TEST_CREDENTIAL";
 /// The variable the engine of every test run takes its gateway token from.
 const MODEL_KEY: &str = "FOURNIL_TEST_MODEL_KEY";
 
-type TestRunner = KubernetesRunner<MockEngine, PgArtifactStore, MockBroker, MockModelGateway>;
+type TestRunner = KubernetesRunner<MockEngine, PgArtifactStore, MockModelGateway>;
 
 /// The current context of `$FOURNIL_TEST_KUBECONFIG`, refused unless it is a k3d cluster made
 /// for these tests: they create and delete pods.
@@ -93,7 +92,7 @@ fn engine(script: &str) -> MockEngine {
     let mut engine = MockEngine::new();
     engine
         .expect_invocation()
-        .returning(move |spec, dirs, _| Invocation {
+        .returning(move |spec, dirs| Invocation {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.clone()],
             env: vec![("STATE".into(), dirs.engine_state.display().to_string())],
@@ -153,8 +152,6 @@ impl Fixture {
         )
         .await
         .unwrap();
-        let mut broker = MockBroker::new();
-        broker.expect_close().return_const(());
         let mut gateway = MockModelGateway::new();
         gateway
             .expect_forget()
@@ -170,7 +167,6 @@ impl Fixture {
             pods,
             engine(script),
             self.artifacts.clone(),
-            broker,
             gateway,
         )
     }
@@ -217,6 +213,7 @@ impl Fixture {
                 body: "Probe the pod.".into(),
             }),
             broker_projects: vec![],
+            broker: None,
         }
     }
 

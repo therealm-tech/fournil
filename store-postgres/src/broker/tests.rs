@@ -1,0 +1,513 @@
+use domain::config::Component;
+use domain::event::{Payload, TicketMoved};
+use domain::ports::event_log::{EventHistory as _, EventLog as _, Position};
+use domain::ports::runner::Runs as _;
+
+use super::*;
+use crate::Database;
+use crate::credentials::OpeningKey;
+use crate::event_log::PgEventLog;
+use crate::testing::{announcement, as_component, run_spec};
+
+const MOST: i64 = 10;
+
+fn acme() -> Uuid {
+    Uuid::from_u128(1)
+}
+
+fn token(run: &str) -> TokenDigest {
+    let mut digest = [0; 32];
+    digest[..run.len()].copy_from_slice(run.as_bytes());
+    digest
+}
+
+fn ticket(issue: u64) -> TicketId {
+    TicketId {
+        repo: RepoRef::new("github.com", "acme/shop"),
+        issue: IssueNumber(issue),
+    }
+}
+
+fn grant_in(projects: &[&str], run: &str, issue: u64) -> Grant {
+    Grant {
+        workspace: acme(),
+        projects: projects.iter().map(|p| (*p).to_owned()).collect(),
+        ticket: ticket(issue),
+        run: RunId(run.into()),
+        role: Role::Author,
+    }
+}
+
+fn grant(run: &str, issue: u64) -> Grant {
+    grant_in(&["shop"], run, issue)
+}
+
+fn texts(messages: &[BrokerMessage]) -> Vec<&str> {
+    messages.iter().map(|m| m.text.as_str()).collect()
+}
+
+/// The accesses and the messages as the scheduler and a replica of the broker reach them.
+struct Roles {
+    owner: PgPool,
+    scheduler: Broker,
+    replica: Broker,
+}
+
+impl Roles {
+    async fn on(pool: &PgPool) -> Self {
+        Self {
+            owner: pool.clone(),
+            scheduler: Broker::new(as_component(pool, Component::Scheduler).await),
+            replica: Broker::new(as_component(pool, Component::Broker).await),
+        }
+    }
+
+    /// Opens the access of a run, then asks for the run, as the scheduler does.
+    async fn admit(&self, grant: &Grant) -> Vec<BrokerMessage> {
+        let unread = self.scheduler.open(grant, &token(&grant.run.0)).await;
+        self.file(&grant.run.0, grant.ticket.issue.0).await;
+        unread.unwrap()
+    }
+
+    async fn file(&self, run: &str, issue: u64) {
+        let key = OpeningKey::generate();
+        let runs = Database::from_pool(self.owner.clone()).runs();
+        let spec = run_spec(run, issue);
+        runs.sealed_to(key.sealing_key().clone())
+            .start(&spec, &announcement(&spec), &Cause::start())
+            .await
+            .unwrap();
+    }
+
+    async fn end(&self, run: &str) {
+        sqlx::query("UPDATE runs SET ended_at = now(), encapsulated_key = NULL, ciphertext = NULL WHERE run_id = $1")
+            .bind(run)
+            .execute(&self.owner)
+            .await
+            .unwrap();
+    }
+
+    async fn forget(&self, run: &str) {
+        sqlx::query("DELETE FROM runs WHERE run_id = $1")
+            .bind(run)
+            .execute(&self.owner)
+            .await
+            .unwrap();
+    }
+
+    async fn post(&self, grant: &Grant, text: &str) -> EventId {
+        match self.replica.post(grant, text, MOST).await.unwrap() {
+            Answer::Done(id) => id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn read(&self, grant: &Grant) -> Vec<BrokerMessage> {
+        match self.replica.deliver(grant).await.unwrap() {
+            Answer::Done(messages) => messages,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    async fn readings(&self) -> Vec<MessageRead> {
+        const READ: &[&str] = &["tech.therealm.fournil.message.read"];
+        let log = PgEventLog::new(self.owner.clone());
+        let (events, _) = log.since(Position::default(), READ).await.unwrap();
+        events
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                Payload::Known(EventKind::MessageRead(read)) => Some(read),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[sqlx::test]
+async fn admits_a_run_asked_for_by_the_digest_of_its_token(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let grant = grant_in(&["payments", "shop"], "r1", 1);
+    roles.admit(&grant).await;
+
+    let admitted = roles.replica.admitted(&token("r1")).await.unwrap();
+
+    assert_eq!(admitted, Some(grant));
+}
+
+#[sqlx::test]
+async fn admits_no_token_it_does_not_know(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    roles.admit(&grant("r1", 1)).await;
+
+    let admitted = roles.replica.admitted(&token("r2")).await.unwrap();
+
+    assert_eq!(admitted, None);
+}
+
+#[sqlx::test]
+async fn admits_no_run_that_was_never_asked_for(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let opened = roles.scheduler.open(&grant("r1", 1), &token("r1")).await;
+    opened.unwrap();
+
+    let admitted = roles.replica.admitted(&token("r1")).await.unwrap();
+
+    assert_eq!(admitted, None);
+}
+
+#[sqlx::test]
+async fn admits_no_run_that_ended(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    roles.admit(&grant("r1", 1)).await;
+    roles.end("r1").await;
+
+    let admitted = roles.replica.admitted(&token("r1")).await.unwrap();
+
+    assert_eq!(admitted, None);
+}
+
+#[sqlx::test]
+async fn refuses_a_post_of_a_run_that_ended_since_its_token_was_checked(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let author = grant("r1", 1);
+    roles.admit(&author).await;
+    roles.end("r1").await;
+
+    let posted = roles.replica.post(&author, "late", MOST).await.unwrap();
+
+    assert_eq!(posted, Answer::Ended);
+}
+
+#[sqlx::test]
+async fn hands_a_message_to_the_other_tickets_of_the_project_once(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let (author, reader) = (grant("r1", 1), grant("r2", 2));
+    roles.admit(&author).await;
+    roles.admit(&reader).await;
+    roles.post(&author, "currency is required").await;
+
+    let first = roles.read(&reader).await;
+    let second = roles.read(&reader).await;
+
+    assert_eq!(texts(&first), ["currency is required"]);
+    assert_eq!(first[0].from, ticket(1));
+    assert_eq!(texts(&second), [""; 0]);
+}
+
+#[sqlx::test]
+async fn hands_a_ticket_none_of_its_own_messages(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let author = grant("r1", 1);
+    roles.admit(&author).await;
+    roles.post(&author, "mine").await;
+
+    let read = roles.read(&author).await;
+
+    assert_eq!(texts(&read), [""; 0]);
+}
+
+#[sqlx::test]
+async fn keeps_a_message_from_a_run_of_another_project(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let (author, reader) = (grant("r1", 1), grant_in(&["blog"], "r2", 2));
+    roles.admit(&author).await;
+    roles.admit(&reader).await;
+    roles.post(&author, "currency is required").await;
+
+    let read = roles.read(&reader).await;
+
+    assert_eq!(texts(&read), [""; 0]);
+}
+
+#[sqlx::test]
+async fn keeps_a_message_from_a_run_of_another_workspace(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let author = grant("r1", 1);
+    let reader = Grant {
+        workspace: Uuid::from_u128(2),
+        ..grant("r2", 2)
+    };
+    roles.admit(&author).await;
+    roles.admit(&reader).await;
+    roles.post(&author, "currency is required").await;
+
+    let read = roles.read(&reader).await;
+
+    assert_eq!(texts(&read), [""; 0]);
+}
+
+#[sqlx::test]
+async fn hands_a_message_two_projects_share_once(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let both = &["payments", "shop"];
+    let (author, reader) = (grant_in(both, "r1", 1), grant_in(both, "r2", 2));
+    roles.admit(&author).await;
+    roles.admit(&reader).await;
+    roles.post(&author, "currency is required").await;
+
+    let read = roles.read(&reader).await;
+
+    assert_eq!(texts(&read), ["currency is required"]);
+}
+
+#[sqlx::test]
+async fn lets_no_project_crowd_out_the_messages_of_another(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let reader = grant_in(&["payments", "shop"], "r0", 9);
+    roles.admit(&reader).await;
+    let payments = grant_in(&["payments"], "r1", 1);
+    roles.admit(&payments).await;
+    roles.post(&payments, "currency is required").await;
+    for (run, issue) in [("r2", 2), ("r3", 3), ("r4", 4)] {
+        let noisy = grant(run, issue);
+        roles.admit(&noisy).await;
+        for n in 0..8 {
+            roles.post(&noisy, &format!("{run} {n}")).await;
+        }
+    }
+
+    let read = roles.read(&reader).await;
+
+    let mut expected = vec!["currency is required".to_owned()];
+    expected.extend((4..8).map(|n| format!("r2 {n}")));
+    expected.extend((0..8).map(|n| format!("r3 {n}")));
+    expected.extend((0..8).map(|n| format!("r4 {n}")));
+    assert_eq!(texts(&read), expected);
+}
+
+/// Logs that the ticket was let go.
+async fn let_go(pool: &PgPool, issue: u64) {
+    let moved = NewEvent::new(
+        Source::Scheduler,
+        jiff::Timestamp::now(),
+        &Cause::start(),
+        TicketMoved {
+            ticket: (&ticket(issue)).into(),
+            run_id: None,
+            version: 1,
+            from: "merging".into(),
+            trigger: "merged".into(),
+            to: None,
+        },
+    );
+    PgEventLog::new(pool.clone()).append(&moved).await.unwrap();
+}
+
+#[sqlx::test]
+async fn drops_the_messages_a_ticket_posted_before_it_was_let_go(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let (author, reader) = (grant("r1", 1), grant("r2", 2));
+    roles.admit(&author).await;
+    roles.admit(&reader).await;
+    roles.post(&author, "before").await;
+    let_go(&pool, 1).await;
+    roles.post(&author, "after").await;
+
+    let read = roles.read(&reader).await;
+
+    assert_eq!(texts(&read), ["after"]);
+}
+
+#[sqlx::test]
+async fn hands_a_message_logged_while_a_ticket_had_one_project(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let reader = grant("r2", 2);
+    roles.admit(&reader).await;
+    sqlx::query("INSERT INTO event_log (cloudevent) VALUES ($1)")
+        .bind(serde_json::json!({
+            "id": EventId::generate(),
+            "source": "/fournil/broker",
+            "type": "tech.therealm.fournil.message.posted",
+            "time": "2026-12-13T10:00:00Z",
+            "data": {
+                "forge": "github.com", "repository": "acme/shop", "issue": 1,
+                "workspaceId": acme(), "project": "shop", "runId": "r1", "role": "author",
+                "text": "currency is required",
+            },
+        }))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let read = roles.read(&reader).await;
+
+    assert_eq!(texts(&read), ["currency is required"]);
+}
+
+#[sqlx::test]
+async fn posts_no_more_than_the_run_may_when_it_posts_at_once(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let author = grant("r1", 1);
+    roles.admit(&author).await;
+
+    let post = || roles.replica.post(&author, "fact", 2);
+    let answers = tokio::join!(post(), post(), post(), post());
+
+    let answers = [answers.0, answers.1, answers.2, answers.3].map(Result::unwrap);
+    let done = answers.iter().filter(|a| matches!(a, Answer::Done(_)));
+    assert_eq!(done.count(), 2, "{answers:?}");
+}
+
+#[sqlx::test]
+async fn hands_a_message_once_to_a_run_that_reads_twice_at_once(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let (author, reader) = (grant("r1", 1), grant("r2", 2));
+    roles.admit(&author).await;
+    roles.admit(&reader).await;
+    roles.post(&author, "currency is required").await;
+
+    let (one, other) = tokio::join!(roles.read(&reader), roles.read(&reader));
+
+    assert_eq!(one.len() + other.len(), 1);
+}
+
+/// A reader admitted once a message waited for its ticket.
+async fn handed(roles: &Roles) -> (Grant, Vec<BrokerMessage>) {
+    let (author, reader) = (grant("r1", 1), grant("r2", 2));
+    roles.admit(&author).await;
+    roles.post(&author, "currency is required").await;
+    let unread = roles.admit(&reader).await;
+    (reader, unread)
+}
+
+#[sqlx::test]
+async fn hands_a_run_what_its_ticket_has_not_read_as_it_opens(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+
+    let (reader, unread) = handed(&roles).await;
+
+    assert_eq!(texts(&unread), ["currency is required"]);
+    assert_eq!(texts(&roles.read(&reader).await), [""; 0]);
+}
+
+#[sqlx::test]
+async fn records_what_a_run_was_handed_once_it_started(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let (reader, unread) = handed(&roles).await;
+    assert_eq!(roles.readings().await, []);
+
+    roles.scheduler.started(&reader.run).await.unwrap();
+    roles.scheduler.started(&reader.run).await.unwrap();
+
+    assert_eq!(
+        roles.readings().await,
+        [reading(&reader, vec![unread[0].id])]
+    );
+    assert_eq!(texts(&roles.read(&reader).await), [""; 0]);
+}
+
+#[sqlx::test]
+async fn hands_the_messages_again_after_a_run_that_never_started(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let (reader, _) = handed(&roles).await;
+    roles.end("r2").await;
+    roles.forget("r2").await;
+    roles.scheduler.sweep().await.unwrap();
+
+    let unread = roles.admit(&grant("r3", reader.ticket.issue.0)).await;
+
+    assert_eq!(texts(&unread), ["currency is required"]);
+}
+
+#[sqlx::test]
+async fn sweeps_the_accesses_of_no_run_that_is_still_filed(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    roles.admit(&grant("r1", 1)).await;
+    roles.admit(&grant("r2", 2)).await;
+    roles.end("r1").await;
+    let never_filed = roles.scheduler.open(&grant("r3", 3), &token("r3")).await;
+    never_filed.unwrap();
+
+    let swept = roles.scheduler.sweep().await.unwrap();
+
+    let left: Vec<String> = sqlx::query_scalar("SELECT run_id FROM broker_access ORDER BY 1")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!((swept, left), (1, vec!["r1".to_owned(), "r2".to_owned()]));
+}
+
+/// The broker's role as someone who took the broker over would use it.
+async fn refused(roles: &Roles, document: serde_json::Value) -> bool {
+    let inserted = sqlx::query(include_str!("../../queries/broker/append.sql"))
+        .bind(document)
+        .execute(&roles.replica.pool)
+        .await;
+    // `with_check_option_violation`
+    matches!(&inserted, Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("44000"))
+}
+
+fn document(grant: &Grant) -> serde_json::Value {
+    let posted = MessagePosted {
+        ticket: (&grant.ticket).into(),
+        workspace_id: Some(grant.workspace),
+        projects: grant.projects.clone(),
+        run_id: grant.run.0.clone(),
+        role: "author".into(),
+        text: "forged".into(),
+    };
+    let event = NewEvent::new(
+        Source::Broker,
+        jiff::Timestamp::now(),
+        &Cause::start(),
+        posted,
+    );
+    serde_json::to_value(event.stored(EventId::generate())).unwrap()
+}
+
+#[sqlx::test]
+async fn lets_the_broker_s_role_log_nothing_but_messages_of_the_runs_in_flight(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let author = grant("r1", 1);
+    roles.admit(&author).await;
+    roles.admit(&grant("over", 3)).await;
+    roles.end("over").await;
+    let with = |change: fn(&mut Grant)| {
+        let mut grant = author.clone();
+        change(&mut grant);
+        document(&grant)
+    };
+    let mut another_type = document(&author);
+    another_type["type"] = "tech.therealm.fournil.ticket.escalated".into();
+    let mut another_source = document(&author);
+    another_source["source"] = "/fournil/scheduler".into();
+    let cases = [
+        ("another type", another_type),
+        ("another source", another_source),
+        ("an unknown run", with(|g| g.run = RunId("r9".into()))),
+        ("another ticket", with(|g| g.ticket.issue = IssueNumber(2))),
+        (
+            "another project",
+            with(|g| g.projects = vec!["blog".into()]),
+        ),
+        (
+            "another workspace",
+            with(|g| g.workspace = Uuid::from_u128(2)),
+        ),
+        ("a run that ended", document(&grant("over", 3))),
+    ];
+
+    for (case, document) in cases {
+        assert!(refused(&roles, document).await, "{case}");
+    }
+    assert!(!refused(&roles, document(&author)).await);
+}
+
+#[sqlx::test]
+async fn shows_the_broker_s_role_no_message_no_run_may_read(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    let author = grant_in(&["blog"], "r1", 1);
+    roles.admit(&author).await;
+    roles.post(&author, "of a project no run is in").await;
+    roles.end("r1").await;
+    roles.forget("r1").await;
+    roles.scheduler.sweep().await.unwrap();
+    roles.admit(&grant("r2", 2)).await;
+
+    let shown: Vec<String> = sqlx::query_scalar("SELECT message FROM broker_messages")
+        .fetch_all(&roles.replica.pool)
+        .await
+        .unwrap();
+
+    assert_eq!(shown, [""; 0]);
+}

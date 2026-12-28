@@ -6,6 +6,7 @@ use domain::command::{Answer, Changes, Command, Publication, Report, UnderReview
 use domain::observation::{Snapshot, TicketObservation};
 use domain::ports::PortError;
 use domain::ports::artifacts::ArtifactStore;
+use domain::ports::broker::BrokerAccesses;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequest, Repositories, Tickets};
 use domain::ports::gateway::ModelLeases;
@@ -34,7 +35,7 @@ fn mismatch(command: &Command) -> Error {
     PortError::Other(Box::new(Mismatch(command.key()))).into()
 }
 
-impl<F, R, A, L, P, W, S, G> Scheduler<F, R, A, L, P, W, S, G>
+impl<F, R, A, L, P, W, S, G, B> Scheduler<F, R, A, L, P, W, S, G, B>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runs,
@@ -44,6 +45,7 @@ where
     W: Workspaces,
     S: StuckAlerts,
     G: ModelLeases,
+    B: BrokerAccesses,
 {
     /// Files `command` for the ticket being advanced, or finds it filed. `None` while the
     /// publisher has not answered.

@@ -253,12 +253,8 @@ impl Pi {
 impl Engine for Pi {
     type Reader = PiReader;
 
-    fn invocation(
-        &self,
-        spec: &RunSpec,
-        dirs: &RunDirs,
-        broker: Option<&BrokerAccess>,
-    ) -> Invocation {
+    fn invocation(&self, spec: &RunSpec, dirs: &RunDirs) -> Invocation {
+        let broker = spec.broker.as_ref();
         let mut args = Self::common_args(
             spec.role,
             &spec.model,
@@ -283,7 +279,7 @@ impl Engine for Pi {
             args,
             env: vec![(OFFLINE.to_owned(), "1".to_owned())],
             secret_env,
-            stdin: Some(prompt::message(spec, &dirs.mirrors, broker)),
+            stdin: Some(prompt::message(spec, &dirs.mirrors)),
             files: Self::files(&spec.model, broker),
         }
     }

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::budget::Usage;
 use crate::outcome::{Outcome, ReviewComment, Role};
+use crate::ports::broker::BrokerAccess;
 use crate::ports::forge::CiFailure;
 use crate::ports::gateway::GatewayAccess;
 use crate::repo::RepoRef;
@@ -370,6 +371,9 @@ pub struct RunSpec {
     /// ticket for an author, none for the other roles.
     #[serde(default)]
     pub broker_projects: Vec<String>,
+    /// How it reaches the broker, when it has such projects.
+    #[serde(default)]
+    pub broker: Option<BrokerAccess>,
 }
 
 impl RunSpec {
@@ -380,6 +384,7 @@ impl RunSpec {
         [&mut self.model.gateway.token, &mut target.remote.token]
             .into_iter()
             .chain(mirrors.iter_mut().map(|mirror| &mut mirror.remote.token))
+            .chain(self.broker.iter_mut().map(|broker| &mut broker.token))
             .collect()
     }
 }

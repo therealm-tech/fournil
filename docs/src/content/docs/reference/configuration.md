@@ -44,10 +44,10 @@ roles](/architecture/components/#database-roles).
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `database.url` | string | required | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `messages`, `events` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The user owns the schema, and only `fournil migrate` connects as it; the components reach the same server and database as their own roles. |
+| `database.url` | string | required | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `broker`, `messages`, `events` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The user owns the schema, and only `fournil migrate` connects as it; the components reach the same server and database as their own roles. |
 | `database.password_file` | path | none | `migrate` | The owner's password, when the server asks for one. |
-| `database.roles.<name>.user` | string | `fournil_<name>` | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `messages`, `events` | The role the component `<name>` connects as: `puller`, `scheduler`, `publisher`, `runner`, `broker`, `gateway` or `ui`. Lowercase letters, digits and `_`, from a letter or `_`. Each component has a role of its own, never the owner's. Role names span the server: two instances on one server give theirs different names. |
-| `database.roles.<name>.password_file` | path | none | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `messages`, `events` | The role's password, which the component connects with and `fournil migrate` sets, on a role it created only. An empty file is refused. Without it, `fournil migrate` leaves the role's password as it is. |
+| `database.roles.<name>.user` | string | `fournil_<name>` | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `broker`, `messages`, `events` | The role the component `<name>` connects as: `puller`, `scheduler`, `publisher`, `runner`, `broker`, `gateway` or `ui`. Lowercase letters, digits and `_`, from a letter or `_`. Each component has a role of its own, never the owner's. Role names span the server: two instances on one server give theirs different names. |
+| `database.roles.<name>.password_file` | path | none | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `broker`, `messages`, `events` | The role's password, which the component connects with and `fournil migrate` sets, on a role it created only. An empty file is refused. Without it, `fournil migrate` leaves the role's password as it is. |
 
 ```toml
 [database]
@@ -241,7 +241,7 @@ process of Fournil's host. See
 | `runner.kubernetes.storage` | string | none | Kubernetes runner | The most disk a run's files may take, as a Kubernetes quantity: the size of the pod's two empty directories. |
 | `runner.kubernetes.start_timeout` | duration | `5m` | Kubernetes runner | How long a run pod may take to start, its image pulled. |
 | `runner.kubernetes.deadline` | duration | `24h` | Kubernetes runner | How long a run pod may live: the cluster kills it past that, whatever becomes of Fournil. |
-| `runner.kubernetes.broker.listen` | address | required | Kubernetes runner | Where the [broker](/architecture/broker/) binds for the run pods, such as `0.0.0.0:7070`. |
+| `runner.kubernetes.broker.listen` | address | none | Kubernetes runner | Where `fournil standalone` serves the [broker](/architecture/broker/) for the run pods, such as `0.0.0.0:7070`. Without it, [`fournil broker`](/reference/command-line/#fournil-broker) serves it. |
 | `runner.kubernetes.broker.url` | URL | required | Kubernetes runner | The URL the run pods reach the broker at, such as a Service's. |
 | `runner.kubernetes.gateway.url` | URL | required | Kubernetes runner | The URL the run pods reach [`fournil gateway`](/reference/command-line/#fournil-gateway) at, which they call their model through, such as a Service's: `http://fournil-gateway.fournil.svc:7080`. |
 | `runner.kubernetes.gateway.public_key_file` | path | required | Kubernetes runner | The gateway's X25519 public key, in PEM, which Fournil seals the credentials of the runs in flight to. `fournil gateway` holds its private key. The key of `model_providers` is refused. |
@@ -278,7 +278,7 @@ Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]
 | `runner.docker.cpus` | number | `2` | Docker runner | The CPUs a run container may use, such as `1.5`. |
 | `runner.docker.pids` | integer | `4096` | Docker runner | The most processes a run container may hold. |
 | `runner.docker.deadline` | duration | `24h` | Docker runner | How long a run container may live: it ends past that, and the engine removes it, whatever becomes of Fournil. |
-| `runner.docker.broker.listen` | address | required | Docker runner | Where the [broker](/architecture/broker/) binds for the run containers: the network's gateway, such as `172.30.0.1:7070`. |
+| `runner.docker.broker.listen` | address | none | Docker runner | Where `fournil standalone` serves the [broker](/architecture/broker/) for the run containers: the network's gateway, such as `172.30.0.1:7070`. Without it, [`fournil broker`](/reference/command-line/#fournil-broker) serves it. |
 | `runner.docker.broker.url` | URL | required | Docker runner | The URL the run containers reach the broker at, which the network's firewall lets through. |
 | `runner.docker.gateway.listen` | address | required | Docker runner | Where the [model gateway](/architecture/model-gateway/) inside `fournil standalone` listens for the run containers: the network's gateway, on a port of its own, such as `172.30.0.1:7080`. |
 | `runner.docker.gateway.url` | URL | required | Docker runner | The URL the run containers reach the model gateway at, which the network's firewall lets through. |

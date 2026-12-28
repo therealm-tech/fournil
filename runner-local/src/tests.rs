@@ -5,7 +5,7 @@ use std::time::Duration;
 use domain::budget::{Tokens, Usage};
 use domain::config::Component;
 use domain::outcome::{AuthorOutcome, Outcome};
-use domain::ports::broker::{BrokerAccess, MockBroker};
+use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader, StopReason};
 use domain::ports::gateway::{GatewayAccess, Metered, MockModelGateway};
 use domain::repo::RepoRef;
@@ -21,7 +21,7 @@ use store_postgres::testing::as_component;
 
 use super::*;
 
-type TestRunner = LocalRunner<MockEngine, PgArtifactStore, MockBroker, MockModelGateway>;
+type TestRunner = LocalRunner<MockEngine, PgArtifactStore, MockModelGateway>;
 
 /// Runs git in a test repository, away from the configuration of whoever runs the tests.
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -157,28 +157,28 @@ fn engine(script: &str, out: PathBuf) -> MockEngine {
     engine
         .expect_holds_session()
         .returning(|path, session| path.starts_with(Path::new("sessions").join(&session.0)));
-    engine
-        .expect_invocation()
-        .returning(move |spec, dirs, broker| {
-            let out = out.join(&spec.run.0);
-            std::fs::create_dir_all(&out).unwrap();
-            Invocation {
-                program: "/bin/sh".into(),
-                args: vec!["-c".into(), script.clone()],
-                env: vec![
-                    ("OUT".into(), out.display().to_string()),
-                    ("STATE".into(), dirs.engine_state.display().to_string()),
-                    ("MIRRORS".into(), dirs.mirrors.display().to_string()),
-                    (
-                        "BROKER".into(),
-                        broker.map_or_else(String::new, |b| b.url.clone()),
-                    ),
-                ],
-                secret_env: vec![("MODEL_API_KEY".into(), spec.model.gateway.token.clone())],
-                stdin: Some("the ticket".into()),
-                files: vec![("engine-file".into(), "from the engine".into())],
-            }
-        });
+    engine.expect_invocation().returning(move |spec, dirs| {
+        let out = out.join(&spec.run.0);
+        std::fs::create_dir_all(&out).unwrap();
+        Invocation {
+            program: "/bin/sh".into(),
+            args: vec!["-c".into(), script.clone()],
+            env: vec![
+                ("OUT".into(), out.display().to_string()),
+                ("STATE".into(), dirs.engine_state.display().to_string()),
+                ("MIRRORS".into(), dirs.mirrors.display().to_string()),
+                (
+                    "BROKER".into(),
+                    spec.broker
+                        .as_ref()
+                        .map_or_else(String::new, |b| b.url.clone()),
+                ),
+            ],
+            secret_env: vec![("MODEL_API_KEY".into(), spec.model.gateway.token.clone())],
+            stdin: Some("the ticket".into()),
+            files: vec![("engine-file".into(), "from the engine".into())],
+        }
+    });
     engine.expect_reader().returning(|_| {
         let mut reader = MockStreamReader::new();
         reader.expect_read_line().returning(read_fake_line);
@@ -235,33 +235,19 @@ impl Fixture {
     }
 
     fn runner_with(&self, config: LocalRunnerConfig, script: &str) -> TestRunner {
-        let mut broker = MockBroker::new();
-        broker.expect_open().never();
-        broker.expect_close().return_const(());
-        self.runner_reaching(config, script, broker)
-    }
-
-    fn runner_reaching(
-        &self,
-        config: LocalRunnerConfig,
-        script: &str,
-        broker: MockBroker,
-    ) -> TestRunner {
-        self.runner_through(config, script, broker, gateway(&self.counted))
+        self.runner_through(config, script, gateway(&self.counted))
     }
 
     fn runner_through(
         &self,
         config: LocalRunnerConfig,
         script: &str,
-        broker: MockBroker,
         gateway: MockModelGateway,
     ) -> TestRunner {
         LocalRunner::new(
             config,
             engine(script, self.dir.path().join("out")),
             self.artifacts.clone(),
-            broker,
             gateway,
         )
     }
@@ -300,6 +286,7 @@ impl Fixture {
                 body: "Add f.txt.".into(),
             }),
             broker_projects: vec![],
+            broker: None,
         }
     }
 
@@ -538,9 +525,7 @@ async fn takes_a_run_its_gateway_refused_once_spent_for_one_that_spent_its_budge
     gateway
         .expect_close()
         .returning(|_| Box::pin(std::future::ready(Ok(spent(tokens(1200))))));
-    let mut broker = MockBroker::new();
-    broker.expect_close().return_const(());
-    let runner = fx.runner_through(fx.config(), "echo session; exit 1", broker, gateway);
+    let runner = fx.runner_through(fx.config(), "echo session; exit 1", gateway);
     let mut spec = fx.spec("r1");
     spec.budget = Some(Usd(1.0));
 
@@ -561,14 +546,7 @@ async fn closes_the_run_s_access_to_its_model_at_the_end(pool: PgPool) {
         .withf(|run| *run == RunId("r1".into()))
         .times(1)
         .returning(|_| Box::pin(std::future::ready(Ok(Metered::default()))));
-    let mut broker = MockBroker::new();
-    broker.expect_close().return_const(());
-    let runner = fx.runner_through(
-        fx.config(),
-        "echo session; echo needs_input",
-        broker,
-        gateway,
-    );
+    let runner = fx.runner_through(fx.config(), "echo session; echo needs_input", gateway);
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 }
@@ -595,12 +573,9 @@ fn gateway_without_close(fx: &Fixture) -> MockModelGateway {
 
 impl Fixture {
     async fn run_through(&self, gateway: MockModelGateway) -> Manifest {
-        let mut broker = MockBroker::new();
-        broker.expect_close().return_const(());
         let runner = self.runner_through(
             self.config(),
             "echo session; sleep 1; echo needs_input",
-            broker,
             gateway,
         );
         run_to_end(&runner, &self.artifacts, self.spec("r1")).await
@@ -638,9 +613,7 @@ async fn leaves_the_lease_of_a_run_that_used_its_model_but_did_not_start_to_the_
         Box::pin(std::future::ready(Ok(Metered { usage, spent })))
     });
     gateway.expect_forget().never();
-    let mut broker = MockBroker::new();
-    broker.expect_close().return_const(());
-    let runner = fx.runner_through(fx.config(), COMMIT, broker, gateway);
+    let runner = fx.runner_through(fx.config(), COMMIT, gateway);
     let mut spec = fx.spec("r1");
     spec.workspace.target.checkout = "no-such-revision".into();
 
@@ -1424,40 +1397,16 @@ async fn skips_mise_for_a_repository_without_its_configuration(pool: PgPool) {
     assert!(!fx.dir.path().join("mise.log").exists());
 }
 
-/// A broker admitting the run `r1` of ticket 7 in the project `shop`, once.
-fn broker_admitting_r1() -> MockBroker {
-    let mut broker = MockBroker::new();
-    broker
-        .expect_open()
-        .withf(|grant| {
-            grant.workspace == uuid::Uuid::from_u128(1)
-                && grant.projects == ["shop"]
-                && grant.run == RunId("r1".into())
-                && grant.ticket.issue.0 == 7
-        })
-        .times(1)
-        .returning(|_| {
-            Box::pin(std::future::ready(Ok(BrokerAccess {
-                url: "http://127.0.0.1:4000/mcp".into(),
-                token: Secret::new("t"),
-                unread: Vec::new(),
-            })))
-        });
-    broker
-}
-
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn hands_the_engine_the_broker_of_the_project_its_spec_names(pool: PgPool) {
+async fn hands_the_engine_the_broker_access_of_its_spec(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
-    let mut broker = broker_admitting_r1();
-    broker.expect_close().return_const(());
-    let runner = fx.runner_reaching(
-        fx.config(),
-        "echo session; echo \"$BROKER\" > \"$OUT/broker\"; echo needs_input",
-        broker,
-    );
+    let runner = fx.runner("echo session; echo \"$BROKER\" > \"$OUT/broker\"; echo needs_input");
     let mut spec = fx.spec("r1");
-    spec.broker_projects = vec!["shop".into()];
+    spec.broker = Some(BrokerAccess {
+        url: "http://127.0.0.1:4000/mcp".into(),
+        token: Secret::new("t"),
+        unread: Vec::new(),
+    });
 
     run_to_end(&runner, &fx.artifacts, spec).await;
 
@@ -1465,23 +1414,7 @@ async fn hands_the_engine_the_broker_of_the_project_its_spec_names(pool: PgPool)
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn revokes_the_run_s_broker_token_when_it_ends(pool: PgPool) {
-    let fx = Fixture::new(&pool).await;
-    let mut broker = broker_admitting_r1();
-    broker
-        .expect_close()
-        .withf(|run| *run == RunId("r1".into()))
-        .times(1)
-        .return_const(());
-    let runner = fx.runner_reaching(fx.config(), "echo session; echo needs_input", broker);
-    let mut spec = fx.spec("r1");
-    spec.broker_projects = vec!["shop".into()];
-
-    run_to_end(&runner, &fx.artifacts, spec).await;
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn opens_no_broker_for_a_run_its_spec_gives_none(pool: PgPool) {
+async fn hands_the_engine_no_broker_when_its_spec_has_none(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo session; echo \"[$BROKER]\" > \"$OUT/broker\"; echo needs_input");
 

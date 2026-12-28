@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 use super::PortResult;
 use crate::outcome::{Outcome, Role};
-use crate::ports::broker::BrokerAccess;
 use crate::run::{RunDirs, RunSpec, SessionId};
 use crate::secret::Secret;
 
@@ -68,9 +67,6 @@ pub trait StreamReader: Send {
 }
 
 /// Which agent runs: an engine is a CLI, and this trait translates to and from it.
-// mockall's matchers take each argument by reference, so `Option<&BrokerAccess>` becomes
-// `&Option<&BrokerAccess>` in the generated mock.
-#[cfg_attr(any(test, feature = "mock"), allow(clippy::ref_option_ref))]
 #[cfg_attr(
     any(test, feature = "mock"),
     mockall::automock(type Reader = MockStreamReader;)
@@ -78,16 +74,8 @@ pub trait StreamReader: Send {
 pub trait Engine: Send + Sync {
     type Reader: StreamReader;
 
-    /// The process to start for `spec`, reaching the broker through `broker` when the run has
-    /// access to it.
-    // mockall cannot mock a reference nested in an `Option` without a named lifetime.
-    #[allow(clippy::needless_lifetimes)]
-    fn invocation<'a>(
-        &self,
-        spec: &RunSpec,
-        dirs: &RunDirs,
-        broker: Option<&'a BrokerAccess>,
-    ) -> Invocation;
+    /// The process to start for `spec`.
+    fn invocation(&self, spec: &RunSpec, dirs: &RunDirs) -> Invocation;
 
     /// Whether the file at `path`, relative to a run's engine state, is part of `session`. A
     /// run that resumes the session is given these files alone: never one the engine loads as

@@ -8,7 +8,7 @@ use domain::event::{Cause, RunStarted};
 use domain::observation::{Snapshot, TicketRecord};
 use domain::outcome::Verdict;
 use domain::ports::artifacts::ArtifactStore;
-use domain::ports::broker::Broker;
+use domain::ports::broker::{BrokerAccess, BrokerAccesses, Grant};
 use domain::ports::engine::Engine;
 use domain::ports::forge::{
     ChangeRequests, CiFailure, PullRequest, PullRequestDraft, PullRequestId, Repositories,
@@ -35,7 +35,7 @@ struct LockLost;
 
 /// The runs, asking for none while the instance lock is lost: another instance may have taken it,
 /// and would start the same run. The runs' leases too, whose close would then cut the runs of that
-/// instance, the publisher's queue, where it would withdraw what that instance filed, and the
+/// instance, their accesses to the broker, which it would sweep before that instance asks for the run, the publisher's queue, where it would withdraw what that instance filed, and the
 /// forges, where it would move a ticket that instance moved already.
 #[derive(Debug, Clone)]
 pub struct Leased<R> {
@@ -70,6 +70,23 @@ impl<L: ModelLeases> ModelLeases for Leased<L> {
 
     async fn forget(&self, run: &RunId) -> PortResult<()> {
         self.guarded.forget(run).await
+    }
+}
+
+impl<B: BrokerAccesses> BrokerAccesses for Leased<B> {
+    async fn open(&self, grant: &Grant) -> PortResult<BrokerAccess> {
+        self.check()?;
+        self.guarded.open(grant).await
+    }
+
+    async fn started(&self, run: &RunId) -> PortResult<()> {
+        self.check()?;
+        self.guarded.started(run).await
+    }
+
+    async fn sweep(&self) -> PortResult<()> {
+        self.check()?;
+        self.guarded.sweep().await
     }
 }
 
@@ -187,11 +204,10 @@ impl scheduler::ports::Publisher for Leased<Commands> {
     }
 }
 
-impl<E, A, B, G, H> crate::purge::Copies for HostRunner<E, A, B, G, H>
+impl<E, A, G, H> crate::purge::Copies for HostRunner<E, A, G, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
-    B: Broker + 'static,
     G: ModelGateway + 'static,
     H: Host,
 {

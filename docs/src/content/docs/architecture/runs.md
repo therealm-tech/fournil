@@ -31,6 +31,8 @@ flowchart TB
   engine -->|"MCP over HTTP, run token<br/>author runs"| broker
   engine -->|"model API, run token"| gateway
   scheduler -->|"open a run's lease"| leases
+  scheduler -->|"open an author run's access"| accesses[("PostgreSQL<br/>accesses to the broker")]
+  accesses -->|"check the token"| broker
   runner -->|"usage, close"| leases
   gateway -->|"check, reserve, charge"| leases
   gateway -->|"the workspace's credential"| model["model provider"]

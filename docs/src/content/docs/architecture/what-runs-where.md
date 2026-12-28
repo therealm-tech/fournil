@@ -81,7 +81,9 @@ nor another run.
 Fournil starts each run in a pod of its own, in a namespace whose NetworkPolicies limit what the
 pods reach. `fournil standalone` runs in the cluster; the model gateway
 is `fournil gateway`, one replica or several in pods of their own, which share the runs' leases
-with `fournil standalone` through PostgreSQL.
+with `fournil standalone` through PostgreSQL. The broker is `fournil standalone`'s, or
+[`fournil broker`](/reference/command-line/#fournil-broker)'s, one replica or several in pods of their own,
+which find the runs' accesses and messages there too.
 
 ```mermaid
 flowchart TB

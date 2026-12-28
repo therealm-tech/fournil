@@ -1,395 +1,153 @@
-use std::sync::{Arc, Mutex};
-
-use domain::event::{Event, EventKind, Payload, TicketMoved};
-use domain::lifecycle::{Next, Trigger};
+use domain::config::Component;
+use domain::event::Cause;
 use domain::outcome::Role;
-use domain::ports::event_log::Position;
+use domain::ports::PortError;
+use domain::ports::broker::{BrokerAccess, BrokerAccesses as _};
+use domain::ports::runner::Runs as _;
 use domain::repo::RepoRef;
-use domain::ticket::{IssueNumber, TicketId, TicketState};
+use domain::secret::Secret;
+use domain::ticket::{IssueNumber, TicketId};
+use reqwest::StatusCode;
 use rmcp::ServiceExt as _;
 use rmcp::model::CallToolRequestParams;
 use rmcp::transport::StreamableHttpClientTransport;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use serde_json::{Value, json};
+use sqlx::PgPool;
+use store_postgres::Database;
+use store_postgres::credentials::OpeningKey;
+use store_postgres::testing::{announcement, as_component, run_spec, unreachable};
+use tokio_util::sync::{CancellationToken, DropGuard};
 use uuid::Uuid;
 
 use super::*;
 
-type Recorded = Arc<Mutex<Vec<Event>>>;
-
-mockall::mock! {
-    Log {}
-
-    impl EventLog for Log {
-        fn append(&self, event: &NewEvent) -> impl Future<Output = PortResult<EventId>> + Send;
-    }
-
-    impl EventHistory for Log {
-        fn since(
-            &self,
-            after: Position,
-            types: &'static [&'static str],
-        ) -> impl Future<Output = PortResult<(Vec<Event>, Position)>> + Send;
-    }
-}
-
-fn recording_log() -> (MockLog, Recorded) {
-    let recorded = Recorded::default();
-    let kept = Arc::clone(&recorded);
-    let read = Arc::clone(&recorded);
-    let mut log = MockLog::new();
-    log.expect_append().returning(move |event| {
-        let id = EventId::generate();
-        kept.lock().unwrap().push(event.stored(id));
-        Box::pin(std::future::ready(Ok(id)))
-    });
-    log.expect_since().returning(move |after, _| {
-        let events = read.lock().unwrap();
-        let from = usize::try_from(after.0).unwrap();
-        let end = Position(events.len().try_into().unwrap());
-        Box::pin(std::future::ready(Ok((events[from..].to_vec(), end))))
-    });
-    (log, recorded)
-}
-
-fn kinds(recorded: &Recorded) -> Vec<EventKind> {
-    recorded
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|e| match &e.payload {
-            Payload::Known(kind) => kind.clone(),
-            unknown @ Payload::Unknown { .. } => panic!("{unknown:?}"),
-        })
-        .collect()
-}
-
-fn ticket(issue: u64) -> TicketId {
-    TicketId {
-        repo: RepoRef::new("github.com", "acme/shop"),
-        issue: IssueNumber(issue),
-    }
-}
-
-fn acme() -> Uuid {
-    Uuid::from_u128(0xac)
-}
-
 fn grant(issue: u64, run: &str) -> Grant {
     Grant {
-        workspace: acme(),
+        workspace: Uuid::from_u128(1),
         projects: vec!["shop".into()],
-        ticket: ticket(issue),
+        ticket: TicketId {
+            repo: RepoRef::new("github.com", "acme/shop"),
+            issue: IssueNumber(issue),
+        },
         run: RunId(run.into()),
         role: Role::Author,
     }
 }
 
-fn broker() -> (MessageBroker<MockLog>, Recorded) {
-    let (log, recorded) = recording_log();
-    (MessageBroker::new(log, "http://127.0.0.1:1/mcp"), recorded)
+async fn accesses(pool: &PgPool) -> RunAccesses {
+    let scheduler = as_component(pool, Component::Scheduler).await;
+    RunAccesses::new(Broker::new(scheduler), "http://broker.test/mcp")
 }
 
-#[tokio::test]
-async fn records_a_message_under_the_grant_of_the_run_that_posted_it() {
-    let (broker, recorded) = broker();
-
-    broker
-        .post(&grant(1, "r1"), "  POST /orders requires currency  ")
+/// Asks for a run as the scheduler does, its access opened first.
+async fn admit(pool: &PgPool, issue: u64, run: &str) -> BrokerAccess {
+    let access = accesses(pool).await.open(&grant(issue, run)).await.unwrap();
+    let spec = run_spec(run, issue);
+    let key = OpeningKey::generate();
+    Database::from_pool(pool.clone())
+        .runs()
+        .sealed_to(key.sealing_key().clone())
+        .start(&spec, &announcement(&spec), &Cause::start())
         .await
         .unwrap();
-
-    assert_eq!(
-        kinds(&recorded),
-        [EventKind::from(MessagePosted {
-            ticket: (&ticket(1)).into(),
-            workspace_id: Some(acme()),
-            projects: vec!["shop".into()],
-            run_id: "r1".into(),
-            role: "author".into(),
-            text: "POST /orders requires currency".into(),
-        })]
-    );
+    access
 }
 
-#[tokio::test]
-async fn refuses_an_empty_message() {
-    let (broker, _) = broker();
-
-    let posted = broker.post(&grant(1, "r1"), " \n ").await;
-
-    assert!(matches!(posted, Err(Refusal::Empty)), "{posted:?}");
+async fn end(pool: &PgPool, run: &str) {
+    sqlx::query(
+        "UPDATE runs SET ended_at = now(), encapsulated_key = NULL, ciphertext = NULL \
+         WHERE run_id = $1",
+    )
+    .bind(run)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
-#[tokio::test]
-async fn refuses_a_message_over_the_size_limit() {
-    let (broker, _) = broker();
-
-    let posted = broker
-        .post(&grant(1, "r1"), &"x".repeat(MAX_MESSAGE_BYTES + 1))
-        .await;
-
-    assert!(matches!(posted, Err(Refusal::TooLong(_))), "{posted:?}");
+/// A replica of the broker serving on the loopback, as its own role, until the test ends.
+struct Replica {
+    broker: MessageBroker,
+    port: u16,
+    _stop: DropGuard,
 }
 
-#[tokio::test]
-async fn refuses_a_message_past_the_most_a_run_may_post() {
-    let (broker, _) = broker();
-    for n in 0..MAX_MESSAGES_PER_RUN {
-        broker.post(&grant(1, "r1"), &n.to_string()).await.unwrap();
+impl Replica {
+    async fn on(pool: &PgPool) -> Self {
+        Self::connected(as_component(pool, Component::Broker).await).await
     }
 
-    let posted = broker.post(&grant(1, "r1"), "one more").await;
+    async fn connected(pool: PgPool) -> Self {
+        let (listener, _) = bind_loopback().await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let broker =
+            MessageBroker::new(&Broker::new(pool), format!("http://broker.test:{port}/mcp"));
+        let stop = CancellationToken::new();
+        tokio::spawn(serve_runs(listener, broker.clone(), stop.clone()));
+        Self {
+            broker,
+            port,
+            _stop: stop.drop_guard(),
+        }
+    }
 
-    assert!(matches!(posted, Err(Refusal::TooMany)), "{posted:?}");
+    /// Sends one JSON-RPC request naming the replica `host`.
+    async fn send_as(
+        &self,
+        host: &str,
+        token: Option<&Secret>,
+        request: Value,
+    ) -> reqwest::Response {
+        let mut post = reqwest::Client::new()
+            .post(format!("http://127.0.0.1:{}/mcp", self.port))
+            .header("Host", host)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&request);
+        if let Some(token) = token {
+            post = post.bearer_auth(token.expose());
+        }
+        post.send().await.unwrap()
+    }
+
+    async fn send(&self, token: Option<&Secret>, request: Value) -> reqwest::Response {
+        self.send_as("127.0.0.1", token, request).await
+    }
+
+    async fn client(&self, token: &Secret) -> Client {
+        let url = format!("http://127.0.0.1:{}/mcp", self.port);
+        let config = StreamableHttpClientTransportConfig::with_uri(url)
+            .auth_header(token.expose().to_owned());
+        ().serve(StreamableHttpClientTransport::from_config(config))
+            .await
+            .unwrap()
+    }
 }
 
-#[tokio::test]
-async fn hands_a_run_its_ticket_s_unread_messages_when_it_opens_and_records_the_reading() {
-    let (broker, recorded) = broker();
-    broker
-        .post(&grant(2, "r2"), "currency is required")
-        .await
-        .unwrap();
+type Client = rmcp::service::RunningService<rmcp::RoleClient, ()>;
 
-    let access = broker.open(grant(1, "r1")).await.unwrap();
-
-    assert_eq!(texts(&access.unread), ["currency is required"]);
-    let EventKind::MessageRead(read) = kinds(&recorded).pop().unwrap() else {
-        panic!("{:?}", kinds(&recorded));
-    };
-    assert_eq!(read.run_id, "r1");
-    assert_eq!(read.message_ids, [access.unread[0].id]);
-}
-
-fn texts(messages: &[BrokerMessage]) -> Vec<&str> {
-    messages.iter().map(|m| m.text.as_str()).collect()
-}
-
-#[tokio::test]
-async fn never_hands_a_run_what_a_run_of_another_workspace_posted_in_the_same_project() {
-    let (broker, _) = broker();
-    let elsewhere = Grant {
-        workspace: Uuid::from_u128(0xbe),
-        ticket: TicketId {
-            repo: RepoRef::new("github.com", "beta/shop"),
-            issue: IssueNumber(2),
+fn initialize() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
         },
-        ..grant(2, "r2")
-    };
-    broker
-        .post(&elsewhere, "currency is required")
-        .await
-        .unwrap();
-
-    let access = broker.open(grant(1, "r1")).await.unwrap();
-
-    assert!(access.unread.is_empty(), "{:?}", access.unread);
+    })
 }
 
-#[tokio::test]
-async fn records_no_reading_when_there_is_nothing_to_read() {
-    let (broker, recorded) = broker();
-
-    broker.open(grant(1, "r1")).await.unwrap();
-
-    assert_eq!(kinds(&recorded), Vec::<EventKind>::new());
+fn tool_call(tool: &str, arguments: &Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments},
+    })
 }
 
-#[tokio::test]
-async fn hands_a_message_over_only_once() {
-    let (broker, _) = broker();
-    broker
-        .post(&grant(2, "r2"), "currency is required")
-        .await
-        .unwrap();
-    broker.open(grant(1, "r1")).await.unwrap();
-
-    let again = broker.deliver(&grant(1, "r1")).await.unwrap();
-
-    assert!(again.is_empty(), "{again:?}");
-}
-
-#[tokio::test]
-async fn forgets_the_messages_of_a_ticket_another_component_let_go() {
-    let (broker, recorded) = broker();
-    broker
-        .post(&grant(2, "r2"), "currency is required")
-        .await
-        .unwrap();
-    let merged = TicketMoved::new(
-        &ticket(2),
-        None,
-        0,
-        TicketState::Merging,
-        Trigger::IssueClosed,
-        Next::Untracked,
-    );
-    let merged = NewEvent::new(
-        Source::Scheduler,
-        jiff::Timestamp::now() + jiff::SignedDuration::from_secs(1),
-        &Cause::start(),
-        merged,
-    );
-    recorded
-        .lock()
-        .unwrap()
-        .push(merged.stored(EventId::generate()));
-
-    let unread = broker.deliver(&grant(1, "r1")).await.unwrap();
-
-    assert!(unread.is_empty(), "{unread:?}");
-}
-
-#[tokio::test]
-async fn never_admits_a_reviewer() {
-    let (broker, _) = broker();
-    let reviewer = Grant {
-        role: Role::Reviewer,
-        ..grant(1, "r1")
-    };
-
-    let access = broker.open(reviewer).await;
-
-    assert!(matches!(access, Err(PortError::Denied(_))), "{access:?}");
-}
-
-#[tokio::test]
-async fn admits_the_token_it_gave_and_no_other() {
-    let (broker, _) = broker();
-    let access = broker.open(grant(1, "r1")).await.unwrap();
-
-    let admitted = [
-        broker.admitted(access.token.expose()),
-        broker.admitted("0".repeat(64).as_str()),
-    ];
-
-    assert_eq!(admitted, [Some(grant(1, "r1")), None]);
-}
-
-#[tokio::test]
-async fn gives_each_run_a_token_of_256_bits() {
-    let (broker, _) = broker();
-
-    let tokens = [
-        broker.open(grant(1, "r1")).await.unwrap().token,
-        broker.open(grant(2, "r2")).await.unwrap().token,
-    ];
-
-    assert_eq!(tokens[0].expose().len(), 64);
-    assert_ne!(tokens[0], tokens[1]);
-}
-
-#[tokio::test]
-async fn refuses_the_token_of_a_closed_run() {
-    let (broker, _) = broker();
-    let access = broker.open(grant(1, "r1")).await.unwrap();
-    broker.close(&RunId("r1".into()));
-
-    let admitted = broker.admitted(access.token.expose());
-
-    assert_eq!(admitted, None);
-}
-
-#[tokio::test]
-async fn gives_the_url_the_runs_reach_the_bound_address_at() {
-    let address = "127.0.0.1:0".parse().unwrap();
-
-    let (_, url) = crate::bind(address, "http://fournil-broker.fournil.svc:7070/")
-        .await
-        .unwrap();
-
-    assert_eq!(url, "http://fournil-broker.fournil.svc:7070/mcp");
-}
-
-/// Serves a broker the runs reach at `http://broker.test:<port>/mcp`, on the loopback; returns
-/// it and the port.
-async fn served_as_a_service() -> (MessageBroker<MockLog>, u16, CancellationGuard) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
-        .await
-        .unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (log, _) = recording_log();
-    let broker = MessageBroker::new(log, format!("http://broker.test:{port}/mcp"));
-    let stop = tokio_util::sync::CancellationToken::new();
-    tokio::spawn(serve(listener, broker.clone(), stop.clone()));
-    (broker, port, stop.drop_guard())
-}
-
-/// The status of an MCP `initialize` sent to the loopback's `port` with `host` as `Host`.
-async fn initialize_as(port: u16, host: &str, token: &Secret) -> reqwest::StatusCode {
-    reqwest::Client::new()
-        .post(format!("http://127.0.0.1:{port}/mcp"))
-        .header("Host", host)
-        .header("Accept", "application/json, text/event-stream")
-        .bearer_auth(token.expose())
-        .json(&json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "test", "version": "1"},
-            },
-        }))
-        .send()
-        .await
-        .unwrap()
-        .status()
-}
-
-#[tokio::test]
-async fn answers_a_run_naming_it_by_its_url() {
-    let (broker, port, _stop) = served_as_a_service().await;
-    let access = broker.open(grant(1, "r1")).await.unwrap();
-
-    let status = initialize_as(port, &format!("broker.test:{port}"), &access.token).await;
-
-    assert_eq!(status, reqwest::StatusCode::OK);
-}
-
-#[tokio::test]
-async fn refuses_a_request_naming_another_host() {
-    let (broker, port, _stop) = served_as_a_service().await;
-    let access = broker.open(grant(1, "r1")).await.unwrap();
-
-    let status = initialize_as(port, &format!("rebound.test:{port}"), &access.token).await;
-
-    assert_eq!(status, reqwest::StatusCode::FORBIDDEN);
-}
-
-/// A broker serving on the loopback, until the test ends.
-async fn served() -> (MessageBroker<MockLog>, CancellationGuard) {
-    let (listener, url) = bind_loopback().await.unwrap();
-    let (log, _) = recording_log();
-    let broker = MessageBroker::new(log, url);
-    let stop = tokio_util::sync::CancellationToken::new();
-    tokio::spawn(serve(listener, broker.clone(), stop.clone()));
-    (broker, stop.drop_guard())
-}
-
-type CancellationGuard = tokio_util::sync::DropGuard;
-
-/// A client of the broker at `url`, or `None` when it refuses the session.
-async fn client(
-    url: &str,
-    token: Option<&Secret>,
-) -> Option<rmcp::service::RunningService<rmcp::RoleClient, ()>> {
-    let mut config = StreamableHttpClientTransportConfig::with_uri(url.to_owned());
-    if let Some(token) = token {
-        config = config.auth_header(token.expose().to_owned());
-    }
-    ().serve(StreamableHttpClientTransport::from_config(config))
-        .await
-        .ok()
-}
-
-async fn call(
-    client: &rmcp::service::RunningService<rmcp::RoleClient, ()>,
-    tool: &'static str,
-    arguments: Value,
-) -> Value {
+async fn call(client: &Client, tool: &'static str, arguments: Value) -> Value {
     let Value::Object(arguments) = arguments else {
         panic!("arguments must be an object");
     };
@@ -401,32 +159,211 @@ async fn call(
     result.structured_content.unwrap()
 }
 
-#[tokio::test]
-async fn refuses_a_client_without_a_token() {
-    let (broker, _stop) = served().await;
-
-    let client = client(&broker.inner.url, None).await;
-
-    assert!(client.is_none());
-}
-
-#[tokio::test]
-async fn carries_a_broadcast_to_another_run_of_the_project_framed_as_untrusted() {
-    let (broker, _stop) = served().await;
-    let author = broker.open(grant(2, "r2")).await.unwrap();
-    let reader = broker.open(grant(1, "r1")).await.unwrap();
-    let author = client(&author.url, Some(&author.token)).await.unwrap();
-    let reader = client(&reader.url, Some(&reader.token)).await.unwrap();
-    call(
-        &author,
-        "broadcast",
-        json!({"message": "currency is required"}),
-    )
-    .await;
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn hands_through_one_replica_a_message_posted_through_another(pool: PgPool) {
+    let (one, other) = (Replica::on(&pool).await, Replica::on(&pool).await);
+    let author = admit(&pool, 2, "r2").await;
+    let reader = admit(&pool, 1, "r1").await;
+    let author = one.client(&author.token).await;
+    let reader = other.client(&reader.token).await;
+    let message = json!({"message": "currency is required"});
+    call(&author, "broadcast", message).await;
 
     let inbox = call(&reader, "read_messages", json!({})).await;
 
     assert_eq!(inbox["notice"], server::NOTICE);
     assert_eq!(inbox["messages"][0]["from"], "github.com:acme/shop#2");
     assert_eq!(inbox["messages"][0]["text"], "currency is required");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn answers_a_run_whose_requests_reach_one_replica_then_another(pool: PgPool) {
+    let (one, other) = (Replica::on(&pool).await, Replica::on(&pool).await);
+    let access = admit(&pool, 1, "r1").await;
+    let opened = one.send(Some(&access.token), initialize()).await;
+    assert_eq!(opened.status(), StatusCode::OK);
+    assert!(!opened.headers().contains_key("Mcp-Session-Id"));
+
+    let request = tool_call("broadcast", &json!({"message": "currency is required"}));
+    let answered = other.send(Some(&access.token), request).await;
+
+    assert_eq!(answered.status(), StatusCode::OK);
+    let answer: Value = answered.json().await.unwrap();
+    assert!(
+        answer["result"]["structuredContent"]["id"].is_string(),
+        "{answer}"
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn does_not_start_when_the_runs_have_no_broker_to_reach(pool: PgPool) {
+    let args = Args {
+        listen: ([127, 0, 0, 1], 0).into(),
+    };
+    let database = Database::from_pool(pool);
+
+    let served = serve(&args, None, &database, CancellationToken::new()).await;
+
+    assert!(matches!(served, Err(CommandError::NoEndpoint)));
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_request_without_a_token(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+
+    let answered = replica.send(None, initialize()).await;
+
+    assert_eq!(answered.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_token_it_never_gave(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+    admit(&pool, 1, "r1").await;
+
+    let token = Secret::new("0".repeat(64));
+    let answered = replica.send(Some(&token), initialize()).await;
+
+    assert_eq!(answered.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_the_token_of_a_run_that_ended(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+    let access = admit(&pool, 1, "r1").await;
+    end(&pool, "r1").await;
+
+    let answered = replica.send(Some(&access.token), initialize()).await;
+
+    assert_eq!(answered.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn answers_that_it_is_unavailable_when_it_cannot_check_a_token() {
+    let replica = Replica::connected(unreachable()).await;
+
+    let token = Secret::new("0".repeat(64));
+    let answered = replica.send(Some(&token), initialize()).await;
+
+    assert_eq!(answered.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn answers_a_run_naming_it_by_its_url(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+    let access = admit(&pool, 1, "r1").await;
+
+    let host = format!("broker.test:{}", replica.port);
+    let answered = replica.send_as(&host, Some(&access.token), initialize());
+
+    assert_eq!(answered.await.status(), StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_request_naming_another_host(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+    let access = admit(&pool, 1, "r1").await;
+
+    let host = format!("rebound.test:{}", replica.port);
+    let answered = replica.send_as(&host, Some(&access.token), initialize());
+
+    assert_eq!(answered.await.status(), StatusCode::FORBIDDEN);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_an_empty_message(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+
+    let refused = replica.broker.post(&grant(1, "r1"), "  \n").await;
+
+    assert!(matches!(refused, Err(Refusal::Empty)), "{refused:?}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_message_over_the_size_limit(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+    let text = "é".repeat(MAX_MESSAGE_BYTES / 2 + 1);
+
+    let refused = replica.broker.post(&grant(1, "r1"), &text).await;
+
+    assert!(
+        matches!(refused, Err(Refusal::TooLong(2050))),
+        "{refused:?}"
+    );
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_message_past_the_most_a_run_may_post(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+    admit(&pool, 1, "r1").await;
+    for n in 0..MAX_MESSAGES_PER_RUN {
+        let (author, fact) = (grant(1, "r1"), format!("fact {n}"));
+        replica.broker.post(&author, &fact).await.unwrap();
+    }
+
+    let refused = replica.broker.post(&grant(1, "r1"), "one more").await;
+
+    assert!(matches!(refused, Err(Refusal::TooMany)), "{refused:?}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn answers_no_more_calls_of_a_run_at_once_than_it_may_have(pool: PgPool) {
+    let replica = Replica::on(&pool).await;
+    let run = RunId("r1".into());
+    let slots: Vec<_> = (0..MAX_CALLS).map(|_| replica.broker.slot(&run)).collect();
+
+    let refused = replica.broker.post(&grant(1, "r1"), "one more").await;
+
+    assert!(slots.iter().all(Option::is_some));
+    assert!(matches!(refused, Err(Refusal::Busy)), "{refused:?}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn opens_no_access_but_an_author_s(pool: PgPool) {
+    let accesses = accesses(&pool).await;
+
+    for role in [Role::Reviewer, Role::SpecCheck] {
+        let grant = Grant {
+            role,
+            ..grant(1, "r1")
+        };
+
+        let opened = accesses.open(&grant).await;
+
+        assert!(matches!(opened, Err(PortError::Denied(_))), "{opened:?}");
+    }
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn gives_each_run_a_token_of_256_bits(pool: PgPool) {
+    let accesses = accesses(&pool).await;
+
+    let one = accesses.open(&grant(1, "r1")).await.unwrap().token;
+    let other = accesses.open(&grant(2, "r2")).await.unwrap().token;
+
+    assert_eq!(one.expose().len(), 64);
+    assert!(one != other, "two runs have one token");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn keeps_no_token_in_the_database(pool: PgPool) {
+    let access = admit(&pool, 1, "r1").await;
+
+    let kept: String = sqlx::query_scalar("SELECT a::text FROM broker_access AS a")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+    assert!(!kept.contains(access.token.expose()), "the token is stored");
+}
+
+#[tokio::test]
+async fn gives_the_url_the_runs_reach_the_bound_address_at() {
+    let address = "127.0.0.1:0".parse().unwrap();
+
+    let (_, url) = crate::bind(address, "http://fournil-broker.fournil.svc:7070/")
+        .await
+        .unwrap();
+
+    assert_eq!(url, "http://fournil-broker.fournil.svc:7070/mcp");
 }

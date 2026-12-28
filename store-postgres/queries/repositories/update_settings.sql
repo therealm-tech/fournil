@@ -3,7 +3,8 @@ SET
     concurrency = $4,
     auto_merge = $5,
     allowed_authors = $6,
-    sensitive_paths = $7
+    sensitive_paths = $7,
+    priority_labels = $8
 WHERE
     workspace_id = $1
     AND forge = $2

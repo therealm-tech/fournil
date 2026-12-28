@@ -143,7 +143,13 @@ function repository(name: string, concurrency: number, activeRuns: number): Repo
     usage: "managed",
     connectionId: GITHUB_CONNECTION,
     activeRuns,
-    settings: { concurrency, autoMerge: true, allowedAuthors: null, sensitivePaths: [] },
+    settings: {
+      concurrency,
+      autoMerge: true,
+      allowedAuthors: null,
+      sensitivePaths: [],
+      priorityLabels: [],
+    },
   };
 }
 
@@ -168,6 +174,7 @@ export function makeTicket(
     budgetUsd: 10,
     activeRunId: null,
     readyAt: minutesAgo(45),
+    priority: null,
     dependsOn: [],
     waitsOn: [],
     attention: null,

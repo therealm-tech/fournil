@@ -109,6 +109,7 @@ const DEFAULT_SETTINGS: RepositorySettings = {
   autoMerge: false,
   allowedAuthors: null,
   sensitivePaths: [],
+  priorityLabels: [],
 };
 
 /** The repositories attached to the workspace `id`. */

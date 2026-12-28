@@ -291,7 +291,8 @@ where
         }
     }
 
-    /// Takes the next step of every ticket the snapshot shows, the longest ready first, so a
+    /// Takes the next step of every ticket the snapshot shows, the most urgent first, then the
+    /// longest ready, so a
     /// free slot or what is left of a cap goes to it. Each step is read again from the forges,
     /// the artifact store and the workspaces, so a restart resumes where the last instance stopped: a run still alive is
     /// waited on, a run that died with it is resumed, and a publication is done again.
@@ -350,10 +351,12 @@ where
             })
             .collect();
         let turns = self.memory.take_turns(&tickets, &tick);
-        tickets.sort_by_key(|t| {
+        tickets.sort_by_cached_key(|t| {
             let ticket = &t.issue.ticket;
             let workspace = tick.stay(&ticket.repo).workspace;
-            (turns[&workspace], t.issue.ready_at, ticket)
+            let priority = tick.settings(&ticket.repo).priority(&t.issue.labels);
+            let priority = priority.unwrap_or(usize::MAX);
+            (turns[&workspace], priority, t.issue.ready_at, ticket)
         });
         tick.running = running(&tickets, &filed_runs);
         for ticket in tickets {

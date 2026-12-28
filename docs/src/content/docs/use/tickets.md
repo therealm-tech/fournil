@@ -8,9 +8,10 @@ sidebar:
 ## Board
 
 *Board* shows the open tickets of a project, in two tables. *In progress* holds those Fournil works
-on, the ones that need a person first. *Up next* holds those that wait their turn, the oldest
-`fournil::ready` first, which is the order they start in, each with what it waits for: a slot in its
-repository, the tickets that block it, or the next day when its budget is spent for today.
+on, the ones that need a person first. *Up next* holds those that wait their turn, in the
+[order they start in](/workflow/ticket-lifecycle/#the-order-tickets-start-in), each with its priority
+label, if any, and what it waits for: a slot in its repository, the tickets that block it, or the
+next day when its budget is spent for today.
 
 Above them, the board counts the open tickets, today's runs and the slots in use, what the project
 spent today, the tickets merged in the last 7 days, and those that need a person. The buttons keep

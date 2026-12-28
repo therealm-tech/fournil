@@ -89,15 +89,27 @@ left, the ticket goes to `needs-human` instead.
 A run resumed with the user's answers, or after Fournil stopped under it, continues the same
 attempt.
 
-Tickets start in the order they were set `ready`: a repository's free slot goes to the `queued`
-ticket whose `fournil::ready` was applied first, and setting it again sends the ticket to the back.
-The concurrency limit counts the tickets in `running`. The spec check and the review take no
+The spec check runs before the dependency check, so its questions reach the author while the
+ticket waits for its dependencies rather than after.
+
+## The order tickets start in
+
+A repository's free slot goes to the most urgent `queued` ticket, by the
+[priority labels](/use/workspaces/#repositories) its workspace ranked for the repository. A ticket
+with several takes the most urgent of them, and one with none comes after every ticket that has one.
+Between two tickets of the same rank, the one whose `fournil::ready` was applied first starts first,
+and setting it again sends the ticket behind the others of its rank.
+
+A priority label counts whoever applied it, an issue template or a bot included, and a label changed
+on the forge counts from the next pass. Ranks also compare between the repositories of a workspace,
+first with first, for what they share, such as a budget's daily amount: there, the tickets of a
+repository that ranks no label come after those with a priority. A workspace's priorities change
+nothing to the turn of the others.
+
+A priority interrupts nothing. The concurrency limit counts the tickets in `running`. The spec check and the review take no
 slot, and a ticket sent back to `running` from `ci`, `review`, `merging` or `awaiting-merge`
 takes its slot back without waiting in `queued`: finishing a change already under way comes
 before starting a new one.
-
-The spec check runs before the dependency check, so its questions reach the author while the
-ticket waits for its dependencies rather than after.
 
 ## Depending on another ticket
 

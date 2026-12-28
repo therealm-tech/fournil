@@ -86,12 +86,17 @@ export function inProgress(tickets: readonly TicketSummaryResponse[]): TicketSum
     .sort((a, b) => rank(a) - rank(b) || since(a) - since(b));
 }
 
-/** The tickets that wait their turn, in the order Fournil takes them: the oldest ready first. */
+/**
+ * The tickets that wait their turn, in the order Fournil takes them: the most urgent first, then
+ * the oldest ready.
+ */
 export function upNext(tickets: readonly TicketSummaryResponse[]): TicketSummaryResponse[] {
   const ready = (ticket: TicketSummaryResponse) => timeOf(ticket.readyAt, Number.NEGATIVE_INFINITY);
+  const priority = (ticket: TicketSummaryResponse) =>
+    ticket.priority?.rank ?? Number.MAX_SAFE_INTEGER;
   return tickets
     .filter((ticket) => groupOf(ticket)?.id === "queue")
-    .sort((a, b) => ready(a) - ready(b) || a.id.localeCompare(b.id));
+    .sort((a, b) => priority(a) - priority(b) || ready(a) - ready(b) || a.id.localeCompare(b.id));
 }
 
 /** The states a ticket ends in, which no Board group holds. */

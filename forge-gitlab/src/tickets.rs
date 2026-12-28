@@ -76,6 +76,7 @@ impl<T: Transport> GitlabForge<T> {
             depends_on,
             unresolved_depends_on,
             profile_labels,
+            labels: issue.labels,
         }))
     }
 
@@ -391,6 +392,7 @@ mod tests {
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
                 profile_labels: vec![],
+                labels: vec!["bug".into(), "fournil::ready".into()],
             }]
         );
     }

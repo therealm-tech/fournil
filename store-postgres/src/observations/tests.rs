@@ -59,6 +59,7 @@ fn running(path: &str, issue: u64) -> TicketRecord {
             ready_at: Some(at(1)),
             depends_on: vec![ticket("acme/shop", 7)],
             profiles: vec!["fast".into()],
+            labels: vec!["P1".into(), "fournil::running".into()],
         }),
         status: None,
         pull_request: Some(PullRequestRecord {

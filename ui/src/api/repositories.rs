@@ -105,6 +105,10 @@ pub struct RepositorySettingsBody {
     /// stands for any number of directories, `*` for any part of a name.
     #[validate(length(max = 100), custom(function = entries), custom(function = globs))]
     pub sensitive_paths: Vec<String>,
+    /// The labels that put a ticket ahead of the others, the most urgent first, case ignored. A
+    /// ticket that carries none of them comes after those that do.
+    #[validate(length(max = 100), custom(function = entries))]
+    pub priority_labels: Vec<String>,
 }
 
 fn entries(values: &[String]) -> Result<(), ValidationError> {
@@ -135,6 +139,7 @@ impl From<&RepositorySettings> for RepositorySettingsBody {
             auto_merge: settings.auto_merge,
             allowed_authors: settings.allowed_authors.clone(),
             sensitive_paths: settings.sensitive_paths.clone(),
+            priority_labels: settings.priority_labels.clone(),
         }
     }
 }
@@ -146,6 +151,7 @@ impl From<RepositorySettingsBody> for RepositorySettings {
             auto_merge: settings.auto_merge,
             allowed_authors: settings.allowed_authors,
             sensitive_paths: settings.sensitive_paths,
+            priority_labels: settings.priority_labels,
         }
     }
 }

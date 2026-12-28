@@ -53,12 +53,23 @@ pub struct TicketSummaryResponse {
     pub active_run_id: Option<String>,
     /// When `fournil::ready` was last applied; `null` once the forge no longer tracks it.
     pub ready_at: Option<Time>,
+    /// The most urgent of its repository's priority labels it carries; `null` with none, and once
+    /// the forge no longer tracks it.
+    pub priority: Option<PriorityResponse>,
     /// The tickets it depends on, from `Depends-on:` and the forge's own links.
     pub depends_on: Vec<String>,
     /// Those of `dependsOn` that are not merged.
     pub waits_on: Vec<String>,
     /// Set while a person must act, which they do on the forge.
     pub attention: Option<AttentionResponse>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PriorityResponse {
+    pub label: String,
+    /// Its place among its repository's priority labels, 1 for the most urgent.
+    pub rank: usize,
 }
 
 /// The `fournil::<state>` label of an open issue, or how a ticket left fournil.
@@ -305,6 +316,15 @@ fn attention(
     }
 }
 
+fn priority(view: &View<'_>, ticket: &TicketId, labels: &[String]) -> Option<PriorityResponse> {
+    let settings = &view.scope.attachment(&ticket.repo)?.settings;
+    let rank = settings.priority(labels)?;
+    Some(PriorityResponse {
+        label: settings.priority_labels[rank].clone(),
+        rank: rank + 1,
+    })
+}
+
 fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
     let standing = view.standing(ticket);
     let since = view.since(ticket, standing);
@@ -335,6 +355,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
             .find(|r| r.is_active())
             .map(|r| r.id.clone()),
         ready_at: issue.and_then(|i| i.ready_at).map(Time),
+        priority: issue.and_then(|i| priority(view, ticket, &i.labels)),
         waits_on: view.waits_on(ticket).map(ticket_id).collect(),
         depends_on: issue.map_or_default(|i| i.depends_on.iter().map(ticket_id).collect()),
         attention: attention(view, ticket, standing, since),

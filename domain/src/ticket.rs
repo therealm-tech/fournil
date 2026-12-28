@@ -233,6 +233,9 @@ pub struct Issue {
     /// The `fournil::profile::<name>` labels the issue carries.
     #[serde(default)]
     pub profile_labels: Vec<ProfileLabel>,
+    /// Every label the issue carries, whoever applied it.
+    #[serde(default)]
+    pub labels: Vec<String>,
 }
 
 /// Where a dependency stands. Only `Merged` satisfies it.

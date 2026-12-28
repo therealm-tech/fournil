@@ -36,6 +36,7 @@ struct ObservationRow {
     ready_at: Option<OffsetDateTime>,
     depends_on: Vec<String>,
     profile_names: Vec<String>,
+    labels: Vec<String>,
     issue_status: Option<String>,
     pull_request: Option<i64>,
     pull_request_url: Option<String>,
@@ -62,6 +63,7 @@ impl ObservationRow {
                     .map(|id| id.parse().ok())
                     .collect::<Option<_>>()?,
                 profiles: self.profile_names,
+                labels: self.labels,
             }),
             None => None,
         };
@@ -230,6 +232,11 @@ impl Observations {
                 .flat_map(|t| &t.profiles)
                 .map(|name| storable(name))
                 .collect();
+            let labels: Vec<_> = tracked
+                .iter()
+                .flat_map(|t| &t.labels)
+                .map(|label| storable(label))
+                .collect();
             sqlx::query(include_str!("../queries/observations/record.sql"))
                 .bind(&record.ticket.repo.forge.0)
                 .bind(&record.ticket.repo.path)
@@ -247,6 +254,7 @@ impl Observations {
                 .bind(pull_request.map(|pr| pull_request_state_name(pr.state)))
                 .bind(pull_request.map(|pr| ci_name(pr.ci)))
                 .bind(pull_request.map(|pr| pr.auto_merge))
+                .bind(labels)
                 .execute(&mut *tx)
                 .await?;
         }

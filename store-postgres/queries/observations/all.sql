@@ -9,6 +9,7 @@ SELECT
     ready_at,
     depends_on,
     profile_names,
+    labels,
     issue_status,
     pull_request,
     pull_request_url,

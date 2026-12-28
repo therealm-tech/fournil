@@ -344,6 +344,7 @@ fn observed(issue: u64, state: TicketState) -> TicketObservation {
             depends_on: vec![],
             unresolved_depends_on: vec![],
             profile_labels: vec![],
+            labels: vec![],
         },
         dependencies: vec![],
         comments: vec![],
@@ -1942,6 +1943,52 @@ mod queued {
         let world = World::new()
             .with(labelled_later)
             .with(observed(3, TicketState::Queued));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, [(ticket(3), TicketState::Running)]);
+    }
+
+    fn queued_with(issue: u64, label: &str, readied: jiff::Timestamp) -> TicketObservation {
+        let mut observation = observed(issue, TicketState::Queued);
+        observation.issue.labels = vec!["bug".into(), label.into()];
+        observation.issue.ready_at = Some(readied);
+        observation
+    }
+
+    fn ranking_p0_before_p1() -> World {
+        let mut world = World::new();
+        world.settings(&shop()).priority_labels = vec!["P0".into(), "P1".into()];
+        world
+    }
+
+    #[tokio::test]
+    async fn gives_the_free_slot_to_the_most_urgent_ticket() {
+        let world = ranking_p0_before_p1()
+            .with(queued_with(2, "P1", at(0)))
+            .with(queued_with(3, "P0", at(1)));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, [(ticket(3), TicketState::Running)]);
+    }
+
+    #[tokio::test]
+    async fn gives_the_free_slot_to_the_ticket_labelled_ready_first_among_equals() {
+        let world = ranking_p0_before_p1()
+            .with(queued_with(2, "P1", at(1)))
+            .with(queued_with(3, "P1", at(0)));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, [(ticket(3), TicketState::Running)]);
+    }
+
+    #[tokio::test]
+    async fn starts_a_ticket_with_no_priority_label_after_those_that_have_one() {
+        let world = ranking_p0_before_p1()
+            .with(queued_with(2, "someday", at(0)))
+            .with(queued_with(3, "P1", at(1)));
 
         let calls = world.tick().await;
 

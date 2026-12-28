@@ -93,6 +93,22 @@ describe("upNext", () => {
 
     expect(order).toEqual(["oldest", "older", "recent"]);
   });
+
+  it("puts the most urgent ticket first, and those with no priority last", () => {
+    const tickets = [
+      makeTicket("api", 1, "none", { readyAt: minutesAgo(90) }),
+      makeTicket("api", 2, "low", { readyAt: minutesAgo(60), priority: { label: "P2", rank: 2 } }),
+      makeTicket("api", 3, "high", { readyAt: minutesAgo(5), priority: { label: "P1", rank: 1 } }),
+      makeTicket("api", 4, "older high", {
+        readyAt: minutesAgo(30),
+        priority: { label: "P1", rank: 1 },
+      }),
+    ];
+
+    const order = upNext(tickets).map((ticket) => ticket.title);
+
+    expect(order).toEqual(["older high", "high", "low", "none"]);
+  });
 });
 
 describe("stateDetail", () => {

@@ -67,6 +67,7 @@ export function UpNextTable({
 }) {
   const now = useNow(60_000);
   const { data: budgets = [] } = useBudgets();
+  const prioritised = tickets.some((ticket) => ticket.priority);
   if (tickets.length === 0) return <Empty>Nothing waits.</Empty>;
   const running = (repositoryId: string) =>
     open.filter((ticket) => ticket.state === "running" && ticket.repositoryId === repositoryId)
@@ -78,6 +79,7 @@ export function UpNextTable({
           <tr>
             <th scope="col">Ticket</th>
             <th scope="col">Waits for</th>
+            {prioritised ? <th scope="col">Priority</th> : null}
             <th scope="col">Profile</th>
             <th scope="col" className="right">
               Ready
@@ -96,6 +98,7 @@ export function UpNextTable({
                   budgets={budgets}
                 />
               </td>
+              {prioritised ? <td>{ticket.priority?.label ?? "—"}</td> : null}
               <ProfileCell ticket={ticket} />
               <td className="right num">{ticket.readyAt ? ago(ticket.readyAt, now) : "—"}</td>
             </tr>

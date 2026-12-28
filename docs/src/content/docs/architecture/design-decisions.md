@@ -394,11 +394,19 @@ all Fournil waits for: a second condition, on how the team plans its issues, wou
 labelled ticket waiting for a reason its label does not show. How a team groups its issues, and
 when it ships what was merged, stay its own business.
 
-## Tickets run in the order they were labelled
+## Tickets run by priority, then in the order they were labelled
 
-The time `fournil::ready` was last applied orders the queue. It is on the forge, so a restart
-keeps the order, and a person changes it with the gesture they know: setting the label again
-sends a ticket to the back. An issue's number would order the queue by when the need was
+A team that marks its urgent issues already has labels for it, so Fournil imposes none of its own:
+each repository lists its priority labels, the most urgent first. They are an ordered list rather
+than labels with a number each, since only their order means anything.
+
+They count whoever applied them, unlike `fournil::ready` and the profile labels. A priority starts
+nothing and spends nothing: it orders the tickets a maintainer set `ready`, and the labels often
+come from an issue template or a triage bot.
+
+Among equals, the time `fournil::ready` was last applied orders the queue. It is on the forge, so a
+restart keeps the order, and a person changes it with the gesture they know: setting the label again
+sends a ticket behind its equals. An issue's number would order the queue by when the need was
 written down, not by when someone decided to work on it.
 
 ## A dependency is judged on its merge alone

@@ -172,6 +172,7 @@ impl GithubForge {
             depends_on,
             unresolved_depends_on,
             profile_labels: profiles,
+            labels: issue.labels.into_iter().map(|label| label.name).collect(),
         }))
     }
 
@@ -519,7 +520,7 @@ mod tests {
             &format!("{BASE}/issues"),
             200,
             json!([
-                issue(1, &["fournil::queued"], ""),
+                issue(1, &["bug", "fournil::queued"], ""),
                 issue(2, &["bug"], ""),
                 pull
             ]),
@@ -534,6 +535,7 @@ mod tests {
         let tracked = &issues[0];
         assert_eq!(tracked.ticket, ticket(1));
         assert_eq!(tracked.state, TicketState::Queued);
+        assert_eq!(tracked.labels, ["bug", "fournil::queued"]);
         assert_eq!(
             tracked.author,
             Account {

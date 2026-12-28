@@ -49,6 +49,7 @@ function SettingsForm({
   const [autoMerge, setAutoMerge] = useState(settings.autoMerge);
   const [authors, setAuthors] = useState((settings.allowedAuthors ?? []).join(", "));
   const [paths, setPaths] = useState(settings.sensitivePaths.join("\n"));
+  const [priorities, setPriorities] = useState(settings.priorityLabels.join("\n"));
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -59,6 +60,7 @@ function SettingsForm({
         autoMerge,
         allowedAuthors: allowedAuthors.length > 0 ? allowedAuthors : null,
         sensitivePaths: lines(paths),
+        priorityLabels: lines(priorities),
       },
       { onSuccess: onDone },
     );
@@ -78,6 +80,22 @@ function SettingsForm({
           value={concurrency}
           onChange={(event) => setConcurrency(event.target.value)}
         />
+      </div>
+      <div className="field">
+        <label htmlFor={`${id}-priorities`}>Priority labels</label>
+        <textarea
+          id={`${id}-priorities`}
+          className="mono"
+          rows={3}
+          spellCheck={false}
+          placeholder="priority: high"
+          aria-describedby={`${id}-priorities-hint`}
+          value={priorities}
+          onChange={(event) => setPriorities(event.target.value)}
+        />
+        <span id={`${id}-priorities-hint`} className="meta">
+          One per line, the most urgent first. Tickets with none of them go last.
+        </span>
       </div>
       <label className="row">
         <input

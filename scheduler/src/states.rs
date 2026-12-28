@@ -2,8 +2,8 @@
 //!
 //! A step that changes the label and starts a run sets the label first, so that a crash in
 //! between leaves a state whose own step finds what to do from the artifact store. Leaving
-//! `waiting-user` is the exception: the label moves at the tick that finds the run started,
-//! since the replies it answers would no longer count once it had.
+//! `waiting-user` is the exception: the run is asked for first, since the replies it answers would
+//! no longer count once the label had moved.
 
 use domain::command::{Command, Publication, Update};
 use domain::event::{
@@ -328,7 +328,7 @@ where
             Some(RunEnd::Finished {
                 outcome: Outcome::Author(AuthorOutcome::NeedsInput { questions }),
             }) => (Asker::Author, questions),
-            _ => return self.answered(tick, ticket, history, asker).await,
+            _ => return self.answered_before_a_crash(tick, ticket, asker).await,
         };
         let Some(question) = comments::find_question(&ticket.comments, &asker.run) else {
             let body = comments::question(&ticket.issue.author.login, questions, &asker.run);
@@ -376,12 +376,11 @@ where
         Ok(())
     }
 
-    /// A run started on a reply: the replies it answers are logged, and the label follows.
-    async fn answered(
+    /// A run started on a reply, then fournil stopped before moving the label.
+    async fn answered_before_a_crash(
         &mut self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
-        history: &History<'_>,
         run: &Manifest,
     ) -> Result<(), Error> {
         let to = match run.role {
@@ -392,21 +391,6 @@ where
                 return Ok(());
             }
         };
-        let question = history
-            .earlier()
-            .find_map(|asker| comments::find_question(&ticket.comments, &asker.run));
-        if let Some(question) = question {
-            let replies =
-                trust::trusted_replies(&ticket.issue, &ticket.comments, question.created_at);
-            for reply in replies.iter().filter(|r| r.created_at <= run.started_at) {
-                let received = ReplyReceived {
-                    ticket: (&ticket.issue.ticket).into(),
-                    run_id: run.run.0.clone(),
-                    from: reply.author.login.clone(),
-                };
-                self.log(tick, received).await;
-            }
-        }
         self.transition(
             tick,
             ticket,
@@ -426,12 +410,27 @@ where
         to: Asker,
         replies: Vec<Comment>,
     ) -> Result<(), Error> {
+        let from: Vec<_> = replies.iter().map(|r| r.author.login.clone()).collect();
         let role = asker.role;
         let request = Request::resume(role, ticket, history, Feedback::Answers { replies });
         match self.start_run(tick, ticket, history, request).await? {
-            Ok(_) => {
-                // The label moves once the run has started: the replies would no longer count
-                // after that, and a run that does not start is asked for again with them.
+            Ok(run) => {
+                for login in from {
+                    let reply = ReplyReceived {
+                        ticket: (&ticket.issue.ticket).into(),
+                        run_id: run.0.clone(),
+                        from: login,
+                    };
+                    self.log(tick, reply).await;
+                }
+                self.transition(
+                    tick,
+                    ticket,
+                    TicketState::WaitingUser,
+                    Trigger::TrustedReply { to },
+                    Some(&run),
+                )
+                .await?;
                 if role == Role::Author {
                     Self::occupy_slot(tick, ticket);
                 }
@@ -1283,6 +1282,16 @@ where
     ) -> Result<(), Error> {
         self.transition(tick, ticket, ticket.issue.state, trigger, Some(&run.run))
             .await?;
+        // Asked already when the run that was to go on from the replies did not start: they still
+        // count, from the first question on.
+        let since = self
+            .ports
+            .forge
+            .comments(&ticket.issue.ticket, Some(run.started_at))
+            .await?;
+        if comments::find_question(&since, &run.run).is_some() {
+            return Ok(());
+        }
         let body = comments::question(&ticket.issue.author.login, questions, &run.run);
         self.ports
             .forge

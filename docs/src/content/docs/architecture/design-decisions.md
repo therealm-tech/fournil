@@ -123,9 +123,10 @@ own, apart from the workspaces' credentials and from the gateway's, and lives in
 the runner shares its process with the scheduler: a copy of the database opens nothing, and an
 operator has no key more to keep.
 
-The label of a ticket in `waiting-user` moves only once the run that answers has started. A run that
-does not start is then asked for again with the same replies, which would no longer count had the label
-moved.
+The label of a ticket in `waiting-user` moves as soon as the run that answers is asked for, not once it
+started: a run that asks another question would otherwise end under the label of the first one, and
+nobody be told. When that run does not start, the last one of the ticket is the one that asked, so
+the ticket goes back to its question by itself.
 
 ## The scheduler asks, and reads the answer later
 

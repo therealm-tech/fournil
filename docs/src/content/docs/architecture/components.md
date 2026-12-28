@@ -133,7 +133,11 @@ The runner then records there that the run started, that it ended, or why it nev
   going before it starts, and its ticket waits until it does.
 - **A cancel is a mark on the row.** A run no runner claimed ends at once. The runner stops the others
   as soon as it is notified, or within five seconds, and the scheduler sees the end at a later tick.
-- **A run that did not start is asked for again** at the next tick, and the logs say why it did not.
+- **A run that did not start is asked for again**, and the logs say why it did not. One that was to go
+  on from a person's replies first puts its ticket back in `waiting-user`, without asking the
+  questions again, so that every reply counts, those posted since included.
+- **A run claimed and never followed ends**: the runner looks for one at each round, for the answer to
+  a claim can be lost with the connection.
 - **The scheduler logs `run.started` once the engine runs, and deletes the row once it reported the
   run's end.** What a run used is counted before that.
 - **The instance that holds the [lock](#the-instance-lock) ends the runs of every other one** before

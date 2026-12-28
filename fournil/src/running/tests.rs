@@ -190,3 +190,13 @@ async fn stops_the_runs_still_going_when_fournil_stops(pool: PgPool) {
 
     assert!(asked.list().await.unwrap()[0].ended);
 }
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn ends_a_run_claimed_and_never_followed(pool: PgPool) {
+    let (runs, asked, key) = one_asked(&pool).await;
+    runs.claim(&key).await.unwrap();
+
+    let run = serve_until(&runs, &key, going(), once(&asked, |run| run.ended)).await;
+
+    assert!(run.failure.is_some(), "{run:?}");
+}

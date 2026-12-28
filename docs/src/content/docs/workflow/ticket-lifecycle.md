@@ -176,6 +176,6 @@ handler does what its state needs when it finds it undone:
 - a `review` ticket with no verdict since the author's last run starts a review, and a verdict
   is posted once.
 
-Leaving `waiting-user` is the one exception: the label moves at the tick after the resumed run
-started, so that the answers are never lost: a `waiting-user` ticket whose last run is newer than its
+Leaving `waiting-user` is the one exception: the resumed run is asked for before the label moves, so
+that the answers are never lost, and a `waiting-user` ticket whose last run is newer than its
 question moves its label on.

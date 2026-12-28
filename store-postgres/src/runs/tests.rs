@@ -179,3 +179,20 @@ async fn forgets_no_run_still_going(pool: PgPool) {
 
     assert_eq!(asked.list().await.unwrap().len(), 1);
 }
+
+#[sqlx::test]
+async fn lists_a_run_whose_announcement_it_cannot_read(pool: PgPool) {
+    let (_, asked, _) = queue(&pool).await;
+    ask(&asked, &run_spec("r1", 7)).await.unwrap();
+    sqlx::query("UPDATE runs SET announcement = '{}'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let listed = asked.list().await.unwrap();
+
+    assert!(
+        matches!(&listed[..], [run] if run.announcement.is_none()),
+        "{listed:?}"
+    );
+}

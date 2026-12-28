@@ -75,8 +75,9 @@ impl<R: Runs, A: ArtifactStore, C: Copies> Purger<R, A, C> {
     async fn erase(&self, purge: &Purge) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let repo = RepoRef::new(&purge.forge, &purge.path);
         let mut going = false;
+        // Those of its other repositories too: one that starts copies the mirror of this one again.
         for filed in self.asked.list().await? {
-            if filed.ended || filed.ticket.repo != repo || filed.workspace != purge.workspace_id {
+            if filed.ended || filed.workspace != purge.workspace_id {
                 continue;
             }
             going = true;

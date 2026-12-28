@@ -180,6 +180,26 @@ impl Runs {
         Ok(wanted.into_iter().map(RunId).collect())
     }
 
+    /// Ends the runs the runner of `key` claimed that are not among `going`, those it follows: the
+    /// answer to a claim can be lost with the connection, once the claim is made.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn end_lost(&self, key: &OpeningKey, going: &[RunId]) -> StoreResult<()> {
+        let ids: Vec<_> = going.iter().map(|run| run.0.as_str()).collect();
+        let lost = sqlx::query(include_str!("../queries/runs/end_lost.sql"))
+            .bind(key.sealing_key().to_bytes())
+            .bind(ids)
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
+        if lost > 0 {
+            tracing::warn!(runs = lost, "ended the runs claimed and never followed");
+        }
+        Ok(())
+    }
+
     /// Listens for the runs asked for or cancelled from now on.
     ///
     /// # Errors
@@ -330,6 +350,12 @@ fn open(key: &OpeningKey, row: ClaimedRow) -> Result<RunSpec, SpecError> {
 }
 
 fn filed(row: FiledRow) -> PortResult<FiledRun> {
+    let announcement = serde_json::from_value(row.announcement)
+        .and_then(|started| Ok((started, serde_json::from_value(row.cause)?)))
+        .inspect_err(
+            |error| tracing::warn!(run = row.run_id, %error, "cannot read what announces the run"),
+        )
+        .ok();
     Ok(FiledRun {
         run: RunId(row.run_id),
         workspace: row.workspace_id,
@@ -337,8 +363,7 @@ fn filed(row: FiledRow) -> PortResult<FiledRun> {
             repo: RepoRef::new(&row.forge, &row.repository_path),
             issue: IssueNumber(u64::try_from(row.issue).map_err(other)?),
         },
-        announcement: serde_json::from_value(row.announcement).map_err(other)?,
-        cause: serde_json::from_value(row.cause).map_err(other)?,
+        announcement,
         started_at: row.started_at.map(timestamp),
         announced: row.announced,
         cancelling: row.cancelling,

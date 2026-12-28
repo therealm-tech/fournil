@@ -45,6 +45,10 @@ pub async fn serve<R: Runner + 'static>(
     let mut tasks = JoinSet::new();
     let mut going: HashMap<task::Id, (RunId, CancellationToken)> = HashMap::new();
     while !shutdown.is_cancelled() {
+        let followed: Vec<_> = going.values().map(|(run, _)| run.clone()).collect();
+        if let Err(error) = runs.end_lost(key, &followed).await {
+            warn!(%error, "cannot end the runs claimed and never followed");
+        }
         if let Err(error) = stop_unwanted(runs, &going).await {
             warn!(%error, "cannot read which runs are to stop");
         }

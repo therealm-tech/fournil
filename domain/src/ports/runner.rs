@@ -31,9 +31,9 @@ pub struct FiledRun {
     pub run: RunId,
     pub workspace: Uuid,
     pub ticket: TicketId,
-    /// What the event log is to hold once the run has started, in the chain it was asked in.
-    pub announcement: RunStarted,
-    pub cause: Cause,
+    /// What the event log is to hold once the run has started, in the chain it was asked in. None
+    /// when another version of fournil wrote it in a form this one does not read.
+    pub announcement: Option<(RunStarted, Cause)>,
     /// `None` until its engine runs: it has no manifest before.
     pub started_at: Option<jiff::Timestamp>,
     pub announced: bool,

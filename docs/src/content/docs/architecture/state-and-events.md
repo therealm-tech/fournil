@@ -74,7 +74,7 @@ ended. A run whose lease the runner could not close, and an interrupted run, are
 scheduler settled the lease, with all they used, `costComplete` staying false for the interrupted
 one. A run whose ticket is no longer tracked is reported the same way.
 `run.started` is logged at the tick after the engine started, dated when it did, and never for a run
-that did not start.
+that did not start; it goes out twice when the database fails right after it.
 
 ## The event log
 

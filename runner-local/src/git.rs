@@ -95,6 +95,12 @@ impl Git {
             "credential.helper=",
             "-c",
             CREDENTIAL_HELPER,
+            // A transfer that stalls fails after a minute, or it would keep its place among the
+            // runs that start.
+            "-c",
+            "http.lowSpeedLimit=1",
+            "-c",
+            "http.lowSpeedTime=60",
             "fetch",
             "--quiet",
             "--prune",

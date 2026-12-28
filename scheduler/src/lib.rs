@@ -151,27 +151,24 @@ impl<'s> Tick<'s> {
     }
 }
 
-/// How many of `tickets` each repository has in `running`. One whose author goes on from a reply
-/// counts too: its label moves only once the run has started.
+/// How many tickets of each repository have an author at work: those in `running`, and those whose
+/// author goes on until its run is stopped, whatever became of the label.
 fn running(tickets: &[&TicketObservation], filed: &[FiledRun]) -> BTreeMap<RepoRef, u32> {
-    let answered = |ticket: &TicketId| {
-        filed.iter().any(|filed| {
-            !filed.ended
-                && filed.ticket == *ticket
-                && filed.announcement.role == role_name(Role::Author)
+    let labelled = tickets
+        .iter()
+        .filter(|ticket| ticket.issue.state == TicketState::Running)
+        .map(|ticket| &ticket.issue.ticket);
+    let authored = filed
+        .iter()
+        .filter(|filed| !filed.ended)
+        .filter(|filed| {
+            let started = filed.announcement.as_ref().map(|(started, _)| started);
+            started.is_some_and(|started| started.role == role_name(Role::Author))
         })
-    };
+        .map(|filed| &filed.ticket);
     let mut running = BTreeMap::new();
-    for ticket in tickets {
-        let id = &ticket.issue.ticket;
-        let counts = match ticket.issue.state {
-            TicketState::Running => true,
-            TicketState::WaitingUser => answered(id),
-            _ => false,
-        };
-        if counts {
-            *running.entry(id.repo.clone()).or_default() += 1;
-        }
+    for ticket in labelled.chain(authored).collect::<BTreeSet<_>>() {
+        *running.entry(ticket.repo.clone()).or_default() += 1;
     }
     running
 }
@@ -243,7 +240,7 @@ where
             }
         };
         let mut tick = Tick::new(snapshot, &directory, &filed_runs);
-        self.announce(&filed_runs).await;
+        let unlogged = self.announce(&filed_runs).await;
         let unsettled = self.settle_leases(&tick).await;
         self.cancel_untracked(&tick, &filed_runs).await;
         self.cancel_capped(&mut tick).await;
@@ -254,7 +251,8 @@ where
                 return;
             }
         };
-        self.close_runs(&tick, &filed_runs, &unsettled).await;
+        self.close_runs(&tick, &filed_runs, &unsettled, &unlogged)
+            .await;
         self.report_idle(&directory, snapshot);
         let filed = match self.ports.publisher.tickets().await {
             Ok(filed) => filed,
@@ -383,33 +381,36 @@ where
         }
     }
 
-    /// Logs the start of each run whose engine runs, once: one that never started has none.
-    async fn announce(&self, filed: &[FiledRun]) {
+    /// Logs the start of each run whose engine runs: one that never started has none. Returns the
+    /// runs whose start could not be logged, tried again at the next tick.
+    async fn announce(&self, filed: &[FiledRun]) -> BTreeSet<RunId> {
+        let mut unlogged = BTreeSet::new();
         for run in filed.iter().filter(|filed| !filed.announced) {
-            let Some(started_at) = run.started_at else {
+            let (Some(at), Some((started, cause))) = (run.started_at, &run.announcement) else {
                 continue;
             };
-            let kind = run.announcement.clone();
-            let event = NewEvent::new(Source::Scheduler, started_at, &run.cause, kind);
-            if self.append(&event).await
-                && let Err(error) = self.ports.runs.announced(&run.run).await
-            {
+            let event = NewEvent::new(Source::Scheduler, at, cause, started.clone());
+            if !self.append(&event).await {
+                unlogged.insert(run.run.clone());
+            } else if let Err(error) = self.ports.runs.announced(&run.run).await {
                 warn!(run = %run.run, %error, "cannot record that the run's start is logged");
             }
         }
+        unlogged
     }
 
     /// Reports how each run that is over ended, even one whose ticket is no longer tracked, then
-    /// forgets it. One whose usage or manifest cannot be read yet waits for the next tick.
+    /// forgets it. One whose start is not logged, or whose usage or manifest cannot be read, waits for the next tick.
     async fn close_runs(
         &mut self,
         tick: &Tick<'_>,
         filed: &[FiledRun],
         unsettled: &BTreeSet<TicketId>,
+        unlogged: &BTreeSet<RunId>,
     ) {
         for filed in filed.iter().filter(|filed| filed.ended) {
             let run = &filed.run;
-            if unsettled.contains(&filed.ticket) {
+            if unsettled.contains(&filed.ticket) || unlogged.contains(run) {
                 continue;
             }
             if let Some(failure) = &filed.failure {

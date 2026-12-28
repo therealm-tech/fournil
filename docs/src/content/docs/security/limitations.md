@@ -33,7 +33,11 @@ pages it concerns explain the design it follows from.
   another instance took the lock in that window, both may start a run. An instance that takes
   the lock over from another machine ends the runs the other left going in the database and resumes
   their sessions at once, while the other stops them within five seconds, or once it reaches the
-  database again.
+  database again. Until then, what such a run writes when it ends can outlive the deletion of its
+  workspace. An instance that lost the lock without knowing it yet can also end the runs of the one that
+  took it, which resumes them, a spec check or a review so stopped counting as an attempt.
+- **Four starts that hang hold back the others**, whatever their workspace: a fetch that stalls fails
+  after a minute, a TLS handshake after five, and only the logs tell.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
   workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
   event log, their agents' messages and questions included; the scheduler's reads every workspace's sealed model credentials and the bodies and comments of its tracked issues: what keeps

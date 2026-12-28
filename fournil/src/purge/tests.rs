@@ -163,20 +163,22 @@ fn starting(id: &str, workspace: Uuid) -> FiledRun {
     FiledRun {
         run: RunId(id.into()),
         workspace,
-        announcement: RunStarted {
-            ticket: (&ticket).into(),
-            workspace_id: Some(workspace),
-            run_id: id.into(),
-            role: "author".into(),
-            model: "m".into(),
-            base: "base".into(),
-            resumed_session: None,
-            profile: None,
-            budget_id: None,
-            title: None,
-        },
+        announcement: Some((
+            RunStarted {
+                ticket: (&ticket).into(),
+                workspace_id: Some(workspace),
+                run_id: id.into(),
+                role: "author".into(),
+                model: "m".into(),
+                base: "base".into(),
+                resumed_session: None,
+                profile: None,
+                budget_id: None,
+                title: None,
+            },
+            Cause::start(),
+        )),
         ticket,
-        cause: Cause::start(),
         started_at: None,
         announced: false,
         cancelling: false,
@@ -207,6 +209,21 @@ async fn cancels_the_runs_the_deleted_workspace_has_going_even_before_they_start
         .returning(|_| Box::pin(async { Ok(()) }));
 
     world.purger(runs, copies(0)).purge(at(5)).await;
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn erases_nothing_while_a_run_of_another_repository_may_copy_the_mirror(pool: PgPool) {
+    let world = World::new(&pool, true).await;
+    let mut going = starting("ours", world.acme);
+    going.ticket.repo = RepoRef::new("github", "acme/billing");
+    going.cancelling = true;
+
+    world
+        .purger(asked(vec![going]), copies(0))
+        .purge(at(5))
+        .await;
+
+    assert_eq!(world.kept().await, ALL);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

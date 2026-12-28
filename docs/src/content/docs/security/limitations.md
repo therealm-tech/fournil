@@ -48,9 +48,7 @@ pages it concerns explain the design it follows from.
   take them: their repositories stay unreachable until it is stopped.
 - **A run that never starts is asked for without end**, and costs no attempt. A ticket that was answered
   then goes back and forth between `waiting-user` and `running`, which fills the issue's history, and
-  only the logs tell why. When a review asked for changes and the author's run does not start, the
-  ticket goes through its publication and CI again, then to another review of the same commit, which
-  costs one more review and does not know what the first one asked for.
+  only the logs tell why.
 - **Two workspaces whose starts hang hold back the others for ten minutes at a time**: each takes two
   of the four places. The workspaces take turns, so another waits for one start of each workspace
   before it, not for all their runs. One never served goes first, though: an account that creates

@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 
 use domain::budget::Usage;
 use domain::lifecycle::Allowance;
-use domain::outcome::{AuthorOutcome, Outcome, Role, Verdict};
+use domain::outcome::{AuthorOutcome, Outcome, ReviewComment, Role, Verdict};
 use domain::repo::RepoRef;
 use domain::run::{CommitId, Manifest, RunEnd, RunId, SessionId, Usd};
 use domain::workspace::Stay;
@@ -146,6 +146,24 @@ impl<'a> History<'a> {
             Some(RunEnd::Finished {
                 outcome: Outcome::Reviewer(Verdict::Approve),
             }) => review.reviewed.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// What the latest review asked of the author, when no author run started since.
+    #[must_use]
+    pub fn unanswered_review(&self) -> Option<&'a [ReviewComment]> {
+        let review = self.last_of(Role::Reviewer)?;
+        if self
+            .last_of(Role::Author)
+            .is_some_and(|author| author.started_at > review.started_at)
+        {
+            return None;
+        }
+        match &review.end {
+            Some(RunEnd::Finished {
+                outcome: Outcome::Reviewer(Verdict::RequestChanges { comments }),
+            }) => Some(comments),
             _ => None,
         }
     }

@@ -12,7 +12,7 @@ use domain::event::{
 };
 use domain::lifecycle::{Allowance, Asker, Next, Requester, Trigger};
 use domain::observation::TicketObservation;
-use domain::outcome::{AuthorOutcome, Outcome, Role, SpecCheckOutcome, Verdict};
+use domain::outcome::{AuthorOutcome, Outcome, ReviewComment, Role, SpecCheckOutcome, Verdict};
 use domain::ports::PortError;
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
@@ -632,6 +632,13 @@ where
             let request = Request::fresh(Role::Author, ticket);
             return self.start_author(tick, ticket, history, request).await;
         };
+        // The run they were for did not start, or the author's last run would be a later one: its
+        // outcome is of the change reviewed, and following it would pay for the same review again.
+        if let Some(comments) = history.unanswered_review() {
+            return self
+                .answer_review(tick, ticket, history, run, comments)
+                .await;
+        }
         match history.status(run) {
             RunStatus::Active => Ok(()),
             RunStatus::Ended(RunEnd::BudgetSpent) if ticket_spent(tick, history) => {
@@ -660,6 +667,36 @@ where
                 Ok(())
             }
         }
+    }
+
+    /// Asks again for the author run a review sent the ticket back for, `last` being the author's
+    /// run it reviewed.
+    async fn answer_review(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        last: &Manifest,
+        comments: &[ReviewComment],
+    ) -> Result<(), Error> {
+        let id = &ticket.issue.ticket;
+        debug!(ticket = %id, "the author never started on the changes the review requested");
+        let mut comments = comments.to_vec();
+        // The puller reads no pull request in `running`, and once the run starts, what a person
+        // requested before it counts as seen.
+        if let Some(mut pull_request) = self.ports.forge.pull_request(id).await? {
+            if pull_request.cap_change_requests() {
+                warn!(ticket = %id, "the requested changes hold too much text, cutting it short");
+            }
+            comments.extend(
+                pull_request
+                    .requested_since(Some(last.started_at))
+                    .unwrap_or_default(),
+            );
+        }
+        let feedback = Feedback::ChangesRequested { comments };
+        let request = Request::resume(Role::Author, ticket, history, feedback);
+        self.start_author(tick, ticket, history, request).await
     }
 
     async fn authored(
@@ -1230,17 +1267,7 @@ where
             }
         }
         let since = history.last_of(Role::Author).map(|m| m.started_at);
-        let comments: Vec<_> = pull_request
-            .change_requests
-            .iter()
-            .filter(|c| since.is_none_or(|since| c.submitted_at > since))
-            .flat_map(|c| c.comments.clone())
-            .collect();
-        let requested = pull_request
-            .change_requests
-            .iter()
-            .any(|c| since.is_none_or(|since| c.submitted_at > since));
-        if requested {
+        if let Some(comments) = pull_request.requested_since(since) {
             if !history.going().is_empty() {
                 for run in history.going() {
                     info!(ticket = %ticket.issue.ticket, run = %run.run, "a person requested changes, stopping the run going");

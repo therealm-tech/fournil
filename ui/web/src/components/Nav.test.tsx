@@ -86,7 +86,7 @@ describe("Nav", () => {
       "Forge connections",
       "Model providers",
       "Profiles",
-      "Budget",
+      "Budgets",
       "Settings",
     ]);
   });
@@ -100,7 +100,7 @@ describe("Nav", () => {
       within(settings)
         .getAllByRole("link")
         .map((link) => link.textContent?.trim()),
-    ).toEqual(["Budget"]);
+    ).toEqual(["Budgets"]);
   });
 
   it("hides the messages from a viewer", async () => {

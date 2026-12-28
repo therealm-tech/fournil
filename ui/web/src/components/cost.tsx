@@ -1,5 +1,5 @@
-import type { CostResponse, TicketSummaryResponse } from "../api/types";
-import { bareUsd, plural, tokens, usd } from "../format";
+import type { CostResponse } from "../api/types";
+import { bareUsd, limit, plural, tokens, usd } from "../format";
 import { share } from "../spend";
 import { Meter } from "./tile";
 
@@ -62,21 +62,23 @@ export function BudgetBar({
   return <Meter ratio={ratio} tone={ratio >= 1 ? "alert" : "ember"} size="s" />;
 }
 
-/** "$3" or "$2.50": a limit, without the cents nobody set. */
-export function limit(usdValue: number): string {
-  return usd(usdValue).replace(/\.00$/, "");
-}
-
-/** What a ticket spent, against its budget when it has one. */
-export function Spent({ ticket }: { ticket: TicketSummaryResponse }) {
-  const { cost, budgetUsd } = ticket;
+/** What was spent, against its limit when it has one. */
+export function Spent({
+  cost,
+  limitUsd,
+}: {
+  cost: CostResponse;
+  limitUsd?: number | null | undefined;
+}) {
   const priced = cost.usd !== null && cost.usd !== undefined;
-  const ratio = budgetUsd === null || budgetUsd === undefined ? undefined : share(cost, budgetUsd);
+  const ratio = limitUsd === null || limitUsd === undefined ? undefined : share(cost, limitUsd);
   return (
     <div className="stack">
       <span className="num">
         {!priced ? tokens(cost.tokens) : cost.usd === 0 ? "$0" : usd(cost.usd ?? 0)}
-        {priced && budgetUsd ? <span className="meta"> of {limit(budgetUsd)}</span> : null}
+        {priced && limitUsd !== null && limitUsd !== undefined ? (
+          <span className="meta"> of {limit(limitUsd)}</span>
+        ) : null}
         {!cost.complete && <Partial />}
       </span>
       {ratio !== undefined && (

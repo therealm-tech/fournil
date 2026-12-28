@@ -6,7 +6,7 @@ import type {
   ModelProviderResponse,
   ModelResponse,
 } from "./api/types";
-import { usd } from "./format";
+import { limit as dollars } from "./format";
 
 export type ModelRole = "specCheck" | "author" | "reviewer";
 
@@ -94,8 +94,6 @@ export interface BudgetDraft {
   perDay: string;
 }
 
-export const SUGGESTED_BUDGET: BudgetDraft = { name: "default", perTicket: "10", perDay: "80" };
-
 export function termsDraft(
   current: Pick<DefaultsResponse, "attempts" | "budget"> | undefined,
 ): TermsDraft {
@@ -117,7 +115,7 @@ export function amount(value: string): number | null {
   return trimmed === "" ? null : Number(trimmed);
 }
 
-/** "small · $3.00 per ticket, $20.00 per day". */
+/** "small · $3 per ticket, $20 per day". */
 export function describeBudget(
   budget: Pick<BudgetResponse, "name" | "perTicketUsd" | "perDayUsd">,
 ): string {
@@ -125,7 +123,7 @@ export function describeBudget(
     { limit: budget.perTicketUsd, per: "ticket" },
     { limit: budget.perDayUsd, per: "day" },
   ].flatMap(({ limit, per }) =>
-    limit === null || limit === undefined ? [] : [`${usd(limit)} per ${per}`],
+    limit === null || limit === undefined ? [] : [`${dollars(limit)} per ${per}`],
   );
   return `${budget.name} · ${limits.join(", ")}`;
 }

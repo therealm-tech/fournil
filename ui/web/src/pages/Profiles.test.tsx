@@ -22,7 +22,7 @@ describe("Profiles", () => {
     const local = await row("local");
 
     expect(local.getByText("fournil::profile::local")).toBeInTheDocument();
-    expect(local.getAllByRole("cell")[2]).toHaveTextContent("default claude-opus-5-5");
+    expect(local.getAllByRole("cell")[2]).toHaveTextContent("claude-opus-5-5default");
   });
 
   it("creates a profile with four attempts and the budget it picks", async () => {
@@ -44,7 +44,7 @@ describe("Profiles", () => {
     );
     await user.selectOptions(
       await form.findByLabelText("Budget"),
-      await form.findByRole("option", { name: "standard · $10.00 per ticket, $80.00 per day" }),
+      await form.findByRole("option", { name: "standard · $10 per ticket, $80 per day" }),
     );
 
     await user.click(form.getByRole("button", { name: "Create profile" }));
@@ -69,7 +69,7 @@ describe("Profiles", () => {
     );
     const user = userEvent.setup();
     renderAt(PROFILES);
-    await user.click((await row("local")).getByRole("button", { name: "Edit" }));
+    await user.click((await row("local")).getByRole("button", { name: "Edit local" }));
     const form = within(screen.getByRole("region", { name: "Edit profile" }));
 
     await user.click(form.getByRole("button", { name: "Save" }));
@@ -81,12 +81,38 @@ describe("Profiles", () => {
   it("deletes a profile", async () => {
     const user = userEvent.setup();
     renderAt(PROFILES);
-    const local = await row("local");
-    await user.click(local.getByRole("button", { name: "Delete" }));
+    await user.click((await row("local")).getByRole("button", { name: "Edit local" }));
+    const form = within(screen.getByRole("region", { name: "Edit profile" }));
+    await user.click(form.getByRole("button", { name: "Delete" }));
 
-    await user.click(local.getByRole("button", { name: "Delete" }));
+    await user.click(form.getByRole("button", { name: "Delete" }));
 
-    expect(await screen.findByText(/No profiles/)).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByRole("rowheader", { name: /^local/ })).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByRole("region", { name: "Edit profile" })).not.toBeInTheDocument();
+  });
+
+  it("links a profile to its budget and calls one without a budget unlimited", async () => {
+    renderAt(PROFILES);
+
+    const cheap = await row("cheap");
+
+    expect(cheap.getByRole("link", { name: "small" })).toHaveAttribute("href", "/w/acme/budget");
+    expect((await row("local")).getAllByRole("cell")[3]).toHaveTextContent("Unlimited");
+  });
+
+  it("refuses a budget for a profile whose model has no price", async () => {
+    const user = userEvent.setup();
+    renderAt(PROFILES);
+    await user.click((await row("local")).getByRole("button", { name: "Edit local" }));
+    const form = within(screen.getByRole("region", { name: "Edit profile" }));
+    await form.findByRole("option", { name: /^small/ });
+
+    await user.selectOptions(form.getByLabelText("Budget"), "small · $3 per ticket");
+
+    expect(form.getByRole("alert")).toHaveTextContent("qwen3-coder-30b has no price.");
+    expect(form.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
   it("asks for the defaults before any profile", async () => {

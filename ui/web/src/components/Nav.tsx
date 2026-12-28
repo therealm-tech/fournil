@@ -50,7 +50,7 @@ const SETTINGS: readonly Item[] = [
   { label: "Forge connections", path: "/connections", icon: "connections", matches: [] },
   { label: "Model providers", path: "/providers", icon: "providers", matches: [] },
   { label: "Profiles", path: "/profiles", icon: "profiles", matches: [] },
-  { label: "Budget", path: "/budget", icon: "budget", matches: [], everyone: true },
+  { label: "Budgets", path: "/budget", icon: "budget", matches: [], everyone: true },
   { label: "Settings", path: "/settings", icon: "settings", matches: [] },
 ];
 

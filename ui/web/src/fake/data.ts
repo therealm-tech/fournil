@@ -68,6 +68,7 @@ export interface FakeData {
 export const ANTHROPIC_PROVIDER = "0193c4e2-0000-7000-8000-0000000000e1";
 export const LOCAL_PROVIDER = "0193c4e2-0000-7000-8000-0000000000e2";
 export const STANDARD_BUDGET = "0193c4e2-0000-7000-8000-0000000000b1";
+export const SMALL_BUDGET = "0193c4e2-0000-7000-8000-0000000000b2";
 
 const PROJECT = "shop";
 
@@ -602,10 +603,30 @@ export function sampleData(): FakeData {
           createdAt: minutesAgo(9 * 24 * 60),
           updatedAt: minutesAgo(9 * 24 * 60),
         },
+        {
+          id: SMALL_BUDGET,
+          name: "small",
+          perTicketUsd: 3,
+          perDayUsd: null,
+          spentToday: { usd: 0, tokens: 0, unpricedRuns: 0, complete: true },
+          usedByDefaults: false,
+          profileNames: ["cheap"],
+          createdAt: minutesAgo(9 * 24 * 60),
+          updatedAt: minutesAgo(9 * 24 * 60),
+        },
       ],
     },
     profiles: {
       [ACME]: [
+        {
+          name: "cheap",
+          label: "fournil::profile::cheap",
+          models: { author: anthropic("claude-haiku-5-5") },
+          attempts: 3,
+          budget: { id: SMALL_BUDGET, name: "small", perTicketUsd: 3, perDayUsd: null },
+          createdAt: minutesAgo(9 * 24 * 60),
+          updatedAt: minutesAgo(9 * 24 * 60),
+        },
         {
           name: "local",
           label: "fournil::profile::local",

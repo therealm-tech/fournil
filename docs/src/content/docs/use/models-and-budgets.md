@@ -38,10 +38,11 @@ profile unlimited.
 
 ## Budgets
 
-Under *Budget*, owners and admins name budgets in dollars: an amount per ticket, an amount per day,
+Under *Budgets*, owners and admins name budgets in dollars: an amount per ticket, an amount per day,
 or both. Everything that picks a budget shares its day: once it is spent, none of their tickets goes
 on until the next day, UTC, or until the budget is raised. Every member and viewer sees each budget,
-what it spent today and what picks it. A budget still in use cannot be deleted.
+what it spent today and what picks it, and below them what each profile spent today and over the
+last 30 days, with or without a budget. A budget still in use cannot be deleted.
 
 :::caution[Without a budget, nothing caps the spending]
 Any account that can start a ticket then spends the workspace's credit with no limit in dollars: a

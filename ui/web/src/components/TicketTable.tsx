@@ -78,7 +78,7 @@ export function TicketTable({
               </td>
               <ProfileCell ticket={ticket} />
               <td>
-                <Spent ticket={ticket} />
+                <Spent cost={ticket.cost} limitUsd={ticket.budgetUsd} />
               </td>
               <td className="right num">
                 <Attempts ticket={ticket} />

@@ -34,6 +34,7 @@ function Dollars({
         inputMode="decimal"
         min={0}
         step="0.01"
+        placeholder="None"
         required={required}
         value={value}
         onChange={(event) => onChange(event.target.value)}
@@ -97,6 +98,10 @@ export function BudgetForm({ budget, initial, submitLabel, actions, onSaved }: B
           onChange={(perDay) => setDraft({ ...draft, perDay })}
         />
       </div>
+      <p className="meta">
+        The day is shared by all its profiles, and wins: once it is spent, none of their tickets
+        goes on.
+      </p>
       <span className="row">
         <button type="submit" className="button primary" disabled={mutation.isPending}>
           {submitLabel}

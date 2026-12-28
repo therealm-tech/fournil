@@ -4,13 +4,13 @@ import type { CostResponse, EventResponse, RunSummaryResponse, TicketResponse } 
 import { isStuck, stateDetail } from "../board";
 import { useNow } from "../clock";
 import { BackLink } from "../components/BackLink";
-import { BudgetBar, limit, Partial } from "../components/cost";
+import { BudgetBar, Partial } from "../components/cost";
 import { RunLink } from "../components/refs";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { StatePill, StuckFor, TicketRef } from "../components/ticket-state";
 import { summarize } from "../events";
 import { href } from "../filters";
-import { outOf, plural, ROLE_LABELS, repositoryName, tokens, usd, when } from "../format";
+import { limit, outOf, plural, ROLE_LABELS, repositoryName, tokens, usd, when } from "../format";
 
 const TONES: Record<string, string> = {
   "run.started": "build",

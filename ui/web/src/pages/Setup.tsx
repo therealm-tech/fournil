@@ -1,10 +1,9 @@
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Navigate, useNavigate } from "react-router";
-import { useBudgets, useDefaults, useModelProviders, useSaveDefaults } from "../api/models";
-import { useRepositoryCount, useSession } from "../api/queries";
-import type { BudgetResponse, DefaultsResponse } from "../api/types";
+import { useDefaults, useModelProviders, useSaveDefaults } from "../api/models";
+import { useFirstRepository, useRepositoryCount, useSession } from "../api/queries";
+import type { DefaultsResponse } from "../api/types";
 import { AttachRepository } from "../components/AttachRepository";
-import { BudgetForm, draftOf } from "../components/budgets";
 import { areSet, DefaultModelFields, defaultsRequest, initialModels } from "../components/Defaults";
 import { type Choice, ModelFailure, useChoices } from "../components/models";
 import { FORGE_KIND_LABELS } from "../components/repository";
@@ -17,8 +16,8 @@ import {
 } from "../components/SetupSteps";
 import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { useFilters } from "../filters";
-import { SUGGESTED_BUDGET, termsDraft } from "../models";
-import { useWorkspace, workspaceHome } from "../workspace";
+import { termsDraft } from "../models";
+import { useWorkspace, WorkspaceLink, workspaceHome } from "../workspace";
 import { AddProvider } from "./Providers";
 
 interface StepProps {
@@ -51,7 +50,7 @@ function Step({
 function SkipButton({ onClick }: { onClick: () => void }) {
   return (
     <button type="button" className="button" onClick={onClick}>
-      Skip
+      Skip for now
     </button>
   );
 }
@@ -131,19 +130,10 @@ function RepositoryStep({ onNext }: StepProps) {
   );
 }
 
-function ProviderStep({ onNext }: StepProps) {
-  return (
-    <Step step="provider" actions={<SkipButton onClick={onNext} />}>
-      <AddProvider onDone={onNext} />
-    </Step>
-  );
-}
-
-/** Saves the models, and leaves the budget as it is: the next step sets it. */
+/** Saves the default models, and leaves their budget as it is. */
 function ModelsForm({
   current,
   choices,
-  onNext,
   onFinish,
 }: StepProps & { current: DefaultsResponse; choices: Choice[] }) {
   const save = useSaveDefaults();
@@ -152,99 +142,84 @@ function ModelsForm({
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const request = defaultsRequest(models, termsDraft(current));
-    if (request) save.mutate(request, { onSuccess: onNext });
+    if (request) save.mutate(request, { onSuccess: onFinish });
   };
 
   return (
     <form className="stack-l" onSubmit={submit}>
       <DefaultModelFields choices={choices} models={models} onChange={setModels} />
+      {current.budget ? null : (
+        <p className="meta">
+          Budget: unlimited. You can create one later in Budgets, then pick it in Profiles.
+        </p>
+      )}
       <div className="row">
-        <button type="submit" className="button primary" disabled={save.isPending}>
-          Save
-        </button>
         <SkipButton onClick={onFinish} />
+        <button type="submit" className="button primary" disabled={save.isPending}>
+          Save and finish
+        </button>
       </div>
       {save.error ? <ModelFailure error={save.error} /> : null}
     </form>
   );
 }
 
+function FirstTicket() {
+  const repository = useFirstRepository();
+  return (
+    <section className="box setup-step" aria-label="Your first ticket">
+      <h2>Then, your first ticket</h2>
+      <p>
+        Put the label <span className="mono">fournil::ready</span> on an issue of{" "}
+        {repository.data ? (
+          <span className="mono">{repository.data.path}</span>
+        ) : (
+          "a repository of this workspace"
+        )}
+        . Fournil takes it from there.
+      </p>
+    </section>
+  );
+}
+
 function ModelsStep(props: StepProps) {
   const defaults = useDefaults();
+  const providers = useModelProviders();
   const choices = useChoices();
   const loaded = defaults.data !== undefined && choices !== undefined;
   return (
-    <Step
-      step="models"
-      actions={loaded && choices.length > 0 ? null : <SkipButton onClick={props.onFinish} />}
-    >
-      {defaults.error ? (
-        <Failure error={defaults.error} />
-      ) : !loaded ? (
-        <Loading />
-      ) : choices.length === 0 ? (
-        <Empty>No model provider.</Empty>
-      ) : (
-        <ModelsForm current={defaults.data} choices={choices} {...props} />
-      )}
-    </Step>
-  );
-}
-
-/** Gives the defaults a budget of their own, or changes the one they have. */
-function DefaultBudgetForm({ current, onFinish }: StepProps & { current: DefaultsResponse }) {
-  const save = useSaveDefaults();
-  const budgets = useBudgets();
-  const [created, setCreated] = useState<BudgetResponse>();
-  const budget = created ?? budgets.data?.find(({ id }) => id === current.budget?.id);
-  if (budgets.data === undefined) return <Loading />;
-
-  const pick = (saved: BudgetResponse) => {
-    setCreated(saved);
-    const terms = { ...termsDraft(current), budgetId: saved.id };
-    const request = defaultsRequest(initialModels(current, []), terms);
-    if (request) save.mutate(request, { onSuccess: onFinish });
-  };
-
-  return (
-    <div className="stack-l">
-      <p className="meta">Without one, tickets spend without a limit.</p>
-      <BudgetForm
-        {...(budget ? { budget } : {})}
-        initial={budget ? draftOf(budget) : SUGGESTED_BUDGET}
-        submitLabel="Save and finish"
-        actions={<SkipButton onClick={onFinish} />}
-        onSaved={pick}
-      />
-      {save.error ? <ModelFailure error={save.error} /> : null}
-    </div>
-  );
-}
-
-function BudgetStep(props: StepProps) {
-  const defaults = useDefaults();
-  const set = defaults.data !== undefined && areSet(defaults.data);
-  return (
-    <Step step="budget" actions={set ? null : <SkipButton onClick={props.onFinish} />}>
-      <Loaded query={defaults}>
-        {(current) =>
-          set ? (
-            <DefaultBudgetForm current={current} {...props} />
-          ) : (
-            <Empty>No default models.</Empty>
-          )
-        }
-      </Loaded>
-    </Step>
+    <>
+      <Step
+        step="models"
+        actions={loaded && choices.length > 0 ? null : <SkipButton onClick={props.onFinish} />}
+      >
+        <p>
+          Add a model provider, then pick the model each role runs with. Profiles can come later.
+        </p>
+        {defaults.error ? (
+          <Failure error={defaults.error} />
+        ) : !loaded ? (
+          <Loading />
+        ) : providers.data?.length === 0 ? (
+          <AddProvider />
+        ) : choices.length === 0 ? (
+          <Empty>
+            No provider offers a model. Check them in{" "}
+            <WorkspaceLink to="/providers">Model providers</WorkspaceLink>.
+          </Empty>
+        ) : (
+          <ModelsForm current={defaults.data} choices={choices} {...props} />
+        )}
+      </Step>
+      <FirstTicket />
+    </>
   );
 }
 
 const STEPS: Record<Exclude<SetupStep, "workspace">, (props: StepProps) => ReactNode> = {
   forge: ForgeStep,
   repository: RepositoryStep,
-  provider: ProviderStep,
   models: ModelsStep,
-  budget: BudgetStep,
 };
 
 /**
@@ -253,12 +228,10 @@ const STEPS: Record<Exclude<SetupStep, "workspace">, (props: StepProps) => React
  */
 function useFirstMissing(enabled: boolean): SetupStep | "done" | undefined {
   const held = useRepositoryCount();
-  const providers = useModelProviders(enabled);
   const defaults = useDefaults();
   if (!enabled) return undefined;
-  if (held.data === undefined || !providers.data || !defaults.data) return undefined;
+  if (held.data === undefined || !defaults.data) return undefined;
   if (held.data === 0) return "repository";
-  if (providers.data.length === 0) return "provider";
   if (!areSet(defaults.data)) return "models";
   return "done";
 }

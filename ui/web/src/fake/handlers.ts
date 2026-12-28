@@ -882,8 +882,19 @@ export function createHandlers(data: FakeData) {
       const url = new URL(request.url);
       if (url.searchParams.get("groupBy") === "profile") {
         const profiles = profilesOf(workspace(params)?.id ?? "").map(({ name }) => name);
-        const none = ["defaults", ...profiles].map((key) => ({ key, cost: NO_COST, runs: 0 }));
-        return HttpResponse.json<Page<CostGroupResponse>>(paginate(none, url));
+        const from = url.searchParams.get("since") ?? "";
+        const spent = ["defaults", ...profiles].map((key) => {
+          const counted = data.runs.filter((run) => {
+            const ticket = data.tickets.find(({ id }) => id === run.ticketId);
+            return run.startedAt >= from && (ticket?.profileName ?? "defaults") === key;
+          });
+          return {
+            key,
+            cost: counted.length > 0 ? costOf(counted) : NO_COST,
+            runs: counted.length,
+          };
+        });
+        return HttpResponse.json<Page<CostGroupResponse>>(paginate(spent, url));
       }
       const since = url.searchParams.get("since");
       const runs = data.runs.filter((r) => since === null || r.startedAt >= since);

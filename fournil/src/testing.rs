@@ -40,7 +40,7 @@ pub async fn workspace(pool: &PgPool, slug: &str) -> TestWorkspace {
         .user
         .id;
     let workspaces = database.workspaces();
-    let id = workspaces.create(slug, slug, owner).await.unwrap().id;
+    let id = workspaces.create(slug, slug, owner, &[]).await.unwrap().id;
     TestWorkspace { id, owner }
 }
 

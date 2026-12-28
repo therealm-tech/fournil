@@ -18,7 +18,7 @@ fn at(minute: i64) -> Timestamp {
 
 async fn workspace(pool: &PgPool, name: &str) -> Uuid {
     sqlx::query_scalar(
-        "INSERT INTO workspaces (id, slug, display_name) VALUES ($1, $2, $2) RETURNING id",
+        "INSERT INTO workspaces (id, slug, display_name, sensitive_paths) VALUES ($1, $2, $2, '{}') RETURNING id",
     )
     .bind(Uuid::now_v7())
     .bind(name)

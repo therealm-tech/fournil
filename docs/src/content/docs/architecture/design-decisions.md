@@ -387,6 +387,14 @@ calling merge itself. The forge evaluates branch protection at the moment of the
 seconds before, and a repository that requires a human approval gets "merged as soon as a person
 approves" without Fournil knowing its rules.
 
+## Sensitive paths belong to the workspace
+
+Which files a person must merge depends on the team: one that generates its lockfiles would have
+each pull request wait for nothing. The instance's list is therefore a starting point, copied when
+the workspace is created rather than followed, so that an operator's edit never loosens, or
+tightens, the gate of a team that did not ask. A repository's own sensitive paths win over the files
+it allows: of two settings that disagree, the one that asks for a person holds.
+
 ## The label alone starts a ticket
 
 A person who reads an issue and sets `fournil::ready` has decided it is worth doing, and that is

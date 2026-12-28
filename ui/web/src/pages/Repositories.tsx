@@ -20,18 +20,12 @@ import { ModelFailure } from "../components/models";
 import { ForgeLabel } from "../components/repository";
 import { Empty, Failure, Loaded } from "../components/states";
 import { plural } from "../format";
+import { lines } from "../lines";
 import { managesWorkspace } from "../roles";
 import { useWorkspace } from "../workspace";
 
 function words(text: string): string[] {
   return text.split(/[\s,]+/).filter(Boolean);
-}
-
-function lines(text: string): string[] {
-  return text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
 }
 
 function SettingsForm({
@@ -50,6 +44,7 @@ function SettingsForm({
   const [authors, setAuthors] = useState((settings.allowedAuthors ?? []).join(", "));
   const [paths, setPaths] = useState(settings.sensitivePaths.join("\n"));
   const [priorities, setPriorities] = useState(settings.priorityLabels.join("\n"));
+  const [allowed, setAllowed] = useState(settings.allowedPaths.join("\n"));
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -61,6 +56,7 @@ function SettingsForm({
         allowedAuthors: allowedAuthors.length > 0 ? allowedAuthors : null,
         sensitivePaths: lines(paths),
         priorityLabels: lines(priorities),
+        allowedPaths: lines(allowed),
       },
       { onSuccess: onDone },
     );
@@ -118,8 +114,23 @@ function SettingsForm({
           onChange={(event) => setPaths(event.target.value)}
         />
         <span id={`${id}-paths-hint`} className="meta">
-          One glob per line. A person merges what touches them. CI, dependency and agent files
-          always count.
+          One glob per line, on top of the workspace's. A person merges what touches them.
+        </span>
+      </div>
+      <div className="field">
+        <label htmlFor={`${id}-allowed`}>Allowed paths</label>
+        <textarea
+          id={`${id}-allowed`}
+          className="mono"
+          rows={3}
+          spellCheck={false}
+          placeholder="docs/package.json"
+          aria-describedby={`${id}-allowed-hint`}
+          value={allowed}
+          onChange={(event) => setAllowed(event.target.value)}
+        />
+        <span id={`${id}-allowed-hint`} className="meta">
+          Files the workspace's sensitive paths leave alone in this repository.
         </span>
       </div>
       <div className="field">

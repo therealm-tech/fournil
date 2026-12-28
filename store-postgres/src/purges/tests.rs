@@ -25,7 +25,11 @@ async fn acme(pool: &PgPool) -> (Workspaces, Uuid) {
         .user
         .id;
     let workspaces = Workspaces::new(pool.clone());
-    let acme = workspaces.create("acme", "Acme", owner).await.unwrap().id;
+    let acme = workspaces
+        .create("acme", "Acme", owner, &[])
+        .await
+        .unwrap()
+        .id;
     attach(
         pool,
         acme,

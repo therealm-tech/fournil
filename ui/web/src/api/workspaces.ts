@@ -6,6 +6,7 @@ import {
   zGetApiV1WorkspacesByWorkspaceSlugMembersResponse,
   zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
   zGetApiV1WorkspacesByWorkspaceSlugResponse,
+  zGetApiV1WorkspacesByWorkspaceSlugSensitivePathsResponse,
   zGetApiV1WorkspacesResponse,
   zPostApiV1MembershipPreviewsResponse,
   zPostApiV1MembershipsResponse,
@@ -21,6 +22,7 @@ import type {
   CreateWorkspaceRequest,
   RepositorySettings,
   UpdateProjectRequest,
+  UpdateSensitivePathsRequest,
   UpdateWorkspaceRequest,
   WorkspaceResponse,
   WorkspaceRole,
@@ -254,6 +256,29 @@ export function useUpdateRepositorySettings(repositoryId: string) {
     mutationFn: (settings: RepositorySettings) =>
       send("PUT", workspaceApiPath(slug, "repositories", repositoryId, "settings"), settings),
     onSettled: changed,
+  });
+}
+
+export function useSensitivePaths() {
+  const { slug } = useWorkspace();
+  return useQuery({
+    queryKey: ["sensitive-paths", slug],
+    queryFn: ({ signal }) =>
+      getJson(
+        workspaceApiPath(slug, "sensitive-paths"),
+        zGetApiV1WorkspacesByWorkspaceSlugSensitivePathsResponse,
+        signal,
+      ),
+  });
+}
+
+export function useUpdateSensitivePaths() {
+  const { slug } = useWorkspace();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (request: UpdateSensitivePathsRequest) =>
+      send("PUT", workspaceApiPath(slug, "sensitive-paths"), request),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["sensitive-paths", slug] }),
   });
 }
 

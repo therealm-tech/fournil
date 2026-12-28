@@ -4,7 +4,7 @@ use std::fmt;
 
 use domain::command::Changes;
 use domain::ports::forge::{CiStatus, PullRequest};
-use domain::repository::RepositorySettings;
+use domain::repository::{RepositorySettings, Sensitive};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate {
@@ -13,6 +13,8 @@ pub enum Gate {
     NoRequiredCheck,
     CiNotGreen,
     SensitivePath(String),
+    /// Too many files to match them against the sensitive paths.
+    TooLarge,
     BudgetSpent,
     ChangesRequested,
 }
@@ -23,7 +25,8 @@ impl fmt::Display for Gate {
             Self::AutoMergeOff => f.write_str("auto-merge is off for the repository"),
             Self::NoRequiredCheck => f.write_str("the default branch requires no CI check"),
             Self::CiNotGreen => f.write_str("CI is not green"),
-            Self::SensitivePath(path) => write!(f, "{path} is a sensitive path"),
+            Self::SensitivePath(path) => Sensitive::File(path).fmt(f),
+            Self::TooLarge => Sensitive::TooLarge.fmt(f),
             Self::BudgetSpent => f.write_str("the ticket's budget is spent"),
             Self::ChangesRequested => f.write_str("a person requested changes"),
         }
@@ -32,6 +35,8 @@ impl fmt::Display for Gate {
 
 pub struct Inputs<'a> {
     pub repository: &'a RepositorySettings,
+    /// The sensitive paths of the workspace.
+    pub workspace_paths: &'a [String],
     pub required_check: bool,
     pub pull_request: &'a PullRequest,
     pub changes: &'a Changes,
@@ -58,9 +63,12 @@ pub fn failing(inputs: &Inputs<'_>) -> Vec<Gate> {
     failing.extend(
         inputs
             .repository
-            .sensitive_files(&inputs.changes.files)
+            .sensitive_files(inputs.workspace_paths, &inputs.changes.files)
             .into_iter()
-            .map(|f| Gate::SensitivePath(f.to_owned())),
+            .map(|sensitive| match sensitive {
+                Sensitive::File(file) => Gate::SensitivePath(file.to_owned()),
+                Sensitive::TooLarge => Gate::TooLarge,
+            }),
     );
     if inputs.budget_spent {
         failing.push(Gate::BudgetSpent);
@@ -118,6 +126,7 @@ mod tests {
 
         let failing = failing(&Inputs {
             repository: &repository,
+            workspace_paths: &[],
             required_check: true,
             pull_request: &pull_request,
             changes: &changes,
@@ -147,6 +156,7 @@ mod tests {
 
         let failing = failing(&Inputs {
             repository: &repository,
+            workspace_paths: &[],
             required_check: false,
             pull_request: &pull_request,
             changes: &changes,

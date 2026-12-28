@@ -8,7 +8,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use domain::repo::{ForgeKind, RepoRef};
-use domain::repository::{RepositorySettings, Usage};
+use domain::repository::{RepositorySettings, Usage, is_glob};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use store_postgres::projects::ProjectError;
@@ -101,14 +101,17 @@ pub struct RepositorySettingsBody {
     /// When set, only the issues of these accounts become tickets.
     #[validate(length(min = 1, max = 100), custom(function = entries))]
     pub allowed_authors: Option<Vec<String>>,
-    /// Globs whose change keeps auto-merge off, on top of those Fournil always applies. `**`
+    /// Globs whose change keeps auto-merge off, on top of the workspace's. `**`
     /// stands for any number of directories, `*` for any part of a name.
-    #[validate(length(max = 100), custom(function = entries), custom(function = globs))]
+    #[validate(length(max = 100), custom(function = globs))]
     pub sensitive_paths: Vec<String>,
     /// The labels that put a ticket ahead of the others, the most urgent first, case ignored. A
     /// ticket that carries none of them comes after those that do.
     #[validate(length(max = 100), custom(function = entries), custom(function = distinct))]
     pub priority_labels: Vec<String>,
+    /// Globs of the files the workspace's sensitive paths leave alone in this repository.
+    #[validate(length(max = 100), custom(function = globs))]
+    pub allowed_paths: Vec<String>,
 }
 
 fn entries(values: &[String]) -> Result<(), ValidationError> {
@@ -123,12 +126,15 @@ fn entries(values: &[String]) -> Result<(), ValidationError> {
     }
 }
 
-/// Matching one takes a time that grows with its depth.
-fn globs(values: &[String]) -> Result<(), ValidationError> {
-    if values.iter().all(|glob| glob.split('/').count() <= 16) {
+pub(super) fn globs(values: &[String]) -> Result<(), ValidationError> {
+    if values.iter().all(|glob| is_glob(glob)) {
         Ok(())
     } else {
-        Err(ValidationError::new("glob").with_message("each one at most 16 names deep".into()))
+        Err(ValidationError::new("glob").with_message(
+            "each one 1 to 255 bytes on one line, at most 16 names deep, no `/` at either end or \
+             doubled, no `.` or `..`, and `**` alone between slashes"
+                .into(),
+        ))
     }
 }
 
@@ -150,6 +156,7 @@ impl From<&RepositorySettings> for RepositorySettingsBody {
             allowed_authors: settings.allowed_authors.clone(),
             sensitive_paths: settings.sensitive_paths.clone(),
             priority_labels: settings.priority_labels.clone(),
+            allowed_paths: settings.allowed_paths.clone(),
         }
     }
 }
@@ -162,6 +169,7 @@ impl From<RepositorySettingsBody> for RepositorySettings {
             allowed_authors: settings.allowed_authors,
             sensitive_paths: settings.sensitive_paths,
             priority_labels: settings.priority_labels,
+            allowed_paths: settings.allowed_paths,
         }
     }
 }

@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+use crate::repository::{MAX_GLOBS, is_glob};
+
 /// What fournil may do, set by the operator and out of reach of any repository. Credentials
 /// are files, never values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +29,9 @@ pub struct OperatorConfig {
     /// instance. Empty, none.
     #[serde(default)]
     pub allowed_hosts: AllowedHosts,
+    /// The globs a new workspace starts with as its sensitive paths, which its admins then edit.
+    #[serde(default = "default_sensitive_paths")]
+    pub sensitive_paths: Vec<String>,
     /// Holds the runs' workspaces, the mirrors and the publisher's clones, all made again when
     /// missing.
     pub state_dir: PathBuf,
@@ -167,6 +172,14 @@ pub enum ConfigError {
     EmailPattern(String),
     #[error("`{0}` in `allowed_hosts` is not `host` or `host:port`, with at most a leading `*.`")]
     AllowedHost(String),
+    #[error(
+        "`{0}` in `sensitive_paths` is no glob Fournil takes: 1 to 255 bytes on one line, at most \
+         16 names deep, no `/` at either end or doubled, no `.` or `..`, and `**` alone between \
+         slashes"
+    )]
+    SensitivePath(String),
+    #[error("`sensitive_paths` holds more than {MAX_GLOBS} globs")]
+    TooManySensitivePaths,
     #[error("`runner.kubernetes` and `runner.docker` are both set: pick one runner")]
     TwoRunners,
     #[error(
@@ -198,8 +211,67 @@ impl OperatorConfig {
         }
         self.database.validate()?;
         self.allowed_hosts.validate()?;
+        if self.sensitive_paths.len() > MAX_GLOBS {
+            return Err(ConfigError::TooManySensitivePaths);
+        }
+        if let Some(glob) = self.sensitive_paths.iter().find(|glob| !is_glob(glob)) {
+            return Err(ConfigError::SensitivePath(glob.clone()));
+        }
         self.auth.validate()
     }
+}
+
+/// The paths through which an agent could widen its own power or get around the gates. The
+/// directories of agents and of mise are there under their bare name too, which is what a link or a
+/// submodule put in their place changes.
+#[must_use]
+pub fn default_sensitive_paths() -> Vec<String> {
+    [
+        ".github/workflows/**",
+        ".github/actions/**",
+        ".gitlab-ci.yml",
+        ".gitlab/ci/**",
+        "**/CODEOWNERS",
+        "**/.gitmodules",
+        "**/.gitattributes",
+        "**/Cargo.toml",
+        "**/Cargo.lock",
+        "**/package.json",
+        "**/package-lock.json",
+        "**/pnpm-lock.yaml",
+        "**/yarn.lock",
+        "**/pyproject.toml",
+        "**/uv.lock",
+        "**/requirements*.txt",
+        "**/go.mod",
+        "**/go.sum",
+        "**/.claude",
+        "**/.claude/**",
+        "**/CLAUDE.md",
+        "**/.agents",
+        "**/.agents/**",
+        "**/.pi",
+        "**/.pi/**",
+        "**/AGENTS.md",
+        "mise.toml",
+        "mise.*.toml",
+        ".mise.toml",
+        ".mise.*.toml",
+        "mise.lock",
+        "mise",
+        "mise/**",
+        ".mise",
+        ".mise/**",
+        ".config",
+        ".config/mise",
+        ".config/mise.toml",
+        ".config/mise.*.toml",
+        ".config/mise.lock",
+        ".config/mise/**",
+        ".tool-versions",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -922,6 +994,50 @@ mod tests {
             },
         });
         json
+    }
+
+    #[test]
+    fn starts_a_workspace_with_every_file_an_agent_could_widen_its_power_through() {
+        let config: OperatorConfig = serde_json::from_value(minimal()).unwrap();
+
+        let sensitive = crate::repository::RepositorySettings::default()
+            .sensitive_files(
+                &config.sensitive_paths,
+                &[
+                    ".github/workflows/ci.yaml",
+                    ".gitlab-ci.yml",
+                    "docs/CODEOWNERS",
+                    ".claude/settings.json",
+                    ".agents/skills/release/SKILL.md",
+                    ".pi/settings.json",
+                    "CLAUDE.md",
+                    "web/AGENTS.md",
+                    "mise.toml",
+                    "mise.lock",
+                    ".mise.toml",
+                    "mise.local.toml",
+                    ".config/mise/conf.d/node.toml",
+                    ".tool-versions",
+                    ".agents",
+                    "crates/core/Cargo.toml",
+                ]
+                .map(String::from),
+            )
+            .len();
+
+        assert_eq!(sensitive, 16);
+        assert_eq!(config.validate(), Ok(()));
+    }
+
+    #[test]
+    fn refuses_a_sensitive_path_too_deep_to_match_quickly() {
+        let mut json = minimal();
+        json["sensitive_paths"] = serde_json::json!(["**/".repeat(16) + "a"]);
+        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+
+        let result = config.validate();
+
+        assert!(matches!(result, Err(ConfigError::SensitivePath(_))));
     }
 
     #[test]

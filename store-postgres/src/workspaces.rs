@@ -256,8 +256,8 @@ impl Workspaces {
         Ok(self.pool.begin().await?)
     }
 
-    /// Creates a workspace with `owner` as its one owner, and its default project, named after
-    /// it.
+    /// Creates a workspace with `owner` as its one owner, its default project, named after it, and
+    /// `sensitive_paths`.
     ///
     /// # Errors
     ///
@@ -267,6 +267,7 @@ impl Workspaces {
         slug: &str,
         name: &str,
         owner: Uuid,
+        sensitive_paths: &[String],
     ) -> Result<Workspace, SlugError> {
         let mut tx = self.begin().await?;
         let id = Uuid::now_v7();
@@ -277,6 +278,7 @@ impl Workspaces {
         .bind(slug)
         .bind(name)
         .bind(owner)
+        .bind(sensitive_paths)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| {
@@ -303,6 +305,40 @@ impl Workspaces {
             .map_err(StoreError)?;
         tx.commit().await.map_err(StoreError)?;
         Ok(row.into())
+    }
+
+    /// The workspace's sensitive paths; `None` when there is no such workspace.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn sensitive_paths(&self, workspace: Uuid) -> StoreResult<Option<Vec<String>>> {
+        Ok(
+            sqlx::query_scalar(include_str!("../queries/workspaces/sensitive_paths.sql"))
+                .bind(workspace)
+                .fetch_optional(&self.pool)
+                .await?,
+        )
+    }
+
+    /// Replaces the workspace's sensitive paths; whether there is such a workspace.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn set_sensitive_paths(
+        &self,
+        workspace: Uuid,
+        paths: &[String],
+    ) -> StoreResult<bool> {
+        let done = sqlx::query(include_str!(
+            "../queries/workspaces/set_sensitive_paths.sql"
+        ))
+        .bind(workspace)
+        .bind(paths)
+        .execute(&self.pool)
+        .await?;
+        Ok(done.rows_affected() > 0)
     }
 
     /// The workspace that has or had `slug`: its current slug tells which.

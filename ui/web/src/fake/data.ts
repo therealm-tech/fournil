@@ -13,6 +13,7 @@ import type {
   ProjectResponse,
   RepositoryResponse,
   RunResponse,
+  SensitivePathsResponse,
   SessionResponse,
   TicketResponse,
   TokenResponse,
@@ -50,6 +51,7 @@ export interface FakeData {
   tokens: TokenResponse[];
   invitations: InvitationResponse[];
   projects: ProjectResponse[];
+  sensitivePaths: SensitivePathsResponse;
   repositories: RepositoryResponse[];
   tickets: TicketResponse[];
   runs: RunResponse[];
@@ -149,6 +151,7 @@ function repository(name: string, concurrency: number, activeRuns: number): Repo
       allowedAuthors: null,
       sensitivePaths: [],
       priorityLabels: [],
+      allowedPaths: [],
     },
   };
 }
@@ -771,6 +774,16 @@ export function sampleData(): FakeData {
         expiresAt: minutesAgo(-5 * 24 * 60),
       },
     ],
+    sensitivePaths: {
+      paths: [".github/workflows/**", "**/CODEOWNERS", "**/CLAUDE.md", "mise.toml", "infra/**"],
+      instancePaths: [
+        ".github/workflows/**",
+        "**/CODEOWNERS",
+        "**/CLAUDE.md",
+        "mise.toml",
+        "mise.lock",
+      ],
+    },
     projects: [
       {
         id: PROJECT,

@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::num::NonZeroU32;
 
 use domain::connection::ReachableRepository;
@@ -45,6 +45,13 @@ pub struct Holding {
     pub attached_at: Timestamp,
     /// Whether that connection serves, as far as its forge last said.
     pub connected: bool,
+}
+
+/// A managed repository's settings beside its workspace's sensitive paths, both read at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Guard {
+    pub settings: RepositorySettings,
+    pub workspace_paths: Vec<String>,
 }
 
 /// A repository a connection reaches, as its workspace sees it before attaching it.
@@ -104,6 +111,7 @@ struct SettingsRow {
     allowed_authors: Option<Vec<String>>,
     sensitive_paths: Vec<String>,
     priority_labels: Vec<String>,
+    allowed_paths: Vec<String>,
 }
 
 impl From<SettingsRow> for RepositorySettings {
@@ -117,8 +125,19 @@ impl From<SettingsRow> for RepositorySettings {
             allowed_authors: row.allowed_authors,
             sensitive_paths: row.sensitive_paths,
             priority_labels: row.priority_labels,
+            allowed_paths: row.allowed_paths,
         }
     }
+}
+
+#[derive(sqlx::FromRow)]
+struct GuardRow {
+    workspace_id: Uuid,
+    forge: String,
+    repository_path: String,
+    #[sqlx(flatten)]
+    settings: SettingsRow,
+    workspace_paths: Vec<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -323,6 +342,7 @@ impl Repositories {
             .bind(&settings.allowed_authors)
             .bind(&settings.sensitive_paths)
             .bind(&settings.priority_labels)
+            .bind(&settings.allowed_paths)
             .execute(&self.pool)
             .await?;
         Ok(done.rows_affected() > 0)
@@ -374,6 +394,27 @@ impl Repositories {
                 attached_at: timestamp(row.attached_at),
             })
             .collect())
+    }
+
+    /// What each workspace sets for the repositories it manages now.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn guards(&self) -> StoreResult<HashMap<(Uuid, RepoRef), Guard>> {
+        let rows =
+            sqlx::query_as::<_, GuardRow>(include_str!("../queries/repositories/guards.sql"))
+                .fetch_all(&self.pool)
+                .await?;
+        let guards = rows.into_iter().map(|row| {
+            let repo = RepoRef::new(&row.forge, &row.repository_path);
+            let guard = Guard {
+                settings: row.settings.into(),
+                workspace_paths: row.workspace_paths,
+            };
+            ((row.workspace_id, repo), guard)
+        });
+        Ok(guards.collect())
     }
 
     /// The repositories the workspace's connection reaches whose path holds `needle`, case

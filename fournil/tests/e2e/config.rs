@@ -37,6 +37,7 @@ pub fn operator(
             ..Timing::default()
         },
         webhooks: Vec::new(),
+        sensitive_paths: domain::config::default_sensitive_paths(),
         auth: AuthConfig::default(),
         model_providers: ModelProvidersConfig {
             public_key_file: Some(private_key_file.with_extension("pub")),

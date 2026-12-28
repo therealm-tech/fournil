@@ -34,7 +34,11 @@ async fn acme(pool: &PgPool) -> Uuid {
         .user
         .id;
     let workspaces = Workspaces::new(pool.clone());
-    let acme = workspaces.create("acme", "Acme", owner).await.unwrap().id;
+    let acme = workspaces
+        .create("acme", "Acme", owner, &[])
+        .await
+        .unwrap()
+        .id;
     for repo in [shop(), billing()] {
         attach(pool, acme, &repo, Usage::Managed, at(0)).await;
     }

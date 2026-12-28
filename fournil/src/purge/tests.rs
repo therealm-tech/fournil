@@ -79,8 +79,16 @@ impl World {
             .user
             .id;
         let workspaces = database.workspaces();
-        let acme = workspaces.create("acme", "Acme", owner).await.unwrap().id;
-        let beta = workspaces.create("beta", "Beta", owner).await.unwrap().id;
+        let acme = workspaces
+            .create("acme", "Acme", owner, &[])
+            .await
+            .unwrap()
+            .id;
+        let beta = workspaces
+            .create("beta", "Beta", owner, &[])
+            .await
+            .unwrap()
+            .id;
         attach(pool, acme, &shop(), Attached::Managed, at(0)).await;
         workspaces.delete(acme, at(2)).await.unwrap();
         if held {

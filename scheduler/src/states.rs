@@ -664,7 +664,8 @@ where
                     pull_request: pull_request.id,
                     run: run.run.clone(),
                 };
-                self.done(tick, &ticket.issue.ticket, rerun).await?;
+                self.done(tick, &ticket.issue.ticket, rerun, Pace::Urgent)
+                    .await?;
                 self.transition(tick, ticket, from, Trigger::AuthorFlaky, Some(&run.run))
                     .await
             }
@@ -733,6 +734,9 @@ where
         let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
             return Ok(());
         };
+        if pull_request.auto_merge {
+            self.turn_auto_merge_off(tick, ticket, Pace::Urgent).await?;
+        }
         match pull_request.ci {
             CiStatus::Green | CiStatus::None => {
                 self.transition(tick, ticket, TicketState::Ci, Trigger::CiGreen, None)
@@ -776,6 +780,11 @@ where
         let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
             return Ok(());
         };
+        // Before any step that reads the branch through git, as in `merging`: auto-merge is on
+        // for a pass before the label leaves `review`, and a push may come meanwhile.
+        if pull_request.auto_merge && history.approved_head() != Some(&pull_request.head) {
+            self.turn_auto_merge_off(tick, ticket, Pace::Urgent).await?;
+        }
         let author = history.last_of(Role::Author);
         let entered = self
             .memory
@@ -854,7 +863,7 @@ where
             }
             Err(NoRun::Ticket) => {
                 // Before the report, which the step would repeat each time it waits.
-                self.turn_auto_merge_off(tick, ticket).await?;
+                self.turn_auto_merge_off(tick, ticket, Pace::Urgent).await?;
                 self.report_ticket_budget(tick, ticket, history).await;
                 let reason = format!("{}, before its review", Self::no_budget(history));
                 return self
@@ -879,12 +888,17 @@ where
         let budget = grant.budget;
         let model = grant.model.id.0.clone();
         let allotment = self.open(&run, grant).await?;
-        let base = under_review.base.clone();
+        let base = target.head.clone();
         let spec = reviewer::spec(
             run.clone(),
             &ticket.issue,
             under_review,
-            target.remote,
+            TargetSpec {
+                repo: ticket.issue.ticket.repo.clone(),
+                remote: target.remote,
+                checkout: base.0.clone(),
+                base: base.clone(),
+            },
             &mirrors,
             allotment,
             charge.clone(),
@@ -1011,7 +1025,8 @@ where
                 pull_request: pull_request.id.clone(),
                 head: changes.head,
             };
-            self.done(tick, &ticket.issue.ticket, enable).await?;
+            self.done(tick, &ticket.issue.ticket, enable, Pace::Urgent)
+                .await?;
         } else {
             let gates: Vec<_> = failing.iter().map(ToString::to_string).collect();
             info!(ticket = %ticket.issue.ticket, gates = %gates.join("; "), "approved, a person merges");
@@ -1038,11 +1053,23 @@ where
             && observed.state == PullRequestState::Open
             && history.approved_head() != Some(&observed.head)
         {
-            self.turn_auto_merge_off(tick, ticket).await?;
+            self.turn_auto_merge_off(tick, ticket, Pace::Urgent).await?;
         }
         let Some(pull_request) = self.pull_request(tick, ticket, history).await? else {
             return Ok(());
         };
+        if history.approved_head() != Some(&pull_request.head) {
+            info!(ticket = %ticket.issue.ticket, head = %pull_request.head, approved = ?history.approved_head(), "the head is not the one approved, running CI again");
+            return self
+                .transition(
+                    tick,
+                    ticket,
+                    TicketState::Merging,
+                    Trigger::HeadNotReviewed,
+                    None,
+                )
+                .await;
+        }
         // Both at once: one after the other, they would take a pass more.
         let head = pull_request.head.clone();
         let id = &ticket.issue.ticket;
@@ -1180,23 +1207,33 @@ where
         history: &History<'_>,
         back: Loop,
     ) -> Result<(), Error> {
+        let allowance = history.allowance(tick.plan().per_ticket(), tick.plan().attempts);
+        let allotted = match allowance {
+            Allowance::Left => Some(self.allot(tick, history, Role::Author).await),
+            Allowance::AttemptsSpent | Allowance::BudgetSpent => None,
+        };
+        let waits = matches!(allotted, Some(Ok(Err(NoRun::Wait))));
         // The ticket may wait here, for the next day's budget or a store that does not answer:
         // the forge must not merge meanwhile.
         if matches!(back.from, TicketState::Review | TicketState::Merging) {
-            self.turn_auto_merge_off(tick, ticket).await?;
+            let pace = if waits { Pace::Routine } else { Pace::Urgent };
+            self.turn_auto_merge_off(tick, ticket, pace).await?;
         }
-        let allowance = history.allowance(tick.plan().per_ticket(), tick.plan().attempts);
         let trigger = (back.trigger)(allowance);
         match allowance {
             Allowance::Left => {
-                match self.allot(tick, history, Role::Author).await? {
-                    Err(NoRun::Wait) => return Ok(()),
-                    Err(NoRun::Model(trigger, reason)) => {
+                match allotted.transpose()? {
+                    // The conflict found is kept, or each pass would publish again to find it.
+                    Some(Err(NoRun::Wait)) if back.from == TicketState::Publishing => {
+                        return Err(Error::Waiting);
+                    }
+                    Some(Err(NoRun::Wait)) => return Ok(()),
+                    Some(Err(NoRun::Model(trigger, reason))) => {
                         return self
                             .needs_human(tick, ticket, back.from, trigger, &reason, None)
                             .await;
                     }
-                    Ok(_) | Err(NoRun::Ticket) => {}
+                    Some(Ok(_) | Err(NoRun::Ticket)) | None => {}
                 }
                 self.transition(tick, ticket, back.from, trigger, None)
                     .await?;
@@ -1496,12 +1533,13 @@ where
         &self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
+        pace: Pace,
     ) -> Result<(), Error> {
         if let Some(pull_request) = &ticket.pull_request {
             let disable = Command::DisableAutoMerge {
                 pull_request: pull_request.id.clone(),
             };
-            self.done(tick, &ticket.issue.ticket, disable).await?;
+            self.done(tick, &ticket.issue.ticket, disable, pace).await?;
         }
         Ok(())
     }
@@ -1523,7 +1561,7 @@ where
         if matches!(from, TicketState::Review | TicketState::Merging)
             && matches!(next, Next::To(to) if to != TicketState::Merging)
         {
-            self.turn_auto_merge_off(tick, ticket).await?;
+            self.turn_auto_merge_off(tick, ticket, Pace::Urgent).await?;
         }
         match next {
             Next::To(to) => {

@@ -243,6 +243,6 @@ commits instead of trusting that each rebase was recorded: the rebase is pushed 
 moves, and Fournil can stop between the two.
 
 The forge must not merge what the scheduler sends back. Auto-merge is therefore enabled on the
-approved commit alone, and turned off as soon as the scheduler sees another head on a ticket in
-`merging`. It is also turned off before every push and before the label moves, never after:
+approved commit alone, and turned off as soon as the scheduler sees it on for another head in
+`review`, or at all in `ci`, and on any other head in `merging`. It is also turned off before every push and before the label moves, never after:
 stopping in between leaves an approved change waiting, not an unreviewed one free to merge.

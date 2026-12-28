@@ -62,7 +62,11 @@ async fn ask(scheduler: &Commands, ticket: &TicketId, command: &Command) -> Port
 }
 
 async fn claimed(publisher: &Commands) -> Claim {
-    publisher.claim().await.unwrap().expect("a command to do")
+    publisher
+        .claim(&[])
+        .await
+        .unwrap()
+        .expect("a command to do")
 }
 
 #[sqlx::test]
@@ -93,7 +97,7 @@ async fn files_a_command_asked_twice_once(pool: PgPool) {
         .await
         .unwrap();
 
-    let next = publisher.claim().await.unwrap();
+    let next = publisher.claim(&[]).await.unwrap();
 
     assert!(next.is_none(), "{next:?}");
 }
@@ -135,7 +139,7 @@ async fn never_gives_two_commands_of_one_ticket_at_once(pool: PgPool) {
     ask(&scheduler, &ticket(1), &changes()).await.unwrap();
     let first = claimed(&publisher).await;
 
-    let second = publisher.claim().await.unwrap();
+    let second = publisher.claim(&[]).await.unwrap();
 
     assert_eq!(first.command, publish());
     assert!(second.is_none(), "{second:?}");
@@ -234,7 +238,7 @@ async fn turns_auto_merge_on_only_once_the_turn_off_is_settled(pool: PgPool) {
     let off = claimed(&publisher).await;
     off.finish(Ok(Report::Done)).await.unwrap();
     ask(&scheduler, &ticket(1), &turn_on()).await.unwrap();
-    let too_early = publisher.claim().await.unwrap();
+    let too_early = publisher.claim(&[]).await.unwrap();
     scheduler.settle(&ticket(1), &[turn_on()]).await.unwrap();
     ask(&scheduler, &ticket(1), &turn_on()).await.unwrap();
 
@@ -249,7 +253,6 @@ async fn fails_a_command_whose_report_is_too_large(pool: PgPool) {
     let (scheduler, publisher) = queues(&pool).await;
     ask(&scheduler, &ticket(1), &changes()).await.unwrap();
     let report = Report::Read(UnderReview {
-        base: head(),
         head: head(),
         diff: "a".repeat(MAX_REPORT),
     });
@@ -296,4 +299,17 @@ async fn wakes_who_waits_for_a_report(pool: PgPool) {
     let woken = reported.wait().await;
 
     assert!(woken);
+}
+
+#[sqlx::test]
+async fn passes_over_the_repositories_that_are_busy(pool: PgPool) {
+    let (scheduler, publisher) = queues(&pool).await;
+    let mut other = ticket(2);
+    other.repo = RepoRef::new("github", "acme/billing");
+    ask(&scheduler, &ticket(1), &changes()).await.unwrap();
+    ask(&scheduler, &other, &changes()).await.unwrap();
+
+    let claim = publisher.claim(&[ticket(1).repo]).await.unwrap();
+
+    assert_eq!(claim.unwrap().ticket, other);
 }

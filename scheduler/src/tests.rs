@@ -102,6 +102,8 @@ struct Calls {
     /// The active runs each time the other leases were closed.
     kept_leases: Vec<Vec<RunId>>,
     forgotten_leases: Vec<RunId>,
+    /// Whether each command asked called for an early pass.
+    urgent: Vec<bool>,
     /// Each time a ticket's commands were settled, the keys of those kept.
     kept: Vec<(TicketId, Vec<String>)>,
     /// The manifests saved.
@@ -605,11 +607,13 @@ fn publisher(world: &World, calls: &Arc<Mutex<Calls>>) -> MockPublisher {
     let queue: Arc<Mutex<Vec<(TicketId, String)>>> = Arc::default();
     queue.lock().unwrap().extend(world.filed.iter().cloned());
     let q = queue.clone();
+    let c = calls.clone();
     let slow = world.slow.clone();
     let mut answer = answers(world, calls);
     publisher
         .expect_ask()
-        .returning(move |_, ticket, command, cause, _| {
+        .returning(move |_, ticket, command, cause, urgent| {
+            c.lock().unwrap().urgent.push(urgent);
             let mut queue = q.lock().unwrap();
             let entry = (ticket.clone(), command.key());
             let first = !queue.contains(&entry);
@@ -675,7 +679,6 @@ fn answers(
             }
             Command::Changes { .. } => Report::Measured(changes.clone()),
             Command::Review { .. } => Report::Read(UnderReview {
-                base: CommitId("main-head".into()),
                 head: changes.head.clone(),
                 diff: "+cart\n".into(),
             }),
@@ -896,7 +899,7 @@ impl World {
         let snapshot = self.snapshot.clone();
         let (mut scheduler, calls) = self.scheduler();
         for _ in 0..count {
-            scheduler.tick(&snapshot).await;
+            Box::pin(scheduler.tick(&snapshot)).await;
         }
         drop(scheduler);
         Arc::try_unwrap(calls).unwrap().into_inner().unwrap()
@@ -2452,15 +2455,15 @@ mod merging {
     }
 
     #[tokio::test]
-    async fn turns_auto_merge_off_on_a_moved_head_even_when_git_does_not_answer() {
+    async fn runs_ci_again_on_a_moved_head_with_auto_merge_off_even_when_git_does_not_answer() {
         let mut world = merging();
         pull_request_of(&mut world).head = CommitId("pushed-since".into());
         world.down = Some(Down::Git);
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.auto_merge_off, [0]);
-        assert_eq!(calls.labels, []);
+        assert_eq!(calls.auto_merge_off.first(), Some(&0));
+        assert_eq!(calls.label(), Some(TicketState::Ci));
     }
 
     #[tokio::test]
@@ -3351,5 +3354,113 @@ mod publisher_queue {
 
         assert_eq!(calls.kept, [(ticket(1), vec![])]);
         assert_eq!(calls.published, []);
+    }
+
+    fn observed_pull_request(world: &mut World) -> &mut PullRequest {
+        world.snapshot.repositories[0].tickets[0]
+            .pull_request
+            .as_mut()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off_in_review_on_a_moved_head_even_when_git_does_not_answer() {
+        let mut world = approved();
+        observed_pull_request(&mut world).head = CommitId("pushed-since".into());
+        observed_pull_request(&mut world).auto_merge = true;
+        world.down = Some(Down::Git);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
+    async fn leaves_auto_merge_on_for_the_approved_head_in_review() {
+        let mut world = approved();
+        observed_pull_request(&mut world).auto_merge = true;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0_usize; 0]);
+        assert_eq!(calls.labels, [(ticket(1), TicketState::Merging)]);
+    }
+
+    #[tokio::test]
+    async fn turns_off_auto_merge_found_on_in_ci() {
+        let mut world = in_state(TicketState::Ci);
+        observed_pull_request(&mut world).auto_merge = true;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+    }
+
+    #[tokio::test]
+    async fn goes_on_merging_when_auto_merge_itself_started_a_check() {
+        let mut world = approved();
+        observed_pull_request(&mut world).auto_merge = true;
+        observed_pull_request(&mut world).ci = CiStatus::Pending { since: now() };
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, [(ticket(1), TicketState::Merging)]);
+    }
+
+    #[tokio::test]
+    async fn sends_a_moved_head_in_merging_to_ci_without_asking_for_a_rebase() {
+        let mut world = approved();
+        world.snapshot.repositories[0].tickets[0].issue.state = TicketState::Merging;
+        observed_pull_request(&mut world).head = CommitId("rebased".into());
+        world.slow = vec!["changes", "update"];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off.len(), 2);
+        assert_eq!(calls.labels, [(ticket(1), TicketState::Ci)]);
+    }
+
+    fn requested_on_a_spent_day() -> World {
+        let mut world = approved();
+        world.snapshot.repositories[0].tickets[0].issue.state = TicketState::Merging;
+        observed_pull_request(&mut world).change_requests = vec![change_request(20, vec![])];
+        world.budget().daily = Some(Usd(1.0));
+        world
+    }
+
+    #[tokio::test]
+    async fn calls_for_no_early_pass_while_the_day_s_budget_is_spent() {
+        let calls = requested_on_a_spent_day().tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.urgent, [false]);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_conflict_a_publication_found_while_the_day_s_budget_is_spent() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Publishing))
+            .runs([done_run("a1", 1)]);
+        world.publication = Publication::Conflict { files: vec![] };
+        world.budget().daily = Some(Usd(1.0));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.kept, [(ticket(1), vec!["publish:a1".to_owned()])]);
+    }
+
+    #[tokio::test]
+    async fn withdraws_what_a_repository_out_of_the_configuration_asked_for() {
+        let mut world = World::new();
+        world.filed = vec![(ticket(1), "enable_auto_merge:tip".into())];
+        for project in &mut world.config.projects {
+            project.repositories.retain(|r| r.repo() != shop());
+        }
+        world.snapshot.repositories.retain(|r| r.repo != shop());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.kept, [(ticket(1), vec![])]);
     }
 }

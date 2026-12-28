@@ -63,7 +63,7 @@ enum Error {
     #[error(transparent)]
     Lifecycle(#[from] InvalidTransition),
     /// Not a failure: the step goes on at a later tick.
-    #[error("the publisher has not answered yet")]
+    #[error("the step waits, for the publisher or for the next day's budget")]
     Waiting,
 }
 
@@ -247,7 +247,7 @@ where
                 self.settle(&ticket.issue.ticket, waiting, &asked).await;
             }
             if waiting {
-                debug!(ticket = %ticket.issue.ticket, state = %ticket.issue.state, "waiting for the publisher");
+                debug!(ticket = %ticket.issue.ticket, state = %ticket.issue.state, "the step waits, with what it asked of the publisher");
             } else if let Err(error) = advanced {
                 warn!(
                     ticket = %ticket.issue.ticket,

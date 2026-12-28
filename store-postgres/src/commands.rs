@@ -15,6 +15,7 @@ use domain::ticket::{IssueNumber, TicketId};
 use serde::Deserialize;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
+use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::accounts::{StoreError, StoreResult};
@@ -161,16 +162,23 @@ impl Commands {
     }
 
     /// The oldest command no publisher works on, among each ticket's oldest: one ticket never has
-    /// two under way. It is this publisher's until the claim is finished or dropped.
+    /// two under way. It is this publisher's until the claim is finished or dropped. None is of a
+    /// repository of `busy`.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn claim(&self) -> StoreResult<Option<Claim>> {
+    pub async fn claim(&self, busy: &[RepoRef]) -> StoreResult<Option<Claim>> {
+        let (forges, paths): (Vec<_>, Vec<_>) = busy
+            .iter()
+            .map(|repo| (repo.forge.0.clone(), repo.path.clone()))
+            .unzip();
         loop {
             let mut tx = self.pool.begin().await?;
             let row: Option<ClaimedRow> =
                 sqlx::query_as(include_str!("../queries/commands/claim.sql"))
+                    .bind(&forges)
+                    .bind(&paths)
                     .fetch_optional(&mut *tx)
                     .await?;
             let Some(row) = row else { return Ok(None) };
@@ -241,20 +249,20 @@ impl Claim {
     /// dropped then, since another one may have started it again.
     pub async fn hold<T>(&mut self, work: impl Future<Output = T>) -> Option<T> {
         tokio::pin!(work);
+        let mut signs = tokio::time::interval_at(Instant::now() + HOLD, HOLD);
+        signs.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
+            // The work goes no further while the row may be another's: a process that was
+            // suspended finds out before it takes one more step.
             tokio::select! {
                 biased;
+                _ = signs.tick() => {}
                 done = &mut work => return Some(done),
-                () = tokio::time::sleep(HOLD) => {}
             }
             let shown = tokio::time::timeout(HOLD, sqlx::query("SELECT 1").execute(&mut *self.tx));
-            tokio::select! {
-                biased;
-                done = &mut work => return Some(done),
-                shown = shown => if !matches!(shown, Ok(Ok(_))) {
-                    tracing::warn!(ticket = %self.ticket, key = self.command.key(), "lost the database, leaving the command to another publisher");
-                    return None;
-                }
+            if !matches!(shown.await, Ok(Ok(_))) {
+                tracing::warn!(ticket = %self.ticket, key = self.command.key(), "lost the database, leaving the command to another publisher");
+                return None;
             }
         }
     }

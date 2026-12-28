@@ -4,8 +4,8 @@
 use domain::command::UnderReview;
 use domain::outcome::{Outcome, Role, Verdict};
 use domain::run::{
-    Allotment, Charge, GitRemote, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec,
-    TargetSpec, TicketText, WorkspaceSpec,
+    Allotment, Charge, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec, TargetSpec,
+    TicketText, WorkspaceSpec,
 };
 use domain::ticket::Issue;
 
@@ -20,15 +20,15 @@ pub enum Review {
     },
 }
 
-/// The reviewer's run: a fresh session, never the author's, in a workspace at the head of the
-/// base branch, so that every instruction it loads comes from there and none from the branch
+/// The reviewer's run: a fresh session, never the author's, in `target`, at the head of the base
+/// branch, so that every instruction it loads comes from there and none from the branch
 /// under review, which reaches it only as a diff.
 #[must_use]
 pub fn spec(
     run: RunId,
     issue: &Issue,
     under_review: UnderReview,
-    remote: GitRemote,
+    target: TargetSpec,
     mirrors: &[MirrorSpec],
     allotment: Allotment,
     charge: Charge,
@@ -42,12 +42,7 @@ pub fn spec(
         charge,
         resume: None,
         workspace: WorkspaceSpec {
-            target: TargetSpec {
-                repo: issue.ticket.repo.clone(),
-                remote,
-                checkout: under_review.base.0.clone(),
-                base: under_review.base,
-            },
+            target,
             mirrors: mirrors.to_vec(),
         },
         input: RunInput::Review {

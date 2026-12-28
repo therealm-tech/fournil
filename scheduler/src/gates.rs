@@ -55,7 +55,11 @@ pub fn failing(inputs: &Inputs<'_>) -> Vec<Gate> {
     if !inputs.required_check {
         failing.push(Gate::NoRequiredCheck);
     }
-    if inputs.pull_request.ci != CiStatus::Green {
+    // Auto-merge already on passed this gate a pass ago: turning it on may itself start a check,
+    // which the forge waits for.
+    let started_since = inputs.pull_request.auto_merge
+        && matches!(inputs.pull_request.ci, CiStatus::Pending { .. });
+    if inputs.pull_request.ci != CiStatus::Green && !started_since {
         failing.push(Gate::CiNotGreen);
     }
     failing.extend(

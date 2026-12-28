@@ -122,7 +122,8 @@ it against the run's manifest, rebases it on the default branch, pushes the bran
 that fell behind its default branch, and enables native auto-merge once the scheduler finds every
 gate passing. It turns auto-merge off before each push to an open pull request, and when the
 scheduler asks. It measures each pull request (files and lines changed) for the scheduler's gates.
-Every one of these steps is idempotent: a rebase replays the commits with their author dates as
+It replaces the head it started from and no other: a push that
+came meanwhile fails its own, which the scheduler asks for again. These steps can be done again: a rebase replays the commits with their author dates as
 committer dates, so publishing the same run onto the same base pushes the same commits, and a
 verdict comment carries the id of its review run in a hidden marker, so posting that run's verdict
 again posts nothing.
@@ -143,25 +144,28 @@ gives the diff the [reviewer](#reviewer) reads, and the scheduler starts the run
 has the means to.
 
 - **One command at a time per ticket.** A publisher claims the oldest unfinished command of a ticket
-  with `SELECT … FOR UPDATE SKIP LOCKED`, and up to four tickets at once. A ticket's commands are done
-  in the order they were filed.
+  with `SELECT … FOR UPDATE SKIP LOCKED`, and works on up to four tickets at once, two of a
+  repository at most, so that a remote that hangs leaves room for the others. A ticket's commands are
+  done in the order they were filed.
 - **A command belongs to a publisher as long as its transaction lasts.** The publisher shows it every
   five seconds that it is still there. When its connection ends, or after 30 seconds of silence, the
-  command is another publisher's to do again, which changes nothing on the forge. A publisher that
-  finds its connection lost drops the work. One that is stopped ends its commands first, and a command
-  fails after 30 minutes.
+  command is another publisher's to do again, which leaves the forge as doing it once, but for a CI run
+  again. A publisher that finds its connection lost drops the work. One that is stopped ends its
+  commands first. A git transfer that stalls fails after a minute, and any command after ten.
 - **A command is filed once.** Its key names the run or the head of the pull request it is about, so
   a report about one head never answers a question about another.
 - **No report outlives its question.** When a step ends, the scheduler deletes all its ticket's
-  commands but those a waiting step asked for, and those of a ticket it no longer works on. A failed
+  commands but those a waiting step asked for, and those of a ticket it no longer works on, or of
+  a repository the configuration no longer names. A failed
   command is deleted too, and filed again at the next tick. A command under way is left to end.
 - **The label waits for auto-merge to be off.** A step that sends an approved change back moves the
   label once the publisher reported auto-merge off, and `enable_auto_merge` is not filed while the
   ticket has a `disable_auto_merge` in the queue.
 
 A command that succeeds has the puller read the forges without waiting for the end of
-`timing.poll_interval`, ten seconds after its last pass at the soonest. The checks of a ticket in
-`merging`, which come back at every pass, do not.
+`timing.poll_interval`, ten seconds after its last pass at the soonest. What a waiting ticket asks at
+every pass does not: the checks of a ticket in `merging`, or turning auto-merge off again while a
+change request waits for the next day's budget.
 
 ## Reviewer
 

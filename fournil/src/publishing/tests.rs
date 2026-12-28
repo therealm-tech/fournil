@@ -20,6 +20,14 @@ fn ticket(issue: u64) -> TicketId {
     }
 }
 
+/// Ticket `issue` of a repository no other issue is of.
+fn own_repository(issue: u64) -> TicketId {
+    TicketId {
+        repo: RepoRef::new("github", &format!("acme/{issue}")),
+        issue: IssueNumber(issue),
+    }
+}
+
 fn changes(head: &str) -> Command {
     Command::Changes {
         head: CommitId(head.into()),
@@ -145,14 +153,14 @@ async fn does_the_commands_of_several_tickets_at_once_up_to_its_limit(pool: PgPo
     let (scheduler, queue) = queues(&pool).await;
     let most = Arc::default();
     for issue in 1..=6 {
-        ask(&scheduler, &ticket(issue), &changes("tip"))
+        ask(&scheduler, &own_repository(issue), &changes("tip"))
             .await
             .unwrap();
     }
 
     work_until(&queue, slow(&most), async {
         for issue in 1..=6 {
-            answer(&scheduler, &ticket(issue), &changes("tip"))
+            answer(&scheduler, &own_repository(issue), &changes("tip"))
                 .await
                 .unwrap();
         }
@@ -253,4 +261,59 @@ async fn runs_alone_as_the_publisher_s_role(pool: PgPool) {
     assert!(stopped.is_ok(), "{stopped:?}");
     let error = answered.unwrap().unwrap_err().to_string();
     assert!(error.contains("no forge `github` is configured"), "{error}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn answers_another_repository_while_one_hangs(pool: PgPool) {
+    let (scheduler, queue) = queues(&pool).await;
+    for issue in 1..=6 {
+        ask(&scheduler, &ticket(issue), &changes("tip"))
+            .await
+            .unwrap();
+    }
+    ask(&scheduler, &own_repository(7), &changes("tip"))
+        .await
+        .unwrap();
+    let mut publisher = MockPublishes::new();
+    publisher.expect_execute().returning(|ticket, _, _| {
+        let hangs = ticket.repo.path == "acme/shop";
+        Box::pin(async move {
+            if hangs {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Ok(Report::Done)
+        })
+    });
+    let took = Mutex::new(Duration::MAX);
+
+    work_until(&queue, publisher, async {
+        let start = tokio::time::Instant::now();
+        answer(&scheduler, &own_repository(7), &changes("tip"))
+            .await
+            .unwrap();
+        *took.lock().unwrap() = start.elapsed();
+    })
+    .await;
+
+    let took = took.into_inner().unwrap();
+    assert!(took < Duration::from_millis(1500), "{took:?}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn fails_a_command_that_panics(pool: PgPool) {
+    let (scheduler, queue) = queues(&pool).await;
+    let mut publisher = MockPublishes::new();
+    publisher
+        .expect_execute()
+        .returning(|_, _, _| Box::pin(async { panic!("a bug") }));
+    let given = Mutex::new(String::new());
+
+    work_until(&queue, publisher, async {
+        let answered = answer(&scheduler, &ticket(1), &changes("tip")).await;
+        *given.lock().unwrap() = answered.unwrap_err().to_string();
+    })
+    .await;
+
+    let error = given.into_inner().unwrap();
+    assert!(error.contains("it panicked"), "{error}");
 }

@@ -90,8 +90,9 @@ where
         tick: &mut Tick<'_>,
         ticket: &TicketId,
         command: Command,
+        pace: Pace,
     ) -> Result<(), Error> {
-        match self.report(tick, ticket, &command, Pace::Urgent).await? {
+        match self.report(tick, ticket, &command, pace).await? {
             Report::Done => Ok(()),
             _ => Err(mismatch(&command)),
         }
@@ -167,12 +168,17 @@ where
     }
 
     /// Withdraws what the tickets of `filed` that this scheduler no longer works on asked for:
-    /// those no longer tracked, no longer eligible, or in a repository no workspace works in. One
+    /// those no longer tracked, no longer eligible, or in a repository no workspace works in or the
+    /// configuration no longer names. One
     /// the pass could not read keeps its commands.
     pub(crate) async fn withdraw(&mut self, tick: &Tick<'_>, filed: &[TicketId]) {
         for ticket in filed {
             let abandoned = match tick.snapshot.ticket(ticket) {
-                _ if workable(tick.directory, &ticket.repo).is_none() => true,
+                _ if workable(tick.directory, &ticket.repo).is_none()
+                    || self.config.repository(&ticket.repo).is_none() =>
+                {
+                    true
+                }
                 Some(seen) => !self.eligible(seen),
                 None => gone(tick.snapshot, ticket),
             };

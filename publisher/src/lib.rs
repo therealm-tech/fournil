@@ -255,12 +255,16 @@ where
         &self,
         fetched: &Fetched,
         commit: &CommitId,
+        replaced: Option<&CommitId>,
         ticket: &TicketId,
         run: Option<&RunId>,
         cause: &Cause,
     ) -> PortResult<()> {
         let branch = ticket.branch();
-        fetched.clone.push(&fetched.remote, commit, &branch).await?;
+        fetched
+            .clone
+            .push(&fetched.remote, commit, &branch, replaced)
+            .await?;
         info!(branch, %commit, "branch pushed");
         self.record(event(
             cause,
@@ -300,6 +304,10 @@ where
         };
         let _guard = self.lock(&ticket.repo).await;
         let fetched = self.fetch_default(&ticket.repo).await?;
+        let replaced = fetched
+            .clone
+            .fetch_branch(&fetched.remote, &ticket.branch())
+            .await?;
         let tip = self
             .fetch_run(&fetched, run, &ticket.branch(), bundle)
             .await?;
@@ -326,8 +334,15 @@ where
         if let Some(open) = open {
             self.disable_auto_merge(ticket, &open.id, cause).await?;
         }
-        self.push(&fetched, &commit, ticket, Some(run), cause)
-            .await?;
+        self.push(
+            &fetched,
+            &commit,
+            replaced.as_ref(),
+            ticket,
+            Some(run),
+            cause,
+        )
+        .await?;
         let draft = PullRequestDraft {
             title: title.to_owned(),
             body: format!("{}\n\nCloses #{}", summary.trim(), ticket.issue),
@@ -382,7 +397,8 @@ where
         match fetched.clone.rebase(&upstream, &fetched.head, &tip).await? {
             Rebased::Clean(commit) => {
                 self.disable_auto_merge(ticket, pull_request, cause).await?;
-                self.push(&fetched, &commit, ticket, None, cause).await?;
+                self.push(&fetched, &commit, Some(&tip), ticket, None, cause)
+                    .await?;
                 Ok(Update::Rebased)
             }
             Rebased::Conflict(files) => {
@@ -419,11 +435,7 @@ where
         let (fetched, tip) = self.fetch_ticket(ticket).await?;
         let from = fetched.clone.merge_base(&tip, &fetched.head).await?;
         let diff = fetched.clone.diff(&from, &tip).await?;
-        Ok(UnderReview {
-            base: fetched.head,
-            head: tip,
-            diff,
-        })
+        Ok(UnderReview { head: tip, diff })
     }
 
     /// Posts the verdict of the review run `run` on the pull request, as a comment and never

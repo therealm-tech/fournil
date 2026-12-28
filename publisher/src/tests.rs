@@ -329,6 +329,34 @@ async fn rebases_and_pushes_a_branch_behind_the_default_branch() {
 }
 
 #[tokio::test]
+async fn overwrites_no_push_that_came_while_it_rebased() {
+    let origin = Arc::new(Origin::new());
+    origin.commit("fournil/42", "cart.txt", "cart\n");
+    origin.commit("main", "LICENSE", "Apache-2.0\n");
+    let pushed = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&pushed);
+    let person = Arc::clone(&origin);
+    let mut forge = origin.forge();
+    forge.expect_disable_auto_merge().returning(move |_| {
+        let commit = person.commit("fournil/42", "cart.txt", "a person's cart\n");
+        *kept.lock().unwrap() = Some(commit);
+        Box::pin(std::future::ready(Ok(true)))
+    });
+    let (publisher, _) = publisher(&origin, forge, MockArtifactStore::new());
+
+    let update = publisher
+        .update(
+            &ticket(),
+            &pull_request(7, PullRequestState::Open).id,
+            &cause(),
+        )
+        .await;
+
+    assert!(update.is_err(), "{update:?}");
+    assert_eq!(origin.head("fournil/42"), *pushed.lock().unwrap());
+}
+
+#[tokio::test]
 async fn reports_a_conflict_with_the_default_branch_and_pushes_nothing() {
     let origin = Origin::new();
     origin.commit("fournil/42", "README.md", "# cart\n");
@@ -376,13 +404,12 @@ async fn reads_the_diff_from_where_it_left_the_default_branch() {
     let origin = Origin::new();
     origin.commit("fournil/42", "cart.txt", "one\ntwo\n");
     origin.commit("main", "LICENSE", "Apache-2.0\n");
-    let main = origin.head("main").unwrap();
     let tip = origin.head("fournil/42").unwrap();
     let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
 
-    let UnderReview { base, head, diff } = publisher.under_review(&ticket()).await.unwrap();
+    let UnderReview { head, diff } = publisher.under_review(&ticket()).await.unwrap();
 
-    assert_eq!((base, head), (main, tip));
+    assert_eq!(head, tip);
     assert!(diff.contains("+++ b/cart.txt\n"), "{diff}");
     assert!(!diff.contains("LICENSE"), "{diff}");
 }

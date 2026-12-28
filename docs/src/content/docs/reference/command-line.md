@@ -52,7 +52,7 @@ It takes no option of its own. It connects as the publisher's role, and refuses 
 `fournil migrate` has brought the database to the schema of its build. It reads the forges and their
 credentials in the configuration, and keeps its clones in a `state_dir` that no other publisher uses,
 the one of `fournil standalone` included: it refuses to start on a shared one. `SIGTERM` or `SIGINT`
-stops it once its commands under way have ended.
+stops it once its commands under way have ended, ten minutes at most.
 
 ## `fournil ui`
 

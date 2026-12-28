@@ -5,7 +5,7 @@ use domain::ports::gateway::GatewayAccess;
 use domain::repo::RepoRef;
 use domain::run::{
     Allotment, Charge, CommitId, GitRemote, LeasedModel, Manifest, MirrorSpec, Model, ModelApi,
-    RunEnd, RunId, RunInput, SessionId, Usd,
+    RunEnd, RunId, RunInput, SessionId, TargetSpec, Usd,
 };
 use domain::secret::Secret;
 use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
@@ -36,7 +36,6 @@ fn issue() -> Issue {
 
 fn under_review() -> UnderReview {
     UnderReview {
-        base: CommitId("b".repeat(40)),
         head: CommitId("d".repeat(40)),
         diff: "+cart\n".into(),
     }
@@ -47,6 +46,15 @@ fn remote() -> GitRemote {
         url: "https://github.com/acme/shop.git".into(),
         username: "x-access-token".into(),
         token: Secret::new("unused"),
+    }
+}
+
+fn target() -> TargetSpec {
+    TargetSpec {
+        repo: issue().ticket.repo,
+        remote: remote(),
+        base: CommitId("b".repeat(40)),
+        checkout: "b".repeat(40),
     }
 }
 
@@ -77,7 +85,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         role: Role::Reviewer,
         charge: None,
         model: model().id,
-        base: under_review().base,
+        base: target().base,
         mirrors: Vec::new(),
         session: Some(SessionId("s2".into())),
         usage: Usage {
@@ -106,7 +114,7 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
         RunId("r2".into()),
         &issue(),
         under_review(),
-        remote(),
+        target(),
         &mirrors,
         Allotment {
             model: model(),
@@ -125,7 +133,7 @@ fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
         ),
         (Role::Reviewer, &model(), None, Some(Usd(3.0)), &charge())
     );
-    assert_eq!(spec.workspace.target.base, under_review().base);
+    assert_eq!(spec.workspace.target.base, target().base);
     assert_eq!(spec.workspace.target.checkout, "b".repeat(40));
     assert_eq!(spec.workspace.mirrors, mirrors);
 }
@@ -136,7 +144,7 @@ fn never_reaches_the_broker() {
         RunId("r2".into()),
         &issue(),
         under_review(),
-        remote(),
+        target(),
         &[],
         Allotment {
             model: model(),
@@ -154,7 +162,7 @@ fn hands_the_change_over_as_a_diff_beside_the_ticket() {
         RunId("r2".into()),
         &issue(),
         under_review(),
-        remote(),
+        target(),
         &[],
         Allotment {
             model: model(),

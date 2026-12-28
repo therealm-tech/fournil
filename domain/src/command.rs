@@ -6,7 +6,8 @@ use crate::outcome::Verdict;
 use crate::ports::forge::{PullRequest, PullRequestId};
 use crate::run::{CommitId, RunId};
 
-/// One thing to do on the forge for a ticket. Doing it twice changes nothing.
+/// One thing to do on the forge for a ticket. Done twice, it leaves the forge as done once, but
+/// for a CI run again, and the log records what it did each time.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "do", rename_all = "snake_case")]
 pub enum Command {
@@ -116,8 +117,6 @@ pub struct Changes {
 /// What the reviewer reads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnderReview {
-    /// The head of the default branch, which the reviewer reads the repository at.
-    pub base: CommitId,
     /// The head of the ticket's branch, where `diff` ends.
     pub head: CommitId,
     pub diff: String,

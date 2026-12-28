@@ -53,7 +53,7 @@ impl Wakeups {
                     self.retry_at = Instant::now() + POLL;
                 }
             }
-            return true;
+            return self.listener.is_some();
         };
         match tokio::time::timeout(POLL, listener.try_recv()).await {
             Err(_) => return false,

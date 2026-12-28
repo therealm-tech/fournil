@@ -81,6 +81,8 @@ impl Clone {
             .env("GIT_COMMITTER_NAME", "fournil")
             .env("GIT_COMMITTER_EMAIL", "fournil@localhost")
             .args(["-c", "core.hooksPath=/dev/null"])
+            // A forge that stops answering fails the command after a minute.
+            .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"])
             .kill_on_drop(true);
         if let Some(remote) = remote {
             command
@@ -254,20 +256,24 @@ impl Clone {
         Ok(Rebased::Conflict(files))
     }
 
-    /// Pushes `commit` to the remote's `branch`, replacing what it held: fournil owns its
-    /// branches.
+    /// Pushes `commit` to the remote's `branch` in place of `replaced`, the head this change was
+    /// made from, `None` for no branch: fournil owns its branches, but a push that came since,
+    /// a person's or another publisher's, is not overwritten unseen.
     pub async fn push(
         &self,
         remote: &GitRemote,
         commit: &CommitId,
         branch: &str,
+        replaced: Option<&CommitId>,
     ) -> PortResult<()> {
+        let expected = replaced.map_or("", |head| head.0.as_str());
+        let lease = format!("--force-with-lease=refs/heads/{branch}:{expected}");
         let refspec = format!("{}:refs/heads/{branch}", commit.0);
         self.output(
             [
                 "push",
                 "--quiet",
-                "--force",
+                lease.as_str(),
                 remote.url.as_str(),
                 refspec.as_str(),
             ],

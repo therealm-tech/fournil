@@ -4244,6 +4244,17 @@ mod run_queue {
     }
 
     #[tokio::test]
+    async fn needs_a_human_once_authors_dated_before_the_review_spent_the_attempts() {
+        let world =
+            sent_back_for_nothing(done_run("a1", 1)).runs([done_run("a2", 7), done_run("a3", 8)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
+    #[tokio::test]
     async fn needs_a_human_when_the_budget_leaves_nothing_for_the_changes_of_a_review() {
         let world = sent_back_for_nothing(done_run("a1", 1));
 

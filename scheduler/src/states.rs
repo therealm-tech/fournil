@@ -681,6 +681,32 @@ where
     ) -> Result<(), Error> {
         let id = &ticket.issue.ticket;
         debug!(ticket = %id, "the author never started on the changes the review requested");
+        // Checked before the ticket left `review`, but only here does it bound the runs of an
+        // author whose clock is behind the reviewer's: none of them would answer the review.
+        let allowance = history.allowance(tick.plan().per_ticket(), tick.plan().attempts);
+        match allowance {
+            Allowance::Left => {}
+            Allowance::BudgetSpent => {
+                return self
+                    .budget_spent(tick, ticket, history, TicketState::Running)
+                    .await;
+            }
+            Allowance::AttemptsSpent => {
+                return self
+                    .needs_human(
+                        tick,
+                        ticket,
+                        TicketState::Running,
+                        Trigger::AuthorFailed { allowance },
+                        "the reviewer requested changes, and no attempt is left",
+                        None,
+                    )
+                    .await;
+            }
+        }
+        if let Err(NoRun::Wait) = self.allot(tick, &id.repo, history, Role::Author).await? {
+            return Ok(());
+        }
         let mut comments = comments.to_vec();
         // The puller reads no pull request in `running`, and once the run starts, what a person
         // requested before it counts as seen.

@@ -107,7 +107,7 @@ pub struct RepositorySettingsBody {
     pub sensitive_paths: Vec<String>,
     /// The labels that put a ticket ahead of the others, the most urgent first, case ignored. A
     /// ticket that carries none of them comes after those that do.
-    #[validate(length(max = 100), custom(function = entries))]
+    #[validate(length(max = 100), custom(function = entries), custom(function = distinct))]
     pub priority_labels: Vec<String>,
 }
 
@@ -129,6 +129,16 @@ fn globs(values: &[String]) -> Result<(), ValidationError> {
         Ok(())
     } else {
         Err(ValidationError::new("glob").with_message("each one at most 16 names deep".into()))
+    }
+}
+
+/// A label ranked twice would have a place it never takes.
+fn distinct(values: &[String]) -> Result<(), ValidationError> {
+    let labels: BTreeSet<_> = values.iter().map(|label| label.to_lowercase()).collect();
+    if labels.len() == values.len() {
+        Ok(())
+    } else {
+        Err(ValidationError::new("distinct").with_message("each one once, case ignored".into()))
     }
 }
 
@@ -492,6 +502,18 @@ pub fn routes() -> ApiRouter<AppState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refuses_a_priority_label_ranked_twice() {
+        let settings = RepositorySettingsBody {
+            priority_labels: vec!["P1".into(), "p1".into()],
+            ..RepositorySettingsBody::from(&RepositorySettings::default())
+        };
+
+        let errors = settings.validate().unwrap_err();
+
+        assert!(errors.errors().contains_key("priority_labels"), "{errors}");
+    }
 
     #[test]
     fn refuses_a_glob_too_deep_to_match_quickly() {

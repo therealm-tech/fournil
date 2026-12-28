@@ -102,14 +102,20 @@ and setting it again sends the ticket behind the others of its rank.
 
 A priority label counts whoever applied it, an issue template or a bot included, and a label changed
 on the forge counts from the next pass. Ranks also compare between the repositories of a workspace,
-first with first, for what they share, such as a budget's daily amount: there, the tickets of a
-repository that ranks no label come after those with a priority. A workspace's priorities change
-nothing to the turn of the others.
+first with first. A workspace's priorities change nothing to the turn of the others.
 
-A priority interrupts nothing. The concurrency limit counts the tickets in `running`. The spec check and the review take no
-slot, and a ticket sent back to `running` from `ci`, `review`, `merging` or `awaiting-merge`
-takes its slot back without waiting in `queued`: finishing a change already under way comes
-before starting a new one.
+A rank orders starts, and does nothing else:
+
+- it interrupts no run, and sets aside no part of a budget: two tickets that start together share
+  what is left of the day, whatever their ranks;
+- a ticket with no priority label waits as long as more urgent ones keep coming for the slots of its
+  repository;
+- it does not pass to dependencies: a ticket an urgent one depends on needs the label too.
+
+The concurrency limit counts the tickets in `running`. The spec check and the review take no slot,
+and a ticket sent back to `running` from `ci`, `review`, `merging` or `awaiting-merge` takes its slot
+back without waiting in `queued`: finishing a change already under way comes before starting a new
+one.
 
 ## Depending on another ticket
 

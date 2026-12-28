@@ -204,6 +204,7 @@ async fn keeps_a_ticket_whose_texts_hold_a_nul(pool: PgPool) {
     let tracked = odd.tracked.as_mut().unwrap();
     tracked.ready_by = Some("a\0da".into());
     tracked.profiles = vec!["fa\0st".into()];
+    tracked.labels = vec!["P\0 1".into()];
     tracked.depends_on = vec![ticket("ac\0me/shop", 7)];
 
     record_pass(&pool, &observations, at(5), &[odd], &[]).await;

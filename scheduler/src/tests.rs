@@ -1329,6 +1329,18 @@ mod ready {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn puts_no_workspace_ahead_of_another_for_its_priorities() {
+        let mut world = crowded();
+        let last = RepoRef::new("github.com", "acme/r4");
+        world.settings(&last).priority_labels = vec!["P0".into()];
+        world.snapshot.repositories[3].tickets[0].issue.labels = vec!["P0".into()];
+
+        let calls = world.tick().await;
+
+        assert_eq!(started(&calls), [1, 2, 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn begins_with_the_workspace_the_last_tick_had_no_time_for() {
         let world = crowded();
 

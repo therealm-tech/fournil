@@ -292,8 +292,7 @@ where
     }
 
     /// Takes the next step of every ticket the snapshot shows, the most urgent first, then the
-    /// longest ready, so a
-    /// free slot or what is left of a cap goes to it. Each step is read again from the forges,
+    /// longest ready, so a free slot goes to it. Each step is read again from the forges,
     /// the artifact store and the workspaces, so a restart resumes where the last instance stopped: a run still alive is
     /// waited on, a run that died with it is resumed, and a publication is done again.
     pub async fn tick(&mut self, snapshot: &Snapshot) {

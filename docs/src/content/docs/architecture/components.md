@@ -294,6 +294,7 @@ flowchart TB
   controller["fournil controller, scheduler"] -->|"scheduler's role"| db
   publisher["fournil publisher"] -->|"publisher's role"| db
   puller["fournil puller"] -->|"puller's role"| db
+  broker["fournil broker"] -->|"broker's role"| db
 ```
 
 Each component connects as a role of its own, `database.roles.<component>` in the
@@ -319,7 +320,7 @@ one transaction, it:
 `fournil standalone` connects as the scheduler, whose role its puller, its publisher, its purger and
 its runner share, as the UI and, when its runs are processes or containers of its host, as the model
 gateway; `fournil controller` connects as the scheduler alone, `fournil scheduler` too, `fournil ui` as
-the UI, `fournil gateway` as the gateway, `fournil puller` as the puller, and `fournil
+the UI, `fournil gateway` as the gateway, `fournil broker` as the broker, `fournil puller` as the puller, and `fournil
 publisher` as the publisher. The UI writes the accounts, what its replicas count and the sessions logged out of, the workspaces, their providers, forge
 connections and profiles, and requests the purges of a deleted workspace; the scheduler reads the
 workspaces, their models and budgets, seals a credential again to the current public key, records
@@ -327,7 +328,8 @@ what a forge says of a connection's credential, the repositories it reaches and 
 for stuck tickets, marks a purge done, files and deletes the publisher's commands and the runs asked
 for, whose progress the runner records as the same role, keeps what the puller, which runs beside
 it, read of each ticket, for the UI to show,
-and opens and closes the runs' leases, whose counts the gateway keeps. As the scheduler's role
+opens and closes the runs' leases, whose counts the gateway keeps, and opens and deletes the runs'
+[accesses to the broker](/architecture/broker/#grants-and-tokens). As the scheduler's role
 too, the runner writes the [artifact store](/architecture/runs/#artifact-store) and the purger erases runs from it; the UI's role reads the manifests and the
 transcripts, never the bundles. In `fournil standalone`, the
 puller, the publisher and the broker append to the event log as the scheduler's role, and the broker
@@ -336,50 +338,57 @@ and the notifier read it as that role; the UI's role only reads it, and `fournil
 none, reads the manifests, the bundles, the repositories the workspaces attached and the sealed forge
 credentials, and appends to the event log. The puller's role shares the workspaces, keeps what the
 forges said, reads the same attached repositories and sealed forge credentials, and appends to the event log.
-Neither reads a model credential. The other components' roles
-reach the schema's version alone:
+Neither reads a model credential. The broker's role reaches no table but the schema's version: its
+`broker_` views show it the runs in flight, the messages of their projects and what their tickets read,
+and append what these runs post and read. The runner's role reaches the schema's version alone:
 
-| Table | `ui` | `scheduler` | `gateway` | `publisher` | `puller` | `runner`, `broker` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
-| `users` | SELECT, INSERT, UPDATE | | | | | |
-| `identities` | SELECT, INSERT, UPDATE, DELETE | | | | | |
-| `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | | | | |
-| `invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | |
-| `password_resets` | SELECT, INSERT, UPDATE, DELETE | | | | | |
-| `revoked_sessions` | SELECT, INSERT, DELETE | | | | | |
-| `counted_attempts` | SELECT, INSERT, DELETE, UPDATE (expires_at) | | | | | |
-| `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
-| `workspace_slugs` | SELECT, INSERT, UPDATE | | | | | |
-| `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | | |
-| `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | |
-| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT, UPDATE (connection_id) | | SELECT | SELECT | |
-| `projects` | SELECT, INSERT, DELETE, UPDATE (display_name, is_default) | SELECT | | | | |
-| `project_repositories` | SELECT, INSERT, DELETE | SELECT | | | | |
-| `connection_repositories` | SELECT | SELECT, INSERT, DELETE | | | | |
-| `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | | | |
-| `provider_models` | SELECT, INSERT, DELETE | SELECT | | | | |
-| `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
-| `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
-| `profile_models` | SELECT, INSERT, DELETE | SELECT | | | | |
-| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext, unusable_reason) | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext, unusable_reason) | |
-| `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | | | |
-| `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | | | |
-| `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | |
-| `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | | SELECT, INSERT, UPDATE | |
-| `repository_snapshots` | | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | |
-| `pullers` | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | | SELECT, INSERT, DELETE, UPDATE (seen_at) | |
-| `puller_workspaces` | | SELECT, INSERT, DELETE | | | SELECT, INSERT, DELETE | |
-| `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | | |
-| `runs` | SELECT (workspace_id, forge, repository_path, ended_at) | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure) | | | | |
-| `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | SELECT (id), INSERT (cloudevent) | |
-| `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | | |
-| `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | | |
-| `run_bundles` | | SELECT, INSERT, DELETE | | SELECT | | |
-| `run_state` | SELECT | SELECT, INSERT, DELETE | | | | |
-| `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | | | |
-| `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | | | |
-| `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | | | |
+| Table | `ui` | `scheduler` | `gateway` | `publisher` | `puller` | `broker` | `runner` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
+| `users` | SELECT, INSERT, UPDATE | | | | | | |
+| `identities` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
+| `api_tokens` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
+| `invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
+| `password_resets` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
+| `revoked_sessions` | SELECT, INSERT, DELETE | | | | | | |
+| `counted_attempts` | SELECT, INSERT, DELETE, UPDATE (expires_at) | | | | | | |
+| `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | | |
+| `workspace_slugs` | SELECT, INSERT, UPDATE | | | | | | |
+| `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
+| `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
+| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT, UPDATE (connection_id) | | SELECT | SELECT | | |
+| `projects` | SELECT, INSERT, DELETE, UPDATE (display_name, is_default) | SELECT | | | | | |
+| `project_repositories` | SELECT, INSERT, DELETE | SELECT | | | | | |
+| `connection_repositories` | SELECT | SELECT, INSERT, DELETE | | | | | |
+| `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | | | | |
+| `provider_models` | SELECT, INSERT, DELETE | SELECT | | | | | |
+| `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | | |
+| `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | | |
+| `profile_models` | SELECT, INSERT, DELETE | SELECT | | | | | |
+| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext, unusable_reason) | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext, unusable_reason) | | |
+| `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | | | | |
+| `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | | | | |
+| `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | | |
+| `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | | SELECT, INSERT, UPDATE | | |
+| `repository_snapshots` | | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | | |
+| `pullers` | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | |
+| `puller_workspaces` | | SELECT, INSERT, DELETE | | | SELECT, INSERT, DELETE | | |
+| `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | | | |
+| `runs` | SELECT (workspace_id, forge, repository_path, ended_at) | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure) | | | | | |
+| `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | SELECT (id), INSERT (cloudevent) | | |
+| `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | | | |
+| `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | | | |
+| `run_bundles` | | SELECT, INSERT, DELETE | | SELECT | | | |
+| `run_state` | SELECT | SELECT, INSERT, DELETE | | | | | |
+| `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | | | | |
+| `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | | | | |
+| `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | | | | |
+| `broker_access` | | SELECT, INSERT, DELETE, UPDATE (handed_ids) | | | | | |
+| `live_messages` | | SELECT | | | | | |
+| `broker_grants` | | SELECT | | | | SELECT | |
+| `broker_messages` | | SELECT | | | | SELECT | |
+| `broker_readings` | | SELECT | | | | SELECT | |
+| `broker_events` | | INSERT (cloudevent) | | | | INSERT (cloudevent) | |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the

@@ -18,7 +18,6 @@ use std::time::Duration;
 
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
-use domain::ports::broker::{Broker, BrokerAccess, Grant};
 use domain::ports::engine::{Engine, EngineEvent, StopReason, StreamReader};
 use domain::ports::gateway::{Metered, ModelGateway};
 use domain::ports::runner::Runner;
@@ -257,12 +256,11 @@ impl From<RunError> for PortError {
     }
 }
 
-struct Inner<E, A, B, G, H> {
+struct Inner<E, A, G, H> {
     shared: Shared,
     host: H,
     engine: E,
     artifacts: A,
-    broker: B,
     gateway: G,
     active: Mutex<HashMap<RunId, Active>>,
     tasks: TaskTracker,
@@ -271,15 +269,15 @@ struct Inner<E, A, B, G, H> {
 
 /// A runner laying each run out in a directory of its own under the configured root, then
 /// starting its engine in the host `H`, which reaches its model through the gateway `G`.
-pub struct HostRunner<E, A, B, G, H> {
-    inner: Arc<Inner<E, A, B, G, H>>,
+pub struct HostRunner<E, A, G, H> {
+    inner: Arc<Inner<E, A, G, H>>,
 }
 
 /// A runner starting each engine as a child process of fournil. It is not a sandbox: the agent
 /// runs as fournil's user.
-pub type LocalRunner<E, A, B, G> = HostRunner<E, A, B, G, Processes>;
+pub type LocalRunner<E, A, G> = HostRunner<E, A, G, Processes>;
 
-impl<E, A, B, G, H> Clone for HostRunner<E, A, B, G, H> {
+impl<E, A, G, H> Clone for HostRunner<E, A, G, H> {
     fn clone(&self) -> Self {
         Self {
             inner: Arc::clone(&self.inner),
@@ -361,38 +359,33 @@ async fn stop_engine(
     session
 }
 
-impl<E, A, B, G> LocalRunner<E, A, B, G>
+impl<E, A, G> LocalRunner<E, A, G>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
-    B: Broker + 'static,
     G: ModelGateway + 'static,
 {
-    /// A runner whose runs reach their model through `gateway`, and whose author runs reach
-    /// `broker` when their spec names a project.
-    pub fn new(config: LocalRunnerConfig, engine: E, artifacts: A, broker: B, gateway: G) -> Self {
+    /// A runner whose runs reach their model through `gateway`.
+    pub fn new(config: LocalRunnerConfig, engine: E, artifacts: A, gateway: G) -> Self {
         let base_env = BaseEnv::new(config.identity.clone());
         let host = Processes::new(config.mise.clone(), base_env);
-        Self::with_host(config, host, engine, artifacts, broker, gateway)
+        Self::with_host(config, host, engine, artifacts, gateway)
     }
 }
 
-impl<E, A, B, G, H> HostRunner<E, A, B, G, H>
+impl<E, A, G, H> HostRunner<E, A, G, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
-    B: Broker + 'static,
     G: ModelGateway + 'static,
     H: Host,
 {
-    /// A runner starting its engines in `host`, whose runs reach their model through
-    /// `gateway`, and whose author runs reach `broker` when their spec names a project.
+    /// A runner starting its engines in `host`, whose runs reach their model through `gateway`.
     pub fn with_host(
         config: LocalRunnerConfig,
         host: H,
         engine: E,
         artifacts: A,
-        broker: B,
         gateway: G,
     ) -> Self {
         let base_env = BaseEnv::new(config.identity.clone());
@@ -407,7 +400,6 @@ where
                 host,
                 engine,
                 artifacts,
-                broker,
                 gateway,
                 active: Mutex::default(),
                 tasks: TaskTracker::new(),
@@ -447,11 +439,10 @@ where
     }
 }
 
-impl<E, A, B, G, H> Inner<E, A, B, G, H>
+impl<E, A, G, H> Inner<E, A, G, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
-    B: Broker + 'static,
     G: ModelGateway + 'static,
     H: Host,
 {
@@ -480,7 +471,6 @@ where
     }
 
     fn unregister(&self, run: &RunId, done: &watch::Sender<bool>) {
-        self.broker.close(run);
         self.lock_active().remove(run);
         done.send_replace(true);
     }
@@ -525,21 +515,6 @@ where
             .is_ok_and(|files| !files.is_empty())
     }
 
-    /// The run's access to the broker, for the projects its spec names, if any.
-    async fn open_broker(&self, spec: &RunSpec) -> PortResult<Option<BrokerAccess>> {
-        if spec.broker_projects.is_empty() {
-            return Ok(None);
-        }
-        let grant = Grant {
-            workspace: spec.charge.workspace,
-            projects: spec.broker_projects.clone(),
-            ticket: spec.ticket.clone(),
-            run: spec.run.clone(),
-            role: spec.role,
-        };
-        self.broker.open(grant).await.map(Some)
-    }
-
     /// Lays the run out, readies its place in the host, then starts its engine there.
     async fn launch(&self, spec: &RunSpec, run_dir: &Path) -> PortResult<Launched<H::Place>> {
         let engine_state = run_dir.join(ENGINE);
@@ -559,7 +534,6 @@ where
         let mirrors = shared
             .mirrors(owner, run_dir, &spec.workspace.mirrors)
             .await?;
-        let broker = self.open_broker(spec).await?;
         let layout = shared.layout(
             &spec.run,
             spec.role,
@@ -568,9 +542,7 @@ where
             Some(mirrors),
             engine_state,
         );
-        let invocation = self
-            .engine
-            .invocation(spec, &self.host.dirs(&layout), broker.as_ref());
+        let invocation = self.engine.invocation(spec, &self.host.dirs(&layout));
         write_files(&layout.engine_state, &invocation.files).await?;
         let place = self
             .host
@@ -932,11 +904,10 @@ where
     }
 }
 
-impl<E, A, B, G, H> Runner for HostRunner<E, A, B, G, H>
+impl<E, A, G, H> Runner for HostRunner<E, A, G, H>
 where
     E: Engine + 'static,
     A: ArtifactStore + 'static,
-    B: Broker + 'static,
     G: ModelGateway + 'static,
     H: Host,
 {

@@ -15,6 +15,7 @@ use domain::observation::TicketObservation;
 use domain::outcome::{AuthorOutcome, Outcome, ReviewComment, Role, SpecCheckOutcome, Verdict};
 use domain::ports::PortError;
 use domain::ports::artifacts::ArtifactStore;
+use domain::ports::broker::{self, BrokerAccesses};
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{
     ChangeRequests, CiStatus, PullRequest, PullRequestState, Repositories, Tickets,
@@ -131,7 +132,7 @@ fn ticket_spent(tick: &Tick<'_>, history: &History<'_>) -> bool {
     history.usage().spends(tick.plan().per_ticket())
 }
 
-impl<F, R, A, L, P, W, S, G> Scheduler<F, R, A, L, P, W, S, G>
+impl<F, R, A, L, P, W, S, G, B> Scheduler<F, R, A, L, P, W, S, G, B>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runs,
@@ -141,6 +142,7 @@ where
     W: Workspaces,
     S: StuckAlerts,
     G: ModelLeases,
+    B: BrokerAccesses,
 {
     pub(crate) async fn advance(
         &mut self,
@@ -1559,6 +1561,24 @@ where
         let run = RunId::generate();
         let model_id = grant.model.id.0.clone();
         let Allotment { model, budget } = self.open(&run, grant).await?;
+        let broker_projects = if request.role == Role::Author {
+            let projects = tick.plan().workspace.projects_of(&id.repo);
+            projects.map(|project| project.to_string()).collect()
+        } else {
+            vec![]
+        };
+        let broker = if broker_projects.is_empty() {
+            None
+        } else {
+            let grant = broker::Grant {
+                workspace: charge.workspace,
+                projects: broker_projects.clone(),
+                ticket: id.clone(),
+                run: run.clone(),
+                role: request.role,
+            };
+            Some(self.ports.broker.open(&grant).await?)
+        };
         let spec = RunSpec {
             run: run.clone(),
             ticket: id.clone(),
@@ -1577,12 +1597,8 @@ where
                 mirrors,
             },
             input: request.input,
-            broker_projects: if request.role == Role::Author {
-                let projects = tick.plan().workspace.projects_of(&id.repo);
-                projects.map(|project| project.to_string()).collect()
-            } else {
-                vec![]
-            },
+            broker_projects,
+            broker,
         };
         let started = RunStarted {
             ticket: id.into(),

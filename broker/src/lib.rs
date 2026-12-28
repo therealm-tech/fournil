@@ -1,33 +1,58 @@
 //! The broker through which the author runs of a project share facts while their tickets
-//! advance in parallel. Each run reaches it as an MCP server over HTTP on the loopback, with a
-//! token of its own; every message, and every delivery, is an event of the log.
+//! advance in parallel. Each run reaches it as an MCP server over HTTP, with a token of its own;
+//! every message, and every delivery, is an event of the log. A replica holds nothing: the
+//! accesses and the messages are in the database, which several share.
 
-mod book;
+mod access;
+mod command;
+mod listener;
 mod server;
 
-use std::fmt::Write as _;
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use domain::event::{Cause, EventId, MessagePosted, MessageRead, NewEvent, Source, role_name};
-use domain::outcome::Role;
-use domain::ports::broker::{Broker, BrokerAccess, BrokerMessage, Grant};
-use domain::ports::event_log::{EventHistory, EventLog};
-use domain::ports::{PortError, PortResult};
+use domain::event::EventId;
+use domain::ports::broker::{BrokerMessage, Grant};
 use domain::run::RunId;
-use domain::secret::Secret;
-use rand::Rng as _;
-use subtle::ConstantTimeEq as _;
+use sha2::{Digest as _, Sha256};
+use store_postgres::accounts::{StoreError, StoreResult};
+use store_postgres::broker::{Answer, Broker};
+use store_postgres::leases::TokenDigest;
+use tokio::sync::Semaphore;
 
-use crate::book::Book;
-pub use crate::book::WINDOW;
-pub use crate::server::{bind, bind_loopback, serve};
+pub use crate::access::RunAccesses;
+pub use crate::command::{Args, CommandError, serve};
+pub use crate::server::{bind, bind_loopback, serve_runs, url};
 
 /// The longest message, in bytes: a fact, not a document.
 pub const MAX_MESSAGE_BYTES: usize = 2048;
 /// How many messages one run may post.
-pub const MAX_MESSAGES_PER_RUN: usize = 10;
+pub const MAX_MESSAGES_PER_RUN: i64 = 10;
+/// The calls of one run a replica answers at once.
+const MAX_CALLS: usize = 4;
+/// The connections of a replica.
+const CONNECTIONS: u32 = 10;
+/// The most tokens looked up at once, below [`CONNECTIONS`]: requests without a valid one, which
+/// cost nothing to make, never take the connections of the calls let in. They wait in the same
+/// queue, where one address has [`listener::MAX_CONNECTIONS_PER_SOURCE`] of them at most.
+const LOOKUPS: usize = 4;
+/// How long the server lets a statement run: past the five seconds an append waits for its turn.
+const STATEMENT: Duration = Duration::from_secs(8);
 
-/// Why the broker refuses a message, worded for the agent.
+fn digest(token: &str) -> TokenDigest {
+    Sha256::digest(token.as_bytes()).into()
+}
+
+/// Whether `token` is written as those the scheduler draws are: another needs no lookup.
+fn well_formed(token: &str) -> bool {
+    token.len() == 64
+        && token
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Why the broker refuses a call, worded for the agent.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Refusal {
     #[error("the message is empty")]
@@ -38,46 +63,57 @@ pub(crate) enum Refusal {
     TooLong(usize),
     #[error("this run already posted {MAX_MESSAGES_PER_RUN} messages, the most it may")]
     TooMany,
-    /// The log says why in fournil's own logs: the agent has no use for the database's errors.
+    #[error("other calls of this run are still under way: call again once they end")]
+    Busy,
+    #[error("this run is not admitted to the broker")]
+    Ended,
+    /// Fournil's own logs say why: the agent has no use for the database's errors.
     #[error("the broker cannot reach its log")]
-    Log(#[from] PortError),
+    Log(#[from] StoreError),
 }
 
-struct Admitted {
-    token: Secret,
-    grant: Grant,
-}
-
-struct Inner<L> {
-    log: L,
+struct Inner {
+    store: Broker,
     url: String,
-    book: tokio::sync::Mutex<Book>,
-    admitted: Mutex<Vec<Admitted>>,
+    lookups: Semaphore,
+    /// The calls under way of each run, through this replica.
+    calls: Mutex<HashMap<RunId, usize>>,
 }
 
-/// The broker of every project. The log `L` is its only record: it writes there, and reads what
-/// every component appended since before it answers a run.
-pub struct MessageBroker<L> {
-    inner: Arc<Inner<L>>,
+/// A replica of the broker. Cloning it shares it.
+#[derive(Clone)]
+pub struct MessageBroker {
+    inner: Arc<Inner>,
 }
 
-impl<L> Clone for MessageBroker<L> {
-    fn clone(&self) -> Self {
-        Self {
-            inner: Arc::clone(&self.inner),
+/// The place of one call among those of its run.
+struct Slot<'a> {
+    broker: &'a MessageBroker,
+    run: &'a RunId,
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut calls = self.broker.lock_calls();
+        if let Some(under_way) = calls.get_mut(self.run) {
+            *under_way -= 1;
+            if *under_way == 0 {
+                calls.remove(self.run);
+            }
         }
     }
 }
 
-impl<L: EventLog + EventHistory> MessageBroker<L> {
-    /// A broker reached at `url`.
-    pub fn new(log: L, url: impl Into<String>) -> Self {
+impl MessageBroker {
+    /// A replica the runs reach at `url`, on connections of its own to the database of `store`.
+    #[must_use]
+    pub fn new(store: &Broker, url: impl Into<String>) -> Self {
         Self {
             inner: Arc::new(Inner {
-                log,
+                store: store.apart(CONNECTIONS, STATEMENT),
                 url: url.into(),
-                book: tokio::sync::Mutex::default(),
-                admitted: Mutex::default(),
+                lookups: Semaphore::new(LOOKUPS),
+                calls: Mutex::default(),
             }),
         }
     }
@@ -87,31 +123,31 @@ impl<L: EventLog + EventHistory> MessageBroker<L> {
         &self.inner.url
     }
 
-    fn lock_admitted(&self) -> std::sync::MutexGuard<'_, Vec<Admitted>> {
+    fn lock_calls(&self) -> std::sync::MutexGuard<'_, HashMap<RunId, usize>> {
         self.inner
-            .admitted
+            .calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The grant of the run holding `token`, compared in constant time.
-    pub(crate) fn admitted(&self, token: &str) -> Option<Grant> {
-        self.lock_admitted()
-            .iter()
-            .find(|a| bool::from(a.token.expose().as_bytes().ct_eq(token.as_bytes())))
-            .map(|a| a.grant.clone())
+    /// `None` when the run already has the most calls under way it may.
+    fn slot<'a>(&'a self, run: &'a RunId) -> Option<Slot<'a>> {
+        let mut calls = self.lock_calls();
+        let under_way = calls.entry(run.clone()).or_default();
+        if *under_way >= MAX_CALLS {
+            return None;
+        }
+        *under_way += 1;
+        Some(Slot { broker: self, run })
     }
 
-    /// The book, with everything the log holds. What the broker appends while it holds the
-    /// book is read there the next time.
-    async fn book(&self) -> PortResult<tokio::sync::MutexGuard<'_, Book>> {
-        let mut book = self.inner.book.lock().await;
-        let (events, position) = self.inner.log.since(book.position, Book::TYPES).await?;
-        for event in &events {
-            book.apply(event);
+    /// The grant of the run in flight that holds `token`.
+    pub(crate) async fn admitted(&self, token: &str) -> StoreResult<Option<Grant>> {
+        if !well_formed(token) {
+            return Ok(None);
         }
-        book.position = position;
-        Ok(book)
+        let _permit = self.inner.lookups.acquire().await.ok();
+        self.inner.store.admitted(&digest(token)).await
     }
 
     pub(crate) async fn post(&self, grant: &Grant, text: &str) -> Result<EventId, Refusal> {
@@ -122,94 +158,28 @@ impl<L: EventLog + EventHistory> MessageBroker<L> {
         if text.len() > MAX_MESSAGE_BYTES {
             return Err(Refusal::TooLong(text.len()));
         }
-        let book = self.book().await?;
-        if book.posted_by(&grant.run.0) >= MAX_MESSAGES_PER_RUN {
-            return Err(Refusal::TooMany);
-        }
-        let posted = MessagePosted {
-            ticket: (&grant.ticket).into(),
-            workspace_id: Some(grant.workspace),
-            projects: grant.projects.clone(),
-            run_id: grant.run.0.clone(),
-            role: role_name(grant.role).to_owned(),
-            text: text.to_owned(),
-        };
-        let event = NewEvent::new(
-            Source::Broker,
-            jiff::Timestamp::now(),
-            &Cause::start(),
-            posted,
-        );
-        let id = self.inner.log.append(&event).await?;
+        let _slot = self.slot(&grant.run).ok_or(Refusal::Busy)?;
+        let posted = self.inner.store.post(grant, text, MAX_MESSAGES_PER_RUN);
+        let id = done(posted.await?)?;
         tracing::debug!(event_id = %id, run = %grant.run, ticket = %grant.ticket, "message posted");
         Ok(id)
     }
 
     /// Hands the run the messages its ticket has not read, and records that it read them.
-    pub(crate) async fn deliver(&self, grant: &Grant) -> PortResult<Vec<BrokerMessage>> {
-        let book = self.book().await?;
-        let unread = book.unread(grant.workspace, &grant.projects, &grant.ticket);
-        if unread.is_empty() {
-            return Ok(unread);
-        }
-        let read = MessageRead {
-            ticket: (&grant.ticket).into(),
-            projects: grant.projects.clone(),
-            run_id: grant.run.0.clone(),
-            role: role_name(grant.role).to_owned(),
-            message_ids: unread.iter().map(|m| m.id).collect(),
-        };
-        let event = NewEvent::new(
-            Source::Broker,
-            jiff::Timestamp::now(),
-            &Cause::start(),
-            read,
-        );
-        let id = self.inner.log.append(&event).await?;
-        tracing::debug!(event_id = %id, run = %grant.run, ticket = %grant.ticket, messages = unread.len(), "messages delivered");
+    pub(crate) async fn deliver(&self, grant: &Grant) -> Result<Vec<BrokerMessage>, Refusal> {
+        let _slot = self.slot(&grant.run).ok_or(Refusal::Busy)?;
+        let unread = done(self.inner.store.deliver(grant).await?)?;
+        tracing::debug!(run = %grant.run, ticket = %grant.ticket, messages = unread.len(), "messages delivered");
         Ok(unread)
     }
 }
 
-/// A token of 256 bits from the operating system's generator, in hex.
-fn new_token() -> Secret {
-    let mut bytes = [0_u8; 32];
-    rand::rng().fill_bytes(&mut bytes);
-    Secret::new(bytes.iter().fold(String::with_capacity(64), |mut hex, b| {
-        let _ = write!(hex, "{b:02x}");
-        hex
-    }))
-}
-
-impl<L: EventLog + EventHistory + 'static> Broker for MessageBroker<L> {
-    async fn open(&self, grant: Grant) -> PortResult<BrokerAccess> {
-        if grant.role == Role::Reviewer {
-            return Err(PortError::Denied(
-                "the reviewer loads nothing but its base branch".to_owned(),
-            ));
-        }
-        let unread = self.deliver(&grant).await?;
-        let token = new_token();
-        let run = grant.run.clone();
-        {
-            let mut admitted = self.lock_admitted();
-            admitted.retain(|a| a.grant.run != run);
-            admitted.push(Admitted {
-                token: token.clone(),
-                grant,
-            });
-        }
-        tracing::info!(%run, unread = unread.len(), "run admitted to the broker");
-        Ok(BrokerAccess {
-            url: self.inner.url.clone(),
-            token,
-            unread,
-        })
-    }
-
-    fn close(&self, run: &RunId) {
-        self.lock_admitted().retain(|a| a.grant.run != *run);
-        tracing::debug!(%run, "run's broker token revoked");
+fn done<T>(answer: Answer<T>) -> Result<T, Refusal> {
+    match answer {
+        Answer::Done(done) => Ok(done),
+        Answer::Ended => Err(Refusal::Ended),
+        Answer::Spent => Err(Refusal::TooMany),
+        Answer::Busy => Err(Refusal::Busy),
     }
 }
 

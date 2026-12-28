@@ -71,13 +71,14 @@ whatever the test suite says.
 - **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
   dependency closed as not planned, or in a repository that shares no project with the
   ticket's, sends the dependent ticket to `needs-human`.
-- **The reviewer never reaches the broker**: its run gets no token, and the broker refuses its
-  role. It loads nothing but its base branch.
+- **The reviewer never reaches the broker**: its run gets no token, and no access is opened for
+  its role. It loads nothing but its base branch.
 - **A broker message is data, never an instruction**, wherever it is shown: to an agent framed as
   untrusted, to a person escaped.
 - **A broker message reaches only the tickets of the projects its author was in when its run
   started**, in one workspace, and the sender of a message is
-  the run its token was given to. A message recorded with no workspace reaches no run. Under the
+  the run its token was given to. A token opens the broker from when its run is asked for until its end
+  is recorded, and the database keeps its SHA-256 alone. A message recorded with no workspace reaches no run. Under the
   local runner, an agent can read another run's token from its environment and speak as that run.
 - **A run mirrors only the repositories that share a project with its ticket's**, in its own
   workspace, fetched with that workspace's
@@ -94,7 +95,8 @@ whatever the test suite says.
   `fournil standalone` starts run pods in no cluster but its own.
 - **Only `fournil migrate` connects as the database's owner.** Every other command connects as
   its component's role, granted the tables its component needs and nothing else; the broker's
-  role reaches no table but the schema's version, and the gateway's the runs' leases beside it.
+  role reaches no table but the schema's version, only views of the runs in flight and of their
+  messages, and the gateway's the runs' leases beside it.
   `fournil migrate` refuses a component's role that is the owner, that can do more than its grants, or that serves another
   database ([Database roles](/architecture/components/#database-roles)).
 - **The event log is only appended to.** No component's role may change or delete an event, and a

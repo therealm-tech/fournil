@@ -17,6 +17,7 @@ use domain::observation::{Dependency, RepositoryObservation, Snapshot, TicketObs
 use domain::outcome::{AuthorOutcome, Outcome, ReviewComment, Role, SpecCheckOutcome, Verdict};
 use domain::ports::PortResult;
 use domain::ports::artifacts::MockArtifactStore;
+use domain::ports::broker::{BrokerAccess, Grant, MockBrokerAccesses};
 use domain::ports::event_log::MockEventLog;
 use domain::ports::forge::{
     ChangeRequest, ChangeRequests, CiFailure, CiStatus, PullRequest, PullRequestDraft,
@@ -79,6 +80,7 @@ type TestScheduler = Scheduler<
     MockWorkspaces,
     MockStuckAlerts,
     MockModelLeases,
+    MockBrokerAccesses,
 >;
 
 /// Everything the scheduler did in one tick, as its ports saw it.
@@ -109,6 +111,12 @@ struct Calls {
     /// The active runs each time the other leases were closed.
     kept_leases: Vec<Vec<RunId>>,
     forgotten_leases: Vec<RunId>,
+    /// The runs let in to the broker.
+    admitted: Vec<Grant>,
+    /// The runs whose handed messages were recorded as read.
+    read_messages: Vec<RunId>,
+    /// How many accesses had been opened at each sweep.
+    swept: Vec<usize>,
     /// Whether each command asked called for an early pass.
     urgent: Vec<bool>,
     /// Each time a ticket's commands were settled, the keys of those kept.
@@ -158,6 +166,8 @@ enum Down {
     Git,
     /// The store of the workspaces' models.
     Models,
+    /// The accesses to the broker.
+    Broker,
     /// The forge, for the comments alone.
     Comments,
     /// The update of a pull request on its default branch.
@@ -932,6 +942,44 @@ fn leases(world: &World, calls: &Arc<Mutex<Calls>>) -> MockModelLeases {
     leases
 }
 
+/// A broker that lets every run in, and lands in the shared calls.
+fn broker(world: &World, calls: &Arc<Mutex<Calls>>) -> MockBrokerAccesses {
+    let mut broker = MockBrokerAccesses::new();
+    let c = calls.clone();
+    broker.expect_open().returning(move |grant| {
+        c.lock().unwrap().admitted.push(grant.clone());
+        Box::pin(async {
+            Ok(BrokerAccess {
+                url: "http://broker.example/mcp".into(),
+                token: Secret::new("broker-run-token"),
+                unread: vec![],
+            })
+        })
+    });
+    let c = calls.clone();
+    let unwritable = world.down == Some(Down::Broker);
+    broker.expect_started().returning(move |run| {
+        c.lock().unwrap().read_messages.push(run.clone());
+        Box::pin(async move {
+            if unwritable {
+                Err(domain::ports::PortError::Transient(
+                    "the database is away".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        })
+    });
+    let c = calls.clone();
+    broker.expect_sweep().returning(move || {
+        let mut calls = c.lock().unwrap();
+        let opened = calls.admitted.len();
+        calls.swept.push(opened);
+        Box::pin(async { Ok(()) })
+    });
+    broker
+}
+
 fn stuck_alerts(records: &StuckRecords) -> MockStuckAlerts {
     let mut alerts = MockStuckAlerts::new();
     let r = records.clone();
@@ -1031,6 +1079,7 @@ impl World {
             workspaces,
             stuck_alerts: stuck_alerts(&self.stuck_alerts),
             leases: leases(&self, &calls),
+            broker: broker(&self, &calls),
         };
         (Scheduler::new(ports, self.config), calls)
     }
@@ -1161,6 +1210,37 @@ mod ready {
         assert_eq!(spec.workspace.target.base, CommitId("main-head".into()));
         assert_eq!(spec.workspace.target.checkout, "main-head");
         assert!(matches!(spec.input, RunInput::Ticket(_)));
+    }
+
+    /// A run whose engine runs, and whose start is not logged.
+    fn unannounced(run: &str) -> FiledRun {
+        FiledRun {
+            started_at: Some(at(1)),
+            ..starting(run, 1)
+        }
+    }
+
+    #[tokio::test]
+    async fn records_the_messages_a_run_was_handed_as_it_logs_its_start() {
+        let mut world = World::new();
+        world.asked = vec![unannounced("a1"), starting("a2", 2)];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.read_messages, [RunId("a1".into())]);
+        assert!(matches!(calls.events[..], [EventKind::RunStarted(_)]));
+    }
+
+    #[tokio::test]
+    async fn logs_no_start_until_the_messages_the_run_was_handed_are_recorded() {
+        let mut world = World::new();
+        world.asked = vec![over(unannounced("a1"), None)];
+        world.down = Some(Down::Broker);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.events, []);
+        assert_eq!(calls.forgotten, []);
     }
 
     #[tokio::test]
@@ -1900,6 +1980,36 @@ mod queued {
             calls.started_one().broker_projects,
             [project_id().to_string()]
         );
+    }
+
+    #[tokio::test]
+    async fn opens_the_author_s_access_to_the_broker_for_its_workspace_and_projects() {
+        let world = World::new().with(observed(1, TicketState::Queued));
+
+        let calls = world.tick().await;
+
+        let spec = calls.started_one();
+        let access = spec.broker.as_ref().expect("the run reaches no broker");
+        assert_eq!(access.url, "http://broker.example/mcp");
+        assert_eq!(
+            calls.admitted,
+            [Grant {
+                workspace: workspace_id(),
+                projects: vec![project_id().to_string()],
+                ticket: ticket(1),
+                run: spec.run.clone(),
+                role: Role::Author,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn sweeps_the_broker_s_accesses_before_it_opens_one() {
+        let world = World::new().with(observed(1, TicketState::Queued));
+
+        let calls = world.tick().await;
+
+        assert_eq!((calls.swept, calls.admitted.len()), (vec![0], 1));
     }
 
     #[tokio::test]

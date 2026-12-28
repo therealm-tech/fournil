@@ -5,10 +5,11 @@
 //! repositories, the purges a deleted workspace leaves, the alerts sent for stuck tickets, what the
 //! forges last said of each ticket and of each repository, what the scheduler asks of the
 //! publishers, the event log, what each run left, the leases of the runs in flight at the model
-//! gateway, and what the UI's replicas count together.
+//! gateway, their accesses to the broker, and what the UI's replicas count together.
 
 pub mod accounts;
 pub mod artifacts;
+pub mod broker;
 pub mod budgets;
 pub mod commands;
 pub mod connections;
@@ -120,7 +121,12 @@ impl Database {
         if role.user == options.get_username() {
             return Err(DatabaseError::OwnerRole(component, role.user));
         }
-        let options = options.username(&role.user);
+        let mut options = options.username(&role.user);
+        if component == Component::Scheduler {
+            // The broker's role locks the row of a run as it logs its messages: taken over, it could
+            // hold one for good, and with it whoever stops or ends that run.
+            options = options.options([("lock_timeout", "10s")]);
+        }
         let pool = connect(options).await?;
         schema::check(&pool, &MIGRATOR)
             .await
@@ -197,6 +203,11 @@ impl Database {
     #[must_use]
     pub fn event_log(&self) -> event_log::PgEventLog {
         event_log::PgEventLog::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn broker(&self) -> broker::Broker {
+        broker::Broker::new(self.pool.clone())
     }
 
     #[must_use]

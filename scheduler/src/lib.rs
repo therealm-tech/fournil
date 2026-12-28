@@ -26,6 +26,7 @@ use domain::lifecycle::{InvalidTransition, Next, Trigger};
 use domain::observation::{Snapshot, TicketObservation};
 use domain::outcome::Role;
 use domain::ports::artifacts::ArtifactStore;
+use domain::ports::broker::BrokerAccesses;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, Repositories, Tickets};
 use domain::ports::gateway::{ModelLeases, Opening, SharedDay};
@@ -53,7 +54,7 @@ const MIRRORS_WITHIN: Duration = Duration::from_secs(30);
 const CONTEXTS_WITHIN: Duration = Duration::from_mins(1);
 
 /// Everything the scheduler reads and acts through.
-pub struct Ports<F, R, A, L, P, W, S, G> {
+pub struct Ports<F, R, A, L, P, W, S, G, B> {
     pub forge: F,
     pub runs: R,
     pub artifacts: A,
@@ -62,6 +63,7 @@ pub struct Ports<F, R, A, L, P, W, S, G> {
     pub workspaces: W,
     pub stuck_alerts: S,
     pub leases: G,
+    pub broker: B,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -246,15 +248,15 @@ struct Grant {
 }
 
 /// The scheduler: exactly one is active at a time.
-pub struct Scheduler<F, R, A, L, P, W, S, G> {
-    ports: Ports<F, R, A, L, P, W, S, G>,
+pub struct Scheduler<F, R, A, L, P, W, S, G, B> {
+    ports: Ports<F, R, A, L, P, W, S, G, B>,
     config: OperatorConfig,
     /// Whether a runner takes the runs asked for.
     runs: bool,
     memory: Memory,
 }
 
-impl<F, R, A, L, P, W, S, G> Scheduler<F, R, A, L, P, W, S, G>
+impl<F, R, A, L, P, W, S, G, B> Scheduler<F, R, A, L, P, W, S, G, B>
 where
     F: Tickets + ChangeRequests + Repositories,
     R: Runs,
@@ -264,9 +266,10 @@ where
     W: Workspaces,
     S: StuckAlerts,
     G: ModelLeases,
+    B: BrokerAccesses,
 {
     #[must_use]
-    pub fn new(ports: Ports<F, R, A, L, P, W, S, G>, config: OperatorConfig) -> Self {
+    pub fn new(ports: Ports<F, R, A, L, P, W, S, G, B>, config: OperatorConfig) -> Self {
         Self {
             ports,
             config,
@@ -329,6 +332,11 @@ where
         let unsettled = self
             .close_runs(&tick, &filed_runs, unsettled, &unlogged)
             .await;
+        // Before any run is asked for: the ticket of one that never started has its messages to
+        // read again.
+        if let Err(error) = self.ports.broker.sweep().await {
+            warn!(%error, "cannot delete the accesses to the broker of the runs no longer filed");
+        }
         self.report_idle(&directory, snapshot);
         let filed = match self.ports.publisher.tickets().await {
             Ok(filed) => filed,
@@ -478,6 +486,12 @@ where
             let (Some(at), Some((started, cause))) = (run.started_at, &run.announcement) else {
                 continue;
             };
+            // First: the start is logged once, and tried again as long as it is not.
+            if let Err(error) = self.ports.broker.started(&run.run).await {
+                warn!(run = %run.run, %error, "cannot record the messages the run was handed");
+                unlogged.insert(run.run.clone());
+                continue;
+            }
             let event = NewEvent::new(Source::Scheduler, at, cause, started.clone());
             if !self.append(&event).await {
                 unlogged.insert(run.run.clone());

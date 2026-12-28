@@ -74,8 +74,8 @@ pages it concerns explain the design it follows from.
 - **Any role of the database can stop the factory.** PostgreSQL puts no privilege on advisory
   locks: a component taken over, the web UI's included, can keep the event log's lock while its
   connection lasts. Each append then fails after a few seconds instead of hanging, so the tickets
-  still advance, slowly and with no history, while the broker refuses its messages, starts no run
-  that has some to read, and no alert goes out. It can also wake the readers for nothing; it can
+  still advance, slowly and with no history, while the broker refuses its messages, no start of a run
+  is logged, so a run that is over stays in the runs asked for, and no alert goes out. It can also wake the readers for nothing; it can
   neither read nor change an event its grants leave out. The queue of notifications is the
   server's: any role of any of its databases that fills it makes the appends fail alike, and the scheduler
   sees each pass of the puller up to a `timing.poll_interval` later.
@@ -110,6 +110,14 @@ pages it concerns explain the design it follows from.
   the agents of a project included, which the broker delivers as another run's. A publisher taken
   over also opens the forge credentials of every workspace, with the private key and its role: the
   forges' own rules, branch protection and required checks, are what it still meets.
+- **A broker taken over speaks for the runs in flight.** Its database role reads the messages of every
+  project with an author run in flight, in every workspace, and posts and reads in the name of any of
+  these runs, within the 10 messages of each but with no limit on what it says they read. It can also hold
+  the row of such a run, which then ends or stops only once it lets go, and with it the runs a stopped
+  instance left, which are ended together: each try gives up after ten seconds, which its tick waits. It reaches no
+  other event, and the tokens by their SHA-256 alone; the process itself sees those the runs send it.
+- **A run left behind by a crash keeps its access to the broker** until another instance takes the instance
+  lock and ends it, when `fournil broker` serves it.
 - **Two publishers may do one command at once for some ten seconds**, when the first loses the
   database in the middle of it: the second starts it again at once, the first notices at its next
   sign of life. The ticket's next commands wait for the second alone, so a request the first had
@@ -127,8 +135,8 @@ pages it concerns explain the design it follows from.
   supervises it may kill it sooner: the next start does the command again.
 - **`fournil standalone` holds several roles.** It runs the web UI, the scheduler and, unless its
   runs are pods, the model gateway in one process, so it connects as each of them, and a takeover
-  of its web UI reaches the others' tables too. Its puller and its publisher share the scheduler's role,
-  as in `fournil controller`: the narrower roles of the two only hold in processes of their own.
+  of its web UI reaches the others' tables too. Its puller, its publisher and its broker share the scheduler's role,
+  as the first two do in `fournil controller`: their narrower roles only hold in processes of their own.
 - **`fournil migrate` holds every role's password.** It sets each role's password from the file
   the configuration names, so its job mounts all of them, beside the owner's.
 - **The local process runner is not a security boundary, between runs or between workspaces.**

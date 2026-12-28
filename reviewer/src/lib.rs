@@ -55,6 +55,7 @@ pub fn spec(
         },
         // The reviewer loads nothing but its base branch: no message reaches it.
         broker_projects: vec![],
+        broker: None,
     }
 }
 

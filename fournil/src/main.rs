@@ -91,6 +91,8 @@ enum Command {
     /// Serve the model gateway the run pods reach their model through: one replica, or several on
     /// the same database
     Gateway(gateway::Args),
+    /// Serve the broker the runs share facts through: one replica, or several on the same database
+    Broker(broker::Args),
     /// Write a new key pair, for the model providers' credentials or for the model gateway
     KeyPair(key_pair::Args),
     /// Apply the database migrations as the owner, then give each component its role and
@@ -165,6 +167,12 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
             let database = store_postgres::Database::connect(&config.database, component).await?;
             let shutdown = ticking::stop_on_signal().cancelled_owned();
             gateway::serve(args, &database, shutdown).await?;
+        }
+        Command::Broker(args) => {
+            let config = config::load(&cli.config_file)?;
+            let database = Database::connect(&config.database, Component::Broker).await?;
+            let base = config.runner.broker().map(|endpoint| endpoint.url.as_str());
+            broker::serve(&args, base, &database, ticking::stop_on_signal()).await?;
         }
         Command::KeyPair(args) => key_pair::run(&args)?,
         Command::Migrate => {
@@ -247,6 +255,18 @@ mod tests {
         let cli = Cli::try_parse_from(["fournil", "publisher"]).unwrap();
 
         assert!(matches!(cli.command, Command::Publisher));
+    }
+
+    #[test]
+    fn parses_the_broker_subcommand_with_its_listen_address() {
+        let args = ["fournil", "broker", "--listen", "127.0.0.1:7171"];
+
+        let cli = Cli::try_parse_from(args).unwrap();
+
+        let Command::Broker(broker) = cli.command else {
+            panic!("not the broker subcommand: {:?}", cli.command);
+        };
+        assert_eq!(broker.listen.port(), 7171);
     }
 
     #[test]

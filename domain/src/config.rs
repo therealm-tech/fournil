@@ -320,9 +320,9 @@ pub struct RunnerConfig {
 }
 
 impl RunnerConfig {
-    /// Where the broker listens for the runs, when they run apart from fournil's host.
+    /// Where the runs reach the broker, when they run apart from fournil's host.
     #[must_use]
-    pub fn broker(&self) -> Option<&Endpoint> {
+    pub fn broker(&self) -> Option<&BrokerEndpoint> {
         let kubernetes = self.kubernetes.as_ref().map(|k| &k.broker);
         kubernetes.or_else(|| self.docker.as_ref().map(|d| &d.broker))
     }
@@ -423,8 +423,8 @@ pub struct KubernetesConfig {
     #[serde(default = "pod_deadline", with = "humantime_serde")]
     #[cfg_attr(test, schemars(with = "String"))]
     pub deadline: Duration,
-    /// Where the broker listens for the run pods: a `NetworkPolicy` admits them alone to it.
-    pub broker: Endpoint,
+    /// Where the run pods reach the broker: a `NetworkPolicy` admits them alone to it.
+    pub broker: BrokerEndpoint,
     /// The `fournil gateway` the run pods reach their model through.
     pub gateway: GatewayService,
 }
@@ -449,6 +449,18 @@ pub struct GatewayService {
 pub struct Endpoint {
     /// The address the server binds, such as `0.0.0.0:7070`.
     pub listen: SocketAddr,
+    /// The URL the runs reach it at, such as `http://172.30.0.1:7080`.
+    pub url: String,
+}
+
+/// Where the runs reach the broker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct BrokerEndpoint {
+    /// The address `fournil standalone` serves it at, such as `0.0.0.0:7070`. Without it,
+    /// `fournil broker` serves it, on as many replicas as wanted.
+    pub listen: Option<SocketAddr>,
     /// The URL the runs reach it at, such as a Service's: `http://fournil-broker.fournil.svc:7070`.
     pub url: String,
 }
@@ -489,9 +501,9 @@ pub struct DockerConfig {
     #[serde(default = "pod_deadline", with = "humantime_serde")]
     #[cfg_attr(test, schemars(with = "String"))]
     pub deadline: Duration,
-    /// Where the broker listens for the run containers: an address of the host on the runs'
+    /// Where the run containers reach the broker: an address of the host on the runs'
     /// network, which its firewall lets them reach.
-    pub broker: Endpoint,
+    pub broker: BrokerEndpoint,
     /// Where the model gateway listens for the run containers: an address of the host on the
     /// runs' network, which its firewall lets them reach.
     pub gateway: Endpoint,
@@ -1047,6 +1059,17 @@ mod tests {
         let broker = config.runner.broker().map(|b| b.url.as_str());
 
         assert_eq!(broker, Some("http://fournil-broker.fournil.svc:7070"));
+    }
+
+    #[test]
+    fn leaves_the_broker_to_a_process_of_its_own() {
+        let mut json = in_pods();
+        json["runner"]["kubernetes"]["broker"] =
+            serde_json::json!({"url": "http://fournil-broker.fournil.svc:7070"});
+
+        let config: OperatorConfig = serde_json::from_value(json).unwrap();
+
+        assert_eq!(config.runner.broker().unwrap().listen, None);
     }
 
     #[test]

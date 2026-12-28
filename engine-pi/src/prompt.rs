@@ -2,7 +2,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use domain::outcome::{ReviewComment, Role};
-use domain::ports::broker::{BrokerAccess, BrokerMessage};
+use domain::ports::broker::BrokerMessage;
 use domain::run::{Feedback, RunInput, RunSpec, TicketText};
 use serde_json::{Value, json};
 
@@ -127,7 +127,7 @@ pub fn schema(role: Role) -> Value {
 }
 
 /// The message the run starts with, given on standard input.
-pub fn message(spec: &RunSpec, mirrors: &Path, broker: Option<&BrokerAccess>) -> String {
+pub fn message(spec: &RunSpec, mirrors: &Path) -> String {
     let mut text = match &spec.input {
         RunInput::Ticket(ticket) => ticket_text(ticket),
         RunInput::FollowUp(feedback) => feedback_text(feedback, spec),
@@ -150,7 +150,12 @@ pub fn message(spec: &RunSpec, mirrors: &Path, broker: Option<&BrokerAccess>) ->
          working directory.\n",
         dir = mirrors.display(),
     );
-    if let Some(unread) = broker.map(|b| &b.unread).filter(|u| !u.is_empty()) {
+    if let Some(unread) = spec
+        .broker
+        .as_ref()
+        .map(|b| &b.unread)
+        .filter(|u| !u.is_empty())
+    {
         text.push_str(&messages_text(unread));
     }
     text

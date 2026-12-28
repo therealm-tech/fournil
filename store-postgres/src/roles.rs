@@ -131,6 +131,17 @@ const SCHEDULER: &[Grant] = &[
     grant("run_manifests", "SELECT, INSERT, DELETE, UPDATE (manifest)"),
     grant("run_bundles", "SELECT, INSERT, DELETE"),
     grant("run_state", "SELECT, INSERT, DELETE"),
+    grant(
+        "broker_access",
+        "SELECT, INSERT, DELETE, UPDATE (handed_ids)",
+    ),
+    // What an access hands its run as it opens.
+    grant("live_messages", "SELECT"),
+    // What the broker beside it does.
+    grant("broker_grants", "SELECT"),
+    grant("broker_messages", "SELECT"),
+    grant("broker_readings", "SELECT"),
+    grant("broker_events", "INSERT (cloudevent)"),
 ];
 
 /// The gateway counts on the leases the scheduler opens: it neither opens one, nor changes a
@@ -177,6 +188,16 @@ const PUBLISHER: &[Grant] = &[
     grant("event_log", "SELECT (id), INSERT (cloudevent)"),
 ];
 
+/// The runs reach the broker: its role reaches no table, only views of the runs in flight and of the
+/// messages they may read, and one through which it logs what they post and read.
+const BROKER: &[Grant] = &[
+    SCHEMA_VERSION,
+    grant("broker_grants", "SELECT"),
+    grant("broker_messages", "SELECT"),
+    grant("broker_readings", "SELECT"),
+    grant("broker_events", "INSERT (cloudevent)"),
+];
+
 const SCHEMA_VERSION_ONLY: &[Grant] = &[SCHEMA_VERSION];
 
 /// The tables `component` reaches, with what it may do there.
@@ -187,7 +208,8 @@ pub fn grants(component: Component) -> &'static [Grant] {
         Component::Scheduler => SCHEDULER,
         Component::Publisher => PUBLISHER,
         Component::Puller => PULLER,
-        Component::Runner | Component::Broker => SCHEMA_VERSION_ONLY,
+        Component::Runner => SCHEMA_VERSION_ONLY,
+        Component::Broker => BROKER,
         Component::Gateway => GATEWAY,
     }
 }

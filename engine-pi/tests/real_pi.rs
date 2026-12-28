@@ -166,7 +166,7 @@ impl Served {
     /// Starts the planned run as fournil does, through the gateway, and reads its output.
     fn run(&self, engine: &Pi, planned: &Planned, dirs: &RunDirs) -> Vec<EngineEvent> {
         let spec = self.open(planned);
-        let invocation = engine.invocation(&spec, dirs, None);
+        let invocation = engine.invocation(&spec, dirs);
         run(engine.reader(spec.role), invocation, dirs, &[])
     }
 }
@@ -211,6 +211,7 @@ fn plan(role: Role, model: RunModel, input: RunInput) -> Planned {
         },
         input,
         broker_projects: vec![],
+        broker: None,
     };
     Planned { spec, model }
 }
@@ -640,7 +641,7 @@ fn a_resumed_author_loads_nothing_an_earlier_run_planted_in_its_engine_state() {
     };
     plant(
         &first.engine_state,
-        engine.invocation(&elsewhere, &first, None).files,
+        engine.invocation(&elsewhere, &first).files,
     );
     let second = run_dirs(second_root.path(), &[]);
     let model = FakeModel::start(GAVE_UP);

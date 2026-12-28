@@ -7,6 +7,7 @@ mod tests;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use broker::RunAccesses;
 use domain::config::{Component, OperatorConfig};
 use domain::observation::Snapshot;
 use engine_pi::{BinaryError, CatalogueError, Pi};
@@ -109,6 +110,7 @@ pub async fn scheduler(
 pub struct Hands<C> {
     pub asked: SealedRuns,
     pub leases: RunLeases,
+    pub accesses: RunAccesses,
     /// The copies of the repositories the runner beside it keeps; `None` when there is no runner,
     /// and so no run to ask for.
     pub mirrors: Option<C>,
@@ -179,6 +181,7 @@ impl Scheduling {
         let hands = Hands::<NoCopies> {
             asked: database.runs().sealed_to(nobody()),
             leases: RunLeases::new(&database.leases(), nobody(), ""),
+            accesses: RunAccesses::new(database.broker(), ""),
             mirrors: None,
         };
         let scheduled = Box::pin(self.serve(config, database, &lock, feed, hands, shutdown)).await;
@@ -205,6 +208,7 @@ impl Scheduling {
         let Hands {
             asked,
             leases,
+            accesses,
             mirrors,
         } = hands;
         let events = database.event_log();
@@ -239,6 +243,7 @@ impl Scheduling {
             ),
             stuck_alerts: ports::StuckAlerts(database.stuck_alerts()),
             leases: ports::Leased::new(leases, lock.lease()),
+            broker: ports::Leased::new(accesses, lock.lease()),
         };
         let mut scheduler = Scheduler::new(ports, config.clone());
         if mirrors.is_none() {

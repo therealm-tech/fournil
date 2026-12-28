@@ -12,7 +12,6 @@ use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{CreateContainerOptionsBuilder, ListContainersOptionsBuilder};
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
-use domain::ports::broker::MockBroker;
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
 use domain::ports::gateway::{GatewayAccess, Metered, MockModelGateway};
 use domain::ports::runner::Runner;
@@ -37,7 +36,7 @@ const CREDENTIAL: &str = "FOURNIL_TEST_CREDENTIAL";
 /// The variable the engine of every test run takes its gateway token from.
 const MODEL_KEY: &str = "FOURNIL_TEST_MODEL_KEY";
 
-type TestRunner = DockerRunner<MockEngine, PgArtifactStore, MockBroker, MockModelGateway>;
+type TestRunner = DockerRunner<MockEngine, PgArtifactStore, MockModelGateway>;
 
 /// The Docker host at `$FOURNIL_TEST_DOCKER_HOST`, refused unless it holds the networks made
 /// for these tests: they create and remove containers.
@@ -109,7 +108,7 @@ fn engine(script: &str) -> MockEngine {
     let mut engine = MockEngine::new();
     engine
         .expect_invocation()
-        .returning(move |spec, dirs, _| Invocation {
+        .returning(move |spec, dirs| Invocation {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.clone()],
             env: vec![("STATE".into(), dirs.engine_state.display().to_string())],
@@ -166,8 +165,6 @@ impl Fixture {
         let containers = Containers::connect(docker().await, self::config(RUNS).await)
             .await
             .unwrap();
-        let mut broker = MockBroker::new();
-        broker.expect_close().return_const(());
         let mut gateway = MockModelGateway::new();
         gateway
             .expect_forget()
@@ -183,7 +180,6 @@ impl Fixture {
             containers,
             engine(script),
             self.artifacts.clone(),
-            broker,
             gateway,
         )
     }
@@ -230,6 +226,7 @@ impl Fixture {
                 body: "Probe the container.".into(),
             }),
             broker_projects: vec![],
+            broker: None,
         }
     }
 

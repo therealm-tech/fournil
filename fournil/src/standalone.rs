@@ -5,8 +5,10 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use broker::MessageBroker;
-use domain::config::{Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
+use broker::{MessageBroker, RunAccesses};
+use domain::config::{
+    BrokerEndpoint, Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig,
+};
 use engine_pi::Pi;
 use gateway::{Gateway, GatewayError, RunLeases};
 use runner_docker::{Containers, ContainersConfig, ContainersError};
@@ -16,7 +18,6 @@ use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
 use store_postgres::accounts::{Accounts, StoreError};
 use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::credentials::{KeyError, Keyring, OpeningKey, SealingKey};
-use store_postgres::event_log::PgEventLog;
 use store_postgres::{Database, DatabaseError, InstanceLock, LockError};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -115,8 +116,8 @@ pub async fn standalone(
     let Some(Turn { lock, feed }) = turn else {
         return finished(web).await;
     };
-    let (artifacts, events) = (database.artifacts(), database.event_log());
-    let (broker, broker_server) = start_broker(&config, events).await?;
+    let artifacts = database.artifacts();
+    let (accesses, broker_server) = start_broker(&config, &database).await?;
     let started = Started {
         config: &config,
         shutdown: &shutdown,
@@ -126,6 +127,7 @@ pub async fn standalone(
         web,
         scheduling,
         keyring,
+        accesses,
     };
     let outcome;
     if let Some(kubernetes) = &config.runner.kubernetes {
@@ -144,7 +146,6 @@ pub async fn standalone(
             pods,
             engine.launched_as(runner_container::paths::PI),
             artifacts,
-            broker,
             leases.clone(),
         );
         outcome = Box::pin(started.run(runner, leases)).await;
@@ -159,23 +160,22 @@ pub async fn standalone(
             containers,
             engine.launched_as(runner_container::paths::PI),
             artifacts,
-            broker,
             leases.clone(),
         );
         outcome = Box::pin(started.run(runner, leases)).await;
         stop_server("model gateway", server).await;
     } else {
         let (leases, server) = start_gateway(&config, &database, None).await?;
-        let runner = LocalRunner::new(settings, engine, artifacts, broker, leases.clone());
+        let runner = LocalRunner::new(settings, engine, artifacts, leases.clone());
         outcome = Box::pin(started.run(runner, leases)).await;
         stop_server("model gateway", server).await;
     }
-    stop_server("broker", broker_server).await;
+    if let Some(server) = broker_server {
+        stop_server("broker", server).await;
+    }
     lock.release().await;
     outcome
 }
-
-type RunBroker = MessageBroker<PgEventLog>;
 
 /// What every runner starts beside, once built.
 struct Started<'a> {
@@ -187,13 +187,14 @@ struct Started<'a> {
     web: WebTask,
     scheduling: Scheduling,
     keyring: Option<Keyring>,
+    accesses: RunAccesses,
 }
 
 impl Started<'_> {
     /// Runs every role beside `runner` until the shutdown, then stops the runs still going.
     async fn run<H: Host>(
         self,
-        runner: HostRunner<Pi, PgArtifactStore, RunBroker, RunLeases, H>,
+        runner: HostRunner<Pi, PgArtifactStore, RunLeases, H>,
         leases: RunLeases,
     ) -> Result<(), StandaloneError> {
         let Self {
@@ -205,6 +206,7 @@ impl Started<'_> {
             web,
             scheduling,
             keyring,
+            accesses,
         } = self;
         runner.discard_left_runs().await;
         // The key pair of the runs lives as long as this process, which starts them itself.
@@ -214,6 +216,7 @@ impl Started<'_> {
         let hands = Hands {
             asked: runs.sealed_to(run_key.sealing_key().clone()),
             leases,
+            accesses,
             mirrors: Some(runner.clone()),
         };
         // On a pool of its own, which each command holds a connection of while it is done.
@@ -416,21 +419,31 @@ async fn start_gateway(
     Ok((leases, (stop, server)))
 }
 
-/// The broker and its server, on the loopback or where the runner's runs reach it.
+/// The runs' accesses to the broker, and the replica this process serves: on the loopback, or where
+/// the runner's runs reach it. None when `fournil broker` serves them.
 async fn start_broker(
     config: &OperatorConfig,
-    log: PgEventLog,
-) -> Result<(RunBroker, Server), StandaloneError> {
+    database: &Database,
+) -> Result<(RunAccesses, Option<Server>), StandaloneError> {
+    let store = database.broker();
     let (listener, url) = match config.runner.broker() {
-        Some(endpoint) => broker::bind(endpoint.listen, &endpoint.url).await,
+        Some(BrokerEndpoint { listen: None, url }) => {
+            info!(url, "the runs reach the broker through fournil broker");
+            return Ok((RunAccesses::new(store, broker::url(url)), None));
+        }
+        Some(BrokerEndpoint {
+            listen: Some(listen),
+            url,
+        }) => broker::bind(*listen, url).await,
         None => broker::bind_loopback().await,
     }
     .map_err(StandaloneError::Broker)?;
     info!(url, "broker listening");
-    let broker = MessageBroker::new(log, url);
+    let accesses = RunAccesses::new(store.clone(), url.clone());
     let stop = CancellationToken::new();
-    let server = tokio::spawn(broker::serve(listener, broker.clone(), stop.clone()));
-    Ok((broker, (stop, server)))
+    let replica = MessageBroker::new(&store, url);
+    let server = tokio::spawn(broker::serve_runs(listener, replica, stop.clone()));
+    Ok((accesses, Some((stop, server))))
 }
 
 #[cfg(test)]
@@ -559,6 +572,23 @@ mod tests {
             ),
             "{started:?}"
         );
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn serves_no_broker_when_fournil_broker_does(pool: PgPool) {
+        let mut config = testing::parse(&testing::minimal_config(Path::new("/unused"), "unused"));
+        config.runner.docker = Some(
+            serde_json::from_value(serde_json::json!({
+                "image": "fournil-run:1",
+                "broker": {"url": "http://172.30.0.1:7070"},
+                "gateway": {"listen": "172.30.0.1:7080", "url": "http://172.30.0.1:7080"},
+            }))
+            .unwrap(),
+        );
+
+        let started = start_broker(&config, &Database::from_pool(pool)).await;
+
+        assert!(matches!(started, Ok((_, None))));
     }
 
     #[test]

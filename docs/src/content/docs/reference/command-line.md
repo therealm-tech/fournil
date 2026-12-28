@@ -18,6 +18,7 @@ the option on the command line wins over the variable.
 | `fournil publisher` | Does what the scheduler asks of the forges, from the queue it fills, until stopped: one or several, beside the publisher `fournil standalone` or `fournil controller` runs. See [the publisher's queue](/architecture/components/#the-publishers-queue). |
 | `fournil ui` | Serves the web UI and its API alone, from the database a `fournil standalone` keeps, one replica or several. See [Serve the web UI](/operate/web-ui/). |
 | `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, one replica or several on the same database. See [the Kubernetes mode](/modes/kubernetes/). |
+| `fournil broker` | Serves the [broker](/architecture/broker/) the run pods and containers share facts through, one replica or several on the same database. |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
 | `fournil events` | Exports the event log as JSONL. See [State and events](/architecture/state-and-events/#the-event-log). |
 | `fournil key-pair` | Writes a new key pair, for the workspaces' model credentials or for the model gateway. See [Deploy Fournil](/operate/deploy/#configuration) and [the Kubernetes mode](/modes/kubernetes/). |
@@ -116,6 +117,19 @@ database to the schema of its build.
 
 `SIGTERM` or `SIGINT` stops it, once its calls under way end or a minute has passed. The runs go on
 through the other replicas, or through the next one started.
+
+## `fournil broker`
+
+It connects as the broker's role, and refuses to start until `fournil migrate` has brought the
+database to the schema of its build. It serves the runs at the `url` of the runner's
+[`broker`](/reference/configuration/#runnerkubernetes), and refuses to start when the configuration has neither
+`[runner.kubernetes]` nor `[runner.docker]`. Leave `listen` out of that section, so that `fournil standalone` serves none
+beside it. It reads no private key. `SIGTERM` or `SIGINT` stops it once the calls under way have ended, ten
+seconds at most.
+
+| Variable | Option | Default | Description |
+| --- | --- | --- | --- |
+| `FOURNIL_BROKER_LISTEN` | `--listen` | `0.0.0.0:7070` | The address the runs reach the broker at. On a Docker host, give it the runs' network's gateway, such as `172.30.0.1:7070`: the default listens on every interface. |
 
 ## `fournil messages`
 

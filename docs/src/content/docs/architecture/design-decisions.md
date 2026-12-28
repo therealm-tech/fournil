@@ -336,11 +336,22 @@ and the forge enforces. A message stays within the projects of the ticket that p
 An engine already speaks
 MCP, so the broker needs nothing engine-specific beyond mounting a server. It carries text and
 acts on nothing: no forge call, no data of a project the run's repository is not in, nothing a run could use to widen its
-power. A token per run, revoked when the run ends, makes it safe to reach from a runner that
+power. A token per run, which ends with it, makes it safe to reach from a runner that
 isolates the agent, whatever else that runner exposes. A message travels from one agent to every
 other whose ticket shares a project with it, so it is the one way an injected prompt could spread: every message is
 framed as untrusted data, the reviewer never sees one, and only the author, whose change the
 reviewer and the CI still check, can post one.
+
+## The broker keeps its accesses and its messages in the database, and no session
+
+A replica that remembered a run would make every other refuse it, so MCP's sessions, optional in the
+protocol, are left out, and each call finds the run and the messages in PostgreSQL. The scheduler opens
+the access, as it opens the run's lease, in the place that decides what a run may reach: the broker, which
+the runs talk to, can then let no one in. A token holds as long as its run's row says the run goes on,
+so nothing has to revoke it. After a crash, the runs left behind keep theirs until another instance takes
+over and ends them. Views, rather than tables, are what the broker's role is granted: the
+event log holds every workspace's history, of which the broker needs the messages of the runs in
+flight.
 
 ## A run pod sleeps, the runner drives it
 

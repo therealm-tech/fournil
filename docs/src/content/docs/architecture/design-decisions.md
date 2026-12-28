@@ -209,7 +209,7 @@ one someone would have to pick on every issue.
 
 A repository leaves a project only while no run is in progress on it. A run reads the mirrors, and
 holds the broker's channels, that it started with, and cutting it off from them midway would leave
-an agent working on what it may no longer read. Refusing, rather than cancelling the runs, leaves
+an agent without what its task rests on. Refusing, rather than cancelling the runs, leaves
 the choice to whoever asked.
 
 Every workspace has a default project, so that no repository is ever outside all of them, with an

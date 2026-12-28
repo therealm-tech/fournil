@@ -27,8 +27,8 @@ use domain::ports::runner::{FiledRun, MockRuns, Stopping};
 use domain::repo::RepoRef;
 use domain::repository::RepositorySettings;
 use domain::run::{
-    Bundle, Charge, CommitId, Feedback, GitRemote, Manifest, MirrorSpec, Model, ModelAccess,
-    RunEnd, RunId, RunInput, RunModel, RunSpec, SessionId, Usd,
+    Bundle, Charge, CommitId, Feedback, GitRemote, Manifest, MirrorHead, MirrorSpec, Model,
+    ModelAccess, RunEnd, RunId, RunInput, RunModel, RunSpec, SessionId, Usd,
 };
 use domain::secret::Secret;
 use domain::ticket::{
@@ -405,6 +405,7 @@ fn run(id: &str, role: Role, minute: i64, end: impl Into<Option<RunEnd>>) -> Man
         end,
         bundle: None,
         reviewed: None,
+        broker_projects: Vec::new(),
     }
 }
 
@@ -498,6 +499,7 @@ fn going(run: &RunId, manifests: &[Manifest]) -> FiledRun {
             Cause::start(),
         )),
         ticket: of,
+        filed_at: at(1),
         started_at: Some(at(1)),
         announced: true,
         stopping: None,
@@ -1244,6 +1246,23 @@ mod ready {
         let calls = world.tick().await;
 
         assert_eq!(calls.mirrored(), [docs, auth()]);
+    }
+
+    #[tokio::test]
+    async fn starts_over_when_the_last_run_read_a_repository_that_shares_no_project_any_more() {
+        let mut before = run("a1", Role::Author, 1, None);
+        before.mirrors = vec![MirrorHead {
+            repo: auth(),
+            head: CommitId("auth-head".into()),
+        }];
+        let mut world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs([before]);
+        world.project().remove(&auth());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().resume, None);
     }
 
     #[tokio::test]
@@ -3167,6 +3186,20 @@ mod cancellation {
             .directory
             .repositories
             .insert(shop(), managed_by(Uuid::from_u128(0xbe)));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, [RunId("a1".into())]);
+    }
+
+    #[tokio::test]
+    async fn cancels_the_run_asked_for_before_its_repository_was_attached_again() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs([run("a1", Role::Author, 1, None)])
+            .alive("a1");
+        let shop = world.directory.repositories.get_mut(&shop());
+        shop.unwrap().stay.since = at(2);
 
         let calls = world.tick().await;
 

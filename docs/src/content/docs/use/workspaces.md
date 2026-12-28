@@ -55,8 +55,9 @@ board and the lists show, and *Repositories* gets a column. *Projects*, on a rep
 the ones it is in, several if need be: agents working on it then read them all.
 
 A repository leaves a project only while no run is in progress on it, and a project is deleted under
-the same condition for each of its repositories. A ticket that depends on another it no longer
-shares a project with waits for a person. What a project bounds is in
+the same condition for each of its repositories. A ticket not started that depends on another it
+no longer shares a project with waits for a person, and one in progress whose agent read a repository it
+no longer shares a project with goes on in a new conversation, from the issue. What a project bounds is in
 [Workspaces](/workflow/workspaces/#projects).
 
 ## Members

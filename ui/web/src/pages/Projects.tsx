@@ -130,8 +130,8 @@ function ProjectRow({ project, onRename }: { project: ProjectResponse; onRename:
                 onConfirm={() => remove.mutate(project.id)}
               >
                 <p className="meta">
-                  Its repositories in no other project join the default one. Tickets that depend on
-                  one they no longer share a project with go to a person.
+                  Its repositories in no other project join the default one. Tickets not started
+                  that depend on one they no longer share a project with go to a person.
                 </p>
               </Confirm>
             </>

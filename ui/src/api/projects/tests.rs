@@ -204,3 +204,59 @@ async fn lists_the_messages_shared_in_a_project(pool: PgPool) {
 
     assert_eq!(totals, [1, 0]);
 }
+
+/// Each change to `project` of `workspace`, and to the projects of the shop.
+fn changes(workspace: &str, project: &str) -> [(Method, String, Option<Value>); 4] {
+    let at = |path: &str| format!("/api/v1/workspaces/{workspace}/{path}");
+    [
+        (
+            Method::PUT,
+            at(&format!("projects/{project}")),
+            Some(json!({"name": "Taken over"})),
+        ),
+        (Method::DELETE, at(&format!("projects/{project}")), None),
+        (
+            Method::PUT,
+            at("default-project"),
+            Some(json!({"projectId": project})),
+        ),
+        (
+            Method::PUT,
+            at(&format!("repositories/{SHOP}/projects")),
+            Some(json!({"projectIds": [project]})),
+        ),
+    ]
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn lets_neither_a_viewer_nor_a_token_change_projects(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (mut owner, _, mut viewer) = team(&ui, "viewer").await;
+    attach(&ui, &mut owner, "acme", SHOP).await;
+    let payments = create(&ui, &mut owner, "Payments").await;
+    let mut script = Browser::script(&ui.token(&mut owner).await);
+
+    let mut answers = Vec::new();
+    for browser in [&mut viewer, &mut script] {
+        for (method, uri, body) in changes("acme", &payments) {
+            answers.push(browser.send(&ui, method, &uri, body).await.status);
+        }
+    }
+
+    assert_eq!(answers, [StatusCode::FORBIDDEN; 8]);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn changes_no_project_of_another_workspace(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (mut owner, _, payments) = two_projects(&ui).await;
+    let before = projects(&ui, &mut owner).await;
+    let (_, mut stranger) = ui.account("eve@globex.example").await;
+    workspace(&ui, &mut stranger, "globex").await;
+
+    for (method, uri, body) in changes("globex", &payments) {
+        stranger.send(&ui, method, &uri, body).await;
+    }
+
+    assert_eq!(projects(&ui, &mut owner).await, before);
+}

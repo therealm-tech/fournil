@@ -350,7 +350,7 @@ reach the schema's version alone:
 | `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | | |
 | `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | |
 | `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT, UPDATE (connection_id) | | SELECT | SELECT | |
-| `projects` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | |
+| `projects` | SELECT, INSERT, DELETE, UPDATE (display_name, is_default) | SELECT | | | | |
 | `project_repositories` | SELECT, INSERT, DELETE | SELECT | | | | |
 | `connection_repositories` | SELECT | SELECT, INSERT, DELETE | | | | |
 | `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | | | |

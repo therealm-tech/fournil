@@ -49,6 +49,7 @@ fn run(id: &str, workspace: Option<Uuid>, hour: i64) -> Manifest {
         end: None,
         bundle: None,
         reviewed: None,
+        broker_projects: Vec::new(),
     }
 }
 
@@ -173,6 +174,7 @@ fn starting(id: &str, workspace: Uuid) -> FiledRun {
             Cause::start(),
         )),
         ticket,
+        filed_at: Timestamp::UNIX_EPOCH,
         started_at: None,
         announced: false,
         stopping: None,

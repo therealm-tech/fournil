@@ -545,14 +545,16 @@ where
     }
 
     /// Removing the `fournil::*` label, closing the issue, or detaching the repository from the
-    /// workspace the run counts against cancels the ticket's run.
+    /// workspace the run counts against cancels the ticket's run, even when the workspace attached
+    /// it again since: the run reads the projects the repository was in before.
     async fn cancel_untracked(&mut self, tick: &Tick<'_>, filed: &[FiledRun]) {
         for filed in filed
             .iter()
             .filter(|filed| !filed.ended && filed.stopping.is_none())
         {
             let FiledRun { run, ticket, .. } = filed;
-            let managed = tick.directory.manages(filed.workspace, &ticket.repo);
+            let managed = tick.directory.manages(filed.workspace, &ticket.repo)
+                && filed.filed_at >= tick.stay(&ticket.repo).since;
             let tracked = !tick.snapshot.observed(&ticket.repo) || tick.snapshot.tracks(ticket);
             if managed && tracked {
                 continue;

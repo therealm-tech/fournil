@@ -41,7 +41,10 @@ const UI: &[Grant] = &[
     grant("workspace_slugs", "SELECT, INSERT, UPDATE"),
     grant("workspace_members", READ_WRITE),
     grant("member_invitations", READ_WRITE),
-    grant("projects", READ_WRITE),
+    grant(
+        "projects",
+        "SELECT, INSERT, DELETE, UPDATE (display_name, is_default)",
+    ),
     grant("project_repositories", "SELECT, INSERT, DELETE"),
     grant("workspace_repositories", "SELECT, INSERT, UPDATE"),
     grant("connection_repositories", "SELECT"),

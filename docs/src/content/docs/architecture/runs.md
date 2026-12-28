@@ -55,7 +55,8 @@ that session alone, which the engine names (`Engine::holds_session`), read from 
 store, where the latest run that has some of them left them: the transcript, and nothing the engine loads as configuration or
 code, which that run's agent could have written there for every later run of the ticket to load.
 A session the store has no file of cannot be resumed, nor one a run charged to another workspace
-held. Before it starts the engine, the runner writes the files the engine asks for into the run's
+held, nor one whose run read a repository or the messages of a project the ticket
+[no longer shares](/workflow/workspaces/#projects). Before it starts the engine, the runner writes the files the engine asks for into the run's
 engine state. The scheduler hands it the run's access to its model, a base URL of the
 [model gateway](/architecture/model-gateway/) and a token of the run's own, and no credential.
 While the run goes on, the runner follows what the gateway counts the run used, saves it in the

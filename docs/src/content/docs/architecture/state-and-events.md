@@ -113,7 +113,8 @@ database stored before the connection dropped is not stored twice.
 
 An event type changes only by addition. A reader ignores the attributes and the fields it does
 not know, and reads a type it does not know as unknown, which a consumer skips. Renaming or
-removing a field, or changing its type or its meaning, makes a new type suffixed `.v2`. Each type
+removing a field, or changing its type or its meaning, makes a new type suffixed `.v2`, unless the
+code reads both shapes: a process of an earlier build then cannot read the event. Each type
 has a sample in [domain/fixtures/events](https://github.com/therealm-tech/fournil/tree/main/domain/fixtures/events) that a test reads with the
 current code. The events stay within this repository, so no JSON Schema is published for them.
 

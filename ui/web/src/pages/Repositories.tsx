@@ -164,8 +164,8 @@ function ProjectsForm({
           </label>
         ))}
         <span className="meta">
-          With none, it joins the default one. Tickets that depend on one they no longer share a
-          project with go to a person.
+          With none, it joins the default one. Tickets not started that depend on one they no longer
+          share a project with go to a person.
         </span>
       </fieldset>
       <span className="row">

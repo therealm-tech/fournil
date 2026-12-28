@@ -124,10 +124,12 @@ impl scheduler::ports::Workspaces for Workspaces {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(entry) => entry.insert(self.workspace(holding.workspace_id).await?),
             };
-            // One in no project was detached since the holdings were read.
-            if holding.usage == Usage::Managed
-                && workspace.projects_of(&holding.repo).next().is_some()
-            {
+            // Detached since the holdings were read, or attached by an earlier build of the UI.
+            if workspace.projects_of(&holding.repo).next().is_none() {
+                warn!(repository = %holding.repo, workspace = %holding.workspace_id, "the repository is in no project, leaving it out of this tick");
+                continue;
+            }
+            if holding.usage == Usage::Managed {
                 let managed = Managed {
                     stay: Stay {
                         workspace: holding.workspace_id,

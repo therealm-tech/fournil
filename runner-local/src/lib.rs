@@ -619,6 +619,7 @@ where
             ended_at: None,
             end: None,
             bundle: None,
+            broker_projects: spec.broker_projects.clone(),
             reviewed: match &spec.input {
                 RunInput::Review { head, .. } => Some(head.clone()),
                 RunInput::Ticket(_) | RunInput::FollowUp(_) => None,

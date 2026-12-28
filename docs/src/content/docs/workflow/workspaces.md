@@ -137,8 +137,11 @@ projects or by the deletion of its last one.
 
 Taking a repository out of a project is refused, with 409 `run-in-progress`, while a run of the
 workspace is in progress on it; deleting a project is refused while one is on any of its
-repositories. Its tickets that depend on one they no longer share a project with go to
-`needs-human` at the next tick. A repository detached stays in its projects, so that the workspace
+repositories. A ticket whose author has not started, in
+`spec-check`, `blocked` or `queued`, and that depends on one it no longer shares a project with, goes to
+`needs-human` when Fournil next checks its dependencies. One further on goes on: its dependencies were
+merged already. The next run of a ticket resumes no session of a run that read a repository, or the
+messages of a project, out of its reach since: it starts from the issue. A repository detached stays in its projects, so that the workspace
 finds its past tickets where they were, and joins the default one alone when it is attached again.
 
 ## The workspace a ticket runs for

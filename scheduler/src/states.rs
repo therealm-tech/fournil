@@ -29,7 +29,7 @@ use domain::run::{
 use domain::ticket::{Comment, DependencyStatus, TicketState};
 use tracing::{debug, info, warn};
 
-use crate::history::{History, RunStatus};
+use crate::history::{History, Reach, RunStatus};
 use crate::ports::{Publisher, StuckAlerts, Workspaces};
 use crate::publishing::Pace;
 use crate::{Error, NoRun, Scheduler, Tick, comments, gates, older_than, plan, trust, workable};
@@ -60,8 +60,8 @@ impl Request {
         }
     }
 
-    /// Continues the session of the last run of `role`; a run that recorded no session, or that
-    /// another workspace made, starts over from the ticket.
+    /// Continues the session of the last run of `role`, or starts over from the ticket when
+    /// [`History::session_of`] has none to continue.
     fn resume(
         role: Role,
         ticket: &TicketObservation,
@@ -85,6 +85,17 @@ struct Loop {
     trigger: fn(Allowance) -> Trigger,
     feedback: Feedback,
     what: &'static str,
+}
+
+fn reach(tick: &Tick<'_>, repo: &RepoRef) -> Reach {
+    let workspace = tick.plan().workspace;
+    Reach {
+        repositories: workspace.beside(repo).into_iter().cloned().collect(),
+        projects: workspace
+            .projects_of(repo)
+            .map(|project| project.to_string())
+            .collect(),
+    }
 }
 
 /// Whether the ticket spent its budget's amount per ticket. A run that ended with its budget
@@ -139,7 +150,8 @@ where
         }
         let active = tick.active.clone();
         let stay = tick.stay(&ticket.issue.ticket.repo);
-        let history = History::new(&manifests, ticket.issue.ready_at, stay, &active);
+        let reach = reach(tick, &ticket.issue.ticket.repo);
+        let history = History::new(&manifests, ticket.issue.ready_at, stay, &active, reach);
         debug!(
             ticket = %ticket.issue.ticket,
             state = %ticket.issue.state,
@@ -215,7 +227,8 @@ where
         .await?;
         let active = tick.active.clone();
         let stay = tick.stay(&ticket.issue.ticket.repo);
-        let history = History::new(manifests, ticket.issue.ready_at, stay, &active);
+        let reach = reach(tick, &ticket.issue.ticket.repo);
+        let history = History::new(manifests, ticket.issue.ready_at, stay, &active, reach);
         self.start_spec_check(
             tick,
             ticket,

@@ -161,9 +161,14 @@ pages it concerns explain the design it follows from.
 - **A repository in two projects links them.** Its agents read the repositories and the messages of
   both, and can repeat in a commit or a message of one what they read in the other. A project keeps
   apart the runs of repositories that share none; it hides nothing from the workspace's members.
-- **A run may keep a project its repository just left.** A repository leaves a project while no run
-  is recorded on it; one the scheduler was starting at that moment has the mirrors and the messages
-  of the projects it read before.
+- **A run keeps until its end what it started with.** A repository leaves a project while no run is in
+  progress on it, but the runs of the other repositories of the project keep its mirror. The
+  scheduler reads the projects once per tick: a run the tick under way starts later, which a slow
+  forge can delay by minutes, has the mirrors and the messages of the projects as they were.
+- **A message stays in the projects it was posted in**, and is read there after the repository of its
+  author has left them.
+- **A commit keeps what its author read.** Taking a repository out of a project ends the conversations
+  that read it, not the commits, the pull requests and the messages they left.
 - **A wide context costs fetches and disk**: every repository that shares a project with the ticket's is
   mirrored for the workspace alone, and fetched before each run. A start is stopped after ten minutes, and the next one
   keeps only the mirrors already fetched: a run whose copies alone, or one of whose fetches, take

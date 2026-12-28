@@ -97,6 +97,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         end,
         bundle: None,
         reviewed: None,
+        broker_projects: Vec::new(),
     }
 }
 

@@ -58,6 +58,7 @@ fn manifest(bundle: Bundle) -> Manifest {
         }),
         bundle: Some(bundle),
         reviewed: None,
+        broker_projects: Vec::new(),
     }
 }
 

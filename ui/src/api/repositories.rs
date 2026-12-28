@@ -467,8 +467,8 @@ pub fn routes() -> ApiRouter<AppState> {
                     .summary("Choose a repository's projects")
                     .description(
                         "Owners and admins. For a repository attached to the workspace. A ticket \
-                         that depends on one with which it no longer shares a project goes to a \
-                         person.",
+                         not started that depends on one with which it no longer shares a project \
+                         goes to a person.",
                     )
                     .security_requirement(SCHEME_SESSION)
                     .response::<204, ()>();

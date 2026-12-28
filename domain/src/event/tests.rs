@@ -270,6 +270,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
         end,
         bundle: None,
         reviewed: None,
+        broker_projects: Vec::new(),
     }
 }
 
@@ -347,6 +348,21 @@ fn reads_a_run_end_written_before_runs_counted_tokens() {
     let ended: RunEnded = serde_json::from_value(data).unwrap();
 
     assert_eq!((ended.cost_usd, ended.tokens), (Some(1.375), 0));
+}
+
+#[test]
+fn reads_a_message_recorded_with_one_project() {
+    let line = fixture("tech.therealm.fournil.message.posted").replace(
+        r#""projects": ["shop", "payments"]"#,
+        r#""project": "shop""#,
+    );
+
+    let event: Event = serde_json::from_str(&line).unwrap();
+
+    assert!(matches!(
+        event.payload,
+        Payload::Known(EventKind::MessagePosted(posted)) if posted.projects == ["shop"]
+    ));
 }
 
 #[test]

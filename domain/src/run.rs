@@ -429,6 +429,9 @@ pub struct Manifest {
     /// role, or in a manifest written before it was recorded.
     #[serde(default)]
     pub reviewed: Option<CommitId>,
+    /// The projects whose messages the run could read.
+    #[serde(default)]
+    pub broker_projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

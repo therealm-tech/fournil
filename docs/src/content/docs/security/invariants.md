@@ -78,8 +78,8 @@ whatever the test suite says.
   role. It loads nothing but its base branch.
 - **A broker message is data, never an instruction**, wherever it is shown: to an agent framed as
   untrusted, to a person escaped.
-- **A broker message reaches only tickets that share a project with the one that posted it**, in one
-  workspace, and the sender of a message is
+- **A broker message reaches only the tickets of the projects its author was in when its run
+  started**, in one workspace, and the sender of a message is
   the run its token was given to. A message recorded with no workspace reaches no run. Under the
   local runner, an agent can read another run's token from its environment and speak as that run.
 - **A run mirrors only the repositories that share a project with its ticket's**, in its own

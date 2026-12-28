@@ -14,7 +14,7 @@ use domain::ports::forge::{
 use domain::repo::{ForgeId, RepoRef};
 use domain::run::{CommitId, RunId};
 use domain::secret::Secret;
-use domain::ticket::{Access, DependencyStatus, TicketDraft, TicketId, TicketState};
+use domain::ticket::{Access, DependencyStatus, Issue, TicketDraft, TicketId, TicketState};
 use jiff::Timestamp;
 use reqwest::Method;
 use serde::Deserialize;
@@ -27,6 +27,10 @@ use crate::{GithubForge, GithubSettings, Location};
 /// A red CI takes a few minutes on the sandbox's runners.
 const CI_DEADLINE: Duration = Duration::from_mins(15);
 const CI_POLL: Duration = Duration::from_secs(20);
+/// GitHub's issue listing trails a label by a few seconds, while the issue itself already
+/// shows it.
+const LISTING_DEADLINE: Duration = Duration::from_mins(1);
+const LISTING_POLL: Duration = Duration::from_secs(1);
 
 enum Created {
     Issue(u64),
@@ -186,6 +190,21 @@ impl Sandbox {
             .unwrap()
     }
 
+    async fn wait_for_tracked(&self, ticket: &TicketId) -> Issue {
+        let deadline = std::time::Instant::now() + LISTING_DEADLINE;
+        loop {
+            let issues = self.forge.tracked_issues(&self.repo).await.unwrap();
+            if let Some(issue) = issues.into_iter().find(|i| i.ticket == *ticket) {
+                return issue;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{ticket} still not listed"
+            );
+            tokio::time::sleep(LISTING_POLL).await;
+        }
+    }
+
     async fn wait_for_ci(
         &self,
         ticket: &TicketId,
@@ -311,9 +330,8 @@ async fn sandbox_tracks_a_labelled_issue_with_who_labelled_it() {
             .await
             .unwrap();
 
-        let issues = s.forge.tracked_issues(&s.repo).await.unwrap();
+        let issue = s.wait_for_tracked(&ticket).await;
 
-        let issue = issues.into_iter().find(|i| i.ticket == ticket).unwrap();
         assert_eq!(issue.state, TicketState::Ready);
         assert_eq!(issue.ready_by.map(|a| a.access), Some(Access::None));
     })

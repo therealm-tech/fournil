@@ -29,7 +29,7 @@ flowchart TB
   run -->|"read, write"| store[("state directory<br/>mirrors, workspaces")]
   engine -->|"model API, run token"| gateway["model gateway"]
   gateway -->|"workspace credential"| models["model providers"]
-  run -->|"instance lock, event log,<br/>artifact store, runs' leases"| db[("PostgreSQL")]
+  run -->|"instance lock, event log,<br/>artifact store, runs, their leases"| db[("PostgreSQL")]
   gateway -->|"check, reserve, charge"| db
   run -->|"outbound webhooks"| chat["Slack / Discord / Teams"]
   browser["browser or API client"] -->|"HTTPS"| run

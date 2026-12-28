@@ -12,7 +12,6 @@ ticket's state, and the event log is history, never replayed. A restart is an or
 ```mermaid
 flowchart TB
   forges[("forges<br/>labels, pull requests, CI")] -->|"the state of every ticket"| puller["puller"]
-  runner["runner"] -->|"the runs alive"| scheduler
   subgraph db["PostgreSQL"]
     artifacts[("artifact store<br/>manifests, bundles, transcripts")]
     log[("event log")]
@@ -20,7 +19,10 @@ flowchart TB
     leases[("runs' leases")]
     snapshots[("snapshot of the forges")]
     commands[("publisher's queue")]
+    runs[("runs asked for")]
   end
+  scheduler <-->|"start, cancel, how each stands"| runs
+  runs <--> runner["runner"]
   puller -->|"replaced at each pass"| snapshots
   snapshots --> scheduler["scheduler"]
   scheduler <-->|"command, report"| commands
@@ -42,7 +44,7 @@ flowchart TB
 | forges | each forge | issues, labels, dependencies, pull requests, CI | the state of every ticket |
 | event log | Fournil | a table of the database, one CloudEvents document per row, appended only | the history, the broker's messages and who read them included |
 | artifact store | runner | tables of the database, per run: manifest, bundle, transcript | what an agent produced |
-| database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil standalone`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers and forge connections with their sealed credentials, defaults and profiles, the purges of deleted workspaces, the last `ticket.stuck` sent for each ticket, what the forges last said of each ticket, for the UI alone, the [snapshot](/architecture/components/#puller) of the last pass, for the scheduler alone, the [commands](/architecture/components/#the-publishers-queue) the publisher has left to do and its reports, and the [leases](/architecture/model-gateway/#a-runs-lease) of the runs in flight, with what each used and reserved | which instance is active, who signs in to the UI, which workspace holds each repository and what it runs with, which blocked ticket was reported, what a run in flight may still spend |
+| database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of `fournil standalone`, and the UI's accounts, linked identities, API tokens, invitations and password resets, workspaces, their members and repositories, model providers and forge connections with their sealed credentials, defaults and profiles, the purges of deleted workspaces, the last `ticket.stuck` sent for each ticket, what the forges last said of each ticket, for the UI alone, the [snapshot](/architecture/components/#puller) of the last pass, for the scheduler alone, the [commands](/architecture/components/#the-publishers-queue) the publisher has left to do and its reports, the [runs asked for](/architecture/components/#the-runs-asked-for) and how each stands, what one not started yet starts from sealed, and the [leases](/architecture/model-gateway/#a-runs-lease) of the runs in flight, with what each used and reserved | which instance is active, which runs are going, who signs in to the UI, which workspace holds each repository and what it runs with, which blocked ticket was reported, what a run in flight may still spend |
 | state directory | runner, publisher | the mirrors, the workspaces of the runs going, the publisher's clones | nothing: made again when missing |
 | mirrors | runner | a clone of every repository each project reads | nothing: fetched again before each run |
 | operator configuration | the operator | the database and its password, forges and their credentials, projects and their context, trusted authors, auto-merge, sensitive paths, engines, the model credentials key pair, the UI's super admin, login providers and email allowlist | what Fournil may do |
@@ -70,8 +72,9 @@ the name of its budget too. A run's cost is what
 the model gateway counted when the runner closed it, so `costComplete` is true for every run that
 ended. A run whose lease the runner could not close, and an interrupted run, are reported once the
 scheduler settled the lease, with all they used, `costComplete` staying false for the interrupted
-one; a run cancelled because its ticket is no longer
-tracked is reported at once, with what the runner last read when its lease could not be closed.
+one. A run whose ticket is no longer tracked is reported the same way.
+`run.started` is logged at the tick after the engine started, dated when it did, and never for a run
+that did not start.
 
 ## The event log
 

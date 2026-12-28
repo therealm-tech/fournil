@@ -88,6 +88,12 @@ const SCHEDULER: &[Grant] = &[
         "publisher_commands",
         "SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure)",
     ),
+    // The scheduler files, cancels and deletes them; the runner beside it does them.
+    grant(
+        "runs",
+        "SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, \
+         announced_at, cancel_asked_at, ended_at, failure)",
+    ),
     // Neither `seq` nor `id`: a writer can neither choose its place nor rewrite the past.
     grant("event_log", "SELECT, INSERT (cloudevent)"),
     grant("event_cursors", "SELECT, INSERT, UPDATE (seq)"),

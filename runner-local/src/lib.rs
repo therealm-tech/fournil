@@ -437,16 +437,12 @@ where
         }
     }
 
-    /// Stops every engine and waits for them, when fournil stops. Their manifests keep no
-    /// end: the next scheduler resumes their sessions.
-    pub async fn shutdown(&self) {
-        self.inner.stopping.store(true, Ordering::SeqCst);
-        for active in self.inner.lock_active().values() {
-            active.stop.cancel();
-        }
-        self.inner.tasks.close();
-        self.inner.tasks.wait().await;
-        info!("runner stopped");
+    /// The runs going or starting.
+    #[must_use]
+    pub fn active(&self) -> Vec<RunId> {
+        let mut runs: Vec<_> = self.inner.lock_active().keys().cloned().collect();
+        runs.sort();
+        runs
     }
 }
 
@@ -976,10 +972,12 @@ where
         }
     }
 
-    fn list_active(&self) -> impl Future<Output = PortResult<Vec<RunId>>> + Send {
-        let mut runs: Vec<_> = self.inner.lock_active().keys().cloned().collect();
-        runs.sort();
-        std::future::ready(Ok(runs))
+    async fn ended(&self, run: &RunId) {
+        let done = self.inner.lock_active().get(run).map(|a| a.done.clone());
+        if let Some(mut done) = done {
+            // An error is the run's task gone, which ends it all the same.
+            let _ = done.wait_for(|done| *done).await;
+        }
     }
 
     async fn cancel(&self, run: &RunId) -> PortResult<()> {
@@ -996,6 +994,16 @@ where
         let _ = done.wait_for(|done| *done).await;
         info!(%run, "run cancelled");
         Ok(())
+    }
+
+    async fn shutdown(&self) {
+        self.inner.stopping.store(true, Ordering::SeqCst);
+        for active in self.inner.lock_active().values() {
+            active.stop.cancel();
+        }
+        self.inner.tasks.close();
+        self.inner.tasks.wait().await;
+        info!("runner stopped");
     }
 }
 

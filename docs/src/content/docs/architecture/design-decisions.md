@@ -109,6 +109,24 @@ passes that start before a tick on a snapshot ends, or less than two seconds aft
 unless a tick or those two seconds outlast `timing.poll_interval`. A tick on no snapshot moves no
 ticket, so it leaves no pass out.
 
+## The scheduler asks for runs through the database too
+
+The runner needs the database for its manifests already, and a table says better than a list in its
+memory which runs are going: the scheduler, the purger and the next instance all read the same rows. A
+run asked for counts from its filing, so a slow start holds back neither the tick nor the other
+tickets, and never has a ticket started twice.
+
+A run starts from credentials: a git token for each repository it reads, and its gateway token. They
+have to cross the table, so the whole specification is sealed, not the tokens alone: whoever writes to
+the row could otherwise keep a token and change the URL it is sent to. The key pair is the runner's
+own, apart from the workspaces' credentials and from the gateway's, and lives in memory as long as
+the runner shares its process with the scheduler: a copy of the database opens nothing, and an
+operator has no key more to keep.
+
+The label of a ticket in `waiting-user` moves only once the run that answers has started. A run that
+does not start is then asked for again with the same replies, which would no longer count had the label
+moved.
+
 ## The scheduler asks, and reads the answer later
 
 The scheduler could call the publisher and wait. Two processes would then need an API between them,

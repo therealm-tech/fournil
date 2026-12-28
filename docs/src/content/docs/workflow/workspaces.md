@@ -122,7 +122,7 @@ Deleting a workspace records, in the transaction that deletes it, one row of `re
 stay of a repository in it: the repository, and when the stay began and ended. `fournil standalone`
 takes the pending purges before each pass
 ([fournil/src/purge.rs](https://github.com/therealm-tech/fournil/blob/main/fournil/src/purge.rs)):
-it cancels the workspace's runs still going on the repository, erases from the database each run the
+it cancels the workspace's runs still going on the repository, those not started included, and leaves the rest to a later pass until they ended; then it erases from the database each run the
 workspace made there, manifest, bundle and transcript, and, unless another workspace
 holds the repository now, the runner's mirror of it; then it marks the
 purge done. Each publisher erases by itself, within a minute, its clone of a repository no workspace

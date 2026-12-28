@@ -1,5 +1,6 @@
 use std::future::Future;
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::PortResult;
@@ -9,11 +10,12 @@ use crate::secret::Secret;
 
 /// How a run reaches its model: fournil's gateway in front of the model's provider, and the
 /// run's own token, which spends the run's budget and nothing else.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GatewayAccess {
     /// Where the run's engine sends what it would send the provider, under the provider's own
     /// paths.
     pub base_url: String,
+    #[serde(skip, default = "Secret::left_out")]
     pub token: Secret,
 }
 

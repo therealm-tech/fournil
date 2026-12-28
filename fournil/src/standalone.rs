@@ -22,6 +22,7 @@ use store_postgres::accounts::{Accounts, StoreError};
 use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey, SealingKey};
 use store_postgres::event_log::PgEventLog;
+use store_postgres::runs::SealedRuns;
 use store_postgres::wakeups::Wakeups;
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
@@ -34,7 +35,7 @@ use crate::forges::{Forges, ForgesError};
 use crate::notifications::Notifications;
 use crate::publishing::{self, PublishingError};
 use crate::purge::Purger;
-use crate::{ports, web, workspaces};
+use crate::{ports, running, web, workspaces};
 
 /// The shortest time between two passes, when the publisher's reports call for one early.
 const EARLIEST: Duration = Duration::from_secs(10);
@@ -43,6 +44,8 @@ const EARLIEST: Duration = Duration::from_secs(10);
 pub enum StandaloneError {
     #[error(transparent)]
     Publishing(#[from] PublishingError),
+    #[error("cannot read the runs asked for")]
+    Runs(#[source] StoreError),
     #[error("cannot listen to the publisher's reports")]
     Reports(#[source] StoreError),
     #[error(
@@ -249,7 +252,11 @@ impl Started<'_> {
             connection_check,
             events.clone(),
         );
-        let guarded = ports::Leased::new(runner.clone(), lock.lease());
+        // The key pair of the runs lives as long as this process, which starts them itself.
+        let run_key = OpeningKey::generate();
+        let runs = database.runs();
+        let asked = runs.sealed_to(run_key.sealing_key().clone());
+        let guarded = ports::Leased::new(asked.clone(), lock.lease());
         // On a pool of its own, which each command holds a connection of while it is done.
         let publisher_database = Database::connect(&config.database, Component::Scheduler).await?;
         let commands = database.commands();
@@ -267,7 +274,7 @@ impl Started<'_> {
         let mut scheduler = Scheduler::new(
             Ports {
                 forge: forges.clone(),
-                runner: guarded,
+                runs: guarded,
                 artifacts,
                 events: events.clone(),
                 publisher: ports::Leased::new(commands, lock.lease()),
@@ -305,6 +312,7 @@ impl Started<'_> {
             shutdown,
             lock.lease(),
             async || {
+                give_up_the_others(&asked).await;
                 purger.purge(jiff::Timestamp::now()).await;
                 watch.watch(jiff::Timestamp::now()).await;
             },
@@ -315,11 +323,23 @@ impl Started<'_> {
             let _stops_the_loops = shutdown.clone().drop_guard();
             publishing::serve(&publisher_database, forges, state_dir, shutdown).await
         };
-        let (published, (), ()) = tokio::join!(publishing_loop, pulls, ticks);
-        info!("stopping the runs still going");
-        runner.shutdown().await;
+        let running_loop = async {
+            let _stops_the_loops = shutdown.clone().drop_guard();
+            running::serve(&runs, &run_key, runner, shutdown).await
+        };
+        let (published, ran, (), ()) =
+            Box::pin(async { tokio::join!(publishing_loop, running_loop, pulls, ticks) }).await;
         finished(web).await?;
+        ran.map_err(StandaloneError::Runs)?;
         Ok(published?)
+    }
+}
+
+/// Ends the runs another instance left, at each tick rather than at start-up alone: one may have
+/// held the lock while this instance had lost it.
+async fn give_up_the_others(asked: &SealedRuns) {
+    if let Err(error) = asked.abandon_others().await {
+        tracing::warn!(%error, "cannot give up the runs another fournil left");
     }
 }
 

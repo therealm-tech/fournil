@@ -2,8 +2,8 @@
 //!
 //! A step that changes the label and starts a run sets the label first, so that a crash in
 //! between leaves a state whose own step finds what to do from the artifact store. Leaving
-//! `waiting-user` is the exception: the run starts first, since the replies it answers would
-//! no longer count once the label had moved.
+//! `waiting-user` is the exception: the label moves at the tick that finds the run started,
+//! since the replies it answers would no longer count once it had.
 
 use domain::command::{Command, Publication, Update};
 use domain::event::{
@@ -20,7 +20,7 @@ use domain::ports::forge::{
     ChangeRequests, CiStatus, PullRequest, PullRequestState, Repositories, Tickets,
 };
 use domain::ports::gateway::ModelLeases;
-use domain::ports::runner::Runner;
+use domain::ports::runner::Runs;
 use domain::repo::RepoRef;
 use domain::run::{
     Allotment, CommitId, Feedback, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec,
@@ -96,7 +96,7 @@ fn ticket_spent(tick: &Tick<'_>, history: &History<'_>) -> bool {
 impl<F, R, A, L, P, W, S, G> Scheduler<F, R, A, L, P, W, S, G>
 where
     F: Tickets + ChangeRequests + Repositories,
-    R: Runner,
+    R: Runs,
     A: ArtifactStore,
     L: EventLog,
     P: Publisher,
@@ -175,7 +175,7 @@ where
     ) -> Result<(), Error> {
         for run in manifests.iter().filter(|m| tick.active.contains(&m.run)) {
             info!(ticket = %ticket.issue.ticket, run = %run.run, "the profile labels conflict, stopping the run");
-            self.ports.runner.cancel(&run.run).await?;
+            self.ports.runs.cancel(&run.run).await?;
         }
         self.needs_human(
             tick,
@@ -199,7 +199,7 @@ where
         let mut stopped = false;
         for run in manifests.iter().filter(|m| tick.active.contains(&m.run)) {
             info!(ticket = %ticket.issue.ticket, run = %run.run, "ready set again, stopping the earlier run");
-            self.ports.runner.cancel(&run.run).await?;
+            self.ports.runs.cancel(&run.run).await?;
             stopped = true;
         }
         if stopped {
@@ -328,7 +328,7 @@ where
             Some(RunEnd::Finished {
                 outcome: Outcome::Author(AuthorOutcome::NeedsInput { questions }),
             }) => (Asker::Author, questions),
-            _ => return self.answered_before_a_crash(tick, ticket, asker).await,
+            _ => return self.answered(tick, ticket, history, asker).await,
         };
         let Some(question) = comments::find_question(&ticket.comments, &asker.run) else {
             let body = comments::question(&ticket.issue.author.login, questions, &asker.run);
@@ -376,11 +376,12 @@ where
         Ok(())
     }
 
-    /// A run started on a reply, then fournil stopped before moving the label.
-    async fn answered_before_a_crash(
+    /// A run started on a reply: the replies it answers are logged, and the label follows.
+    async fn answered(
         &mut self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
+        history: &History<'_>,
         run: &Manifest,
     ) -> Result<(), Error> {
         let to = match run.role {
@@ -391,6 +392,21 @@ where
                 return Ok(());
             }
         };
+        let question = history
+            .earlier()
+            .find_map(|asker| comments::find_question(&ticket.comments, &asker.run));
+        if let Some(question) = question {
+            let replies =
+                trust::trusted_replies(&ticket.issue, &ticket.comments, question.created_at);
+            for reply in replies.iter().filter(|r| r.created_at <= run.started_at) {
+                let received = ReplyReceived {
+                    ticket: (&ticket.issue.ticket).into(),
+                    run_id: run.run.0.clone(),
+                    from: reply.author.login.clone(),
+                };
+                self.log(tick, received).await;
+            }
+        }
         self.transition(
             tick,
             ticket,
@@ -410,27 +426,12 @@ where
         to: Asker,
         replies: Vec<Comment>,
     ) -> Result<(), Error> {
-        let from: Vec<_> = replies.iter().map(|r| r.author.login.clone()).collect();
         let role = asker.role;
         let request = Request::resume(role, ticket, history, Feedback::Answers { replies });
         match self.start_run(tick, ticket, history, request).await? {
-            Ok(run) => {
-                for login in from {
-                    let reply = ReplyReceived {
-                        ticket: (&ticket.issue.ticket).into(),
-                        run_id: run.0.clone(),
-                        from: login,
-                    };
-                    self.log(tick, reply).await;
-                }
-                self.transition(
-                    tick,
-                    ticket,
-                    TicketState::WaitingUser,
-                    Trigger::TrustedReply { to },
-                    Some(&run),
-                )
-                .await?;
+            Ok(_) => {
+                // The label moves once the run has started: the replies would no longer count
+                // after that, and a run that does not start is asked for again with them.
                 if role == Role::Author {
                     Self::occupy_slot(tick, ticket);
                 }
@@ -908,8 +909,6 @@ where
             allotment,
             charge.clone(),
         );
-        self.ports.runner.start(spec).await?;
-        info!(ticket = %ticket.issue.ticket, %run, ?budget, "review started");
         let started = RunStarted {
             ticket: (&ticket.issue.ticket).into(),
             workspace_id: Some(charge.workspace),
@@ -922,7 +921,11 @@ where
             budget_id: charge.budget,
             title: Some(ticket.issue.title.clone()),
         };
-        self.log(tick, started).await;
+        self.ports
+            .runs
+            .start(&spec, &started, &tick.snapshot.cause)
+            .await?;
+        info!(ticket = %ticket.issue.ticket, %run, ?budget, "review asked for");
         Ok(())
     }
 
@@ -1193,7 +1196,7 @@ where
             if !history.going().is_empty() {
                 for run in history.going() {
                     info!(ticket = %ticket.issue.ticket, run = %run.run, "a person requested changes, stopping the run going");
-                    self.ports.runner.cancel(&run.run).await?;
+                    self.ports.runs.cancel(&run.run).await?;
                 }
                 return Ok(None);
             }
@@ -1430,8 +1433,6 @@ where
             input: request.input,
             broker_project: self.broker_project(id, request.role),
         };
-        self.ports.runner.start(spec).await?;
-        info!(ticket = %id, %run, role = ?request.role, ?budget, resumed = request.resume.is_some(), "run started");
         let started = RunStarted {
             ticket: id.into(),
             workspace_id: Some(charge.workspace),
@@ -1439,12 +1440,16 @@ where
             role: role_name(request.role).to_owned(),
             model: model_id,
             base: base.0,
-            resumed_session: request.resume.map(|s| s.0),
+            resumed_session: request.resume.as_ref().map(|s| s.0.clone()),
             profile: charge.profile,
             budget_id: charge.budget,
             title: Some(ticket.issue.title.clone()),
         };
-        self.log(tick, started).await;
+        self.ports
+            .runs
+            .start(&spec, &started, &tick.snapshot.cause)
+            .await?;
+        info!(ticket = %id, %run, role = ?request.role, ?budget, resumed = request.resume.is_some(), "run asked for");
         Ok(Ok(run))
     }
 

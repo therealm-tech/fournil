@@ -14,7 +14,8 @@ which model it calls. What the agent can reach from there is the [run sandbox](/
 ```mermaid
 flowchart TB
   subgraph operator["fournil standalone: holds the forge credentials"]
-    scheduler["scheduler"] -->|"start: role, ticket, model, budget, session"| runner["runner"]
+    scheduler["scheduler"] -->|"start: role, ticket, model, budget, session"| asked[("PostgreSQL<br/>the runs asked for")]
+    asked -->|"claim"| runner["runner"]
     runner -->|"fetch before each run"| mirrors[("mirrors")]
     broker["broker"]
   end
@@ -40,12 +41,12 @@ flowchart TB
 ## Runner
 
 Where an agent runs: it prepares a workspace at the ticket's base commit, starts the
-engine in it, and reports the runs still alive (`list_active`) so a restarted scheduler reattaches
-to them instead of starting them again. When the engine ends, the runner writes the run's manifest
+engine in it, and records in the [runs asked for](/architecture/components/#the-runs-asked-for)
+that it started, then that it ended. When the engine ends, the runner writes the run's manifest
 to the artifact store, with the bundle of the commits on top of the base commit after a `done`:
 the scheduler reads a run's result there. The manifest is written before `start` returns and
-names the run's session as soon as the engine reports it; a run stays in `list_active` until its
-final manifest is written. A stop, on a cancel, a spent budget or Fournil shutting down, can
+names the run's session as soon as the engine reports it; a run is recorded as ended only
+once its final manifest is written. A stop, on a cancel, a spent budget or Fournil shutting down, can
 land before the runner has read all the engine printed: once the engine is killed, the runner reads
 what is left of its output, for a second at most, so that the run keeps the session named there, when the engine's state holds it.
 Only the author works on a branch, `fournil/<issue>`; the spec check

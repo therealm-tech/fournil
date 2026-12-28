@@ -226,7 +226,7 @@ impl Fixture {
         let id = RunId(run.into());
         runner.start(self.spec(run)).await.unwrap();
         tokio::time::timeout(Duration::from_mins(3), async {
-            while runner.list_active().await.unwrap().contains(&id) {
+            while runner.active().contains(&id) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
         })

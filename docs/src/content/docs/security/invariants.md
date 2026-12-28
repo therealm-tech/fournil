@@ -92,8 +92,12 @@ whatever the test suite says.
 - **No component starts on a schema its build does not expect**: the commands that connect as a
   component refuse to start until `fournil migrate` has applied every migration of their build, and
   none other.
-- **No run starts without the instance lock**: the runner refuses a start while the lock is
-  lost, even in the middle of a tick.
+- **No run is asked for without the instance lock**: the start is refused while the lock is lost, even
+  in the middle of a tick, and the instance that takes the lock over ends every run asked for
+  before it.
+- **What a run starts from is readable by its runner alone.** Its git tokens and its gateway token
+  cross the database sealed, for that run, its workspace and its ticket, to a key the database never
+  holds, and are erased from the row once a runner claims it.
 - **Only the loop of `fournil standalone` opens a model credential or a forge connection's
   token.** The web UI, served by `fournil ui` or by `fournil standalone`, seals one to the public
   key and is given no private key; the private key never enters the database.

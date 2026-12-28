@@ -148,7 +148,7 @@ pub enum ModelAccess {
 }
 
 /// How a run's engine speaks to its model, behind the gateway: nothing of the credential.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ModelApi {
     Anthropic,
     /// Anthropic's, as a Claude subscription is served.
@@ -197,7 +197,7 @@ impl RunModel {
 }
 
 /// The model a run works with, reached with the run's own token: no credential of its provider.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LeasedModel {
     /// As its provider names it, a thinking level such as `:high` possibly after it.
     pub id: Model,
@@ -227,15 +227,16 @@ pub struct Allotment {
 }
 
 /// How to reach a repository with git, on the operator side only: it never enters a sandbox.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitRemote {
     pub url: String,
     pub username: String,
+    #[serde(skip, default = "Secret::left_out")]
     pub token: Secret,
 }
 
 /// The ticket's repository, which the run works in and whose commits it bundles.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetSpec {
     pub repo: RepoRef,
     pub remote: GitRemote,
@@ -248,7 +249,7 @@ pub struct TargetSpec {
 /// A repository the agent may read: another managed repository of the project, or its
 /// context. The runner updates its mirror to `head` before the run and lists it in the
 /// workspace's catalogue.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorSpec {
     pub repo: RepoRef,
     pub remote: GitRemote,
@@ -259,7 +260,7 @@ pub struct MirrorSpec {
 
 /// The workspace a run starts in. Its skills, `AGENTS.md` and `mise.toml` come from the
 /// target alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkspaceSpec {
     pub target: TargetSpec,
     pub mirrors: Vec<MirrorSpec>,
@@ -313,7 +314,7 @@ pub enum RunInput {
 }
 
 /// Everything a runner needs to start a run.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunSpec {
     pub run: RunId,
     pub ticket: TicketId,
@@ -330,6 +331,18 @@ pub struct RunSpec {
     /// The project whose broker the run may use: set for an author run of a project that has
     /// one.
     pub broker_project: Option<String>,
+}
+
+impl RunSpec {
+    /// Every credential the spec holds, which its serialized form leaves out: whoever keeps one
+    /// seals them, then puts them back in this order.
+    pub fn secrets_mut(&mut self) -> Vec<&mut Secret> {
+        let WorkspaceSpec { target, mirrors } = &mut self.workspace;
+        [&mut self.model.gateway.token, &mut target.remote.token]
+            .into_iter()
+            .chain(mirrors.iter_mut().map(|mirror| &mut mirror.remote.token))
+            .collect()
+    }
 }
 
 /// The commits an author run produced, as a git bundle in the artifact store.

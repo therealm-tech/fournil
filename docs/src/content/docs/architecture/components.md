@@ -20,7 +20,8 @@ flowchart TB
   forge["forges"] -->|"poll, conditional requests"| puller["puller"]
   puller -->|"snapshot"| db[("PostgreSQL")]
   db -->|"snapshot"| scheduler["scheduler"]
-  scheduler -->|"start, resume, cancel"| runner["runner"]
+  scheduler -->|"start, resume, cancel"| runs[("runs asked for")]
+  runs -->|"claim, stand"| runner["runner"]
   scheduler -->|"command"| queue[("publisher's queue")]
   queue -->|"report"| scheduler
   queue <-->|"command, report"| publisher
@@ -53,11 +54,14 @@ sequenceDiagram
   Pu->>D: snapshot, dated when the pass started
   D-->>S: notification
   S->>D: read a snapshot started after its last tick
-  S->>R: list the runs still alive
+  S->>D: read how the runs asked for stand
   S->>F: set each ticket's next label
-  S->>R: start, resume or cancel runs
+  S->>D: ask for a run, or for the end of one
   S->>D: file a command: publish, post a verdict, merge
   S->>L: append what it did
+  D-->>R: notification
+  R->>R: start the run, or stop it
+  R->>D: started, ended
   D-->>P: notification
   P->>F: push, comment, turn auto-merge on or off
   P->>D: report
@@ -101,10 +105,11 @@ transition of each ticket and performs it, within the concurrency limit of each 
 one scheduler is active at a time: the one whose `fournil standalone` holds the [instance
 lock](#the-instance-lock). It keeps no ticket's state of its own: each tick, that state is the ticket's label,
 its runs are the manifests in the artifact store since the ticket was last set `ready`, and the runs
-alive are the runner's. It starts the author's runs and the [reviewer's](#reviewer), asks the
+alive are those [asked of the runner](#the-runs-asked-for) and not ended. It asks for the author's runs
+and the [reviewer's](#reviewer) there, asks the
 publisher [through a queue](#the-publishers-queue), and records what it does in the event log, which the notifier reads from. A run's end and cost go there
-too: the scheduler reports them from the run's manifest once the runner no longer lists the run, for
-every run of each ticket it advances and for a run it cancels.
+too: the scheduler reports them from the run's manifest once the run ended, whether it still works on
+the ticket or not.
 
 A tick starts as soon as a snapshot is kept, and after `timing.poll_interval` without one: it then
 moves no ticket, but still counts what the runs that ended spent, and stops those of a spent day. The
@@ -113,6 +118,27 @@ after the scheduler's last tick on a snapshot ended. An earlier one may show a t
 that tick moved it, and the scheduler would take the same step again. For the same reason, a
 scheduler that starts, or that lost the [instance lock](#the-instance-lock) and holds it again, waits
 for a pass that starts after that. Both dates come from the database's clock, the one both read.
+
+### The runs asked for
+
+The scheduler never calls the runner. It files each run it wants as a row of `runs`, and the runner's
+own loop claims it: the oldest first, with `SELECT … FOR UPDATE SKIP LOCKED`, four starting at once.
+The runner then records there that the run started, that it ended, or why it never started.
+
+- **What a run starts from is sealed.** The row carries the run's whole specification, its git tokens
+  and its gateway token included, sealed to the runner's public key for that run, its workspace and
+  its ticket. The claim erases it, and so does whatever ends the run before that. `fournil standalone`
+  draws the key pair at start-up and keeps it in memory: there is nothing to configure.
+- **A ticket has one run at a time**, which a unique index enforces. A run that is asked for counts as
+  going before it starts, and its ticket waits until it does.
+- **A cancel is a mark on the row.** A run no runner claimed ends at once. The runner stops the others
+  as soon as it is notified, or within five seconds, and the scheduler sees the end at a later tick.
+- **A run that did not start is asked for again** at the next tick, and the logs say why it did not.
+- **The scheduler logs `run.started` once the engine runs, and deletes the row once it reported the
+  run's end.** What a run used is counted before that.
+- **The instance that holds the [lock](#the-instance-lock) ends the runs of every other one** before
+  each tick: the public key of a row tells whose it is. The instance that asked for
+  them is gone, or lost the lock; if it is still up, its runner finds them ended there and stops them.
 
 ## Publisher
 
@@ -171,7 +197,7 @@ change request waits for the next day's budget.
 
 ## Reviewer
 
-A run of the reviewer role, which the scheduler starts through the runner once CI is green, in a fresh
+A run of the reviewer role, which the scheduler asks the runner for once CI is green, in a fresh
 session sharing nothing with the author's, with read-only tools, in a workspace at the head of the
 base branch, with the diff the publisher read as input. The scheduler reads its verdict in the run's
 manifest, and the publisher posts it.
@@ -248,7 +274,7 @@ publisher` as the publisher. The UI writes the accounts, the workspaces, their p
 connections and profiles, and requests the purges of a deleted workspace; the scheduler reads the
 workspaces, their models and budgets, seals a credential again to the current public key, records
 what a forge says of a connection's credential and the alerts it sent for stuck tickets, marks a
-purge done, files and deletes the publisher's commands, keeps what the puller, which runs beside it, read of each ticket, for the UI to show,
+purge done, files and deletes the publisher's commands and the runs asked for, whose progress the runner records as the same role, keeps what the puller, which runs beside it, read of each ticket, for the UI to show,
 and opens and closes the runs' leases, whose counts the gateway keeps. As the scheduler's role
 too, the runner writes the [artifact store](/architecture/runs/#artifact-store) and the purger erases runs from it; the UI's role reads the manifests and the
 transcripts, never the bundles. In `fournil standalone`, the
@@ -283,6 +309,7 @@ reach the schema's version alone:
 | `observation_passes` | SELECT | SELECT, INSERT, UPDATE | | | |
 | `repository_snapshots` | | SELECT, INSERT, DELETE | | | |
 | `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | |
+| `runs` | | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, ended_at, failure) | | | |
 | `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | |
 | `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | |
 | `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | |
@@ -294,7 +321,7 @@ reach the schema's version alone:
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the
-schema is granted to no component. The tests of the UI, of the scheduler and of the publisher's queue reach the
+schema is granted to no component. The tests of the UI, of the scheduler, of the runs asked for and of the publisher's queue reach the
 database as their component's role, so a query outside its grants fails there as it would in production.
 
 ## The instance lock
@@ -310,7 +337,7 @@ stateDiagram-v2
   held --> lost : a check fails or takes over five seconds
   lost --> held : a new connection takes the lock again
   note right of lost
-    no tick and no run starts;
+    no tick starts and no run is asked for;
     runs already going go on
   end note
 ```
@@ -321,10 +348,11 @@ session, so it lasts exactly as long as the connection: an instance that crashes
 network loses it once the server ends its session, and the next instance needs no cleanup. A second
 `fournil standalone` on the same database finds the lock taken and refuses to start. A task checks
 the connection every second; a check that fails, or takes longer than five seconds, marks the lock
-lost. From then on the runner starts no run, and neither loop starts a pass or a tick; those under way
-finish, their starts refused. Runs already going are not stopped. The task opens a new connection
+lost. From then on neither loop starts a pass or a tick; those under way
+finish, and the runs they ask for are refused. Runs already going or asked for go on, until another
+instance takes the lock and [ends them](#the-runs-asked-for). The task opens a new connection
 every second until one takes the lock again, which another instance may hold in the meantime, and
-the ticks and the starts resume once it does.
+the ticks resume once it does.
 
 ## MCP server (`fournil mcp`)
 

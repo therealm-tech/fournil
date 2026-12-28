@@ -20,7 +20,7 @@ use domain::budget::{Budget, Usage};
 use domain::command::Command;
 use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
 use domain::event::{
-    DailyBudgetExceeded, EventKind, NewEvent, RunEnded, Source, Spending, TicketMoved,
+    DailyBudgetExceeded, EventKind, NewEvent, RunEnded, Source, Spending, TicketMoved, role_name,
     ticket_version,
 };
 use domain::lifecycle::{InvalidTransition, Next, Trigger};
@@ -30,13 +30,12 @@ use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, Repositories, Tickets};
 use domain::ports::gateway::{ModelLeases, Opening, SharedDay};
-use domain::ports::runner::Runner;
+use domain::ports::runner::{FiledRun, Runs};
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel, Usd};
 use domain::ticket::{TicketId, TicketState};
 use domain::workspace::{Directory, Stay, Workspace};
-use futures_util::future::join_all;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
@@ -47,7 +46,7 @@ use crate::ports::{Publisher, StuckAlerts, Unavailable, Workspaces};
 /// Everything the scheduler reads and acts through.
 pub struct Ports<F, R, A, L, P, W, S, G> {
     pub forge: F,
-    pub runner: R,
+    pub runs: R,
     pub artifacts: A,
     pub events: L,
     pub publisher: P,
@@ -94,6 +93,10 @@ struct Tick<'s> {
     directory: &'s Directory,
     now: jiff::Timestamp,
     active: BTreeSet<RunId>,
+    /// The tickets whose run was asked for and has not started, so has no manifest yet.
+    starting: BTreeSet<TicketId>,
+    /// The runs asked to stop already.
+    cancelling: BTreeSet<RunId>,
     /// The plan of the ticket being advanced, resolved before its step.
     plan: Option<Plan<'s>>,
     /// What the runs started since midnight, UTC, spent of each budget, read once a daily
@@ -110,6 +113,30 @@ struct Tick<'s> {
 }
 
 impl<'s> Tick<'s> {
+    fn new(snapshot: &'s Snapshot, directory: &'s Directory, filed: &[FiledRun]) -> Self {
+        let going = || filed.iter().filter(|filed| !filed.ended);
+        Self {
+            snapshot,
+            directory,
+            now: snapshot.taken_at,
+            active: going().map(|filed| filed.run.clone()).collect(),
+            starting: going()
+                .filter(|filed| filed.started_at.is_none())
+                .map(|filed| filed.ticket.clone())
+                .collect(),
+            cancelling: going()
+                .filter(|filed| filed.cancelling)
+                .map(|filed| filed.run.clone())
+                .collect(),
+            plan: None,
+            today: None,
+            models: BTreeMap::new(),
+            running: BTreeMap::new(),
+            projects: BTreeMap::new(),
+            asked: Vec::new(),
+        }
+    }
+
     fn plan(&self) -> Plan<'s> {
         self.plan.expect("a ticket is advanced under its plan")
     }
@@ -122,6 +149,31 @@ impl<'s> Tick<'s> {
             .get(repo)
             .expect("only the tickets of a held repository are advanced")
     }
+}
+
+/// How many of `tickets` each repository has in `running`. One whose author goes on from a reply
+/// counts too: its label moves only once the run has started.
+fn running(tickets: &[&TicketObservation], filed: &[FiledRun]) -> BTreeMap<RepoRef, u32> {
+    let answered = |ticket: &TicketId| {
+        filed.iter().any(|filed| {
+            !filed.ended
+                && filed.ticket == *ticket
+                && filed.announcement.role == role_name(Role::Author)
+        })
+    };
+    let mut running = BTreeMap::new();
+    for ticket in tickets {
+        let id = &ticket.issue.ticket;
+        let counts = match ticket.issue.state {
+            TicketState::Running => true,
+            TicketState::WaitingUser => answered(id),
+            _ => false,
+        };
+        if counts {
+            *running.entry(id.repo.clone()).or_default() += 1;
+        }
+    }
+    running
 }
 
 /// Why a run cannot start now.
@@ -153,7 +205,7 @@ pub struct Scheduler<F, R, A, L, P, W, S, G> {
 impl<F, R, A, L, P, W, S, G> Scheduler<F, R, A, L, P, W, S, G>
 where
     F: Tickets + ChangeRequests + Repositories,
-    R: Runner,
+    R: Runs,
     A: ArtifactStore,
     L: EventLog,
     P: Publisher,
@@ -176,10 +228,10 @@ where
     /// waited on, a run that died with it is resumed, and a publication is done again.
     pub async fn tick(&mut self, snapshot: &Snapshot) {
         self.memory.moves.clear();
-        let active = match self.ports.runner.list_active().await {
-            Ok(active) => active.into_iter().collect(),
+        let filed_runs = match self.ports.runs.list().await {
+            Ok(filed) => filed,
             Err(error) => {
-                warn!(%error, "cannot list the active runs, skipping this tick");
+                warn!(%error, "cannot list the runs, skipping this tick");
                 return;
             }
         };
@@ -190,20 +242,10 @@ where
                 return;
             }
         };
-        let mut tick = Tick {
-            snapshot,
-            directory: &directory,
-            now: snapshot.taken_at,
-            active,
-            plan: None,
-            today: None,
-            models: BTreeMap::new(),
-            running: BTreeMap::new(),
-            projects: BTreeMap::new(),
-            asked: Vec::new(),
-        };
+        let mut tick = Tick::new(snapshot, &directory, &filed_runs);
+        self.announce(&filed_runs).await;
         let unsettled = self.settle_leases(&tick).await;
-        self.cancel_untracked(&tick).await;
+        self.cancel_untracked(&tick, &filed_runs).await;
         self.cancel_capped(&mut tick).await;
         let unsettled = match unsettled {
             Ok(unsettled) => unsettled,
@@ -212,6 +254,7 @@ where
                 return;
             }
         };
+        self.close_runs(&tick, &filed_runs, &unsettled).await;
         self.report_idle(&directory, snapshot);
         let filed = match self.ports.publisher.tickets().await {
             Ok(filed) => filed,
@@ -227,17 +270,14 @@ where
             .filter(|t| workable(&directory, &t.issue.ticket.repo).is_some() && self.eligible(t))
             .collect();
         tickets.sort_by_key(|t| (t.issue.ready_at, &t.issue.ticket));
-        for ticket in &tickets {
-            if ticket.issue.state == TicketState::Running {
-                *tick
-                    .running
-                    .entry(ticket.issue.ticket.repo.clone())
-                    .or_default() += 1;
-            }
-        }
+        tick.running = running(&tickets, &filed_runs);
         for ticket in tickets {
             if unsettled.contains(&ticket.issue.ticket) {
                 warn!(ticket = %ticket.issue.ticket, "cannot count all the ticket used, leaving it for the next tick");
+                continue;
+            }
+            if tick.starting.contains(&ticket.issue.ticket) {
+                debug!(ticket = %ticket.issue.ticket, "the ticket's run is starting, leaving it for the next tick");
                 continue;
             }
             let advanced = self.advance(&mut tick, ticket).await;
@@ -343,30 +383,72 @@ where
         }
     }
 
-    /// Removing the `fournil::*` label, or closing the issue, cancels the ticket's run.
-    async fn cancel_untracked(&mut self, tick: &Tick<'_>) {
-        for run in &tick.active {
-            let manifest = match self.ports.artifacts.manifest(run).await {
-                Ok(Some(manifest)) => manifest,
-                Ok(None) => continue,
+    /// Logs the start of each run whose engine runs, once: one that never started has none.
+    async fn announce(&self, filed: &[FiledRun]) {
+        for run in filed.iter().filter(|filed| !filed.announced) {
+            let Some(started_at) = run.started_at else {
+                continue;
+            };
+            let kind = run.announcement.clone();
+            let event = NewEvent::new(Source::Scheduler, started_at, &run.cause, kind);
+            if self.append(&event).await
+                && let Err(error) = self.ports.runs.announced(&run.run).await
+            {
+                warn!(run = %run.run, %error, "cannot record that the run's start is logged");
+            }
+        }
+    }
+
+    /// Reports how each run that is over ended, even one whose ticket is no longer tracked, then
+    /// forgets it. One whose usage or manifest cannot be read yet waits for the next tick.
+    async fn close_runs(
+        &mut self,
+        tick: &Tick<'_>,
+        filed: &[FiledRun],
+        unsettled: &BTreeSet<TicketId>,
+    ) {
+        for filed in filed.iter().filter(|filed| filed.ended) {
+            let run = &filed.run;
+            if unsettled.contains(&filed.ticket) {
+                continue;
+            }
+            if let Some(failure) = &filed.failure {
+                warn!(ticket = %filed.ticket, %run, failure, "the run did not start");
+            }
+            match self.ports.artifacts.manifest(run).await {
+                Ok(Some(manifest)) => {
+                    self.report_ends(tick, &[manifest]).await;
+                    let reported = self.memory.reported_ends.get(&filed.ticket);
+                    if !reported.is_some_and(|reported| reported.contains(run)) {
+                        continue;
+                    }
+                }
+                Ok(None) => {}
                 Err(error) => {
                     warn!(%run, %error, "cannot read the run's manifest");
                     continue;
                 }
-            };
-            let ticket = &manifest.ticket;
+            }
+            if let Err(error) = self.ports.runs.forget(run).await {
+                warn!(%run, %error, "cannot forget the run, trying again at the next tick");
+            }
+        }
+    }
+
+    /// Removing the `fournil::*` label, or closing the issue, cancels the ticket's run.
+    async fn cancel_untracked(&mut self, tick: &Tick<'_>, filed: &[FiledRun]) {
+        for filed in filed
+            .iter()
+            .filter(|filed| !filed.ended && !filed.cancelling)
+        {
+            let FiledRun { run, ticket, .. } = filed;
             if !tick.snapshot.observed(&ticket.repo) || tick.snapshot.tracks(ticket) {
                 continue;
             }
             info!(%ticket, %run, "the ticket is no longer tracked, cancelling its run");
-            if let Err(error) = self.ports.runner.cancel(run).await {
+            if let Err(error) = self.ports.runs.cancel(run).await {
                 warn!(%ticket, %run, %error, "cannot cancel the run");
                 continue;
-            }
-            match self.ports.artifacts.manifest(run).await {
-                Ok(Some(cancelled)) => self.report_ends(tick, &[cancelled]).await,
-                Ok(None) => {}
-                Err(error) => warn!(%run, %error, "cannot read the cancelled run's manifest"),
             }
             if let Some((from, _)) = self.memory.entered.remove(ticket) {
                 let version = self.version(tick, ticket);
@@ -592,9 +674,11 @@ where
     /// Stops every run counted in a budget whose day is spent: its ticket waits, and goes on
     /// the next day where it stopped.
     async fn cancel_capped(&mut self, tick: &mut Tick<'_>) {
-        let mut capped = Vec::new();
-        for run in tick.active.clone() {
-            let charge = match self.ports.artifacts.manifest(&run).await {
+        for run in &tick.active.clone() {
+            if tick.cancelling.contains(run) {
+                continue;
+            }
+            let charge = match self.ports.artifacts.manifest(run).await {
                 Ok(manifest) => manifest.filter(|m| m.end.is_none()).and_then(|m| m.charge),
                 Err(error) => {
                     warn!(%run, %error, "cannot read the run's manifest");
@@ -614,16 +698,10 @@ where
                 }
             }
             info!(%run, budget = %budget.id, "the budget's day is spent, stopping the run");
-            capped.push(run);
-        }
-        // All at once: a cancel waits for its run to end, while the others go on spending.
-        let runner = &self.ports.runner;
-        join_all(capped.iter().map(|run| async move {
-            if let Err(error) = runner.cancel(run).await {
+            if let Err(error) = self.ports.runs.cancel(run).await {
                 warn!(%run, %error, "cannot cancel the run");
             }
-        }))
-        .await;
+        }
     }
 
     /// The ticket's version once it moves again in this tick.
@@ -635,8 +713,17 @@ where
 
     /// Whether the event is in the log.
     async fn log(&self, tick: &Tick<'_>, kind: impl Into<EventKind>) -> bool {
-        let event = NewEvent::new(Source::Scheduler, tick.now, &tick.snapshot.cause, kind);
-        if let Err(error) = self.ports.events.append(&event).await {
+        self.append(&NewEvent::new(
+            Source::Scheduler,
+            tick.now,
+            &tick.snapshot.cause,
+            kind,
+        ))
+        .await
+    }
+
+    async fn append(&self, event: &NewEvent) -> bool {
+        if let Err(error) = self.ports.events.append(event).await {
             warn!(event_type = event.kind.type_name(), subject = event.kind.subject(), correlation_id = event.cause.correlation_id, %error, "cannot append to the event log");
             return false;
         }

@@ -66,6 +66,11 @@ impl<'a> History<'a> {
         }
     }
 
+    /// The runs before the last, the latest first.
+    pub fn earlier(&self) -> impl Iterator<Item = &'a Manifest> {
+        self.runs.iter().rev().skip(1).copied()
+    }
+
     /// The session the next run of `role` continues: its latest run's, unless another workspace
     /// made that run.
     #[must_use]

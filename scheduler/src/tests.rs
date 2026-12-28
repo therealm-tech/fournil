@@ -7,9 +7,8 @@ use domain::budget::{Budget, Tokens, Usage};
 use domain::command::{Answer, Changes, Command, Publication, Report, UnderReview, Update};
 use domain::config::OperatorConfig;
 use domain::event::{
-    Cause, DailyBudgetExceeded, EventId, EventKind, QuestionsPosted, ReplyReceived, RunEnded,
-    RunStarted, Source, TicketBudgetExceeded, TicketEscalated, TicketMoved, TicketStuck,
-    ticket_version,
+    Cause, DailyBudgetExceeded, EventId, EventKind, QuestionsPosted, RunEnded, RunStarted, Source,
+    TicketBudgetExceeded, TicketEscalated, TicketMoved, TicketStuck, ticket_version,
 };
 use domain::lifecycle::{Next, Trigger};
 use domain::observation::{Dependency, RepositoryObservation, Snapshot, TicketObservation};
@@ -22,7 +21,7 @@ use domain::ports::forge::{
     PullRequestId, PullRequestState, Repositories, RepositoryInfo, Tickets,
 };
 use domain::ports::gateway::{GatewayAccess, Metered, MockModelLeases, Opening, SharedDay};
-use domain::ports::runner::MockRunner;
+use domain::ports::runner::{FiledRun, MockRuns};
 use domain::repo::{ForgeId, RepoRef};
 use domain::run::{
     Bundle, Charge, CommitId, Feedback, GitRemote, Manifest, Model, ModelAccess, RunEnd, RunId,
@@ -71,7 +70,7 @@ mockall::mock! {
 
 type TestScheduler = Scheduler<
     MockForge,
-    MockRunner,
+    MockRuns,
     MockArtifactStore,
     MockEventLog,
     MockPublisher,
@@ -87,6 +86,9 @@ struct Calls {
     comments: Vec<(TicketId, String)>,
     closed: Vec<TicketId>,
     started: Vec<RunSpec>,
+    announcements: Vec<RunStarted>,
+    /// The runs over whose row was deleted.
+    forgotten: Vec<RunId>,
     cancelled: Vec<RunId>,
     events: Vec<EventKind>,
     /// The chain of every event and of every call to the publisher.
@@ -161,6 +163,8 @@ struct World {
     active: Vec<RunId>,
     /// The active runs from the second pass on, when they change.
     active_later: Option<Vec<RunId>>,
+    /// The runs the first pass finds beside the active ones, whatever their state.
+    asked: Vec<FiledRun>,
     publication: Publication,
     /// What each call to update the pull request gives in turn, the last one from then on.
     updates: Vec<Update>,
@@ -453,20 +457,83 @@ fn config() -> OperatorConfig {
     .unwrap()
 }
 
-fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRunner, MockArtifactStore) {
-    let mut runner = MockRunner::new();
+/// `run` as the database holds it once its engine runs and its start is logged.
+fn going(run: &RunId, manifests: &[Manifest]) -> FiledRun {
+    let of = manifests
+        .iter()
+        .find(|m| m.run == *run)
+        .map_or_else(|| ticket(99), |m| m.ticket.clone());
+    FiledRun {
+        run: run.clone(),
+        workspace: workspace_id(),
+        announcement: RunStarted {
+            ticket: (&of).into(),
+            workspace_id: Some(workspace_id()),
+            run_id: run.0.clone(),
+            role: "author".into(),
+            model: "opus".into(),
+            base: "main-head".into(),
+            resumed_session: None,
+            profile: None,
+            budget_id: None,
+            title: None,
+        },
+        ticket: of,
+        cause: Cause::start(),
+        started_at: Some(at(1)),
+        announced: true,
+        cancelling: false,
+        ended: false,
+        failure: None,
+    }
+}
+
+/// Run `run` of ticket `issue`, asked for and not started.
+fn starting(run: &str, issue: u64) -> FiledRun {
+    let filed = going(&RunId(run.into()), &[]);
+    FiledRun {
+        ticket: ticket(issue),
+        started_at: None,
+        announced: false,
+        ..filed
+    }
+}
+
+fn over(filed: FiledRun, failure: Option<&str>) -> FiledRun {
+    FiledRun {
+        ended: true,
+        failure: failure.map(str::to_owned),
+        ..filed
+    }
+}
+
+fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRuns, MockArtifactStore) {
+    let mut runner = MockRuns::new();
     let mut listed = world.active.clone();
     let mut later = world.active_later.clone();
-    runner.expect_list_active().returning(move || {
-        let active = listed.clone();
+    let manifests = world.manifests.clone();
+    let mut asked = world.asked.clone();
+    runner.expect_list().returning(move || {
+        let mut runs: Vec<_> = listed.iter().map(|run| going(run, &manifests)).collect();
+        runs.append(&mut asked);
         if let Some(later) = later.take() {
             listed = later;
         }
-        Box::pin(async move { Ok(active) })
+        Box::pin(async move { Ok(runs) })
+    });
+    runner
+        .expect_announced()
+        .returning(|_| Box::pin(async { Ok(()) }));
+    let c = calls.clone();
+    runner.expect_forget().returning(move |run| {
+        c.lock().unwrap().forgotten.push(run.clone());
+        Box::pin(async { Ok(()) })
     });
     let c = calls.clone();
-    runner.expect_start().returning(move |spec| {
-        c.lock().unwrap().started.push(spec);
+    runner.expect_start().returning(move |spec, started, _| {
+        let mut calls = c.lock().unwrap();
+        calls.started.push(spec.clone());
+        calls.announcements.push(started.clone());
         Box::pin(async { Ok(()) })
     });
     let c = calls.clone();
@@ -533,7 +600,7 @@ fn runs(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockRunner, MockArtifactSt
 }
 
 /// Every call of the ports succeeds, answers from the world, and lands in the shared calls.
-fn ports(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockForge, MockRunner, MockArtifactStore) {
+fn ports(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockForge, MockRuns, MockArtifactStore) {
     let mut forge = MockForge::new();
     let c = calls.clone();
     let mut refused = world.refused_labels;
@@ -830,6 +897,7 @@ impl World {
             manifests: vec![],
             active: vec![],
             active_later: None,
+            asked: vec![],
             publication: Publication::Opened(pull_request(CiStatus::Pending { since: now() })),
             updates: vec![up_to_date("tip")],
             refused_labels: 0,
@@ -879,7 +947,7 @@ impl World {
         let (events, publisher, workspaces) = components(&self, &calls);
         let ports = Ports {
             forge,
-            runner,
+            runs: runner,
             artifacts,
             events,
             publisher,
@@ -1006,7 +1074,7 @@ mod ready {
     }
 
     #[tokio::test]
-    async fn records_the_move_then_the_run_it_started() {
+    async fn records_the_move_and_files_the_run_with_its_announcement() {
         let world = World::new().with(observed(1, TicketState::Ready));
 
         let calls = world.tick().await;
@@ -1014,28 +1082,29 @@ mod ready {
         let run = calls.started_one().run.clone();
         assert_eq!(
             calls.events,
-            [
-                EventKind::from(TicketMoved::new(
-                    &ticket(1),
-                    None,
-                    ticket_version(now(), 1),
-                    TicketState::Ready,
-                    Trigger::SpecCheckStarted,
-                    Next::To(TicketState::SpecCheck),
-                )),
-                EventKind::from(RunStarted {
-                    ticket: (&ticket(1)).into(),
-                    workspace_id: Some(workspace_id()),
-                    run_id: run.0,
-                    role: "spec_check".into(),
-                    model: "haiku".into(),
-                    base: "main-head".into(),
-                    resumed_session: None,
-                    profile: None,
-                    budget_id: Some(budget_id(10.0)),
-                    title: Some("Add a cart".into()),
-                }),
-            ]
+            [EventKind::from(TicketMoved::new(
+                &ticket(1),
+                None,
+                ticket_version(now(), 1),
+                TicketState::Ready,
+                Trigger::SpecCheckStarted,
+                Next::To(TicketState::SpecCheck),
+            ))]
+        );
+        assert_eq!(
+            calls.announcements,
+            [RunStarted {
+                ticket: (&ticket(1)).into(),
+                workspace_id: Some(workspace_id()),
+                run_id: run.0,
+                role: "spec_check".into(),
+                model: "haiku".into(),
+                base: "main-head".into(),
+                resumed_session: None,
+                profile: None,
+                budget_id: Some(budget_id(10.0)),
+                title: Some("Add a cart".into()),
+            }]
         );
     }
 
@@ -1257,7 +1326,7 @@ mod waiting_user {
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.label(), Some(TicketState::SpecCheck));
+        assert_eq!(calls.label(), None);
         let spec = calls.started_one();
         assert_eq!(spec.role, Role::SpecCheck);
         assert_eq!(spec.resume, Some(SessionId("asker-session".into())));
@@ -1267,10 +1336,6 @@ mod waiting_user {
                 replies: vec![reply]
             })
         );
-        assert!(calls.events.iter().any(|e| matches!(
-            e,
-            EventKind::ReplyReceived(ReplyReceived { from, .. }) if from == "ada"
-        )));
     }
 
     #[tokio::test]
@@ -1282,7 +1347,6 @@ mod waiting_user {
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.label(), Some(TicketState::Running));
         assert_eq!(calls.started_one().role, Role::Author);
         assert_eq!(
             calls.started_one().workspace.target.base,
@@ -1355,7 +1419,7 @@ mod waiting_user {
     }
 
     #[tokio::test]
-    async fn moves_the_label_a_crash_left_behind_a_resumed_run() {
+    async fn moves_the_label_once_the_resumed_run_has_started() {
         let resumed = run("resumed", Role::Author, 30, None);
         let world = World::new()
             .with(waiting(vec![]))
@@ -1366,6 +1430,30 @@ mod waiting_user {
 
         assert_eq!(calls.label(), Some(TicketState::Running));
         assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn logs_the_reply_the_resumed_run_answers_and_no_later_one() {
+        let ada = |id, minute| comment(id, account("ada", Access::Read), minute, "In euros.");
+        let world = World::new()
+            .with(waiting(vec![ada(2, 20), ada(3, 40)]))
+            .runs([
+                asked_by(Role::Author),
+                run("resumed", Role::Author, 30, None),
+            ])
+            .alive("resumed");
+
+        let calls = world.tick().await;
+
+        let answered: Vec<_> = calls
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                EventKind::ReplyReceived(reply) => Some((&*reply.run_id, &*reply.from)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answered, [("resumed", "ada")]);
     }
 }
 
@@ -2805,15 +2893,38 @@ mod cancellation {
     }
 
     #[tokio::test]
-    async fn reports_the_end_of_the_run_it_cancelled() {
-        let world = World::new()
-            .runs([run("a1", Role::Author, 1, RunEnd::Cancelled)])
-            .alive("a1");
+    async fn reports_the_end_of_the_run_it_cancelled_then_forgets_it() {
+        let mut world = World::new().runs([run("a1", Role::Author, 1, RunEnd::Cancelled)]);
+        world.asked = vec![over(going(&RunId("a1".into()), &world.manifests), None)];
 
         let calls = world.tick().await;
 
         let ends: Vec<_> = calls.ended().iter().map(|e| e.end.as_str()).collect();
         assert_eq!(ends, ["cancelled"]);
+        assert_eq!(calls.forgotten, [RunId("a1".into())]);
+    }
+
+    #[tokio::test]
+    async fn cancels_the_run_of_an_untracked_ticket_before_it_starts() {
+        let mut world = World::new();
+        world.asked = vec![starting("a1", 1)];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, [RunId("a1".into())]);
+    }
+
+    #[tokio::test]
+    async fn asks_once_for_a_run_to_stop() {
+        let mut world = World::new();
+        world.asked = vec![FiledRun {
+            cancelling: true,
+            ..starting("a1", 1)
+        }];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, []);
     }
 
     #[tokio::test]
@@ -2878,18 +2989,15 @@ mod workspaces {
     }
 
     #[tokio::test]
-    async fn logs_the_profile_a_run_counts_against_when_it_starts() {
+    async fn announces_the_profile_a_run_counts_against() {
         let world = with_fast_profile().with(labelled(queued(), &[label("fast", Access::Triage)]));
 
         let calls = world.tick().await;
 
         let profiles: Vec<_> = calls
-            .events
+            .announcements
             .iter()
-            .filter_map(|e| match e {
-                EventKind::RunStarted(started) => Some(started.profile.as_deref()),
-                _ => None,
-            })
+            .map(|started| started.profile.as_deref())
             .collect();
         assert_eq!(profiles, [Some("fast")]);
     }
@@ -3485,5 +3593,72 @@ mod publisher_queue {
         let calls = world.tick().await;
 
         assert_eq!(calls.kept, [(ticket(1), vec![])]);
+    }
+}
+
+mod run_queue {
+    use super::*;
+
+    #[tokio::test]
+    async fn leaves_alone_a_ticket_whose_run_is_starting() {
+        let mut world = World::new().with(observed(1, TicketState::SpecCheck));
+        world.asked = vec![starting("s1", 1)];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.events, []);
+    }
+
+    #[tokio::test]
+    async fn logs_the_start_of_a_run_once_its_engine_runs() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs([run("a1", Role::Author, 1, None)]);
+        let started = FiledRun {
+            announced: false,
+            ..going(&RunId("a1".into()), &world.manifests)
+        };
+        world.asked = vec![started.clone()];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.events, [EventKind::from(started.announcement)]);
+    }
+
+    #[tokio::test]
+    async fn asks_again_for_a_run_that_did_not_start() {
+        let mut world = World::new().with(observed(1, TicketState::SpecCheck));
+        world.asked = vec![over(starting("s1", 1), Some("the remote hung up"))];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.forgotten, [RunId("s1".into())]);
+        assert_eq!(calls.events, []);
+        assert_eq!(calls.started_one().role, Role::SpecCheck);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_run_whose_usage_it_cannot_count_yet() {
+        let mut world = World::new().runs([failed_run("a1", 1)]);
+        world.asked = vec![over(going(&RunId("a1".into()), &world.manifests), None)];
+        world.left_leases = vec![(RunId("a1".into()), None)];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.forgotten, []);
+        assert_eq!(calls.ended(), [] as [&RunEnded; 0]);
+    }
+
+    #[tokio::test]
+    async fn counts_the_author_who_goes_on_from_a_reply_before_its_label_moves() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::WaitingUser))
+            .with(observed(2, TicketState::Queued));
+        world.asked = vec![starting("a1", 1)];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
     }
 }

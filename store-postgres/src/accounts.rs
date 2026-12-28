@@ -506,7 +506,7 @@ impl Accounts {
         password_hash: &str,
         replace_password: bool,
     ) -> StoreResult<SuperAdminWritten> {
-        let mut tx = self.begin().await?;
+        let mut tx = crate::turns::begin(&self.pool).await?;
         // Replicas that start together would each find no account and create it.
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(SUPER_ADMIN_LOCK)

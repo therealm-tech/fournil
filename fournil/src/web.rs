@@ -155,7 +155,6 @@ mod tests {
         );
     }
 
-    const PASSWORD: &str = "correct horse battery staple";
     const PUBLIC_URL: &str = "https://fournil.acme.example";
 
     /// A replica of `fournil ui` at `address`, on a configuration that names the private key of
@@ -218,7 +217,8 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("admin.password"), PASSWORD).unwrap();
+        let password = uuid::Uuid::now_v7().to_string();
+        std::fs::write(dir.path().join("admin.password"), &password).unwrap();
         std::fs::write(dir.path().join("session.key"), [7; 32]).unwrap();
         let accounts = (
             Accounts::new(as_component(&pool, Component::Ui).await),
@@ -231,7 +231,7 @@ mod tests {
         let ask = async {
             let _stops_both = stop.clone().drop_guard();
             tokio::join!(listens(one), listens(other));
-            let signed_in = log_in(one, PASSWORD).await;
+            let signed_in = log_in(one, &password).await;
             let cookie = signed_in.headers()["set-cookie"].to_str().unwrap();
             let read = reqwest::Client::new()
                 .get(format!("http://{other}/api/v1/workspaces"))
@@ -241,8 +241,9 @@ mod tests {
                 .unwrap()
                 .status();
             let mut logins = Vec::new();
+            let wrong = uuid::Uuid::now_v7().to_string();
             for address in [one, other, one, other, one, other] {
-                logins.push(log_in(address, "not the password").await.status().as_u16());
+                logins.push(log_in(address, &wrong).await.status().as_u16());
             }
             (read, logins)
         };

@@ -37,11 +37,11 @@ async fn age(pool: &PgPool, by: f64) {
 #[sqlx::test]
 async fn refuses_past_the_limit_and_says_when_the_oldest_attempt_leaves(pool: PgPool) {
     let limits = replica(&pool).await;
-    limits.count(&[of(1, 2)], WINDOW).await.unwrap();
+    limits.count(vec![of(1, 2)], WINDOW).await.unwrap();
     age(&pool, 600.0).await;
-    limits.count(&[of(1, 2)], WINDOW).await.unwrap();
+    limits.count(vec![of(1, 2)], WINDOW).await.unwrap();
 
-    let refused = limits.count(&[of(1, 2)], WINDOW).await;
+    let refused = limits.count(vec![of(1, 2)], WINDOW).await;
 
     let Err(CountError::Full(wait)) = refused else {
         panic!("{refused:?}");
@@ -58,7 +58,7 @@ async fn lets_no_more_than_the_limit_through_when_two_replicas_count_at_once(poo
             // Named in another order by each half, which must not have them wait for each other.
             let mut counts = vec![of(1, 5), of(2, 50), of(3, 20)];
             counts.rotate_left(n % 3);
-            tokio::spawn(async move { limits.count(&counts, WINDOW).await })
+            tokio::spawn(async move { limits.count(counts, WINDOW).await })
         })
         .collect();
 
@@ -74,12 +74,79 @@ async fn lets_no_more_than_the_limit_through_when_two_replicas_count_at_once(poo
     assert_eq!(passed, 5);
 }
 
+/// How many connections of the UI wait for a lock.
+async fn waiting(pool: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test]
+async fn keeps_two_connections_at_most_for_attempts_whose_callers_gave_up(pool: PgPool) {
+    let limits = replica(&pool).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_id(&[1; 32]))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    for _ in 0..6 {
+        let attempt = limits.count(vec![of(1, 5)], WINDOW);
+        let given_up = tokio::time::timeout(Duration::from_millis(100), attempt).await;
+        assert!(given_up.is_err(), "{given_up:?}");
+    }
+
+    while waiting(&pool).await < 2 {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(waiting(&pool).await, 2);
+}
+
+#[sqlx::test]
+async fn reads_what_the_last_holder_committed_whatever_the_default_isolation(pool: PgPool) {
+    let options = (*pool.connect_options())
+        .clone()
+        .options([("default_transaction_isolation", "repeatable read")]);
+    let strict = sqlx::postgres::PgPoolOptions::new()
+        .connect_with(options)
+        .await
+        .unwrap();
+
+    let mut tx = turns::begin(&strict).await.unwrap();
+    let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+
+    assert_eq!(isolation, "read committed");
+}
+
+#[sqlx::test]
+async fn counts_again_once_the_transaction_of_a_silent_holder_is_ended(pool: PgPool) {
+    let limits = replica(&pool).await;
+    let mut holder = turns::begin(&pool).await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(lock_id(&[1; 32]))
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let next = limits.count(vec![of(1, 5)], WINDOW).await;
+
+    assert!(next.is_ok(), "{next:?}");
+}
+
 #[sqlx::test]
 async fn adds_to_no_count_when_one_is_full(pool: PgPool) {
     let limits = replica(&pool).await;
-    limits.count(&[of(1, 1)], WINDOW).await.unwrap();
+    limits.count(vec![of(1, 1)], WINDOW).await.unwrap();
 
-    let refused = limits.count(&[of(1, 1), of(2, 1)], WINDOW).await;
+    let refused = limits.count(vec![of(1, 1), of(2, 1)], WINDOW).await;
 
     assert!(matches!(refused, Err(CountError::Full(_))), "{refused:?}");
     assert_eq!(rows(&pool).await, 1);
@@ -88,10 +155,10 @@ async fn adds_to_no_count_when_one_is_full(pool: PgPool) {
 #[sqlx::test]
 async fn lets_an_attempt_through_once_the_window_went_by_and_drops_the_old_ones(pool: PgPool) {
     let limits = replica(&pool).await;
-    limits.count(&[of(1, 1)], WINDOW).await.unwrap();
+    limits.count(vec![of(1, 1)], WINDOW).await.unwrap();
     age(&pool, WINDOW.as_secs_f64()).await;
 
-    let next = limits.count(&[of(1, 1)], WINDOW).await;
+    let next = limits.count(vec![of(1, 1)], WINDOW).await;
 
     assert!(next.is_ok(), "{next:?}");
     assert_eq!(rows(&pool).await, 1);
@@ -100,8 +167,14 @@ async fn lets_an_attempt_through_once_the_window_went_by_and_drops_the_old_ones(
 #[sqlx::test]
 async fn takes_an_attempt_back_and_empties_the_count_it_names_alone(pool: PgPool) {
     let limits = replica(&pool).await;
-    limits.count(&[of(1, 9), of(2, 9)], WINDOW).await.unwrap();
-    let attempt = limits.count(&[of(1, 9), of(2, 9)], WINDOW).await.unwrap();
+    limits
+        .count(vec![of(1, 9), of(2, 9)], WINDOW)
+        .await
+        .unwrap();
+    let attempt = limits
+        .count(vec![of(1, 9), of(2, 9)], WINDOW)
+        .await
+        .unwrap();
 
     limits.take_back(attempt, Some(&[1; 32])).await.unwrap();
 

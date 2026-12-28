@@ -19,7 +19,7 @@ pages it concerns explain the design it follows from.
   there, and a login the UI cannot count is refused.
 - **Someone who floods the login page slows every login down.** A replica counts two logins at once,
   which keeps the rest of its connections for the people signed in, and those for one account take
-  turns across the replicas.
+  turns across the replicas. A login that waits ten seconds for its turn is refused with a 503.
 - **The login limits' digests can be guessed from a copy of the database**: an email or an address
   that failed to sign in is kept as a plain SHA-256, until logins counted after its window erase it.
 - **`fournil standalone` serves the web UI beside the engine's socket.** The UI listens in the

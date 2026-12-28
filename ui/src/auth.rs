@@ -61,6 +61,9 @@ pub const RECHECK: SignedDuration = SignedDuration::from_mins(5);
 pub const LINK_LIFETIME: SignedDuration = SignedDuration::from_hours(7 * 24);
 /// The longest `returnTo` taken.
 const RETURN_TO_LIMIT: usize = 2048;
+/// The signed session cookies of one request looked up, each a read of the database: a browser
+/// sends one, and a request may repeat a revoked one hundreds of times.
+const SESSIONS_READ: usize = 3;
 
 /// Where the UI is served, and which pages may call it.
 #[derive(Debug)]
@@ -276,6 +279,7 @@ pub struct Auth {
     accounts: Accounts,
     providers: Providers,
     limiter: limiter::Limiter,
+    checks: limiter::ProviderChecks,
     config: AuthConfig,
     hasher: Hasher,
     /// Bounds the Argon2 work under way, each taking its own memory: a flood of logins then
@@ -323,6 +327,7 @@ impl Auth {
             site: Site::new(settings.public_url, settings.allowed_origins)?,
             keys,
             limiter: limiter::Limiter::new(accounts.limits()),
+            checks: limiter::ProviderChecks::new(accounts.limits()),
             accounts,
             providers: Providers::new(&config.login_providers, settings.https_only)?,
             config: config.clone(),
@@ -342,6 +347,11 @@ impl Auth {
     #[must_use]
     pub fn accounts(&self) -> &Accounts {
         &self.accounts
+    }
+
+    #[must_use]
+    pub fn checks(&self) -> &limiter::ProviderChecks {
+        &self.checks
     }
 
     #[must_use]
@@ -540,7 +550,8 @@ impl Auth {
         }
         let sessions = cookie::values(headers, self.site.session_scope().name)
             .filter_map(|value| cookie::open::<SessionCookie>(&self.keys.session, value))
-            .filter(|s| s.until > now.as_second());
+            .filter(|s| s.until > now.as_second())
+            .take(SESSIONS_READ);
         for session in sessions {
             let user = self
                 .accounts

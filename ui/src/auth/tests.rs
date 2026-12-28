@@ -667,10 +667,9 @@ async fn replicas(pool: PgPool) -> (Instance, Instance) {
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn counts_failed_logins_across_replicas(pool: PgPool) {
     let (one, other) = replicas(pool).await;
+    let wrong = cookie::random_token(32);
     for ui in [&one, &other, &one, &other, &one] {
-        let answer = Browser::default()
-            .log_in(ui, ROOT, "not the password")
-            .await;
+        let answer = Browser::default().log_in(ui, ROOT, &wrong).await;
         assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
     }
 
@@ -704,6 +703,38 @@ async fn refuses_on_every_replica_a_session_logged_out_of_on_one(pool: PgPool) {
         .await;
 
     assert_eq!(copy.reads(&other).await, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn looks_up_only_the_first_sessions_of_a_request(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let root = ui.auth.accounts.user_by_email(ROOT).await.unwrap().unwrap();
+    let cookie_of = |user: Uuid| {
+        let session = SessionCookie {
+            id: cookie::random_token(32),
+            user,
+            epoch: root.session_epoch,
+            until: Timestamp::now().as_second() + 60,
+        };
+        let value = cookie::seal(&ui.auth.keys.session, &session);
+        format!("{SESSION_COOKIE}={value}")
+    };
+    let after = |dead: usize| {
+        let mut cookies: Vec<_> = (0..dead).map(|_| cookie_of(Uuid::now_v7())).collect();
+        cookies.push(cookie_of(root.id));
+        HeaderMap::from_iter([(
+            axum::http::header::COOKIE,
+            cookies.join("; ").parse().unwrap(),
+        )])
+    };
+    let now = Timestamp::now();
+
+    let read = [
+        ui.auth.caller(&after(SESSIONS_READ - 1), now).await,
+        ui.auth.caller(&after(SESSIONS_READ), now).await,
+    ];
+
+    assert_eq!(read.map(|caller| caller.unwrap().is_some()), [true, false]);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

@@ -93,7 +93,8 @@ A replica holds, beside its role's password in the database:
 - the super admin's password, whose file it reads as it starts and drops once the account is written.
 
 The configuration may name files a replica does not have, such as the private key: it opens none of
-them.
+them. What the configuration itself holds, [`runner.env`](/reference/configuration/) included, is in
+its memory: a secret does not go there.
 
 ## Transcripts and updates
 

@@ -43,8 +43,8 @@ configuration and options:
    is a stranger to the others;
 2. the same `--public-url`, the address of the load balancer;
 3. `--client-ip-header`, the header the load balancer writes the client's address in;
-4. the same `auth.super_admin` password: a replica started with another one replaces it, and drops
-   the super admin's sessions.
+4. the same `auth.super_admin`: a replica started with another password replaces it and drops the
+   super admin's sessions, and one started with another email takes the role from the first.
 
 They need no private key and no forge credential:
 [what a replica holds](/architecture/web-ui/#several-replicas) says which files to mount.

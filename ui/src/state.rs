@@ -91,8 +91,8 @@ impl AppState {
     /// # Errors
     ///
     /// As [`AppState::auth`].
-    pub fn checks(&self) -> Result<ProviderChecks, ApiError> {
-        Ok(ProviderChecks::new(self.auth()?.accounts().limits()))
+    pub fn checks(&self) -> Result<&ProviderChecks, ApiError> {
+        Ok(self.auth()?.checks())
     }
 
     #[must_use]

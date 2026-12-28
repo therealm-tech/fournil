@@ -8,7 +8,6 @@ use std::time::Duration;
 use sha2::{Digest as _, Sha256};
 use store_postgres::accounts::{Digest, StoreResult};
 use store_postgres::limits::{Count, CountError, Limits};
-use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 /// The failures an account takes from one client address within [`WINDOW`] before its logins
@@ -21,9 +20,6 @@ pub const PER_ACCOUNT: u32 = 50;
 /// logins wait.
 pub const PER_ADDRESS: u32 = 20;
 pub const WINDOW: Duration = Duration::from_mins(15);
-/// The logins a replica counts at once, each on a connection of the pool: a flood of them,
-/// which take turns on one account, leaves the others to the rest of the UI.
-const COUNTED_AT_ONCE: usize = 2;
 
 /// What names a count in the database: `kind`, which holds no NUL and keeps the counts apart,
 /// then `parts`, of which the last alone may hold one.
@@ -36,10 +32,11 @@ fn digest(kind: &str, parts: &[&[u8]]) -> Digest {
     hasher.finalize().into()
 }
 
-/// An IPv4 address, or the /64 of an IPv6 one, which one host usually holds whole.
+/// An IPv4 address, also one written as IPv6 as a dual-stack listener does, or the /64 of an
+/// IPv6 one, which one host usually holds whole.
 fn address(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V4(_) => ip,
+    match ip.to_canonical() {
+        v4 @ IpAddr::V4(_) => v4,
         IpAddr::V6(v6) => {
             let mut segments = v6.segments();
             segments[4..].fill(0);
@@ -58,18 +55,12 @@ pub struct Attempt {
 }
 
 #[derive(Debug)]
-pub struct Limiter {
-    limits: Limits,
-    counting: Semaphore,
-}
+pub struct Limiter(Limits);
 
 impl Limiter {
     #[must_use]
     pub fn new(limits: Limits) -> Self {
-        Self {
-            limits,
-            counting: Semaphore::new(COUNTED_AT_ONCE),
-        }
+        Self(limits)
     }
 
     /// Lets a login for `email` from `ip` go ahead, or says how long it must wait. An email of
@@ -103,8 +94,7 @@ impl Limiter {
                 most: PER_ADDRESS,
             });
         }
-        let _permit = self.counting.acquire().await;
-        let id = self.limits.count(&counts, WINDOW).await?;
+        let id = self.0.count(counts, WINDOW).await?;
         Ok(Attempt { id, from_there })
     }
 
@@ -114,7 +104,7 @@ impl Limiter {
     ///
     /// The database's.
     pub async fn succeed(&self, attempt: Attempt) -> StoreResult<()> {
-        self.limits
+        self.0
             .take_back(attempt.id, attempt.from_there.as_ref())
             .await
     }
@@ -165,7 +155,7 @@ impl ProviderChecks {
     /// the database's.
     pub async fn check(&self, account: Uuid, workspace: Uuid) -> Result<(), CountError> {
         self.0
-            .count(&checks(account, workspace), CHECK_WINDOW)
+            .count(checks(account, workspace).into(), CHECK_WINDOW)
             .await
             .map(drop)
     }
@@ -184,7 +174,7 @@ impl ProviderChecks {
             most: CONVERSIONS_PER_INSTANCE,
         };
         self.0
-            .count(&[account, workspace, instance], CHECK_WINDOW)
+            .count(vec![account, workspace, instance], CHECK_WINDOW)
             .await
             .map(drop)
     }
@@ -298,6 +288,25 @@ mod tests {
             .await;
 
         assert_full(&waited);
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn counts_an_ipv4_address_written_as_ipv6_as_itself(pool: PgPool) {
+        let limiter = limiter(&pool).await;
+        for i in 0..PER_ADDRESS {
+            let email = format!("user{i}@acme.example");
+            failed(&limiter, &email, "::ffff:192.0.2.1", 1).await;
+        }
+
+        let same = limiter
+            .attempt("new@acme.example", Some(ip("192.0.2.1")))
+            .await;
+        let other = limiter
+            .attempt("new@acme.example", Some(ip("::ffff:198.51.100.7")))
+            .await;
+
+        assert_full(&same);
+        assert!(other.is_ok(), "{other:?}");
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

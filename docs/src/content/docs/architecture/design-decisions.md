@@ -48,7 +48,7 @@ session table, yet a session is never longer-lived than its account's state: eac
 the account, and the epoch it carries makes "log this person out everywhere" one counter rather
 than a list of sessions to find. The price is a database read per request, which the API's reads
 already outweigh. The same read looks the session up among those logged out of, the one list it
-takes, which holds a session for hours rather than all of them.
+takes: far shorter than all the sessions, and emptied of the expired ones by later logouts.
 
 ## The UI's limits are counted in the database
 

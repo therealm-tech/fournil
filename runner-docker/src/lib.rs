@@ -359,10 +359,11 @@ pub struct Containers {
 }
 
 impl Containers {
-    /// The run containers of `config`'s instance, once two containers started on its network
-    /// prove that it keeps a run off the Docker host, the other runs, the clouds' metadata and
-    /// what `config` forbids; the containers a previous fournil of the instance left are
-    /// removed first. fournil runs on the Docker host, whose addresses it probes as its own.
+    /// The run containers of `config`'s instance, in the newest API version both `docker` and
+    /// its engine know, once two containers started on its network prove that it keeps a run off
+    /// the Docker host, the other runs, the clouds' metadata and what `config` forbids; the
+    /// containers a previous fournil of the instance left are removed first. fournil runs on the
+    /// Docker host, whose addresses it probes as its own.
     ///
     /// # Errors
     ///
@@ -372,6 +373,8 @@ impl Containers {
         docker: Docker,
         config: ContainersConfig,
     ) -> Result<Self, ContainersError> {
+        // bollard never negotiates by itself: an engine older than its version answers 400.
+        let docker = docker.negotiate_version().await?;
         check_image(&docker, &config.image).await?;
         let mut hosts = gateways(&docker, &config.network).await?;
         hosts.extend(host_addresses());

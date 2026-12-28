@@ -5,7 +5,6 @@ use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
 use axum::http::{HeaderMap, StatusCode};
 use domain::config::LoginProviderKind;
-use domain::repo::ForgeKind;
 use jiff::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,24 +26,6 @@ pub struct SessionResponse {
     pub user: Option<UserResponse>,
     /// The login providers, in the order of the configuration.
     pub providers: Vec<ProviderResponse>,
-    /// The forges of the configuration, which the repositories live on.
-    pub forges: Vec<ForgeResponse>,
-}
-
-/// A configured forge.
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct ForgeResponse {
-    pub id: String,
-    pub kind: ForgeKindResponse,
-    pub url: String,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ForgeKindResponse {
-    Github,
-    Gitlab,
 }
 
 /// An account.
@@ -177,24 +158,7 @@ async fn session(
             login_url: auth.site().login_url(&p.id),
         })
         .collect();
-    let forges = state
-        .config()
-        .forges
-        .iter()
-        .map(|(id, forge)| ForgeResponse {
-            id: id.0.clone(),
-            kind: match forge.kind() {
-                ForgeKind::Github => ForgeKindResponse::Github,
-                ForgeKind::Gitlab => ForgeKindResponse::Gitlab,
-            },
-            url: forge.web_url().to_owned(),
-        })
-        .collect();
-    Ok(Json(SessionResponse {
-        user,
-        providers,
-        forges,
-    }))
+    Ok(Json(SessionResponse { user, providers }))
 }
 
 /// Signs in with an email and a password, from a page of the UI only: another site cannot sign
@@ -254,8 +218,8 @@ pub fn routes() -> ApiRouter<AppState> {
             op.tag(TAG_SESSION)
                 .summary("Read the caller's session")
                 .description(
-                    "Answers for anyone, signed in or not: it lists the login providers and the \
-                     forges. A caller with an API token reads the token's account.",
+                    "Answers for anyone, signed in or not: it lists the login providers. \
+                     A caller with an API token reads the token's account.",
                 )
         })
         .post_with(log_in, |op| {

@@ -4,23 +4,26 @@
 use std::future::Future;
 use std::time::Duration;
 
-use domain::config::ForgeConfig;
+use domain::connection::ConnectionKind;
 use domain::event::Ticket;
-use domain::repo::ForgeId;
+use domain::repo::RepoRef;
+use domain::secret::Secret;
 
-/// The sandbox's forge and repository, as fournil's configuration names them.
-pub struct ForgeSection {
-    pub id: ForgeId,
-    pub config: ForgeConfig,
-    pub path: String,
+/// The sandbox's repository, and the connection a workspace reaches it through.
+pub struct Reach {
+    pub repo: RepoRef,
+    pub kind: ConnectionKind,
+    pub url: String,
+    pub app: Option<u64>,
+    pub credential: Secret,
 }
 
-impl ForgeSection {
+impl Reach {
     /// The issue `issue` of the sandbox, as the events name it.
     pub fn ticket(&self, issue: u64) -> Ticket {
         Ticket {
-            forge: self.id.0.clone(),
-            repository: self.path.clone(),
+            forge: self.repo.forge.0.clone(),
+            repository: self.repo.path.clone(),
             issue,
         }
     }
@@ -55,8 +58,8 @@ impl IssueView {
 /// A person with write access to the sandbox, acting through the forge's API with their own
 /// token, never fournil's. Everything it creates is recorded and removed by [`Self::clean_up`].
 pub trait Sandbox: Send + Sync + 'static {
-    /// The forge fournil reaches the sandbox through, its credential written under `secrets`.
-    fn forge(&self, secrets: &std::path::Path) -> ForgeSection;
+    /// How fournil reaches the sandbox.
+    fn reach(&self) -> Reach;
 
     fn create_issue(&self, title: &str, body: &str) -> impl Future<Output = u64> + Send;
 

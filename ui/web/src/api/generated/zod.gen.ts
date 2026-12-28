@@ -151,24 +151,6 @@ export const zForgeConnectionPath = z.object({
 
 export const zForgeKindResponse = z.enum(['github', 'gitlab']);
 
-/**
- * A configured forge.
- */
-export const zForgeResponse = z.object({
-    id: z.string(),
-    kind: zForgeKindResponse,
-    url: z.string()
-});
-
-/**
- * The workspace that holds a repository.
- */
-export const zHolderResponse = z.object({
-    id: z.string(),
-    name: z.string(),
-    slug: z.string()
-});
-
 export const zIdentityPath = z.object({
     identityId: z.uuid()
 });
@@ -180,17 +162,6 @@ export const zIdentityResponse = z.object({
     handle: z.string(),
     id: z.string(),
     providerId: z.string()
-});
-
-/**
- * A repository of the configuration, as an instance admin sees it to attach it.
- */
-export const zInstanceRepositoryResponse = z.object({
-    forgeId: z.string(),
-    id: z.string(),
-    path: z.string(),
-    url: z.string(),
-    workspace: zHolderResponse.nullish()
 });
 
 export const zInstanceRoleResponse = z.union([
@@ -298,16 +269,6 @@ export const zPage19 = z.object({
 /**
  * One page of a collection.
  */
-export const zPage6 = z.object({
-    items: z.array(zInstanceRepositoryResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
-});
-
-/**
- * One page of a collection.
- */
 export const zPage9 = z.object({
     items: z.array(zModelResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -378,7 +339,8 @@ export const zProjectPath = z.object({
 });
 
 /**
- * A project with a repository the workspace holds or held.
+ * A project of the workspace: the repositories whose tickets may depend on one another and
+ * whose agents share facts.
  */
 export const zProjectResponse = z.object({
     budgets: zBudgetsResponse.nullish(),
@@ -427,8 +389,7 @@ export const zPullRequestResponse = z.object({
     url: z.string()
 });
 
-export const zRepositoriesQuery = z.object({
-    projectName: z.string().nullish(),
+export const zReachableRepositoriesQuery = z.object({
     q: z.string().nullish()
 });
 
@@ -437,27 +398,13 @@ export const zRepositoryPath = z.object({
 });
 
 /**
- * A repository fournil manages, which the caller can read.
+ * The settings of a managed repository.
  */
-export const zRepositoryResponse = z.object({
-    activeRuns: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+export const zRepositorySettingsBody = z.object({
+    allowedAuthors: z.array(z.string()).min(1).max(100).nullish(),
     autoMerge: z.boolean(),
-    concurrency: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    forgeId: z.string(),
-    id: z.string(),
-    path: z.string(),
-    projectName: z.string(),
-    url: z.string()
-});
-
-/**
- * One page of a collection.
- */
-export const zPage13 = z.object({
-    items: z.array(zRepositoryResponse),
-    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
-    total: z.int().gte(0)
+    concurrency: z.int().gte(1).lte(100),
+    sensitivePaths: z.array(z.string()).max(100)
 });
 
 export const zRoleResponse = z.enum([
@@ -606,6 +553,7 @@ export const zForgeConnectionResponse = z.object({
     id: z.string(),
     installUrl: z.string().nullish(),
     kind: zForgeConnectionKindResponse,
+    listedAt: zTime.nullish(),
     name: z.string(),
     scopes: z.array(z.string()),
     unusableReason: z.string().nullish(),
@@ -715,7 +663,7 @@ export const zPage2 = z.object({
 /**
  * One page of a collection.
  */
-export const zPage7 = z.object({
+export const zPage6 = z.object({
     items: z.array(zForgeConnectionResponse),
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
@@ -981,13 +929,6 @@ export const zUpdateProfileRequest = z.object({
 });
 
 /**
- * The workspace to hold a repository.
- */
-export const zUpdateRepositoryWorkspaceRequest = z.object({
-    workspaceSlug: z.string()
-});
-
-/**
  * One message of the update stream: the SSE event's name is `kind`, its data the JSON of
  * the rest.
  */
@@ -1023,6 +964,73 @@ export const zUpdatesQuery = z.object({
     runId: z.string().nullish()
 });
 
+export const zUsageResponse = z.union([
+    z.literal('managed'),
+    z.literal('context')
+]);
+
+/**
+ * The repositories to attach, all of them or none.
+ */
+export const zAttachRepositoriesRequest = z.object({
+    connectionId: z.uuid(),
+    paths: z.array(z.string()).min(1).max(100),
+    usage: zUsageResponse
+});
+
+/**
+ * A repository a connection's credential reaches.
+ */
+export const zReachableRepositoryResponse = z.object({
+    administered: z.boolean(),
+    attachedAs: zUsageResponse.nullish(),
+    managedElsewhere: z.boolean(),
+    path: z.string()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zPage7 = z.object({
+    items: z.array(zReachableRepositoryResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
+});
+
+export const zRepositoriesQuery = z.object({
+    connectionId: z.uuid().nullish(),
+    projectName: z.string().nullish(),
+    q: z.string().nullish(),
+    usage: zUsageResponse.nullish()
+});
+
+/**
+ * A repository of the workspace.
+ */
+export const zRepositoryResponse = z.object({
+    activeRuns: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    connectionId: z.string().nullish(),
+    forgeId: z.string(),
+    forgeKind: zForgeKindResponse,
+    id: z.string(),
+    path: z.string(),
+    projectName: z.string(),
+    settings: zRepositorySettingsBody.nullish(),
+    url: z.string(),
+    usage: zUsageResponse
+});
+
+/**
+ * One page of a collection.
+ */
+export const zPage13 = z.object({
+    items: z.array(zRepositoryResponse),
+    page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
+    total: z.int().gte(0)
+});
+
 export const zUserPath = z.object({
     userId: z.uuid()
 });
@@ -1053,7 +1061,6 @@ export const zPage = z.object({
  * Who the caller is, and how people sign in to this instance.
  */
 export const zSessionResponse = z.object({
-    forges: z.array(zForgeResponse),
     providers: z.array(zProviderResponse),
     user: zUserResponse.nullish()
 });
@@ -1401,30 +1408,6 @@ export const zPostApiV1MembershipsBody = zCreateMembershipRequest;
  */
 export const zPostApiV1MembershipsResponse = zWorkspaceResponse;
 
-export const zGetApiV1RepositoriesQuery = z.object({
-    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
-    perPage: z.int().gte(1).lte(100).optional()
-});
-
-/**
- * One page of a collection.
- */
-export const zGetApiV1RepositoriesResponse = zPage6;
-
-/**
- * The workspace to hold a repository.
- */
-export const zPutApiV1RepositoriesByRepositoryIdWorkspaceBody = zUpdateRepositoryWorkspaceRequest;
-
-export const zPutApiV1RepositoriesByRepositoryIdWorkspacePath = z.object({
-    repositoryId: z.string()
-});
-
-/**
- * no content
- */
-export const zPutApiV1RepositoriesByRepositoryIdWorkspaceResponse = z.void();
-
 export const zGetApiV1WorkspacesByWorkspaceSlugForgeConnectionsPath = z.object({
     workspaceSlug: z.string()
 });
@@ -1437,7 +1420,7 @@ export const zGetApiV1WorkspacesByWorkspaceSlugForgeConnectionsQuery = z.object(
 /**
  * One page of a collection.
  */
-export const zGetApiV1WorkspacesByWorkspaceSlugForgeConnectionsResponse = zPage7;
+export const zGetApiV1WorkspacesByWorkspaceSlugForgeConnectionsResponse = zPage6;
 
 export const zPostApiV1WorkspacesByWorkspaceSlugForgeConnectionsBody = zCreateForgeConnectionRequest;
 
@@ -1484,6 +1467,22 @@ export const zPatchApiV1WorkspacesByWorkspaceSlugForgeConnectionsByConnectionIdP
  * A connection, never with its credential.
  */
 export const zPatchApiV1WorkspacesByWorkspaceSlugForgeConnectionsByConnectionIdResponse = zForgeConnectionResponse;
+
+export const zGetApiV1WorkspacesByWorkspaceSlugForgeConnectionsByConnectionIdRepositoriesPath = z.object({
+    workspaceSlug: z.string(),
+    connectionId: z.uuid()
+});
+
+export const zGetApiV1WorkspacesByWorkspaceSlugForgeConnectionsByConnectionIdRepositoriesQuery = z.object({
+    q: z.string().optional(),
+    page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
+    perPage: z.int().gte(1).lte(100).optional()
+});
+
+/**
+ * One page of a collection.
+ */
+export const zGetApiV1WorkspacesByWorkspaceSlugForgeConnectionsByConnectionIdRepositoriesResponse = zPage7;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugModelProvidersPath = z.object({
     workspaceSlug: z.string()
@@ -1702,7 +1701,8 @@ export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNamePath = z.obj
 });
 
 /**
- * A project with a repository the workspace holds or held.
+ * A project of the workspace: the repositories whose tickets may depend on one another and
+ * whose agents share facts.
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugProjectsByProjectNameResponse = zProjectResponse;
 
@@ -1711,8 +1711,10 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesPath = z.object({
 });
 
 export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesQuery = z.object({
+    connectionId: z.uuid().optional(),
     projectName: z.string().optional(),
     q: z.string().optional(),
+    usage: zUsageResponse.optional(),
     page: z.int().gte(1).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }).optional(),
     perPage: z.int().gte(1).lte(100).optional()
 });
@@ -1721,6 +1723,20 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesQuery = z.object({
  * One page of a collection.
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse = zPage13;
+
+/**
+ * The repositories to attach, all of them or none.
+ */
+export const zPostApiV1WorkspacesByWorkspaceSlugRepositoriesBody = zAttachRepositoriesRequest;
+
+export const zPostApiV1WorkspacesByWorkspaceSlugRepositoriesPath = z.object({
+    workspaceSlug: z.string()
+});
+
+/**
+ * no content
+ */
+export const zPostApiV1WorkspacesByWorkspaceSlugRepositoriesResponse = z.void();
 
 export const zDeleteApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdPath = z.object({
     workspaceSlug: z.string(),
@@ -1738,9 +1754,24 @@ export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdPath = 
 });
 
 /**
- * A repository fournil manages, which the caller can read.
+ * A repository of the workspace.
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdResponse = zRepositoryResponse;
+
+/**
+ * The settings of a managed repository.
+ */
+export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdSettingsBody = zRepositorySettingsBody;
+
+export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdSettingsPath = z.object({
+    workspaceSlug: z.string(),
+    repositoryId: z.string()
+});
+
+/**
+ * no content
+ */
+export const zPutApiV1WorkspacesByWorkspaceSlugRepositoriesByRepositoryIdSettingsResponse = z.void();
 
 export const zGetApiV1WorkspacesByWorkspaceSlugTicketsPath = z.object({
     workspaceSlug: z.string()

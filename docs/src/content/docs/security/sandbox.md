@@ -40,7 +40,7 @@ operator shapes the agents' machine without a change to Fournil. Stopping a run 
 group, and so whatever the agent started. When Fournil stops, it stops its children and leaves their
 manifests without an end: the next scheduler resumes their sessions. It keeps a bare cache of every
 repository it fetches; each run gets its own copy, from which the workspace is cloned, and its
-directory is removed once the manifest is written. The fetch reads the operator's credential from
+directory is removed once the manifest is written. The fetch reads the workspace's credential from
 its own environment, through a credential helper given on its command line, so the token is written
 to no git configuration and no command line. Git runs without the configuration of Fournil's
 account, which keeps its credential helpers, signing keys and hooks away from the agent, and commits
@@ -159,8 +159,7 @@ API port, or a cloud's metadata endpoint. Every run pod waits until it reaches n
 anything is copied in, since a CNI applies a policy to a new pod some time after it starts, and
 a pod still reaching one after thirty seconds fails its run; it deletes the run pods and Secrets a previous
 instance left there, since their runs died with it, so a run namespace serves one instance.
-The runner reaches the API with the cluster's service account, or the kubeconfig
-the operator names, and needs no more than the role of the same directory grants in the run
+The runner reaches the API with its pod's service account, and needs no more than the role of the same directory grants in the run
 namespace.
 
 [Docker Compose](/modes/docker-compose/) and

@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use broker::MessageBroker;
-use domain::config::{Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
+use domain::config::{
+    AllowedHosts, Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig,
+};
 use domain::observation::Snapshot;
-use domain::ports::event_log::EventLog;
-use domain::ports::forge::{ChangeRequests, Tickets};
 use engine_pi::{BinaryError, CatalogueError, Pi};
 use gateway::{Gateway, GatewayError, RunLeases};
 use notifier_webhook::WebhookNotifier;
@@ -20,7 +20,7 @@ use runner_local::{HostRunner, LocalRunner, LocalRunnerConfig};
 use scheduler::{Ports, Scheduler};
 use store_postgres::accounts::{Accounts, StoreError};
 use store_postgres::artifacts::PgArtifactStore;
-use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey, SealingKey};
+use store_postgres::credentials::{KeyError, Keyring, OpeningKey, SealingKey};
 use store_postgres::event_log::PgEventLog;
 use store_postgres::runs::SealedRuns;
 use store_postgres::wakeups::Wakeups;
@@ -31,7 +31,8 @@ use tracing::info;
 
 use crate::connections::ConnectionWatch;
 use crate::feed::{Feed, schedule};
-use crate::forges::{Forges, ForgesError};
+use crate::forges::{Forges, keyring};
+use crate::listing::{LOOK_EVERY, Listing};
 use crate::notifications::Notifications;
 use crate::publishing::{self, PublishingError};
 use crate::purge::Purger;
@@ -62,8 +63,6 @@ pub enum StandaloneError {
     Database(#[from] DatabaseError),
     #[error(transparent)]
     Lock(#[from] LockError),
-    #[error(transparent)]
-    Forges(#[from] ForgesError),
     #[error("cannot follow the event log")]
     EventLog(#[source] StoreError),
     #[error(transparent)]
@@ -118,14 +117,13 @@ pub async fn standalone(
     shutdown: CancellationToken,
 ) -> Result<(), StandaloneError> {
     let engine = Pi::start(&config.runner.local.pi.program)?.with_prices(&pricing_env(&config))?;
-    let keyring = keyring(&config)?;
+    let keyring = keyring(&config.model_providers)?;
     let database = Database::connect(&config.database, Component::Scheduler).await?;
     let ui_database = Database::connect(&config.database, Component::Ui).await?;
     let lock = database.lock_instance(Heartbeat::default()).await?;
     let state_dir = &config.state_dir;
     std::fs::create_dir_all(state_dir).map_err(state_dir_error(state_dir))?;
 
-    let forges = Forges::from_config(&config)?;
     // Before the broker, the gateway and the runner start: a UI that cannot listen then stops
     // the factory before its first tick.
     let web = serve_ui(config.clone(), ui_database.accounts(), ui, &shutdown);
@@ -143,13 +141,12 @@ pub async fn standalone(
         connection_check: ui::HttpConnectionCheck::new()
             .map_err(StandaloneError::ConnectionCheck)?,
         engine: engine.clone(),
-        forges,
         artifacts: database.artifacts(),
         events,
     };
     let outcome;
     if let Some(kubernetes) = &config.runner.kubernetes {
-        let client = runner_kubernetes::client(kubernetes.kubeconfig.as_deref()).await?;
+        let client = runner_kubernetes::client()?;
         let pods = Pods::connect(client, pods_config(kubernetes)).await?;
         info!(namespace = %kubernetes.namespace, "starting the runs in pods of their own");
         let service = &kubernetes.gateway;
@@ -196,9 +193,7 @@ pub async fn standalone(
         outcome = Box::pin(started.reconcile(runner, leases)).await;
         stop_server("model gateway", server).await;
     }
-    if let Some(server) = broker_server {
-        stop_server("broker", server).await;
-    }
+    stop_server("broker", broker_server).await;
     stop_server("notifier", notifier).await;
     lock.release().await;
     outcome
@@ -217,7 +212,6 @@ struct Started<'a> {
     connection_check: ui::HttpConnectionCheck,
     /// The engine as fournil's host runs it, which says which models have a price.
     engine: Pi,
-    forges: Forges,
     artifacts: PgArtifactStore,
     events: PgEventLog,
 }
@@ -239,19 +233,17 @@ impl Started<'_> {
             keyring,
             connection_check,
             engine,
-            forges,
             artifacts,
             events,
         } = self;
         runner.discard_left_runs().await;
-        let state_dir = &config.state_dir;
-        let watch = ConnectionWatch::new(
-            database.connections(),
-            keyring.clone(),
-            config.allowed_hosts.clone(),
-            connection_check,
-            events.clone(),
-        );
+        let (state_dir, hosts) = (&config.state_dir, &config.allowed_hosts);
+        let route =
+            |database: &Database| Forges::new(database.clone(), keyring.clone(), hosts.clone());
+        // One each: the puller's routes never change under the scheduler's tick.
+        let (pulling, forges) = (route(database), route(database));
+        let (listing, watch) =
+            connection_loops(database, keyring.as_ref(), hosts, connection_check, &events);
         // The key pair of the runs lives as long as this process, which starts them itself.
         let run_key = OpeningKey::generate();
         let runs = database.runs();
@@ -259,14 +251,12 @@ impl Started<'_> {
         let guarded = ports::Leased::new(asked.clone(), lock.lease());
         // On a pool of its own, which each command holds a connection of while it is done.
         let publisher_database = Database::connect(&config.database, Component::Scheduler).await?;
+        let publishing = route(&publisher_database);
         let commands = database.commands();
-        let mut reports = commands
-            .reported()
-            .await
-            .map_err(StandaloneError::Reports)?;
+        let reports = commands.reported().await;
+        let mut reports = reports.map_err(StandaloneError::Reports)?;
         let purger = Purger::new(
             database.purges(),
-            database.workspaces(),
             guarded.clone(),
             artifacts.clone(),
             runner.clone(),
@@ -278,7 +268,12 @@ impl Started<'_> {
                 artifacts,
                 events: events.clone(),
                 publisher: ports::Leased::new(commands, lock.lease()),
-                workspaces: workspaces::Workspaces::new(database.clone(), keyring, engine),
+                workspaces: workspaces::Workspaces::new(
+                    database.clone(),
+                    forges,
+                    keyring.clone(),
+                    engine,
+                ),
                 stuck_alerts: ports::StuckAlerts(database.stuck_alerts()),
                 leases: ports::Leased::new(leases, lock.lease()),
             },
@@ -289,21 +284,19 @@ impl Started<'_> {
             records: database.observations(),
             snapshots: snapshots.clone(),
         };
-        let mut wakeups = snapshots
-            .wakeups()
-            .await
-            .map_err(StandaloneError::Snapshots)?;
+        let wakeups = snapshots.wakeups().await;
+        let mut wakeups = wakeups.map_err(StandaloneError::Snapshots)?;
         // Before the first pass starts, which the first tick would leave out otherwise.
         let mut feed = Feed::start(snapshots, lock.lease()).await;
-        let mut puller = Puller::new(forges.clone(), events, observations, config);
+        let mut puller = Puller::new(pulling.clone(), events, observations, pulling);
 
         info!(
             state_dir = %state_dir.display(),
             poll_interval = ?config.timing.poll_interval,
-            repositories = config.projects.iter().map(|p| p.repositories.len()).sum::<usize>(),
             "reconciling"
         );
         let interval = config.timing.poll_interval;
+        let lists = keep_listing(&listing, shutdown, lock.lease());
         let pulls = pull(&mut puller, interval, &mut reports, shutdown, lock.lease());
         let ticks = schedule(
             &mut feed,
@@ -321,18 +314,47 @@ impl Started<'_> {
         let publishing_loop = async {
             // A factory that publishes nothing is stopped, like one nobody can see.
             let _stops_the_loops = shutdown.clone().drop_guard();
-            publishing::serve(&publisher_database, forges, state_dir, shutdown).await
+            publishing::serve(&publisher_database, publishing, state_dir, shutdown).await
         };
         let running_loop = async {
             let _stops_the_loops = shutdown.clone().drop_guard();
             running::serve(&runs, &run_key, runner, shutdown).await
         };
-        let (published, ran, (), ()) =
-            Box::pin(async { tokio::join!(publishing_loop, running_loop, pulls, ticks) }).await;
+        let (published, ran, (), (), ()) =
+            Box::pin(async { tokio::join!(publishing_loop, running_loop, lists, pulls, ticks) })
+                .await;
         finished(web).await?;
         ran.map_err(StandaloneError::Runs)?;
         Ok(published?)
     }
+}
+
+/// What asks the forges about the connections themselves: the repositories each reaches, and whether
+/// its credential still works.
+fn connection_loops(
+    database: &Database,
+    keyring: Option<&Keyring>,
+    hosts: &AllowedHosts,
+    check: ui::HttpConnectionCheck,
+    events: &PgEventLog,
+) -> (
+    Listing<ui::HttpConnectionCheck>,
+    ConnectionWatch<ui::HttpConnectionCheck, PgEventLog>,
+) {
+    let listing = Listing::new(
+        database.clone(),
+        keyring.cloned(),
+        hosts.clone(),
+        check.clone(),
+    );
+    let watch = ConnectionWatch::new(
+        database.connections(),
+        keyring.cloned(),
+        hosts.clone(),
+        check,
+        events.clone(),
+    );
+    (listing, watch)
 }
 
 /// Ends the runs another instance left, at each tick rather than at start-up alone: one may have
@@ -343,10 +365,31 @@ async fn give_up_the_others(asked: &SealedRuns) {
     }
 }
 
+/// Lists what the forge connections reach, beside the ticks: a slow forge delays neither.
+async fn keep_listing(
+    listing: &Listing<ui::HttpConnectionCheck>,
+    shutdown: &CancellationToken,
+    mut lease: Lease,
+) {
+    reconcile(
+        shutdown,
+        &mut lease,
+        async || {
+            tokio::select! {
+                biased;
+                () = shutdown.cancelled() => {}
+                () = listing.pass() => {}
+            }
+        },
+        async || tokio::time::sleep(LOOK_EVERY).await,
+    )
+    .await;
+}
+
 /// Reads the forges at once, then `interval` after each pass, or as soon as a ticket waits for it
 /// to go on from what the publisher did, until `shutdown` is cancelled.
-async fn pull<F: Tickets + ChangeRequests, L: EventLog>(
-    puller: &mut Puller<F, L, ports::Observations>,
+async fn pull(
+    puller: &mut Puller<Forges, PgEventLog, ports::Observations, Forges>,
     interval: Duration,
     reports: &mut Wakeups,
     shutdown: &CancellationToken,
@@ -402,32 +445,6 @@ async fn finished(web: WebTask) -> Result<(), StandaloneError> {
     web.await
         .map_err(StandaloneError::WebTask)?
         .map_err(StandaloneError::Ui)
-}
-
-/// The keys the workspaces' model credentials open with, when the operator set a private key.
-fn keyring(config: &OperatorConfig) -> Result<Option<Keyring>, KeyError> {
-    let providers = &config.model_providers;
-    let Some(path) = &providers.private_key_file else {
-        info!(
-            "no `[model_providers] private_key_file`: a run on a provider with a credential cannot start"
-        );
-        return Ok(None);
-    };
-    let previous = providers
-        .previous_private_key_files
-        .iter()
-        .map(|path| OpeningKey::read(path))
-        .collect::<Result<_, _>>()?;
-    let legacy = providers
-        .legacy_key_file
-        .as_deref()
-        .map(LegacyKey::read)
-        .transpose()?;
-    Ok(Some(Keyring::new(
-        OpeningKey::read(path)?,
-        previous,
-        legacy,
-    )))
 }
 
 /// What pi gets to list the prices of its Anthropic models: where to find node, and a
@@ -548,7 +565,7 @@ async fn start_notifier(
     config: &OperatorConfig,
     log: PgEventLog,
 ) -> Result<Server, StandaloneError> {
-    let notifier = WebhookNotifier::load(&config.webhooks, config.forge_directory())?;
+    let notifier = WebhookNotifier::load(&config.webhooks)?;
     let notifications = Notifications::new(log, notifier)
         .await
         .map_err(StandaloneError::EventLog)?;
@@ -561,15 +578,11 @@ async fn start_notifier(
     Ok((stop, task))
 }
 
-/// The broker, and its server when a project turns it on: on the loopback, or where the
-/// runner's runs reach it.
+/// The broker and its server, on the loopback or where the runner's runs reach it.
 async fn start_broker(
     config: &OperatorConfig,
     log: PgEventLog,
-) -> Result<(RunBroker, Option<Server>), StandaloneError> {
-    if !config.projects.iter().any(|p| p.broker) {
-        return Ok((MessageBroker::new(log, ""), None));
-    }
+) -> Result<(RunBroker, Server), StandaloneError> {
     let (listener, url) = match config.runner.broker() {
         Some(endpoint) => broker::bind(endpoint.listen, &endpoint.url).await,
         None => broker::bind_loopback().await,
@@ -579,7 +592,7 @@ async fn start_broker(
     let broker = MessageBroker::new(log, url);
     let stop = CancellationToken::new();
     let server = tokio::spawn(broker::serve(listener, broker.clone(), stop.clone()));
-    Ok((broker, Some((stop, server))))
+    Ok((broker, (stop, server)))
 }
 
 /// Ticks at once, then after each `pause`, while `lease` holds the instance lock: a tick waits
@@ -854,8 +867,6 @@ mod tests {
         let config: OperatorConfig = serde_json::from_value(serde_json::json!({
             "state_dir": dir.path(),
             "database": {"url": "postgres://fournil@localhost/fournil"},
-            "forges": {},
-            "projects": [],
             "model_providers": {"public_key_file": &path},
         }))
         .unwrap();

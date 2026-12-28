@@ -7,10 +7,11 @@ import {
   useUpdateForgeConnection,
 } from "../api/connections";
 import type { ForgeConnectionKind, ForgeConnectionResponse } from "../api/types";
+import { useAttachedRepositories } from "../api/workspaces";
 import { Confirm } from "../components/Confirm";
 import { ModelFailure } from "../components/models";
 import { Empty, Loaded } from "../components/states";
-import { date } from "../format";
+import { date, plural } from "../format";
 import { APP_NAME_MAX, createOnGithub, ORGANIZATION_PATTERN } from "../githubApp";
 import { useWorkspace } from "../workspace";
 
@@ -168,7 +169,7 @@ function KindPicker({
   );
 }
 
-function AddConnection({ onDone }: { onDone: () => void }) {
+export function AddConnection({ onDone }: { onDone: () => void }) {
   const [kind, setKind] = useState<ForgeConnectionKind>("githubApp");
   return (
     <div className="stack-l">
@@ -360,6 +361,9 @@ function ConnectionRow({
   onEdit: () => void;
 }) {
   const remove = useDeleteForgeConnection();
+  const attached = useAttachedRepositories().data?.filter(
+    (repository) => repository.connectionId === connection.id,
+  );
   return (
     <tr>
       <th scope="row">
@@ -398,7 +402,11 @@ function ConnectionRow({
             pending={remove.isPending}
             onConfirm={() => remove.mutate(connection.id)}
           >
-            <p className="meta">Its token goes with it.</p>
+            <p className="meta">
+              {attached && attached.length > 0
+                ? `Detaches ${plural(attached.length, "repository", "repositories")} and cancels their runs.`
+                : "Its token goes with it."}
+            </p>
           </Confirm>
         </span>
       </td>

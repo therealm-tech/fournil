@@ -1,12 +1,9 @@
-//! Workspaces, their members and roles, the links that make someone a member, and the
-//! repositories each one holds. The store keeps the invariants a race could break: the last
-//! owner, the one workspace per repository, and who manages whom, checked under the
-//! workspace's lock with the roles as they stand then.
+//! Workspaces, their members and roles, the links that make someone a member, and their default
+//! project. The store keeps the invariants a race could break: the last owner, and who manages
+//! whom, checked under the workspace's lock with the roles as they stand then.
 
 #[cfg(test)]
 mod tests;
-
-use std::collections::BTreeSet;
 
 use jiff::Timestamp;
 use sqlx::types::time::OffsetDateTime;
@@ -121,26 +118,11 @@ pub struct InvitationPreview {
     pub role: WorkspaceRole,
 }
 
-/// A stay of a repository in a workspace.
+/// The project every repository of a workspace joins.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeldRepository {
-    pub forge: String,
-    pub path: String,
-    pub attached_at: Timestamp,
-    /// `None` while the workspace holds it.
-    pub detached_at: Option<Timestamp>,
-}
-
-/// A repository a workspace holds now.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Holding {
-    pub workspace_id: Uuid,
-    pub workspace_slug: String,
-    pub workspace_name: String,
-    pub forge: String,
-    pub path: String,
-    /// When the workspace's current stay of the repository began.
-    pub attached_at: Timestamp,
+pub struct Project {
+    pub id: Uuid,
+    pub name: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -171,14 +153,6 @@ pub enum JoinError {
     /// The account's membership as it stands: the link stays unused.
     #[error("this account is a member of the workspace already")]
     AlreadyMember(Membership),
-    #[error(transparent)]
-    Store(#[from] StoreError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum AttachError {
-    #[error("another workspace holds this repository")]
-    HeldElsewhere,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -261,26 +235,6 @@ struct CountedInvitationRow {
 }
 
 #[derive(sqlx::FromRow)]
-struct HeldRow {
-    forge: String,
-    #[sqlx(rename = "repository_path")]
-    path: String,
-    attached_at: OffsetDateTime,
-    detached_at: Option<OffsetDateTime>,
-}
-
-#[derive(sqlx::FromRow)]
-struct HoldingRow {
-    workspace_id: Uuid,
-    workspace_slug: String,
-    workspace_name: String,
-    forge: String,
-    #[sqlx(rename = "repository_path")]
-    path: String,
-    attached_at: OffsetDateTime,
-}
-
-#[derive(sqlx::FromRow)]
 struct PreviewRow {
     display_name: String,
     member_role: String,
@@ -309,7 +263,8 @@ impl Workspaces {
         Ok(self.pool.begin().await?)
     }
 
-    /// Creates a workspace with `owner` as its one owner.
+    /// Creates a workspace with `owner` as its one owner, and its default project, named after
+    /// it.
     ///
     /// # Errors
     ///
@@ -343,6 +298,13 @@ impl Workspaces {
             .bind(id)
             .bind(owner)
             .bind(WorkspaceRole::Owner.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(StoreError)?;
+        sqlx::query(include_str!("../queries/workspaces/insert_project.sql"))
+            .bind(Uuid::now_v7())
+            .bind(id)
+            .bind(name)
             .execute(&mut *tx)
             .await
             .map_err(StoreError)?;
@@ -457,6 +419,12 @@ impl Workspaces {
     pub async fn delete(&self, id: Uuid, now: Timestamp) -> StoreResult<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(include_str!("../queries/workspaces/request_purges.sql"))
+            .bind(id)
+            .bind(offset(now))
+            .execute(&mut *tx)
+            .await?;
+        // Its connections go with it, and no repository may stay attached without one.
+        sqlx::query(include_str!("../queries/repositories/detach_all.sql"))
             .bind(id)
             .bind(offset(now))
             .execute(&mut *tx)
@@ -745,128 +713,18 @@ impl Workspaces {
         })
     }
 
-    /// Every stay of a repository in the workspace, past ones included.
+    /// The workspace's default project; `None` for a workspace that is gone.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn repositories(&self, workspace: Uuid) -> StoreResult<Vec<HeldRepository>> {
-        let rows =
-            sqlx::query_as::<_, HeldRow>(include_str!("../queries/workspaces/repositories.sql"))
+    pub async fn default_project(&self, workspace: Uuid) -> StoreResult<Option<Project>> {
+        let row: Option<(Uuid, String)> =
+            sqlx::query_as(include_str!("../queries/workspaces/default_project.sql"))
                 .bind(workspace)
-                .fetch_all(&self.pool)
-                .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| HeldRepository {
-                forge: row.forge,
-                path: row.path,
-                attached_at: timestamp(row.attached_at),
-                detached_at: row.detached_at.map(timestamp),
-            })
-            .collect())
-    }
-
-    /// The forge and path of each repository some workspace holds.
-    ///
-    /// # Errors
-    ///
-    /// The database's.
-    pub async fn held(&self) -> StoreResult<BTreeSet<(String, String)>> {
-        let rows: Vec<(String, String)> =
-            sqlx::query_as(include_str!("../queries/workspaces/held_paths.sql"))
-                .fetch_all(&self.pool)
-                .await?;
-        Ok(rows.into_iter().collect())
-    }
-
-    /// Every repository some workspace holds now, with that workspace's slug and name.
-    ///
-    /// # Errors
-    ///
-    /// The database's.
-    pub async fn holdings(&self) -> StoreResult<Vec<Holding>> {
-        let rows = sqlx::query_as::<_, HoldingRow>(include_str!(
-            "../queries/workspaces/held_repositories.sql"
-        ))
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|row| Holding {
-                workspace_id: row.workspace_id,
-                workspace_slug: row.workspace_slug,
-                workspace_name: row.workspace_name,
-                forge: row.forge,
-                path: row.path,
-                attached_at: timestamp(row.attached_at),
-            })
-            .collect())
-    }
-
-    /// Makes the workspace hold the repository from `now`; holding it already changes nothing.
-    ///
-    /// # Errors
-    ///
-    /// [`AttachError::HeldElsewhere`] while another workspace holds it, or the database's.
-    pub async fn attach(
-        &self,
-        workspace: Uuid,
-        forge: &str,
-        path: &str,
-        now: Timestamp,
-    ) -> Result<(), AttachError> {
-        let holder: Option<Uuid> =
-            sqlx::query_scalar(include_str!("../queries/workspaces/holder.sql"))
-                .bind(forge)
-                .bind(path)
                 .fetch_optional(&self.pool)
-                .await
-                .map_err(StoreError)?;
-        match holder {
-            Some(id) if id == workspace => return Ok(()),
-            Some(_) => return Err(AttachError::HeldElsewhere),
-            None => {}
-        }
-        sqlx::query(include_str!("../queries/workspaces/attach_repository.sql"))
-            .bind(Uuid::now_v7())
-            .bind(workspace)
-            .bind(forge)
-            .bind(path)
-            .bind(offset(now))
-            .execute(&self.pool)
-            .await
-            .map_err(|e| {
-                if violates(&e, "workspace_repositories_held") {
-                    AttachError::HeldElsewhere
-                } else {
-                    StoreError(e).into()
-                }
-            })?;
-        Ok(())
-    }
-
-    /// Ends the workspace's hold on the repository at `now`; its history up to then stays the
-    /// workspace's to read.
-    ///
-    /// # Errors
-    ///
-    /// The database's.
-    pub async fn detach(
-        &self,
-        workspace: Uuid,
-        forge: &str,
-        path: &str,
-        now: Timestamp,
-    ) -> StoreResult<()> {
-        sqlx::query(include_str!("../queries/workspaces/detach_repository.sql"))
-            .bind(workspace)
-            .bind(forge)
-            .bind(path)
-            .bind(offset(now))
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+                .await?;
+        Ok(row.map(|(id, name)| Project { id, name }))
     }
 }
 

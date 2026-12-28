@@ -32,6 +32,7 @@ use tokio::time::MissedTickBehavior;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 use crate::env::BaseEnv;
 pub use crate::env::Env;
@@ -415,14 +416,14 @@ where
         }
     }
 
-    /// Erases the runner's mirror of `repo`, waiting for a fetch of it under way; the next
+    /// Erases the runner's mirror of `repo` for `workspace`, waiting for a fetch of it under way; the next
     /// run on it fetches it whole again.
     ///
     /// # Errors
     ///
     /// A repository whose name cannot be a directory, or a mirror that cannot be removed.
-    pub async fn forget_repository(&self, repo: &RepoRef) -> PortResult<()> {
-        self.inner.shared.forget(repo).await
+    pub async fn forget_repository(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<()> {
+        self.inner.shared.forget(workspace, repo).await
     }
 
     /// Removes the directories of the runs a killed fournil left, their transcripts included. Call
@@ -549,12 +550,15 @@ where
             within_deadline(self.seed(spec, session, &engine_state)).await?;
         }
         let shared = &self.shared;
+        let owner = spec.charge.workspace;
         // Only the author commits; the other roles look at the commit they are given.
         let branch = (spec.role == Role::Author).then(|| spec.ticket.branch());
         let workspace = shared
-            .workspace(run_dir, &spec.workspace.target, branch.as_deref(), false)
+            .workspace(owner, run_dir, &spec.workspace.target, branch.as_deref())
             .await?;
-        let mirrors = shared.mirrors(run_dir, &spec.workspace.mirrors).await?;
+        let mirrors = shared
+            .mirrors(owner, run_dir, &spec.workspace.mirrors)
+            .await?;
         let broker = self.open_broker(spec).await?;
         let layout = shared.layout(
             &spec.run,

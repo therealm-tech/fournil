@@ -1,11 +1,14 @@
 //! Events and settings the tests build their scenarios from.
 
 use domain::repo::RepoRef;
+use domain::repository::{RepositorySettings, Usage};
 use domain::run::Manifest;
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::access::Caller;
 use crate::index::LoggedEvent;
+use crate::view::{Attached, Scope};
 
 /// One document of the log, as the writer appends it.
 pub fn document(id: &str, kind: &str, time: &str, data: &Value) -> Value {
@@ -14,7 +17,7 @@ pub fn document(id: &str, kind: &str, time: &str, data: &Value) -> Value {
         "id": id,
         "source": "/fournil/scheduler",
         "type": format!("tech.therealm.fournil.{kind}"),
-        "subject": "ticket/github:acme/shop#1",
+        "subject": "ticket/github.com:acme/shop#1",
         "time": time,
         "correlationid": "c",
         "causationid": "c",
@@ -27,10 +30,10 @@ pub fn event(id: &str, kind: &str, time: &str, data: &Value) -> LoggedEvent {
     LoggedEvent::parse(document(id, kind, time, data)).unwrap()
 }
 
-/// The `data` of an event about issue `issue` of `repository` on the `github` forge, with
+/// The `data` of an event about issue `issue` of `repository` on GitHub, with
 /// `fields` added.
 pub fn about(repository: &str, issue: u64, fields: &Value) -> Value {
-    let mut data = json!({"forge": "github", "repository": repository, "issue": issue});
+    let mut data = json!({"forge": "github.com", "repository": repository, "issue": issue});
     if let (Some(data), Some(fields)) = (data.as_object_mut(), fields.as_object()) {
         data.extend(fields.clone());
     }
@@ -86,23 +89,32 @@ pub fn unpriced_run_ended(id: &str, run: &str, issue: u64, tokens: u64, time: &s
     )
 }
 
-/// An operator configuration with one project, `shop`, of two GitHub repositories, and one
-/// project, `blog`, of one.
+/// The repositories of the test seats' workspace, `acme/shop`, `acme/billing` and `acme/blog` on
+/// GitHub, managed since ever in its project `shop`.
+pub fn scope() -> Scope {
+    let mut scope = Scope::of(Uuid::nil());
+    "shop".clone_into(&mut scope.project);
+    for (path, concurrency) in [("acme/shop", 2), ("acme/billing", 1), ("acme/blog", 1)] {
+        let repo = RepoRef::new("github.com", path);
+        scope.add(repo.clone(), jiff::Timestamp::MIN, None);
+        scope.attach(
+            repo,
+            Attached {
+                connection: Uuid::nil(),
+                usage: Usage::Managed,
+                settings: RepositorySettings {
+                    concurrency: concurrency.try_into().unwrap(),
+                    ..RepositorySettings::default()
+                },
+            },
+        );
+    }
+    scope
+}
+
+/// An operator configuration.
 pub fn config(state_dir: &std::path::Path) -> domain::config::OperatorConfig {
     serde_json::from_value(json!({
-        "forges": {
-            "github": {"kind": "github", "app_id": 1, "private_key_file": "/k.pem"},
-        },
-        "projects": [
-            {
-                "name": "shop",
-                "repositories": [
-                    {"forge": "github", "path": "acme/shop", "concurrency": 2, "auto_merge": true},
-                    {"forge": "github", "path": "acme/billing"},
-                ],
-            },
-            {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},
-        ],
         "state_dir": state_dir,
         "database": {"url": "postgres://fournil@localhost/fournil"},
     }))
@@ -118,7 +130,7 @@ pub fn manifest(run: &str, session: Option<&str>, mirrors: &[RepoRef]) -> Manife
         .collect();
     serde_json::from_value(json!({
         "run": run,
-        "ticket": {"repo": {"forge": "github", "path": "acme/shop"}, "issue": 1},
+        "ticket": {"repo": {"forge": "github.com", "path": "acme/shop"}, "issue": 1},
         "role": "author",
         "model": "claude-opus-5-5",
         "base": "abc123",
@@ -137,7 +149,7 @@ pub fn manifest(run: &str, session: Option<&str>, mirrors: &[RepoRef]) -> Manife
 pub fn caller() -> Caller {
     Caller {
         user: store_postgres::accounts::User {
-            id: uuid::Uuid::nil(),
+            id: Uuid::nil(),
             email: "ada@acme.example".into(),
             password_hash: None,
             instance_role: None,

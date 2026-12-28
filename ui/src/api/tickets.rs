@@ -316,7 +316,7 @@ fn summary(view: &View<'_>, ticket: &TicketId) -> TicketSummaryResponse {
         repository_id: repository_id(&ticket.repo),
         issue: ticket.issue.0,
         title: view.title_of(ticket).map(Cow::into_owned),
-        url: view.ticket_url(ticket),
+        url: ticket.web_url(),
         state: standing.into(),
         since: since.map(Time),
         pull_request: forge.and_then(|f| f.pull_request(ticket)).map(pull_request),
@@ -373,10 +373,7 @@ async fn list_tickets(
             .into_iter()
             .filter_map(|ticket| {
                 let project = view.project_of(&ticket.repo)?;
-                if query
-                    .project_name
-                    .as_ref()
-                    .is_some_and(|n| *n != project.name)
+                if query.project_name.as_ref().is_some_and(|n| n != project)
                     || repositories
                         .as_ref()
                         .is_some_and(|r| !r.contains(repository_id(&ticket.repo).as_str()))

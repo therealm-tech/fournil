@@ -262,7 +262,7 @@ fn escalated() -> domain::event::NewEvent {
         &Cause::start(),
         TicketEscalated {
             ticket: Ticket {
-                forge: "github".into(),
+                forge: "github.com".into(),
                 repository: "acme/shop".into(),
                 issue: 1,
             },

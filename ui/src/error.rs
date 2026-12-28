@@ -55,8 +55,12 @@ pub enum ApiError {
     SlugTaken,
     #[error("the workspace would have no owner left")]
     LastOwner,
-    #[error("another workspace holds this repository")]
-    HeldElsewhere,
+    /// The repository's path. Never which workspace manages it.
+    #[error("another workspace manages this repository")]
+    HeldElsewhere(String),
+    /// The repository's path.
+    #[error("the workspace has this repository already, for another usage")]
+    OtherUsage(String),
     /// The operator set no `model_providers.public_key_file`.
     #[error("the operator has set no key for credentials")]
     NoCredentialsKey,
@@ -106,7 +110,8 @@ impl ApiError {
             | Self::LastSignInMethod
             | Self::SlugTaken
             | Self::LastOwner
-            | Self::HeldElsewhere
+            | Self::HeldElsewhere(_)
+            | Self::OtherUsage(_)
             | Self::NoCredentialsKey
             | Self::NameTaken
             | Self::ProviderInUse(_)
@@ -141,7 +146,8 @@ impl ApiError {
             Self::Moved(_) => "moved",
             Self::SlugTaken => "slug-taken",
             Self::LastOwner => "last-owner",
-            Self::HeldElsewhere => "held-elsewhere",
+            Self::HeldElsewhere(_) => "held-elsewhere",
+            Self::OtherUsage(_) => "other-usage",
             Self::NoCredentialsKey => "no-credentials-key",
             Self::NameTaken => "name-taken",
             Self::ProviderInUse(_) => "provider-in-use",
@@ -171,7 +177,9 @@ impl ApiError {
                 drop_values(&mut errors);
                 Some(errors.to_string())
             }
-            Self::InvalidBody(detail) => Some(detail.clone()),
+            Self::InvalidBody(detail) | Self::HeldElsewhere(detail) | Self::OtherUsage(detail) => {
+                Some(detail.clone())
+            }
             Self::ProviderInUse(names)
             | Self::BudgetInUse(names)
             | Self::UnpricedProfiles(names)
@@ -265,11 +273,17 @@ impl From<store_postgres::workspaces::MemberError> for ApiError {
     }
 }
 
-impl From<store_postgres::workspaces::AttachError> for ApiError {
-    fn from(error: store_postgres::workspaces::AttachError) -> Self {
+impl From<store_postgres::repositories::AttachError> for ApiError {
+    fn from(error: store_postgres::repositories::AttachError) -> Self {
+        use store_postgres::repositories::AttachError;
         match error {
-            store_postgres::workspaces::AttachError::HeldElsewhere => Self::HeldElsewhere,
-            store_postgres::workspaces::AttachError::Store(error) => error.into(),
+            AttachError::UnknownConnection => Self::NotFound("forge connection".into()),
+            AttachError::Unreachable(_)
+            | AttachError::NotAdministered(_)
+            | AttachError::TooMany => Self::field("paths", error.to_string()),
+            AttachError::HeldElsewhere(path) => Self::HeldElsewhere(path),
+            AttachError::OtherUsage(path) => Self::OtherUsage(path),
+            AttachError::Store(error) => error.into(),
         }
     }
 }

@@ -2,7 +2,6 @@ import type { z } from "zod";
 import type * as schemas from "./generated/zod.gen";
 
 export type SessionResponse = z.infer<typeof schemas.zSessionResponse>;
-export type ForgeResponse = z.infer<typeof schemas.zForgeResponse>;
 export type ProjectResponse = z.infer<typeof schemas.zProjectResponse>;
 export type RepositoryResponse = z.infer<typeof schemas.zRepositoryResponse>;
 export type TicketSummaryResponse = z.infer<typeof schemas.zTicketSummaryResponse>;
@@ -42,7 +41,6 @@ export type MemberResponse = z.infer<typeof schemas.zMemberResponse>;
 export type MembershipPreviewResponse = z.infer<typeof schemas.zMembershipPreviewResponse>;
 export type MemberInvitationResponse = z.infer<typeof schemas.zMemberInvitationResponse>;
 export type CreateMemberInvitationRequest = z.input<typeof schemas.zCreateMemberInvitationRequest>;
-export type InstanceRepositoryResponse = z.infer<typeof schemas.zInstanceRepositoryResponse>;
 
 export type TicketsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugTicketsQuery>;
 export type RunsQuery = z.input<typeof schemas.zGetApiV1WorkspacesByWorkspaceSlugRunsQuery>;
@@ -73,3 +71,7 @@ export type UpdateDefaultsRequest = z.input<typeof schemas.zUpdateDefaultsReques
 export type ProfileResponse = z.infer<typeof schemas.zProfileResponse>;
 export type CreateProfileRequest = z.input<typeof schemas.zCreateProfileRequest>;
 export type UpdateProfileRequest = z.input<typeof schemas.zUpdateProfileRequest>;
+export type ReachableRepositoryResponse = z.infer<typeof schemas.zReachableRepositoryResponse>;
+export type RepositoryUsage = z.infer<typeof schemas.zUsageResponse>;
+export type RepositorySettings = z.infer<typeof schemas.zRepositorySettingsBody>;
+export type AttachRepositoriesRequest = z.input<typeof schemas.zAttachRepositoriesRequest>;

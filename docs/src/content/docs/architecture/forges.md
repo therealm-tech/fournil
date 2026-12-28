@@ -7,28 +7,36 @@ sidebar:
 
 A forge adapter speaks to one GitHub or GitLab instance behind one port shaped by what Fournil does,
 not by either API: list ready issues, set a ticket's state, open a change request, read its CI and
-review status, merge, list repositories. The GitHub adapter authenticates as a GitHub App; the
-GitLab adapter as a bot account with a project or group access token. The operator names each forge;
-every repository is a forge and a path, and the binary routes each call to the adapter of its forge.
+review status, merge, list repositories. An adapter is built from the
+credential of one [forge connection](/workflow/forge-connections/) of a workspace: a GitHub App or a
+fine-grained token for GitHub, an access token for GitLab. A repository is named by its forge's
+address and its path, `github.com:acme/shop`, and every call about it goes through the connection it
+is attached through.
 
 ```mermaid
 flowchart TB
-  subgraph fournil["fournil standalone, fournil mcp"]
-    callers["puller, scheduler, publisher,<br/>MCP server"] -->|"Forge port:<br/>Fournil's verbs"| router["route by the repository's forge"]
+  subgraph fournil["fournil standalone"]
+    callers["puller, scheduler, publisher"] -->|"Forge port:<br/>Fournil's verbs"| router["route by the connection<br/>the repository is attached through"]
+    db[("database:<br/>connections, repositories")] -->|"read before each pass"| router
   end
-  router --> gh["forge-github<br/>GitHub App, installation tokens"]
-  router --> gl["forge-gitlab<br/>access token"]
-  gh -->|"REST, ETag, 304 not counted"| github["GitHub or<br/>GitHub Enterprise Server"]
+  router --> gh["forge-github, one per connection<br/>GitHub App or fine-grained token"]
+  router --> gl["forge-gitlab, one per connection<br/>access token"]
+  gh -->|"REST, ETag, 304 not counted"| github["github.com"]
   gl -->|"REST over https, ETag"| gitlab["GitLab instance"]
 ```
 
-Each forge is a [`[forges.<name>]`](/reference/configuration/#forgesname) section of the
-configuration.
+The puller and the scheduler each read these routes from the database as their pass starts, and keep
+them until it ends: a repository attached or detached, or a token renewed, counts from the next pass,
+without a restart. A connection whose credential does not open, or whose GitLab instance
+[`allowed_hosts`](/reference/configuration/#allowed_hosts) does not name, serves no repository, and
+Fournil logs why. The publisher reads the routes before each command, and keeps them until the
+command ends.
 
 ## GitHub
 
-The GitHub adapter, [forge-github](https://github.com/therealm-tech/fournil/tree/main/forge-github), signs a short-lived JWT with the app's key,
-finds the app's installation on each repository owner, and mints an installation token it renews
+The GitHub adapter, [forge-github](https://github.com/therealm-tech/fournil/tree/main/forge-github), sends a
+fine-grained token as it is; for a GitHub App, it signs a short-lived JWT with the app's key, finds
+the app's installation on each repository owner, and mints an installation token it renews
 five minutes before it expires. Every read carries the `ETag` of its last answer, and GitHub does
 not count a `304 Not Modified` against the rate limit. GitHub has no scoped labels, so the adapter
 keeps a ticket's `fournil::*` label single: it adds the new one before removing the old, since an

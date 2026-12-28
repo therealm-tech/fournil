@@ -15,7 +15,7 @@ import { Cost } from "../components/cost";
 import { LOGO_VIEW_BOX, LogoArt } from "../components/logo";
 import { RepoPicker } from "../components/RepoPicker";
 import { IssueNumber, runPath, ticketPath } from "../components/refs";
-import { RepositoryName } from "../components/repository";
+import { RepositoryName, slots } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
 import { Tile } from "../components/tile";
 import { summarize } from "../events";
@@ -214,14 +214,14 @@ function LaneSlots({ lane }: { lane: Lane }) {
         <span
           className="ovens"
           role="img"
-          aria-label={`${used} of ${lane.repository.concurrency} slots in use`}
+          aria-label={`${used} of ${slots(lane.repository)} slots in use`}
         >
           {ovens.map((oven) => (
             <Oven key={oven.key} lit={oven.lit} />
           ))}
         </span>
         <span className="num" aria-hidden="true">
-          {used}/{lane.repository.concurrency}
+          {used}/{slots(lane.repository)}
         </span>
       </h3>
       {used > 0 && (
@@ -237,7 +237,7 @@ function LaneSlots({ lane }: { lane: Lane }) {
 
 function BuildStage({ flow }: { flow: FlowModel }) {
   const used = flow.lanes.reduce((sum, lane) => sum + lane.running.length, 0);
-  const capacity = flow.lanes.reduce((sum, lane) => sum + lane.repository.concurrency, 0);
+  const capacity = flow.lanes.reduce((sum, lane) => sum + slots(lane.repository), 0);
   return (
     <Stage area="build" number={2} title="Build" count={`${used} / ${capacity} slots`}>
       {flow.lanes.map((lane) => (
@@ -462,7 +462,7 @@ function FlowChart({
 function NowTiles({ flow, tickets }: { flow: FlowModel; tickets: TicketSummaryResponse[] }) {
   const counts = countByGroup(tickets);
   const used = flow.lanes.reduce((sum, lane) => sum + lane.running.length, 0);
-  const capacity = flow.lanes.reduce((sum, lane) => sum + lane.repository.concurrency, 0);
+  const capacity = flow.lanes.reduce((sum, lane) => sum + slots(lane.repository), 0);
   return (
     <dl className="tiles inline" aria-label="Now">
       <Tile label="In flight" value={tickets.length - flow.queue.length} />

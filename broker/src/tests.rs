@@ -66,7 +66,7 @@ fn kinds(recorded: &Recorded) -> Vec<EventKind> {
 
 fn ticket(issue: u64) -> TicketId {
     TicketId {
-        repo: RepoRef::new("github", "acme/shop"),
+        repo: RepoRef::new("github.com", "acme/shop"),
         issue: IssueNumber(issue),
     }
 }
@@ -172,7 +172,7 @@ async fn never_hands_a_run_what_a_run_of_another_workspace_posted_in_the_same_pr
     let elsewhere = Grant {
         workspace: Uuid::from_u128(0xbe),
         ticket: TicketId {
-            repo: RepoRef::new("github", "beta/shop"),
+            repo: RepoRef::new("github.com", "beta/shop"),
             issue: IssueNumber(2),
         },
         ..grant(2, "r2")
@@ -427,6 +427,6 @@ async fn carries_a_broadcast_to_another_run_of_the_project_framed_as_untrusted()
     let inbox = call(&reader, "read_messages", json!({})).await;
 
     assert_eq!(inbox["notice"], server::NOTICE);
-    assert_eq!(inbox["messages"][0]["from"], "github:acme/shop#2");
+    assert_eq!(inbox["messages"][0]["from"], "github.com:acme/shop#2");
     assert_eq!(inbox["messages"][0]["text"], "currency is required");
 }

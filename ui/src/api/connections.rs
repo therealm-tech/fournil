@@ -21,10 +21,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use store_postgres::connections::{Connection, ConnectionError, NewConnection, Replacement};
 use store_postgres::credentials::SealingKey;
+use store_postgres::repositories::Candidate;
 use store_postgres::workspaces::WorkspaceRole;
 use uuid::Uuid;
 use validator::Validate;
 
+use super::repositories::UsageResponse;
 use super::shared::{Page, PageQuery, Time, body};
 use super::workspaces::named;
 use super::{SCHEME_SESSION, TAG_FORGE_CONNECTIONS, from_ui, problem, read};
@@ -92,6 +94,8 @@ pub struct ForgeConnectionResponse {
     /// When fournil last asked the forge about the credential: at its creation, then every
     /// hour.
     pub checked_at: Time,
+    /// When fournil last listed the repositories the credential reaches; absent until it does.
+    pub listed_at: Option<Time>,
     /// Why the forge refused the credential when last asked; absent while it serves.
     pub unusable_reason: Option<String>,
     /// Absent once that account is gone.
@@ -116,6 +120,7 @@ impl ForgeConnectionResponse {
                 .expires_at
                 .and_then(|at| warning_due(at, now, None)),
             checked_at: Time(connection.checked_at),
+            listed_at: connection.listed_at.map(Time),
             unusable_reason: connection.unusable_reason,
             creator_id: connection.created_by.map(|id| id.to_string()),
             created_at: Time(connection.created_at),
@@ -186,6 +191,38 @@ impl std::fmt::Debug for UpdateForgeConnectionRequest {
 #[serde(rename_all = "camelCase")]
 pub struct ForgeConnectionPath {
     pub connection_id: Uuid,
+}
+
+/// A repository a connection's credential reaches.
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReachableRepositoryResponse {
+    /// `owner/name` on GitHub, `group/subgroup/project` on GitLab.
+    pub path: String,
+    /// Whether the credential's account administers it, which managing it takes.
+    pub administered: bool,
+    /// What the workspace attached it for already; absent when it did not.
+    pub attached_as: Option<UsageResponse>,
+    /// Whether another workspace manages it: this one may still attach it as context.
+    pub managed_elsewhere: bool,
+}
+
+impl From<Candidate> for ReachableRepositoryResponse {
+    fn from(candidate: Candidate) -> Self {
+        Self {
+            path: candidate.path,
+            administered: candidate.administered,
+            attached_as: candidate.attached_as.map(Into::into),
+            managed_elsewhere: candidate.managed_elsewhere,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReachableRepositoriesQuery {
+    /// Matches part of the path, case ignored.
+    pub q: Option<String>,
 }
 
 fn key(state: &AppState) -> Result<&SealingKey, ApiError> {
@@ -549,9 +586,10 @@ async fn delete_connection(
 ) -> Result<StatusCode, ApiError> {
     seat.may_change(WorkspaceRole::Admin)?;
     let auth = from_ui(&state, &headers)?;
+    let now = auth.accounts().repositories().now().await?;
     auth.accounts()
         .connections()
-        .delete(seat.workspace.id, path.connection_id)
+        .delete(seat.workspace.id, path.connection_id, now)
         .await?;
     tracing::info!(
         user = %seat.caller.user.id,
@@ -560,6 +598,30 @@ async fn delete_connection(
         "deleted a forge connection"
     );
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_reachable(
+    State(state): State<AppState>,
+    seat: Seat,
+    Path(path): Path<ForgeConnectionPath>,
+    Query(query): Query<ReachableRepositoriesQuery>,
+    Query(page): Query<PageQuery>,
+) -> Result<Json<Page<ReachableRepositoryResponse>>, ApiError> {
+    seat.require(WorkspaceRole::Admin)?;
+    page.validate()?;
+    let candidates = state
+        .auth()?
+        .accounts()
+        .repositories()
+        .candidates(
+            seat.workspace.id,
+            path.connection_id,
+            query.q.as_deref().unwrap_or_default(),
+            page.window(),
+        )
+        .await?
+        .ok_or_else(|| ApiError::NotFound("forge connection".into()))?;
+    Ok(Json(page.answer(candidates, Into::into)))
 }
 
 const CHANGE: &str = "`forbidden` for a member or a viewer, `session-required` for an API \
@@ -648,12 +710,26 @@ pub fn routes() -> ApiRouter<AppState> {
                     op.tag(TAG_FORGE_CONNECTIONS)
                         .summary("Delete a forge connection")
                         .description(
-                            "Owners and admins. Its credential goes with it. 204 for one gone \
-                             already.",
+                            "Owners and admins. Its credential goes with it, and its \
+                             repositories are detached. 204 for one gone already.",
                         )
                         .security_requirement(SCHEME_SESSION)
                         .response::<204, ()>(),
                     CHANGE,
+                )
+            }),
+        )
+        .api_route(
+            "/workspaces/{workspaceSlug}/forge-connections/{connectionId}/repositories",
+            get_with(list_reachable, |op| {
+                read(
+                    op.tag(TAG_FORGE_CONNECTIONS)
+                        .summary("List the repositories a connection reaches")
+                        .description(
+                            "Owners and admins. By path, as the forge listed them at the \
+                             connection's `listedAt`: Fournil lists them again every ten \
+                             minutes, and soon after its credential changes.",
+                        ),
                 )
             }),
         )

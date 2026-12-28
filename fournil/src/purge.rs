@@ -10,29 +10,31 @@ use domain::ports::runner::Runs;
 use domain::repo::RepoRef;
 use domain::run::{Manifest, RunId};
 use store_postgres::purges::{Purge, Purges};
-use store_postgres::workspaces::Workspaces;
 use tracing::{info, warn};
+use uuid::Uuid;
 
-/// The runner's own copy of a repository, outside any run: its mirror. The publisher erases its
-/// clones by itself.
+/// The runner's own copy of a repository, outside any run: the mirror it keeps for a workspace.
+/// The publisher erases its clones by itself.
 #[cfg_attr(test, mockall::automock)]
 pub trait Copies: Send + Sync {
-    fn forget(&self, repo: &RepoRef) -> impl Future<Output = PortResult<()>> + Send;
+    fn forget(
+        &self,
+        workspace: Uuid,
+        repo: &RepoRef,
+    ) -> impl Future<Output = PortResult<()>> + Send;
 }
 
 pub struct Purger<R, A, C> {
     purges: Purges,
-    workspaces: Workspaces,
     asked: R,
     artifacts: A,
     copies: C,
 }
 
 impl<R: Runs, A: ArtifactStore, C: Copies> Purger<R, A, C> {
-    pub fn new(purges: Purges, workspaces: Workspaces, asked: R, artifacts: A, copies: C) -> Self {
+    pub fn new(purges: Purges, asked: R, artifacts: A, copies: C) -> Self {
         Self {
             purges,
-            workspaces,
             asked,
             artifacts,
             copies,
@@ -93,15 +95,7 @@ impl<R: Runs, A: ArtifactStore, C: Copies> Purger<R, A, C> {
         for run in &runs {
             self.artifacts.erase(run).await?;
         }
-        let held = self
-            .workspaces
-            .holdings()
-            .await?
-            .iter()
-            .any(|h| h.forge == purge.forge && h.path == purge.path);
-        if !held {
-            self.copies.forget(&repo).await?;
-        }
+        self.copies.forget(purge.workspace_id, &repo).await?;
         Ok(true)
     }
 

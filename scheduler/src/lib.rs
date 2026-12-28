@@ -8,7 +8,6 @@ pub mod ports;
 mod publishing;
 mod states;
 mod trust;
-mod workspace;
 
 #[cfg(test)]
 mod tests;
@@ -18,7 +17,7 @@ use std::time::Duration;
 
 use domain::budget::{Budget, Usage};
 use domain::command::Command;
-use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
+use domain::config::OperatorConfig;
 use domain::event::{
     DailyBudgetExceeded, EventKind, NewEvent, RunEnded, Source, Spending, TicketMoved, role_name,
     ticket_version,
@@ -33,15 +32,25 @@ use domain::ports::gateway::{ModelLeases, Opening, SharedDay};
 use domain::ports::runner::{FiledRun, Runs};
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
+use domain::repository::RepositorySettings;
 use domain::run::{Allotment, Charge, Manifest, MirrorSpec, RunId, RunModel, Usd};
 use domain::ticket::{TicketId, TicketState};
-use domain::workspace::{Directory, Stay, Workspace};
+use domain::workspace::{Directory, Managed, Stay, Workspace};
+use futures_util::stream::{self, StreamExt, TryStreamExt};
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::history::{History, RunStatus};
 use crate::plan::Plan;
 use crate::ports::{Publisher, StuckAlerts, Unavailable, Workspaces};
+
+/// How many of a workspace's repositories are read at once for its runs' context, and how long
+/// reading them all may hold a tick.
+const MIRRORS_AT_ONCE: usize = 8;
+const MIRRORS_WITHIN: Duration = Duration::from_secs(30);
+/// How long a tick may wait in all for such contexts, past which it reads no other.
+const CONTEXTS_WITHIN: Duration = Duration::from_mins(1);
 
 /// Everything the scheduler reads and acts through.
 pub struct Ports<F, R, A, L, P, W, S, G> {
@@ -85,6 +94,35 @@ struct Memory {
     reported_ends: BTreeMap<TicketId, BTreeSet<RunId>>,
     /// How many times each ticket moved in the current tick, which its version counts.
     moves: BTreeMap<TicketId, i64>,
+    /// The turn of each workspace with tickets, the lowest first, and the last one given: a
+    /// workspace takes a new one when it is first seen, and when its context is read.
+    turns: BTreeMap<Uuid, u64>,
+    last_turn: u64,
+}
+
+impl Memory {
+    /// The turn of each workspace of `tickets`, the lowest first. New ones come after those that
+    /// wait already, so that no number of them holds back the others.
+    fn take_turns(
+        &mut self,
+        tickets: &[&TicketObservation],
+        tick: &Tick<'_>,
+    ) -> BTreeMap<Uuid, u64> {
+        let workspaces = &tick.directory.workspaces;
+        self.turns.retain(|id, _| workspaces.contains_key(id));
+        for ticket in tickets {
+            let workspace = tick.stay(&ticket.issue.ticket.repo).workspace;
+            if !self.turns.contains_key(&workspace) {
+                self.take_turn(workspace);
+            }
+        }
+        self.turns.clone()
+    }
+
+    fn take_turn(&mut self, workspace: Uuid) {
+        self.last_turn += 1;
+        self.turns.insert(workspace, self.last_turn);
+    }
 }
 
 /// What one tick knows beyond the snapshot, and what it has already spent.
@@ -106,10 +144,13 @@ struct Tick<'s> {
     models: BTreeMap<(Uuid, Uuid, String), Result<RunModel, Unavailable>>,
     /// The tickets of each repository in `running`, which the concurrency limit counts.
     running: BTreeMap<RepoRef, u32>,
-    /// The repositories each project reads, by workspace and project.
-    projects: BTreeMap<(Uuid, String), Vec<MirrorSpec>>,
+    /// The repositories the agents of each workspace read.
+    /// `None` for a workspace whose repositories could not all be read.
+    mirrors: BTreeMap<Uuid, Option<Vec<MirrorSpec>>>,
     /// What the step of the ticket being advanced asked of the publisher.
     asked: Vec<Command>,
+    /// How long it waited for the context of the runs it starts.
+    waited: Duration,
 }
 
 impl<'s> Tick<'s> {
@@ -132,8 +173,9 @@ impl<'s> Tick<'s> {
             today: None,
             models: BTreeMap::new(),
             running: BTreeMap::new(),
-            projects: BTreeMap::new(),
+            mirrors: BTreeMap::new(),
             asked: Vec::new(),
+            waited: Duration::ZERO,
         }
     }
 
@@ -141,13 +183,20 @@ impl<'s> Tick<'s> {
         self.plan.expect("a ticket is advanced under its plan")
     }
 
-    /// The stay of the workspace that holds `repo`, whose tickets are advanced.
-    fn stay(&self, repo: &RepoRef) -> Stay {
-        *self
-            .directory
-            .holders
+    fn managed(&self, repo: &RepoRef) -> &'s Managed {
+        self.directory
+            .repositories
             .get(repo)
-            .expect("only the tickets of a held repository are advanced")
+            .expect("only the tickets of a managed repository are advanced")
+    }
+
+    /// The stay of the workspace that manages `repo`, whose tickets are advanced.
+    fn stay(&self, repo: &RepoRef) -> Stay {
+        self.managed(repo).stay
+    }
+
+    fn settings(&self, repo: &RepoRef) -> &'s RepositorySettings {
+        &self.managed(repo).settings
     }
 }
 
@@ -265,9 +314,20 @@ where
 
         let mut tickets: Vec<_> = snapshot
             .tickets()
-            .filter(|t| workable(&directory, &t.issue.ticket.repo).is_some() && self.eligible(t))
+            .filter(|t| {
+                let repo = &t.issue.ticket.repo;
+                // What was read before the workspace took the repository over is not its own.
+                workable(&directory, repo).is_some()
+                    && tick.stay(repo).since <= snapshot.taken_at
+                    && self.eligible(&directory, t)
+            })
             .collect();
-        tickets.sort_by_key(|t| (t.issue.ready_at, &t.issue.ticket));
+        let turns = self.memory.take_turns(&tickets, &tick);
+        tickets.sort_by_key(|t| {
+            let ticket = &t.issue.ticket;
+            let workspace = tick.stay(&ticket.repo).workspace;
+            (turns[&workspace], t.issue.ready_at, ticket)
+        });
         tick.running = running(&tickets, &filed_runs);
         for ticket in tickets {
             if unsettled.contains(&ticket.issue.ticket) {
@@ -281,7 +341,7 @@ where
             let advanced = self.advance(&mut tick, ticket).await;
             let asked = std::mem::take(&mut tick.asked);
             let waiting = matches!(advanced, Err(Error::Waiting));
-            if !asked.is_empty() || filed.contains(&ticket.issue.ticket) {
+            if !asked.is_empty() || filed.iter().any(|(_, t)| *t == ticket.issue.ticket) {
                 self.settle(&ticket.issue.ticket, waiting, &asked).await;
             }
             if waiting {
@@ -296,7 +356,7 @@ where
             }
         }
 
-        self.forget_untracked(snapshot);
+        self.forget_untracked(&directory, snapshot);
     }
 
     /// Closes the leases of the runs no longer going, which a fournil that died left with their
@@ -362,12 +422,12 @@ where
         }
     }
 
-    fn eligible(&mut self, ticket: &TicketObservation) -> bool {
+    fn eligible(&mut self, directory: &Directory, ticket: &TicketObservation) -> bool {
         let id = &ticket.issue.ticket;
-        let Some(repository) = self.config.repository(&id.repo) else {
+        let Some(managed) = directory.repositories.get(&id.repo) else {
             return false;
         };
-        match trust::eligibility(&ticket.issue, repository) {
+        match trust::eligibility(&ticket.issue, &managed.settings) {
             Ok(()) => {
                 self.memory.reported_ineligible.remove(id);
                 true
@@ -436,22 +496,25 @@ where
         }
     }
 
-    /// Removing the `fournil::*` label, or closing the issue, cancels the ticket's run.
+    /// Removing the `fournil::*` label, closing the issue, or detaching the repository from the
+    /// workspace the run counts against cancels the ticket's run.
     async fn cancel_untracked(&mut self, tick: &Tick<'_>, filed: &[FiledRun]) {
         for filed in filed
             .iter()
             .filter(|filed| !filed.ended && !filed.cancelling)
         {
             let FiledRun { run, ticket, .. } = filed;
-            if !tick.snapshot.observed(&ticket.repo) || tick.snapshot.tracks(ticket) {
+            let managed = tick.directory.manages(filed.workspace, &ticket.repo);
+            let tracked = !tick.snapshot.observed(&ticket.repo) || tick.snapshot.tracks(ticket);
+            if managed && tracked {
                 continue;
             }
-            info!(%ticket, %run, "the ticket is no longer tracked, cancelling its run");
+            info!(%ticket, %run, managed, "the ticket is no longer tracked, cancelling its run");
             if let Err(error) = self.ports.runs.cancel(run).await {
                 warn!(%ticket, %run, %error, "cannot cancel the run");
                 continue;
             }
-            if let Some((from, _)) = self.memory.entered.remove(ticket) {
+            if let Some((from, _)) = self.memory.entered.remove(ticket).filter(|_| managed) {
                 let version = self.version(tick, ticket);
                 let moved = TicketMoved::new(
                     ticket,
@@ -485,8 +548,10 @@ where
         Ok(model)
     }
 
-    fn forget_untracked(&mut self, snapshot: &Snapshot) {
-        let gone = |ticket: &TicketId| publishing::gone(snapshot, ticket);
+    fn forget_untracked(&mut self, directory: &Directory, snapshot: &Snapshot) {
+        let gone = |ticket: &TicketId| {
+            !directory.repositories.contains_key(&ticket.repo) || publishing::gone(snapshot, ticket)
+        };
         self.memory.entered.retain(|t, _| !gone(t));
         self.memory.reported_ineligible.retain(|t| !gone(t));
         self.memory.reported_stuck.retain(|t, _| !gone(t));
@@ -516,35 +581,46 @@ where
         }
     }
 
-    fn repository(&self, repo: &RepoRef) -> &RepositoryConfig {
-        self.config
-            .repository(repo)
-            .expect("only the tickets of a configured repository are advanced")
-    }
-
-    fn project(&self, repo: &RepoRef) -> &ProjectConfig {
-        self.config
-            .project_of(repo)
-            .expect("only the tickets of a configured repository are advanced")
-    }
-
-    /// The repositories of the ticket's project that its workspace reads, resolved once per
-    /// tick.
-    async fn project_repositories(
-        &self,
-        tick: &mut Tick<'_>,
-        repo: &RepoRef,
-    ) -> PortResult<Vec<MirrorSpec>> {
-        let project = self.project(repo);
-        let workspace = tick.plan().workspace.id;
-        let key = (workspace, project.name.clone());
-        if let Some(mirrors) = tick.projects.get(&key) {
-            return Ok(mirrors.clone());
+    /// Every repository the agents of the ticket's workspace read, those it manages and its
+    /// project's context, each through the workspace's own connection. Resolved once per tick.
+    ///
+    /// # Errors
+    ///
+    /// The first repository that cannot be read: a run never starts with part of its context
+    /// missing.
+    async fn mirrors(&mut self, tick: &mut Tick<'_>) -> PortResult<Vec<MirrorSpec>> {
+        let workspace = tick.plan().workspace;
+        if let Some(mirrors) = tick.mirrors.get(&workspace.id) {
+            let failed =
+                || PortError::Transient("its context could not be read in this tick".into());
+            return mirrors.clone().ok_or_else(failed);
         }
-        let holders = &tick.directory.holders;
-        let holds = |repo: &RepoRef| holders.get(repo).is_some_and(|s| s.workspace == workspace);
-        let mirrors = workspace::project_repositories(&self.ports.forge, project, holds).await?;
-        tick.projects.insert(key, mirrors.clone());
+        if tick.waited >= CONTEXTS_WITHIN {
+            return Err(PortError::Transient(
+                "the tick waited too long for other workspaces, this one goes before them at the next".into(),
+            ));
+        }
+        self.memory.take_turn(workspace.id);
+        let since = Instant::now();
+        // Each ticket of the workspace would wait for the same failure again.
+        tick.mirrors.insert(workspace.id, None);
+        let repositories: BTreeSet<_> = tick
+            .directory
+            .managed_by(workspace.id)
+            .chain(&workspace.project.context)
+            .collect();
+        let reading = stream::iter(repositories)
+            .map(|repo| self.ports.workspaces.mirror(workspace.id, repo))
+            .buffered(MIRRORS_AT_ONCE)
+            .try_collect::<Vec<_>>();
+        let read = tokio::time::timeout(MIRRORS_WITHIN, reading).await;
+        tick.waited += since.elapsed();
+        let mirrors = read.unwrap_or_else(|_| {
+            Err(PortError::Transient(
+                "reading its context took too long".into(),
+            ))
+        })?;
+        tick.mirrors.insert(workspace.id, Some(mirrors.clone()));
         Ok(mirrors)
     }
 

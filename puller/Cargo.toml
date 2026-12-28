@@ -7,14 +7,16 @@ publish = false
 
 [dependencies]
 domain = { path = "../domain" }
+futures-util = { version = "=0.3.34", default-features = false, features = ["alloc"] }
 jiff.workspace = true
+tokio = { workspace = true, features = ["time"] }
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 domain = { path = "../domain", features = ["mock"] }
 mockall.workspace = true
-serde_json.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

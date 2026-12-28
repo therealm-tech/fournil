@@ -8,6 +8,7 @@ SELECT
     scopes,
     expires_at,
     checked_at,
+    listed_at,
     unusable_reason,
     created_by,
     created_at,

@@ -3,7 +3,6 @@ import type {
   DefaultsResponse,
   EventResponse,
   ForgeConnectionResponse,
-  InstanceRepositoryResponse,
   InvitationResponse,
   MemberInvitationResponse,
   MemberResponse,
@@ -23,8 +22,11 @@ import type {
   WorkspaceRole,
 } from "../api/types";
 
-/** A repository of the instance; who holds it comes from `FakeData.holders`. */
-export type FakeInstanceRepository = Omit<InstanceRepositoryResponse, "workspace">;
+/** A repository a connection reaches; who manages it comes from `FakeData.holders`. */
+export interface FakeReachable {
+  path: string;
+  administered: boolean;
+}
 
 export interface FakeData {
   session: SessionResponse;
@@ -38,9 +40,12 @@ export interface FakeData {
   members: Record<string, MemberResponse[]>;
   /** By workspace id. */
   memberInvitations: Record<string, MemberInvitationResponse[]>;
-  instanceRepositories: FakeInstanceRepository[];
-  /** The id of the workspace holding each repository, by repository id. */
+  /** What every connection to a forge reaches, by the forge's address. */
+  reachable: Record<string, FakeReachable[]>;
+  /** The id of the workspace managing each repository, by repository id. */
   holders: Record<string, string>;
+  /** The ids of the workspaces reading each repository as context, by repository id. */
+  contexts: Record<string, string[]>;
   users: UserResponse[];
   tokens: TokenResponse[];
   invitations: InvitationResponse[];
@@ -69,6 +74,8 @@ export const ANTHROPIC_PROVIDER = "0193c4e2-0000-7000-8000-0000000000e1";
 export const LOCAL_PROVIDER = "0193c4e2-0000-7000-8000-0000000000e2";
 export const STANDARD_BUDGET = "0193c4e2-0000-7000-8000-0000000000b1";
 export const SMALL_BUDGET = "0193c4e2-0000-7000-8000-0000000000b2";
+
+export const GITHUB_CONNECTION = "0193c4e2-0000-7000-8000-0000000000c1";
 
 const PROJECT = "shop";
 
@@ -113,7 +120,7 @@ export function minutesAgo(minutes: number): string {
 }
 
 export function repositoryId(name: string): string {
-  return `github:acme/${name}`;
+  return `github.com:acme/${name}`;
 }
 
 export function ticketId(name: string, issue: number): string {
@@ -127,13 +134,15 @@ export function runId(suffix: string): string {
 function repository(name: string, concurrency: number, activeRuns: number): RepositoryResponse {
   return {
     id: repositoryId(name),
-    forgeId: "github",
+    forgeId: "github.com",
+    forgeKind: "github",
     path: `acme/${name}`,
     url: `https://github.com/acme/${name}`,
     projectName: PROJECT,
-    concurrency,
+    usage: "managed",
+    connectionId: GITHUB_CONNECTION,
     activeRuns,
-    autoMerge: true,
+    settings: { concurrency, autoMerge: true, allowedAuthors: null, sensitivePaths: [] },
   };
 }
 
@@ -516,7 +525,7 @@ export function sampleData(): FakeData {
     forgeConnections: {
       [ACME]: [
         {
-          id: "0193c4e2-0000-7000-8000-0000000000c1",
+          id: GITHUB_CONNECTION,
           name: "github",
           kind: "githubToken",
           url: "https://github.com",
@@ -525,6 +534,7 @@ export function sampleData(): FakeData {
           expiresAt: minutesAgo(-200 * 24 * 60),
           expiresWithinDays: null,
           checkedAt: minutesAgo(20),
+          listedAt: minutesAgo(4),
           unusableReason: null,
           creatorId: MARA.id,
           createdAt: minutesAgo(30 * 24 * 60),
@@ -540,6 +550,7 @@ export function sampleData(): FakeData {
           expiresAt: minutesAgo(-2 * 24 * 60),
           expiresWithinDays: 3,
           checkedAt: minutesAgo(40),
+          listedAt: minutesAgo(6),
           unusableReason: null,
           creatorId: MARA.id,
           createdAt: minutesAgo(60 * 24 * 60),
@@ -689,29 +700,28 @@ export function sampleData(): FakeData {
       ],
       [LABS]: [],
     },
-    instanceRepositories: [
-      ...["api", "web", "worker", "infra", "billing"].map((name) => ({
-        id: repositoryId(name),
-        forgeId: "github",
-        path: `acme/${name}`,
-        url: `https://github.com/acme/${name}`,
-      })),
-    ],
+    reachable: {
+      "github.com": [
+        ...["api", "billing", "infra", "web", "worker"].map((name) => ({
+          path: `acme/${name}`,
+          administered: true,
+        })),
+        { path: "acme/handbook", administered: false },
+      ],
+      "gitlab.acme.example": [{ path: "platform/charts", administered: true }],
+    },
     holders: {
       [repositoryId("api")]: ACME,
       [repositoryId("web")]: ACME,
       [repositoryId("worker")]: ACME,
       [repositoryId("billing")]: LABS,
     },
+    contexts: {},
     session: {
       user: MARA,
       providers: [
         { id: "github", kind: "github", name: "GitHub", loginUrl: "/auth/github/login" },
         { id: "sso", kind: "oidc", name: "SSO", loginUrl: "/auth/sso/login" },
-      ],
-      forges: [
-        { id: "github", kind: "github", url: "https://github.com" },
-        { id: "gitlab", kind: "gitlab", url: "https://gitlab.example.com" },
       ],
     },
     users: [

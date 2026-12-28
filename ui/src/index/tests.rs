@@ -99,7 +99,7 @@ fn remembers_what_a_ticket_went_through() {
 
     let history = index
         .ticket(&TicketId {
-            repo: RepoRef::new("github", "acme/shop"),
+            repo: RepoRef::new("github.com", "acme/shop"),
             issue: domain::ticket::IssueNumber(1),
         })
         .unwrap();

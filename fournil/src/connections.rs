@@ -18,6 +18,8 @@ use store_postgres::connections::{Due, Expiring, ForgeConnections};
 use store_postgres::credentials::Keyring;
 use tracing::{info, warn};
 
+use crate::forges::allows;
+
 /// How long a check holds before the forge is asked again.
 pub const CHECK_EVERY: Duration = Duration::from_hours(1);
 /// The most connections one tick asks about, all at once: the others wait for the next.
@@ -153,7 +155,7 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
         keyring: &Keyring,
         connection: &Due,
     ) -> Result<domain::connection::CredentialFacts, CheckFailure> {
-        if connection.kind == ConnectionKind::GitlabToken && !self.allows(&connection.url) {
+        if connection.kind == ConnectionKind::GitlabToken && !allows(&self.hosts, &connection.url) {
             return Err(CheckFailure::Refused(
                 "the operator no longer allows this GitLab instance".to_owned(),
             ));
@@ -172,17 +174,6 @@ impl<C: ConnectionCheck, L: EventLog> ConnectionWatch<C, L> {
                 &credential,
             )
             .await
-    }
-
-    /// Whether `allowed_hosts` still lets a workspace point fournil at `url`.
-    fn allows(&self, url: &str) -> bool {
-        url::Url::parse(url).is_ok_and(|url| {
-            url.scheme() == "https"
-                && url
-                    .host_str()
-                    .zip(url.port_or_known_default())
-                    .is_some_and(|(host, port)| self.hosts.allows(host, port))
-        })
     }
 
     async fn warn(&self, now: jiff::Timestamp) {

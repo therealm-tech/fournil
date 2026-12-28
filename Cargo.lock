@@ -1143,7 +1143,6 @@ dependencies = [
  "futures-util",
  "gateway",
  "jiff 1.1.1",
- "mcp",
  "mockall",
  "nix",
  "notifier-webhook",
@@ -2213,20 +2212,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
-name = "mcp"
-version = "0.0.0"
-dependencies = [
- "domain",
- "rmcp",
- "schemars",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "md-5"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2766,11 +2751,12 @@ name = "puller"
 version = "0.0.0"
 dependencies = [
  "domain",
+ "futures-util",
  "jiff 1.1.1",
  "mockall",
- "serde_json",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -3255,6 +3241,7 @@ name = "scheduler"
 version = "0.0.0"
 dependencies = [
  "domain",
+ "futures-util",
  "jiff 1.1.1",
  "mockall",
  "reviewer",

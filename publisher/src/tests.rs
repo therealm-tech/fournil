@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use domain::command::{Changes, Command, Publication, UnderReview, Update};
@@ -10,13 +12,15 @@ use domain::ports::PortError;
 use domain::ports::artifacts::MockArtifactStore;
 use domain::ports::event_log::MockEventLog;
 use domain::ports::forge::{PullRequestDraft, PullRequestState};
-use domain::run::{Bundle, CommitId, Manifest, Model, RunEnd, RunId, Usd};
+use domain::repo::RepoRef;
+use domain::run::{Bundle, Charge, CommitId, Manifest, Model, RunEnd, RunId, Usd};
 use domain::ticket::{IssueNumber, TicketId};
+use uuid::Uuid;
 
 use crate::testing::{
-    Kept, MockForge, Origin, artifacts_with, cause, pull_request, recorded_events, shop,
+    Kept, MockForge, Origin, artifacts_with, cause, pull_request, recorded_events, shop, workspace,
 };
-use crate::{PublishError, Publisher};
+use crate::{Clones, PublishError, Publisher};
 
 fn ticket() -> TicketId {
     TicketId {
@@ -120,7 +124,7 @@ fn publisher(
 ) {
     let (log, events) = recorded_events();
     (
-        Publisher::new(forge, artifacts, log, &origin.state_dir()),
+        Publisher::new(forge, artifacts, log, Clones::new(&origin.state_dir())),
         events,
     )
 }
@@ -184,6 +188,85 @@ async fn rebases_a_run_whose_base_fell_behind_the_default_branch() {
 
     assert_eq!(origin.parent("fournil/42", 1), head);
     assert_eq!(origin.file("fournil/42", "cart.txt"), "cart");
+}
+
+#[tokio::test]
+async fn publishes_no_run_of_a_workspace_that_no_longer_manages_the_repository() {
+    let origin = Origin::new();
+    let base = origin.head("main").unwrap();
+    let (_, bundle) = origin.bundle(&base, "fournil/42", "cart.txt", "cart\n");
+    let mut run = manifest(bundle);
+    run.charge = Some(Charge {
+        workspace: uuid::Uuid::from_u128(2),
+        profile: None,
+        budget: None,
+    });
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+
+    let result = publisher.publish(&ticket(), TITLE, &run, &cause()).await;
+
+    assert!(matches!(result, Err(PortError::Other(_))), "{result:?}");
+    assert_eq!(origin.head("fournil/42"), None);
+}
+
+/// Where a publisher of `origin` keeps the clone `workspace` has of the shop.
+fn clone_of(origin: &Origin, workspace: Uuid) -> PathBuf {
+    let clones = origin.state_dir().join("publisher");
+    clones.join(format!("{workspace}/github.com/acme%shop"))
+}
+
+/// The clones of a publisher that did a command of [`workspace`] on the shop.
+async fn cloned(origin: &Origin) -> Clones {
+    origin.commit("fournil/42", "cart.txt", "cart\n");
+    let (publisher, _) = publisher(origin, origin.forge(), MockArtifactStore::new());
+    publisher.changes(&ticket()).await.unwrap();
+    assert!(clone_of(origin, workspace()).exists());
+    publisher.clones
+}
+
+#[tokio::test]
+async fn keeps_the_clone_of_a_repository_its_workspace_manages() {
+    let origin = Origin::new();
+    let clones = cloned(&origin).await;
+
+    clones
+        .keep_only(&BTreeSet::from([(workspace(), shop())]))
+        .await
+        .unwrap();
+
+    assert!(clone_of(&origin, workspace()).exists());
+}
+
+#[tokio::test]
+async fn erases_the_clone_of_a_repository_another_workspace_manages_now() {
+    let origin = Origin::new();
+    let clones = cloned(&origin).await;
+
+    clones
+        .keep_only(&BTreeSet::from([(Uuid::from_u128(2), shop())]))
+        .await
+        .unwrap();
+
+    assert!(!clone_of(&origin, workspace()).exists());
+}
+
+#[tokio::test]
+async fn refuses_a_command_asked_by_a_workspace_that_no_longer_manages_the_repository() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "cart.txt", "cart\n");
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+    let review = Command::Review {
+        head: origin.head("fournil/42").unwrap(),
+    };
+
+    let report = publisher
+        .execute(Uuid::from_u128(2), &ticket(), &review, &cause())
+        .await;
+
+    assert!(
+        matches!(&report, Err(PortError::Other(e)) if e.to_string().contains("no longer manages")),
+        "{report:?}"
+    );
 }
 
 #[tokio::test]
@@ -411,7 +494,6 @@ async fn measures_a_change_from_where_it_left_the_default_branch() {
     let expected = Changes {
         head: tip,
         files: vec!["cart.txt".into()],
-        lines: 2,
     };
     assert_eq!(changes.unwrap(), expected);
 }
@@ -451,21 +533,11 @@ async fn refuses_to_publish_a_run_of_another_ticket() {
         title: TITLE.into(),
     };
 
-    let report = publisher.execute(&ticket(), &publish, &cause()).await;
+    let report = publisher
+        .execute(workspace(), &ticket(), &publish, &cause())
+        .await;
 
     assert!(matches!(report, Err(PortError::Other(e)) if e.to_string().contains("has no run")));
-}
-
-#[tokio::test]
-async fn lists_the_repositories_it_holds_a_clone_of() {
-    let origin = Origin::new();
-    origin.commit("fournil/42", "cart.txt", "cart\n");
-    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
-    publisher.changes(&ticket()).await.unwrap();
-
-    let cloned = publisher.cloned().await;
-
-    assert_eq!(cloned.unwrap(), [shop()]);
 }
 
 #[tokio::test]
@@ -685,7 +757,7 @@ async fn reports_a_rebased_branch_when_the_log_cannot_take_the_event() {
         without_auto_merge(origin.forge()),
         MockArtifactStore::new(),
         log,
-        &origin.state_dir(),
+        Clones::new(&origin.state_dir()),
     );
 
     let update = publisher
@@ -697,4 +769,119 @@ async fn reports_a_rebased_branch_when_the_log_cannot_take_the_event() {
         .await;
 
     assert!(matches!(update, Ok(Update::Rebased)), "{update:?}");
+}
+
+/// Rebases the ticket 42 of `repo`, whose remote is `origin`, with the clones in `state`.
+async fn rebase(origin: &Origin, repo: &str, state: &Path) {
+    let (log, _) = recorded_events();
+    let publisher = Publisher::new(
+        without_auto_merge(origin.forge()),
+        MockArtifactStore::new(),
+        log,
+        Clones::new(state),
+    );
+    let ticket = TicketId {
+        repo: RepoRef::new("gitlab.corp.example", repo),
+        issue: IssueNumber(42),
+    };
+    let pull_request = pull_request(7, PullRequestState::Open).id;
+    let update = publisher.update(&ticket, &pull_request, &cause()).await;
+    assert!(matches!(update, Ok(Update::Rebased)), "{update:?}");
+}
+
+#[tokio::test]
+async fn writes_nothing_through_a_link_a_repository_holds() {
+    let root = tempfile::TempDir::new().unwrap();
+    let (state, outside) = (root.path().join("state"), root.path().join("outside"));
+    std::fs::create_dir_all(&outside).unwrap();
+    let project = Origin::new();
+    project.commit_link("fournil/42", "x", &outside);
+    project.commit("main", "z.txt", "moved\n");
+    rebase(&project, "g/p", &state).await;
+    let nested = Origin::new();
+    nested.commit("fournil/42", "keys", "attacker\n");
+    nested.commit("main", "z.txt", "moved\n");
+
+    rebase(&nested, "g/p/x", &state).await;
+
+    let written: Vec<_> = std::fs::read_dir(&outside).unwrap().collect();
+    assert!(written.is_empty(), "{written:?}");
+    let clone = state.join(format!("publisher/{}/gitlab.corp.example/g%p", workspace()));
+    assert!(clone.join("x").symlink_metadata().unwrap().is_file());
+}
+
+#[tokio::test]
+async fn names_a_changed_file_as_it_is() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "é \"b\".yml", "on: push\n");
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+
+    let changes = publisher.changes(&ticket()).await.unwrap();
+
+    assert_eq!(changes.files, ["é \"b\".yml"]);
+}
+
+/// A publisher whose clone of `origin` has the ticket's branch checked out, rebased.
+async fn rebased(origin: &Origin) -> Publisher<MockForge, MockArtifactStore, MockEventLog> {
+    origin.commit("main", "z.txt", "moved\n");
+    let forge = without_auto_merge(origin.forge());
+    let (publisher, _) = publisher(origin, forge, MockArtifactStore::new());
+    let pull_request = pull_request(7, PullRequestState::Open).id;
+    let update = publisher.update(&ticket(), &pull_request, &cause()).await;
+    assert!(matches!(update, Ok(Update::Rebased)), "{update:?}");
+    publisher
+}
+
+#[tokio::test]
+async fn shows_a_submodule_the_branch_asks_git_to_leave_out() {
+    let origin = Origin::new();
+    let modules = "[submodule \"s\"]\n\tpath = .claude/skills\n\turl = https://example.com/s\n\tignore = all\n";
+    origin.commit("fournil/42", ".gitmodules", modules);
+    origin.commit_submodule("fournil/42", ".claude/skills");
+    let publisher = rebased(&origin).await;
+
+    let changes = publisher.changes(&ticket()).await.unwrap();
+
+    assert_eq!(changes.files, [".claude/skills", ".gitmodules"]);
+    let review = publisher.under_review(&ticket()).await.unwrap();
+    assert!(review.diff.contains("b/.claude/skills"), "{}", review.diff);
+}
+
+#[tokio::test]
+async fn shows_the_reviewer_a_file_the_branch_marks_as_binary() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", ".gitattributes", "*.rs -diff\n");
+    origin.commit("fournil/42", "evil.rs", "fn backdoor() {}\n");
+    let publisher = rebased(&origin).await;
+
+    let review = publisher.under_review(&ticket()).await.unwrap();
+
+    assert!(review.diff.contains("+fn backdoor() {}"), "{}", review.diff);
+}
+
+#[tokio::test]
+async fn clones_a_repository_whose_path_is_longer_than_a_file_name() {
+    let origin = Origin::new();
+    origin.commit("fournil/42", "a.txt", "a\n");
+    let (publisher, _) = publisher(&origin, origin.forge(), MockArtifactStore::new());
+    let ticket = TicketId {
+        repo: RepoRef::new(
+            "gitlab.corp.example",
+            &["g"; 5].map(|g| g.repeat(60)).join("/"),
+        ),
+        issue: IssueNumber(42),
+    };
+
+    let changes = publisher.changes(&ticket).await.unwrap();
+
+    assert_eq!(changes.files, ["a.txt"]);
+}
+
+#[test]
+fn keeps_a_long_path_that_ends_in_dots_in_a_directory_of_its_own() {
+    let repo = RepoRef::new("gitlab.corp.example", &format!("g/{}..", "a".repeat(198)));
+
+    let clone = Clones::new(Path::new("/state")).of(Uuid::nil(), &repo);
+
+    assert!(clone.ends_with("%.."), "{}", clone.display());
 }

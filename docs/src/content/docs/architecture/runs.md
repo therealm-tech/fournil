@@ -28,7 +28,7 @@ flowchart TB
   runner -->|"prepare, then start"| engine
   mirrors -->|"copy"| copies
   engine -->|"outcome"| runner
-  engine -->|"MCP over HTTP, run token<br/>author runs of a broker project"| broker
+  engine -->|"MCP over HTTP, run token<br/>author runs"| broker
   engine -->|"model API, run token"| gateway
   scheduler -->|"open a run's lease"| leases
   runner -->|"usage, close"| leases
@@ -70,10 +70,11 @@ corrects the manifest at its next pass over the tickets, before the ticket's
 
 ## Mirrors
 
-The runner also keeps a local mirror of every repository the run's project reads: its managed
-repositories that the run's workspace holds, and its context, the context's patterns resolved
-against what the operator's credential sees. Each repository has a mirror of its own, named after
-its whole path, and the copy a run gets holds only what the mirror's branches and tags reach. It fetches them before each run, records their heads in the manifest, and hands
+The runner also keeps a local mirror of every repository the run's workspace attached, managed or as
+context. Each workspace has its own mirror of a repository, named after its whole path and fetched
+through the workspace's connection, so that none reads what another's credential fetched. The copy a
+run gets holds only what the mirror's branches and tags reach. The runner fetches the mirrors before
+each run, which fails if one cannot be fetched, records their heads in the manifest, and hands
 the workspace the mirrors directory, read-only, with a catalogue of each repository's name,
 description, default branch and head, `catalogue.json`. Each mirror is a bare repository whose
 default branch sits at the head the scheduler gave. The agent clones from there what it needs;
@@ -148,7 +149,7 @@ its own, pi reads no login of the operator's account: its key is the run's gatew
 model is set per role, by the ticket's plan.
 
 The run's MCP servers are written to `mcp.json` in its agent directory: none, or for an author
-run of a project with a broker that one server, its endpoint and an `Authorization` header that
+run the broker alone, its endpoint and an `Authorization` header that
 pi reads from `FOURNIL_BROKER_TOKEN` in its environment, so the run's token is never written to
 disk. Its tools are exposed `direct`, declared to the model like the built-in ones;
 the system prompt says when to use them, and the message ends with the messages the ticket has

@@ -1,10 +1,11 @@
 use std::future::Future;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use super::PortResult;
 use crate::outcome::{ReviewComment, Verdict};
-use crate::repo::{ForgeId, RepoRef};
+use crate::repo::RepoRef;
 use crate::run::{CommitId, GitRemote, RunId};
 use crate::ticket::{
     Account, Comment, DependencyStatus, Issue, TicketDraft, TicketId, TicketState,
@@ -80,7 +81,7 @@ pub struct RepositoryInfo {
     pub required_check: bool,
 }
 
-/// The issues: what the puller reads, the scheduler labels and comments, `fournil mcp` creates.
+/// The issues: what the puller reads, the scheduler labels and comments.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Tickets: Send + Sync {
     /// The open issues carrying a `fournil::*` label. Conditional requests keep it cheap.
@@ -175,18 +176,23 @@ pub trait ChangeRequests: Send + Sync {
 pub trait Repositories: Send + Sync {
     fn repository(&self, repo: &RepoRef)
     -> impl Future<Output = PortResult<RepositoryInfo>> + Send;
+}
 
-    /// The repositories of `forge` the operator's credential sees under `namespace`, at any
-    /// depth: an owner on GitHub, a group on GitLab.
-    fn repositories(
-        &self,
-        forge: &ForgeId,
-        namespace: &str,
-    ) -> impl Future<Output = PortResult<Vec<RepositoryInfo>>> + Send;
+/// Which workspace a repository's credential comes from.
+#[cfg_attr(any(test, feature = "mock"), mockall::automock)]
+pub trait Holders: Send + Sync {
+    /// The workspace that manages `repo`, whose forge connection every call about it goes
+    /// through.
+    ///
+    /// # Errors
+    ///
+    /// No workspace manages it.
+    fn holder(&self, repo: &RepoRef) -> PortResult<Uuid>;
 }
 
 /// A forge behind the verbs fournil needs. Every argument names its forge in a [`RepoRef`]:
-/// one adapter serves one forge, and the binary routes each call to the adapter of its forge.
+/// one adapter serves one connection of a workspace, and the binary routes each call to the
+/// adapter of the connection its repository was attached through.
 pub trait Forge: Tickets + ChangeRequests + Repositories {}
 
 impl<T: Tickets + ChangeRequests + Repositories> Forge for T {}

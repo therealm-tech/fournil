@@ -1,5 +1,6 @@
 import { HttpResponse, http } from "msw";
 import type {
+  AttachRepositoriesRequest,
   BudgetResponse,
   CostGroupResponse,
   CreateBudgetRequest,
@@ -11,7 +12,6 @@ import type {
   DefaultsResponse,
   EventResponse,
   ForgeConnectionResponse,
-  InstanceRepositoryResponse,
   InvitationResponse,
   LinkResponse,
   MemberInvitationResponse,
@@ -26,7 +26,9 @@ import type {
   ProblemResponse,
   ProfileResponse,
   ProjectResponse,
+  ReachableRepositoryResponse,
   RepositoryResponse,
+  RepositorySettings,
   RunResponse,
   RunSummaryResponse,
   SessionResponse,
@@ -100,25 +102,27 @@ function stripFreeText<Ticket extends TicketSummaryResponse>(ticket: Ticket): Ti
   return { ...ticket, attention: { ...attention, questions: [] } };
 }
 
-/** A filter on a comma-separated query parameter: no parameter keeps everything. */
-/** The repositories `holder` holds: the sample's own, and any other of the instance as one of `shop`. */
-function heldBy(data: FakeData, holder: string | undefined): RepositoryResponse[] {
-  if (holder === undefined) return [];
-  const known = data.repositories.filter((r) => data.holders[r.id] === holder);
-  const others = data.instanceRepositories
-    .filter((r) => data.holders[r.id] === holder && !known.some((k) => k.id === r.id))
-    .map(
-      (r): RepositoryResponse => ({
-        ...r,
-        projectName: "shop",
-        concurrency: 1,
-        activeRuns: 0,
-        autoMerge: true,
-      }),
-    );
-  return [...known, ...others];
+const DEFAULT_SETTINGS: RepositorySettings = {
+  concurrency: 1,
+  autoMerge: false,
+  allowedAuthors: null,
+  sensitivePaths: [],
+};
+
+/** The repositories attached to the workspace `id`. */
+function attachedTo(data: FakeData, id: string | undefined): RepositoryResponse[] {
+  if (id === undefined) return [];
+  return data.repositories.filter((r) =>
+    r.usage === "managed" ? data.holders[r.id] === id : data.contexts[r.id]?.includes(id),
+  );
 }
 
+function detach(data: FakeData, workspaceId: string, id: string) {
+  if (data.holders[id] === workspaceId) delete data.holders[id];
+  data.contexts[id] = (data.contexts[id] ?? []).filter((holder) => holder !== workspaceId);
+}
+
+/** A filter on a comma-separated query parameter: no parameter keeps everything. */
 function oneOf(url: URL, name: string): (value: string | null | undefined) => boolean {
   const wanted = url.searchParams.get(name)?.split(",").filter(Boolean);
   return (value) =>
@@ -365,6 +369,7 @@ export function createHandlers(data: FakeData) {
         expiresAt: null,
         expiresWithinDays: null,
         checkedAt: now,
+        listedAt: now,
         unusableReason: null,
         creatorId: me(),
         createdAt: now,
@@ -403,6 +408,9 @@ export function createHandlers(data: FakeData) {
       if (!managesWorkspace(found.role)) return forbidden();
       const id = String(params.connectionId);
       data.forgeConnections[found.id] = connectionsOf(found.id).filter((c) => c.id !== id);
+      for (const repository of attachedTo(data, found.id)) {
+        if (repository.connectionId === id) detach(data, found.id, repository.id);
+      }
       return noContent();
     }),
 
@@ -741,8 +749,77 @@ export function createHandlers(data: FakeData) {
       const found = workspace(params);
       if (found === undefined) return notFound("workspace");
       const id = String(params.repositoryId);
-      if (data.holders[id] === found.id) delete data.holders[id];
+      detach(data, found.id, id);
       return noContent();
+    }),
+
+    http.post(`${W}/repositories`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const body = (await request.json()) as AttachRepositoriesRequest;
+      const connection = connectionsOf(found.id).find((c) => c.id === body.connectionId);
+      if (connection === undefined) return notFound("connection");
+      const forge = new URL(connection.url).host;
+      const held = body.paths.find((path) => {
+        const holder = data.holders[`${forge}:${path}`];
+        return body.usage === "managed" && holder !== undefined && holder !== found.id;
+      });
+      if (held !== undefined) return problem(409, "held-elsewhere", held);
+      for (const path of body.paths) {
+        const id = `${forge}:${path}`;
+        data.repositories = data.repositories.filter((r) => r.id !== id);
+        data.repositories.push({
+          id,
+          forgeId: forge,
+          forgeKind: connection.kind === "gitlabToken" ? "gitlab" : "github",
+          path,
+          url: `${connection.url}/${path}`,
+          projectName: "shop",
+          usage: body.usage,
+          connectionId: connection.id,
+          activeRuns: 0,
+          settings: body.usage === "managed" ? { ...DEFAULT_SETTINGS } : null,
+        });
+        if (body.usage === "managed") data.holders[id] = found.id;
+        else data.contexts[id] = [...(data.contexts[id] ?? []), found.id];
+      }
+      return noContent();
+    }),
+
+    http.put(`${W}/repositories/:repositoryId/settings`, async ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const repository = data.repositories.find((r) => r.id === params.repositoryId);
+      if (repository === undefined) return notFound("repository");
+      repository.settings = (await request.json()) as RepositorySettings;
+      return noContent();
+    }),
+
+    http.get(`${W}/forge-connections/:connectionId/repositories`, ({ params, request }) => {
+      const found = workspace(params);
+      if (found === undefined) return notFound("workspace");
+      if (!managesWorkspace(found.role)) return forbidden();
+      const connection = connectionsOf(found.id).find((c) => c.id === params.connectionId);
+      if (connection === undefined) return notFound("connection");
+      const url = new URL(request.url);
+      const q = (url.searchParams.get("q") ?? "").toLowerCase();
+      const forge = new URL(connection.url).host;
+      const attached = attachedTo(data, found.id);
+      const items = (data.reachable[forge] ?? [])
+        .filter(({ path }) => path.toLowerCase().includes(q))
+        .map(({ path, administered }): ReachableRepositoryResponse => {
+          const id = `${forge}:${path}`;
+          const holder = data.holders[id];
+          return {
+            path,
+            administered,
+            attachedAs: attached.find((r) => r.id === id)?.usage ?? null,
+            managedElsewhere: holder !== undefined && holder !== found.id,
+          };
+        });
+      return HttpResponse.json<Page<ReachableRepositoryResponse>>(paginate(items, url));
     }),
 
     http.get(`${W}/projects`, ({ request }) =>
@@ -758,9 +835,11 @@ export function createHandlers(data: FakeData) {
       const holder = workspace(params)?.id;
       const url = new URL(request.url);
       const project = url.searchParams.get("projectName");
+      const usage = url.searchParams.get("usage");
       const q = url.searchParams.get("q")?.toLowerCase();
-      const repositories = heldBy(data, holder).filter(
+      const repositories = attachedTo(data, holder).filter(
         (r) =>
+          (usage === null || r.usage === usage) &&
           (project === null || r.projectName === project) &&
           (!q || r.path.toLowerCase().includes(q)),
       );
@@ -938,32 +1017,6 @@ export function createHandlers(data: FakeData) {
     }),
 
     http.delete("/api/v1/tokens/:tokenId", () => new HttpResponse(null, { status: 204 })),
-
-    http.get("/api/v1/repositories", ({ request }) => {
-      const items = data.instanceRepositories.map((repository): InstanceRepositoryResponse => {
-        const holder = [...data.workspaces, ...data.joinable].find(
-          (candidate) => candidate.id === data.holders[repository.id],
-        );
-        return {
-          ...repository,
-          workspace: holder ? { id: holder.id, slug: holder.slug, name: holder.name } : null,
-        };
-      });
-      return HttpResponse.json<Page<InstanceRepositoryResponse>>(
-        paginate(items, new URL(request.url)),
-      );
-    }),
-
-    http.put("/api/v1/repositories/:repositoryId/workspace", async ({ params, request }) => {
-      const body = (await request.json()) as { workspaceSlug?: string };
-      const found = data.workspaces.find((candidate) => candidate.slug === body.workspaceSlug);
-      if (found === undefined) return notFound("workspace");
-      const id = String(params.repositoryId);
-      const holder = data.holders[id];
-      if (holder !== undefined && holder !== found.id) return problem(409, "held-elsewhere");
-      data.holders[id] = found.id;
-      return noContent();
-    }),
 
     http.get("/api/v1/users", ({ request }) =>
       HttpResponse.json<Page<UserResponse>>(paginate(data.users, new URL(request.url))),

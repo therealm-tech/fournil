@@ -6,9 +6,8 @@ sidebar:
 ---
 
 In this mode `[runner.kubernetes]` starts each run in a pod of its own, with no Secret but its own, no service account token, and a network limited to
-DNS, the model gateway, the broker and the internet. Fournil runs beside the cluster with a kubeconfig, or in it
-under a service account of its own; either way the cluster needs a CNI that enforces
-NetworkPolicies.
+DNS, the model gateway, the broker and the internet. Fournil runs in the same cluster, under a
+service account of its own, and the cluster needs a CNI that enforces NetworkPolicies.
 
 An instance that several teams share uses this mode, or [Docker Compose](/modes/docker-compose/)
 without a cluster: in the [standalone](/modes/standalone/) mode, an agent of any workspace reads
@@ -72,12 +71,12 @@ From a clone of the repository:
    `runner.kubernetes.gateway`. Give the pods 90 seconds to stop
    (`terminationGracePeriodSeconds`): a replica ends its calls under way for up to a minute.
 
-5. With the broker on, give run pods a Service in front of Fournil's pod on the broker's port,
-   and set its URL in `runner.kubernetes.broker`.
+5. Give run pods a Service in front of Fournil's pod on the port of the
+   [broker](/architecture/broker/), and set its URL in `runner.kubernetes.broker`.
 
 6. Keep the database owner's password and each role's in Secrets of their own, and run
    [`fournil migrate`](/operate/deploy/#migrating-the-database) once, as a Job from Fournil's
-   image that mounts the owner's Secret and the roles', or beside the cluster, before
+   image that mounts the owner's Secret and the roles', before
    `fournil standalone` and `fournil gateway` start, and again after each upgrade. Fournil's pod
    mounts the scheduler's and the UI's Secrets, the gateway's pods the gateway's, and neither the
    owner's.
@@ -99,7 +98,8 @@ From a clone of the repository:
    ```
 
 7. Set [`[runner.kubernetes]`](/reference/configuration/#runnerkubernetes) in the configuration,
-   and start `fournil standalone` in the cluster, or beside it with `kubeconfig`.
+   and start `fournil standalone` in the cluster, from Fournil's image and under the service account
+   `fournil/fournil`.
 
 :::note[What Fournil checks]
 `fournil standalone` refuses to start when no NetworkPolicy of the namespace isolates the run pods, or

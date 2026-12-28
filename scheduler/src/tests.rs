@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use std::collections::BTreeMap;
 
@@ -23,17 +24,20 @@ use domain::ports::forge::{
 };
 use domain::ports::gateway::{GatewayAccess, Metered, MockModelLeases, Opening, SharedDay};
 use domain::ports::runner::{FiledRun, MockRuns};
-use domain::repo::{ForgeId, RepoRef};
+use domain::repo::RepoRef;
+use domain::repository::RepositorySettings;
 use domain::run::{
-    Bundle, Charge, CommitId, Feedback, GitRemote, Manifest, Model, ModelAccess, RunEnd, RunId,
-    RunInput, RunModel, RunSpec, SessionId, Usd,
+    Bundle, Charge, CommitId, Feedback, GitRemote, Manifest, MirrorSpec, Model, ModelAccess,
+    RunEnd, RunId, RunInput, RunModel, RunSpec, SessionId, Usd,
 };
 use domain::secret::Secret;
 use domain::ticket::{
     Access, Account, Comment, DependencyStatus, Issue, IssueNumber, ProfileLabel, TicketDraft,
     TicketId, TicketState,
 };
-use domain::workspace::{Defaults, Directory, ModelChoice, Profile, Stay, Workspace};
+use domain::workspace::{
+    Defaults, Directory, Managed, ModelChoice, Profile, Project, Stay, Workspace,
+};
 use uuid::Uuid;
 
 use crate::ports::{MockPublisher, MockStuckAlerts, MockWorkspaces, Unavailable};
@@ -65,7 +69,6 @@ mockall::mock! {
 
     impl Repositories for Forge {
         fn repository(&self, repo: &RepoRef) -> impl Future<Output = PortResult<RepositoryInfo>> + Send;
-        fn repositories(&self, forge: &ForgeId, namespace: &str) -> impl Future<Output = PortResult<Vec<RepositoryInfo>>> + Send;
     }
 }
 
@@ -91,6 +94,8 @@ struct Calls {
     /// The runs over whose row was deleted.
     forgotten: Vec<RunId>,
     cancelled: Vec<RunId>,
+    /// The repositories resolved for a run, and the workspace they were read for.
+    read: Vec<(Uuid, RepoRef)>,
     events: Vec<EventKind>,
     /// The chain of every event and of every call to the publisher.
     chains: Vec<Cause>,
@@ -114,6 +119,11 @@ struct Calls {
 }
 
 impl Calls {
+    fn mirrored(&self) -> Vec<RepoRef> {
+        let mirrors = &self.started_one().workspace.mirrors;
+        mirrors.iter().map(|m| m.repo.clone()).collect()
+    }
+
     fn label(&self) -> Option<TicketState> {
         self.labels.last().map(|(_, state)| *state)
     }
@@ -155,6 +165,8 @@ enum Down {
 struct World {
     config: OperatorConfig,
     directory: Directory,
+    /// The repositories no connection of the workspace reads.
+    unreadable: Vec<RepoRef>,
     /// The models of the workspace's providers that cannot run, and why.
     unavailable: BTreeMap<String, Unavailable>,
     /// The models with no price.
@@ -182,10 +194,14 @@ struct World {
     left_leases: Vec<(RunId, Option<Metered>)>,
     leases_unreadable: bool,
     manifests_unwritable: bool,
+    /// How long each repository of a context takes to be read.
+    context_takes: Duration,
     /// The start of the keys of the commands the publisher answers at a later tick only.
     slow: Vec<&'static str>,
     /// The commands in the queue before the first tick.
     filed: Vec<(TicketId, String)>,
+    /// The workspace that asked for what is filed before the first tick.
+    asked_by: Uuid,
 }
 
 type StuckRecords = Arc<Mutex<BTreeMap<TicketId, jiff::Timestamp>>>;
@@ -236,15 +252,19 @@ fn charge(profile: Option<&str>, per_ticket: f64) -> Charge {
     }
 }
 
-/// The workspace holding a repository since the day before the tickets were ready.
-fn held() -> Stay {
-    Stay {
-        workspace: workspace_id(),
-        since: ready_at() - jiff::SignedDuration::from_hours(24),
+/// `workspace` managing a repository since the day before the tickets were ready.
+fn managed_by(workspace: Uuid) -> Managed {
+    Managed {
+        stay: Stay {
+            workspace,
+            since: ready_at() - jiff::SignedDuration::from_hours(24),
+        },
+        settings: RepositorySettings::default(),
     }
 }
 
-/// One workspace holding both repositories of the `shop` project, with its defaults set.
+/// One workspace managing the shop, which merges on its own, and the auth, with its defaults
+/// set.
 fn directory() -> Directory {
     let defaults = Defaults {
         models: [
@@ -258,21 +278,32 @@ fn directory() -> Directory {
     };
     let workspace = Workspace {
         id: workspace_id(),
+        project: Project {
+            id: project_id(),
+            name: "acme".into(),
+            context: [].into(),
+        },
         defaults: Some(defaults),
         profiles: BTreeMap::new(),
     };
+    let mut merging = managed_by(workspace_id());
+    merging.settings.auto_merge = true;
     Directory {
-        holders: [(shop(), held()), (auth(), held())].into(),
+        repositories: [(shop(), merging), (auth(), managed_by(workspace_id()))].into(),
         workspaces: [(workspace_id(), workspace)].into(),
     }
 }
 
+fn project_id() -> Uuid {
+    Uuid::from_u128(0xac)
+}
+
 fn shop() -> RepoRef {
-    RepoRef::new("github", "acme/shop")
+    RepoRef::new("github.com", "acme/shop")
 }
 
 fn auth() -> RepoRef {
-    RepoRef::new("corp", "platform/auth")
+    RepoRef::new("gitlab.corp.example", "platform/auth")
 }
 
 fn ready_at() -> jiff::Timestamp {
@@ -437,20 +468,6 @@ fn comment(id: u64, author: Account, minute: i64, body: &str) -> Comment {
 
 fn config() -> OperatorConfig {
     serde_json::from_value(serde_json::json!({
-        "forges": {
-            "github": {"kind": "github", "app_id": 1, "private_key_file": "/k.pem"},
-            "corp": {"kind": "gitlab", "url": "https://gitlab.corp.example", "token_file": "/t"},
-        },
-        "projects": [
-            {
-                "name": "shop",
-                "repositories": [
-                    {"forge": "github", "path": "acme/shop", "auto_merge": true},
-                    {"forge": "corp", "path": "platform/auth"},
-                ],
-            },
-            {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},
-        ],
         "timing": {"reminder_interval": "1h", "ci_timeout": "30m"},
         "state_dir": "/var/lib/fournil",
         "database": {"url": "postgres://fournil@localhost/fournil"},
@@ -642,14 +659,6 @@ fn ports(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockForge, MockRuns, Mock
         c.lock().unwrap().closed.push(ticket.clone());
         Box::pin(async { Ok(()) })
     });
-    forge.expect_remote().returning(|repo| {
-        let remote = GitRemote {
-            url: format!("https://example.com/{}.git", repo.path),
-            username: "x-access-token".into(),
-            token: Secret::new("t"),
-        };
-        Box::pin(async move { Ok(remote) })
-    });
     let required_check = world.required_check;
     forge.expect_repository().returning(move |repo| {
         let info = RepositoryInfo {
@@ -661,9 +670,6 @@ fn ports(world: &World, calls: &Arc<Mutex<Calls>>) -> (MockForge, MockRuns, Mock
         };
         Box::pin(async move { Ok(info) })
     });
-    forge
-        .expect_repositories()
-        .returning(|_, _| Box::pin(async { Ok(vec![]) }));
     let open = world.open_pull_request.clone();
     forge.expect_pull_request().returning(move |_| {
         let open = open.clone();
@@ -717,12 +723,13 @@ fn publisher(world: &World, calls: &Arc<Mutex<Calls>>) -> MockPublisher {
         c.lock().unwrap().kept.push((ticket.clone(), keep));
         Box::pin(async { Ok(()) })
     });
+    let asked_by = world.asked_by;
     publisher.expect_tickets().returning(move || {
         let tickets = queue
             .lock()
             .unwrap()
             .iter()
-            .map(|(t, _)| t.clone())
+            .map(|(t, _)| (asked_by, t.clone()))
             .collect();
         Box::pin(async move { Ok(tickets) })
     });
@@ -786,6 +793,20 @@ fn answers(
     }
 }
 
+fn mirror(repo: &RepoRef) -> MirrorSpec {
+    MirrorSpec {
+        repo: repo.clone(),
+        remote: GitRemote {
+            url: format!("https://example.com/{}.git", repo.path),
+            username: "x-access-token".into(),
+            token: Secret::new("t"),
+        },
+        head: CommitId("main-head".into()),
+        default_branch: "main".into(),
+        description: None,
+    }
+}
+
 fn components(
     world: &World,
     calls: &Arc<Mutex<Calls>>,
@@ -810,6 +831,23 @@ fn components(
         let directory = directory.clone();
         Box::pin(async move { Ok(directory) })
     });
+    let unreadable = world.unreadable.clone();
+    let takes = world.context_takes;
+    let c = calls.clone();
+    workspaces
+        .expect_mirror()
+        .returning(move |workspace, repo| {
+            c.lock().unwrap().read.push((workspace, repo.clone()));
+            let mirror = if unreadable.contains(repo) {
+                Err(domain::ports::PortError::Denied("no access".into()))
+            } else {
+                Ok(mirror(repo))
+            };
+            Box::pin(async move {
+                tokio::time::sleep(takes).await;
+                mirror
+            })
+        });
     let unavailable = world.unavailable.clone();
     let unpriced = world.unpriced.clone();
     let models_down = world.down == Some(Down::Models);
@@ -898,6 +936,7 @@ impl World {
         Self {
             config: config(),
             directory: directory(),
+            unreadable: vec![],
             unavailable: BTreeMap::new(),
             unpriced: vec![],
             snapshot: Snapshot {
@@ -917,7 +956,6 @@ impl World {
             changes: Changes {
                 head: CommitId("tip".into()),
                 files: vec!["src/cart.rs".into()],
-                lines: 40,
             },
             required_check: true,
             ci_failures: vec![],
@@ -926,9 +964,15 @@ impl World {
             left_leases: vec![],
             leases_unreadable: false,
             manifests_unwritable: false,
+            context_takes: Duration::ZERO,
             slow: vec![],
             filed: vec![],
+            asked_by: workspace_id(),
         }
+    }
+
+    fn settings(&mut self, repo: &RepoRef) -> &mut RepositorySettings {
+        &mut self.directory.repositories.get_mut(repo).unwrap().settings
     }
 
     fn with(mut self, observation: TicketObservation) -> Self {
@@ -1061,8 +1105,7 @@ mod ready {
 
     #[tokio::test]
     async fn keeps_the_spec_check_off_the_broker() {
-        let mut world = World::new().with(observed(1, TicketState::Ready));
-        world.config.projects[0].broker = true;
+        let world = World::new().with(observed(1, TicketState::Ready));
 
         let calls = world.tick().await;
 
@@ -1121,35 +1164,118 @@ mod ready {
     }
 
     #[tokio::test]
-    async fn mirrors_the_other_repositories_of_the_project_only() {
-        let world = World::new().with(observed(1, TicketState::Ready));
+    async fn mirrors_what_the_workspace_manages_and_its_context() {
+        let docs = RepoRef::new("github.com", "acme/docs");
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world.workspace().project.context.insert(docs.clone());
 
         let calls = world.tick().await;
 
-        let mirrors: Vec<_> = calls
-            .started_one()
-            .workspace
-            .mirrors
-            .iter()
-            .map(|m| m.repo.clone())
-            .collect();
-        assert_eq!(mirrors, [auth()]);
+        assert_eq!(calls.mirrored(), [docs.clone(), auth()]);
+        assert_eq!(
+            calls.read,
+            [docs, shop(), auth()].map(|repo| (workspace_id(), repo))
+        );
     }
 
     #[tokio::test]
-    async fn mirrors_no_repository_of_the_project_another_workspace_holds() {
-        let mut world = World::new().with(observed(1, TicketState::Ready));
-        world.directory.holders.insert(
-            auth(),
-            Stay {
-                workspace: Uuid::from_u128(0xbe),
-                ..held()
-            },
-        );
+    async fn asks_once_a_tick_for_a_context_that_cannot_be_read() {
+        let docs = RepoRef::new("github.com", "acme/docs");
+        let mut world = World::new()
+            .with(observed(1, TicketState::Ready))
+            .with(observed(2, TicketState::Ready));
+        world.workspace().project.context.insert(docs.clone());
+        world.unreadable.push(docs.clone());
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.started_one().workspace.mirrors, []);
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(
+            calls.read.iter().filter(|(_, repo)| *repo == docs).count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_what_was_read_before_the_workspace_took_the_repository_over() {
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        let mut managed = managed_by(workspace_id());
+        managed.stay.since = world.snapshot.taken_at + jiff::SignedDuration::from_secs(1);
+        world.directory.repositories.insert(shop(), managed);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, []);
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn mirrors_no_repository_another_workspace_manages() {
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world
+            .directory
+            .repositories
+            .insert(auth(), managed_by(Uuid::from_u128(0xbe)));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.mirrored(), []);
+    }
+
+    /// Four workspaces with a ticket each, whose contexts take twenty-five seconds to read.
+    fn crowded() -> World {
+        let mut world = World::new();
+        world.context_takes = Duration::from_secs(25);
+        world.directory.repositories.clear();
+        world.snapshot.repositories.clear();
+        for n in 1..=4 {
+            let repo = RepoRef::new("github.com", &format!("acme/r{n}"));
+            let mut workspace = world.workspace().clone();
+            workspace.id = Uuid::from_u128(n.into());
+            let repositories = &mut world.directory.repositories;
+            repositories.insert(repo.clone(), managed_by(workspace.id));
+            world.directory.workspaces.insert(workspace.id, workspace);
+            let mut ticket = observed(n, TicketState::Ready);
+            ticket.issue.ticket.repo = repo.clone();
+            world.snapshot.repositories.push(RepositoryObservation {
+                repo,
+                tickets: vec![ticket],
+                unreadable: vec![],
+            });
+        }
+        world
+    }
+
+    fn started(calls: &Calls) -> Vec<u64> {
+        calls.started.iter().map(|s| s.ticket.issue.0).collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_no_other_context_once_a_tick_waited_a_minute() {
+        let world = crowded();
+
+        let calls = world.tick().await;
+
+        assert_eq!(started(&calls), [1, 2, 3]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn begins_with_the_workspace_the_last_tick_had_no_time_for() {
+        let world = crowded();
+
+        let calls = world.ticks(2).await;
+
+        assert_eq!(started(&calls)[3], 4);
+    }
+
+    #[tokio::test]
+    async fn starts_no_run_with_part_of_its_context_missing() {
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world.unreadable = vec![auth()];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
     }
 
     #[tokio::test]
@@ -1270,11 +1396,11 @@ mod spec_check {
     }
 
     #[tokio::test]
-    async fn sends_a_dependency_outside_the_project_to_a_human() {
+    async fn sends_a_dependency_the_workspace_does_not_manage_to_a_human() {
         let mut issue = observed(1, TicketState::SpecCheck);
         issue.dependencies = vec![Dependency {
             ticket: TicketId {
-                repo: RepoRef::new("github", "acme/blog"),
+                repo: RepoRef::new("github.com", "acme/blog"),
                 issue: IssueNumber(4),
             },
             status: DependencyStatus::Open,
@@ -1288,13 +1414,15 @@ mod spec_check {
         assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
         assert_eq!(
             calls.needs_human(),
-            Some("the dependency github:acme/blog#4 is outside the project")
+            Some(
+                "the dependency github.com:acme/blog#4 is in a repository the workspace does not manage"
+            )
         );
         assert_eq!(calls.comments.len(), 1);
     }
 
     #[tokio::test]
-    async fn sends_a_dependency_on_no_configured_forge_to_a_human() {
+    async fn sends_a_dependency_that_is_no_issue_to_a_human() {
         let mut issue = observed(1, TicketState::SpecCheck);
         issue.issue.unresolved_depends_on = vec!["https://gitea.example/x/y/issues/1".into()];
         let world = World::new()
@@ -1613,22 +1741,15 @@ mod queued {
     use super::*;
 
     #[tokio::test]
-    async fn lets_the_author_reach_the_broker_of_a_project_that_has_one() {
-        let mut world = World::new().with(observed(1, TicketState::Queued));
-        world.config.projects[0].broker = true;
-
-        let calls = world.tick().await;
-
-        assert_eq!(calls.started_one().broker_project.as_deref(), Some("shop"));
-    }
-
-    #[tokio::test]
-    async fn keeps_the_author_off_the_broker_of_a_project_without_one() {
+    async fn lets_the_author_reach_the_channel_of_its_project() {
         let world = World::new().with(observed(1, TicketState::Queued));
 
         let calls = world.tick().await;
 
-        assert_eq!(calls.started_one().broker_project, None);
+        assert_eq!(
+            calls.started_one().broker_project,
+            Some(project_id().to_string())
+        );
     }
 
     #[tokio::test]
@@ -1690,7 +1811,7 @@ mod queued {
             .with(observed(3, TicketState::Queued))
             .runs([failed_run("today", 1)]);
         world.budget().daily = Some(Usd(1.0));
-        world.config.projects[0].repositories[0].concurrency = 2.try_into().unwrap();
+        world.settings(&shop()).concurrency = 2.try_into().unwrap();
 
         let calls = world.tick().await;
 
@@ -2264,6 +2385,16 @@ mod ci {
     }
 
     #[tokio::test]
+    async fn keeps_a_red_ci_until_the_authors_context_can_be_read() {
+        let mut world = in_ci(pull_request(CiStatus::Red));
+        world.unreadable = vec![auth()];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
     async fn waits_for_a_pending_ci_within_its_timeout() {
         let world = in_ci(pull_request(CiStatus::Pending { since: at(100) }));
 
@@ -2395,6 +2526,22 @@ mod review {
         );
         assert_eq!(calls.auto_merge_off, [0_usize; 0]);
         assert_eq!(calls.label(), Some(TicketState::Merging));
+    }
+
+    #[tokio::test]
+    async fn reviews_again_what_another_workspace_approved() {
+        let mut review = reviewed("r1", 10, Verdict::Approve);
+        review.charge = Some(domain::run::Charge {
+            workspace: Uuid::from_u128(0xbe),
+            profile: None,
+            budget: None,
+        });
+        let world = in_review().runs([review]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merged, []);
+        assert_eq!(calls.started_one().role, Role::Reviewer);
     }
 
     #[tokio::test]
@@ -2906,6 +3053,36 @@ mod cancellation {
     }
 
     #[tokio::test]
+    async fn cancels_the_run_of_a_repository_its_workspace_no_longer_manages() {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs([run("a1", Role::Author, -10, None)])
+            .alive("a1");
+        world
+            .directory
+            .repositories
+            .insert(shop(), managed_by(Uuid::from_u128(0xbe)));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, [RunId("a1".into())]);
+    }
+
+    #[tokio::test]
+    async fn cancels_the_run_of_a_detached_repository_no_pass_reads_any_more() {
+        let mut world = World::new()
+            .runs([run("a1", Role::Author, -10, None)])
+            .alive("a1");
+        world.snapshot.repositories.clear();
+        world.directory.repositories.remove(&shop());
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, [RunId("a1".into())]);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
     async fn reports_the_end_of_the_run_it_cancelled_then_forgets_it() {
         let mut world = World::new().runs([run("a1", Role::Author, 1, RunEnd::Cancelled)]);
         world.asked = vec![over(going(&RunId("a1".into()), &world.manifests), None)];
@@ -3119,9 +3296,9 @@ mod workspaces {
     }
 
     #[tokio::test]
-    async fn starts_no_work_in_a_repository_no_workspace_holds() {
+    async fn starts_no_work_in_a_repository_no_workspace_manages() {
         let mut world = World::new().with(queued());
-        world.directory.holders.remove(&shop());
+        world.directory.repositories.remove(&shop());
 
         let calls = world.tick().await;
 
@@ -3595,12 +3772,21 @@ mod publisher_queue {
     }
 
     #[tokio::test]
-    async fn withdraws_what_a_repository_out_of_the_configuration_asked_for() {
+    async fn withdraws_what_the_former_workspace_of_a_repository_asked_for() {
+        let mut world = in_state(TicketState::Ci);
+        world.filed = vec![(ticket(1), "enable_auto_merge:tip".into())];
+        world.asked_by = Uuid::from_u128(0xbe);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.kept.first(), Some(&(ticket(1), vec![])));
+    }
+
+    #[tokio::test]
+    async fn withdraws_what_a_detached_repository_asked_for() {
         let mut world = World::new();
         world.filed = vec![(ticket(1), "enable_auto_merge:tip".into())];
-        for project in &mut world.config.projects {
-            project.repositories.retain(|r| r.repo() != shop());
-        }
+        world.directory.repositories.remove(&shop());
         world.snapshot.repositories.retain(|r| r.repo != shop());
 
         let calls = world.tick().await;

@@ -1,5 +1,5 @@
 //! The publisher's own loop: it does what the scheduler files in the queue, a few tickets at a
-//! time, and erases its clones of the repositories no workspace holds.
+//! time, and erases its clones of the repositories their workspace no longer manages.
 
 #[cfg(test)]
 mod tests;
@@ -16,21 +16,24 @@ use domain::command::{Command, Report};
 use domain::config::{Component, OperatorConfig};
 use domain::event::Cause;
 use domain::ports::PortResult;
-use domain::ports::artifacts::ArtifactStore;
-use domain::ports::event_log::EventLog;
-use domain::ports::forge::{ChangeRequests, Repositories};
 use domain::repo::RepoRef;
+use domain::repository::Usage;
 use domain::ticket::TicketId;
 use futures_util::FutureExt as _;
+use publisher::{Clones, Publisher};
 use store_postgres::accounts::StoreError;
+use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::commands::{Claim, Commands};
-use store_postgres::workspaces::Workspaces;
+use store_postgres::credentials::KeyError;
+use store_postgres::event_log::PgEventLog;
+use store_postgres::repositories::Repositories;
 use store_postgres::{Database, DatabaseError};
 use tokio::task::{self, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
-use crate::forges::{Forges, ForgesError};
+use crate::forges::{Forges, keyring};
 
 /// How many commands one publisher works on at once, each holding a connection to the database.
 const AT_ONCE: usize = 4;
@@ -53,7 +56,7 @@ pub enum PublishingError {
     #[error(transparent)]
     Database(#[from] DatabaseError),
     #[error(transparent)]
-    Forges(#[from] ForgesError),
+    CredentialKey(#[from] KeyError),
     #[error("another publisher keeps its clones in {0}: give each a `state_dir` of its own")]
     Shared(PathBuf),
     #[error("cannot lock the publisher's clones in {path}")]
@@ -70,14 +73,14 @@ pub enum PublishingError {
 ///
 /// # Errors
 ///
-/// A database it cannot reach, a forge credential it cannot read, or clones another publisher
-/// uses.
+/// A database it cannot reach, a private key it cannot read, or clones another publisher uses.
 pub async fn publisher(
     config: &OperatorConfig,
     shutdown: CancellationToken,
 ) -> Result<(), PublishingError> {
     let database = Database::connect(&config.database, Component::Publisher).await?;
-    let forges = Forges::from_config(config)?;
+    let keyring = keyring(&config.model_providers)?;
+    let forges = Forges::new(database.clone(), keyring, config.allowed_hosts.clone());
     serve(&database, forges, &config.state_dir, &shutdown).await
 }
 
@@ -93,18 +96,18 @@ pub async fn serve(
     shutdown: &CancellationToken,
 ) -> Result<(), PublishingError> {
     let _own = lock(&state_dir.join("publisher"))?;
-    let publisher = Arc::new(publisher::Publisher::new(
+    let publisher = Arc::new(Forge {
         forges,
-        database.artifacts(),
-        database.event_log(),
-        state_dir,
-    ));
+        artifacts: database.artifacts(),
+        events: database.event_log(),
+        clones: Clones::new(state_dir),
+    });
     info!(state_dir = %state_dir.display(), at_once = AT_ONCE, "publishing");
     let commands = database.commands();
-    let workspaces = database.workspaces();
+    let repositories = database.repositories();
     let (worked, ()) = tokio::join!(
         work(&commands, &publisher, shutdown),
-        sweep(&workspaces, &*publisher, shutdown),
+        sweep(&repositories, &*publisher, shutdown),
     );
     worked.map_err(PublishingError::Queue)
 }
@@ -130,52 +133,45 @@ fn lock(clones: &Path) -> Result<File, PublishingError> {
 pub trait Publishes: Send + Sync + 'static {
     fn execute(
         &self,
+        workspace: Uuid,
         ticket: &TicketId,
         command: &Command,
         cause: &Cause,
     ) -> impl Future<Output = PortResult<Report>> + Send;
 
-    /// Erases the clone of each repository out of `held`.
-    fn keep_only(&self, held: &BTreeSet<(String, String)>) -> impl Future<Output = ()> + Send;
+    /// Erases every clone but those of `managed`.
+    fn keep_only(&self, managed: &BTreeSet<(Uuid, RepoRef)>) -> impl Future<Output = ()> + Send;
 }
 
-impl<F, A, E> Publishes for publisher::Publisher<F, A, E>
-where
-    F: ChangeRequests + Repositories + 'static,
-    A: ArtifactStore + 'static,
-    E: EventLog + 'static,
-{
+/// The publisher as each command finds it: its repositories routed again before it starts.
+struct Forge {
+    forges: Forges,
+    artifacts: PgArtifactStore,
+    events: PgEventLog,
+    clones: Clones,
+}
+
+impl Publishes for Forge {
     async fn execute(
         &self,
+        workspace: Uuid,
         ticket: &TicketId,
         command: &Command,
         cause: &Cause,
     ) -> PortResult<Report> {
-        self.execute(ticket, command, cause).await
+        Publisher::new(
+            self.forges.pinned().await?,
+            self.artifacts.clone(),
+            self.events.clone(),
+            self.clones.clone(),
+        )
+        .execute(workspace, ticket, command, cause)
+        .await
     }
 
-    async fn keep_only(&self, held: &BTreeSet<(String, String)>) {
-        let cloned = match self.cloned().await {
-            Ok(cloned) => cloned,
-            Err(error) => {
-                warn!(%error, "cannot list the publisher's clones");
-                return;
-            }
-        };
-        for repo in cloned {
-            // A group that took the place of a project holds other clones under its own path.
-            let within = format!("{}/", repo.path);
-            if held.iter().any(|(forge, path)| {
-                *forge == repo.forge.0 && (*path == repo.path || path.starts_with(&within))
-            }) {
-                continue;
-            }
-            match self.forget_repository(&repo).await {
-                Ok(()) => info!(%repo, "no workspace holds the repository, its clone is erased"),
-                Err(error) => {
-                    warn!(%repo, %error, "cannot erase the clone, trying again in {SWEEP:?}");
-                }
-            }
+    async fn keep_only(&self, managed: &BTreeSet<(Uuid, RepoRef)>) {
+        if let Err(error) = self.clones.keep_only(managed).await {
+            warn!(%error, "cannot list the publisher's clones");
         }
     }
 }
@@ -256,7 +252,8 @@ async fn execute(mut claim: Claim, publisher: Arc<impl Publishes>) {
     debug!(%ticket, key, "command started");
     let work = tokio::time::timeout(
         LIMIT,
-        AssertUnwindSafe(publisher.execute(&ticket, &command, &cause)).catch_unwind(),
+        AssertUnwindSafe(publisher.execute(claim.workspace, &ticket, &command, &cause))
+            .catch_unwind(),
     );
     let Some(ended) = claim.hold(work).await else {
         return;
@@ -294,11 +291,22 @@ fn chain(error: &dyn Error) -> String {
     text
 }
 
-async fn sweep(workspaces: &Workspaces, publisher: &impl Publishes, shutdown: &CancellationToken) {
+async fn sweep(
+    repositories: &Repositories,
+    publisher: &impl Publishes,
+    shutdown: &CancellationToken,
+) {
     while !shutdown.is_cancelled() {
-        match workspaces.held().await {
-            Ok(held) => publisher.keep_only(&held).await,
-            Err(error) => warn!(%error, "cannot read the repositories the workspaces hold"),
+        match repositories.holdings().await {
+            Ok(holdings) => {
+                let managed = holdings
+                    .into_iter()
+                    .filter(|holding| holding.usage == Usage::Managed)
+                    .map(|holding| (holding.workspace_id, holding.repo))
+                    .collect();
+                publisher.keep_only(&managed).await;
+            }
+            Err(error) => warn!(%error, "cannot read the repositories the workspaces manage"),
         }
         tokio::select! {
             () = shutdown.cancelled() => {}

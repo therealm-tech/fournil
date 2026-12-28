@@ -1,4 +1,5 @@
-//! Forge adapter for GitHub, authenticated as a GitHub App.
+//! Forge adapter for GitHub, authenticated as a GitHub App or with a fine-grained personal
+//! access token.
 
 mod api;
 mod auth;
@@ -16,13 +17,11 @@ mod sandbox;
 mod testing;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-use domain::config::ForgeConfig;
 use domain::ports::PortResult;
 use domain::ports::forge::CiStatus;
-use domain::repo::{ForgeDirectory, ForgeId, RepoRef};
+use domain::repo::{ForgeId, RepoRef};
 use domain::run::CommitId;
 use domain::secret::Secret;
 use domain::ticket::{Access, Account};
@@ -32,22 +31,16 @@ use tracing::debug;
 pub use crate::check::{APP_PERMISSIONS, check_app, check_token, convert_manifest};
 
 use crate::api::{Api, encode, other};
+use crate::auth::{AppKey, Auth};
 use crate::ci::Signal;
 use crate::model::{Branch, BranchRule, CheckRun, CommitStatus, Permission, User};
 
 #[derive(Debug, thiserror::Error)]
 pub enum GithubError {
-    #[error("the forge `{0}` is not a GitHub forge")]
-    NotGithub(ForgeId),
-    #[error("cannot read the GitHub App private key {path}: {source}")]
-    KeyFile {
-        path: PathBuf,
-        source: std::io::Error,
-    },
     #[error("the GitHub App private key is not a usable RSA key: {0}")]
     PrivateKey(jsonwebtoken::errors::Error),
-    #[error("{0} is not an `owner/name` repository of the forge `{1}`")]
-    ForeignRepo(RepoRef, ForgeId),
+    #[error("{0} is not an `owner/name` repository of GitHub")]
+    ForeignRepo(RepoRef),
     #[error(transparent)]
     Http(#[from] reqwest::Error),
     #[error("GitHub answered {status} to {url}: {message}")]
@@ -73,22 +66,25 @@ pub enum GithubError {
     Draft(#[from] domain::ticket::DraftError),
 }
 
-/// Where a GitHub instance answers, and the GitHub App fournil acts as there.
-pub struct GithubSettings {
-    pub web_url: String,
-    pub api_url: String,
-    pub app_id: u64,
-    /// The app's private key, in PEM.
-    pub private_key: Secret,
+/// The API of GitHub.
+pub const API_URL: &str = "https://api.github.com";
+
+/// What fournil acts on GitHub as.
+pub enum Credential {
+    /// A GitHub App, on the owners it is installed on.
+    App {
+        id: u64,
+        /// The app's private key, in PEM.
+        private_key: Secret,
+    },
+    /// A fine-grained personal access token.
+    Token(Secret),
 }
 
-/// One GitHub instance, behind the forge ports. The app must be installed on every owner
-/// whose repositories fournil reads or manages.
+/// GitHub behind the forge ports, as one credential sees it.
 pub struct GithubForge {
     forge: ForgeId,
-    web_url: String,
     api: Api,
-    forges: ForgeDirectory,
     /// The repositories whose `fournil::*` labels this process has made sure exist.
     labelled: Mutex<HashSet<RepoRef>>,
     /// When each commit was first found waiting on a required check that had not reported.
@@ -109,62 +105,28 @@ impl GithubForge {
     /// # Errors
     ///
     /// A private key that is not an RSA key in PEM, or an HTTP client that cannot be built.
-    pub fn new(
-        forge: ForgeId,
-        settings: &GithubSettings,
-        forges: ForgeDirectory,
-    ) -> Result<Self, GithubError> {
-        let key = auth::AppKey::new(settings.app_id, &settings.private_key)?;
+    pub fn new(credential: Credential) -> Result<Self, GithubError> {
+        Self::at(API_URL, credential)
+    }
+
+    pub(crate) fn at(api_url: &str, credential: Credential) -> Result<Self, GithubError> {
+        let auth = match credential {
+            Credential::App { id, private_key } => Auth::App {
+                key: AppKey::new(id, &private_key)?,
+                installations: tokio::sync::Mutex::default(),
+            },
+            Credential::Token(token) => Auth::Token(token),
+        };
         Ok(Self {
-            forge,
-            web_url: settings.web_url.trim_end_matches('/').to_owned(),
-            api: Api::new(&settings.api_url, key)?,
-            forges,
+            forge: ForgeId::github(),
+            api: Api::new(api_url, auth)?,
             labelled: Mutex::default(),
             first_seen: Mutex::default(),
         })
     }
 
-    /// The adapter of the forge `forge` of the operator's configuration, its key read from
-    /// the file the configuration names.
-    ///
-    /// # Errors
-    ///
-    /// A GitLab forge, an unreadable key file, or what [`Self::new`] refuses.
-    pub fn from_config(
-        forge: &ForgeId,
-        config: &ForgeConfig,
-        forges: ForgeDirectory,
-    ) -> Result<Self, GithubError> {
-        let ForgeConfig::Github {
-            url,
-            api_url,
-            app_id,
-            private_key_file,
-        } = config
-        else {
-            return Err(GithubError::NotGithub(forge.clone()));
-        };
-        let private_key = std::fs::read_to_string(private_key_file)
-            .map(Secret::new)
-            .map_err(|source| GithubError::KeyFile {
-                path: private_key_file.clone(),
-                source,
-            })?;
-        Self::new(
-            forge.clone(),
-            &GithubSettings {
-                web_url: url.clone(),
-                api_url: api_url.clone(),
-                app_id: *app_id,
-                private_key,
-            },
-            forges,
-        )
-    }
-
     pub(crate) fn locate(&self, repo: &RepoRef) -> PortResult<Location> {
-        let foreign = || other(GithubError::ForeignRepo(repo.clone(), self.forge.clone()));
+        let foreign = || other(GithubError::ForeignRepo(repo.clone()));
         if repo.forge != self.forge {
             return Err(foreign());
         }

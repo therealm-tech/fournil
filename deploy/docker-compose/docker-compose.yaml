@@ -131,7 +131,6 @@ services:
       - postgres-scheduler-password
       - postgres-ui-password
       - postgres-gateway-password
-      - github-app.pem
       - model-credentials.pub
       - model-credentials.pem
       - ui-session.key
@@ -170,8 +169,6 @@ secrets:
     file: secrets/postgres-ui-password
   postgres-gateway-password:
     file: secrets/postgres-gateway-password
-  github-app.pem:
-    file: secrets/github-app.pem
   model-credentials.pub:
     file: secrets/model-credentials.pub
   model-credentials.pem:

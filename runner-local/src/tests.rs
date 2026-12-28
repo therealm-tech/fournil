@@ -268,7 +268,7 @@ impl Fixture {
 
     fn target(&self) -> TargetSpec {
         TargetSpec {
-            repo: RepoRef::new("github", "acme/shop"),
+            repo: RepoRef::new("github.com", "acme/shop"),
             remote: remote(&self.target),
             base: self.base.clone(),
             checkout: self.base.0.clone(),
@@ -279,14 +279,14 @@ impl Fixture {
         RunSpec {
             run: RunId(run.into()),
             ticket: TicketId {
-                repo: RepoRef::new("github", "acme/shop"),
+                repo: RepoRef::new("github.com", "acme/shop"),
                 issue: IssueNumber(7),
             },
             role: Role::Author,
             model: model("claude-opus-5-5"),
             budget: Some(Usd(5.0)),
             charge: Charge {
-                workspace: uuid::Uuid::from_u128(1),
+                workspace: workspace(),
                 profile: Some("fast".into()),
                 budget: None,
             },
@@ -324,6 +324,15 @@ impl Fixture {
         let bytes = self.artifacts.read_state(&run, &file, 0).await.unwrap();
         String::from_utf8(bytes).unwrap()
     }
+}
+
+fn workspace() -> uuid::Uuid {
+    uuid::Uuid::from_u128(1)
+}
+
+/// Where the runner mirrors the repository `path` of GitHub for [`workspace`].
+fn cache(path: &str) -> String {
+    format!("runner/cache/{}/github.com/{path}.git", workspace())
 }
 
 /// Starts `spec` and waits for its run to end.
@@ -939,11 +948,11 @@ async fn forgets_the_mirror_of_a_repository(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo needs_input");
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
-    let mirror = fx.dir.path().join("runner/cache/github/acme/shop.git");
+    let mirror = fx.dir.path().join(cache("acme/shop"));
     assert!(mirror.exists());
 
     runner
-        .forget_repository(&RepoRef::new("github", "acme/shop"))
+        .forget_repository(workspace(), &RepoRef::new("github.com", "acme/shop"))
         .await
         .unwrap();
 
@@ -957,7 +966,7 @@ async fn keeps_the_mirror_of_a_repository_whose_name_differs_by_an_extension(poo
     let runner = fx.runner("echo needs_input");
     let mut spec = fx.spec("r1");
     spec.workspace.mirrors = vec![MirrorSpec {
-        repo: RepoRef::new("github", "acme/shop.js"),
+        repo: RepoRef::new("github.com", "acme/shop.js"),
         remote: remote(&js),
         head: CommitId(git(&js, &["rev-parse", "HEAD"])),
         default_branch: "main".into(),
@@ -966,22 +975,26 @@ async fn keeps_the_mirror_of_a_repository_whose_name_differs_by_an_extension(poo
     run_to_end(&runner, &fx.artifacts, spec).await;
 
     runner
-        .forget_repository(&RepoRef::new("github", "acme/shop.js"))
+        .forget_repository(workspace(), &RepoRef::new("github.com", "acme/shop.js"))
         .await
         .unwrap();
 
-    assert!(
-        fx.dir
-            .path()
-            .join("runner/cache/github/acme/shop.git")
-            .exists()
-    );
-    assert!(
-        !fx.dir
-            .path()
-            .join("runner/cache/github/acme/shop.js.git")
-            .exists()
-    );
+    assert!(fx.dir.path().join(cache("acme/shop")).exists());
+    assert!(!fx.dir.path().join(cache("acme/shop.js")).exists());
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn fetches_a_repository_again_for_another_workspace(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("echo needs_input");
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+    let mut other = fx.spec("r2");
+    other.charge.workspace = uuid::Uuid::from_u128(2);
+    other.workspace.target.remote = remote(&fx.dir.path().join("unreachable"));
+
+    let started = runner.start(other).await;
+
+    assert!(started.is_err());
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -1160,13 +1173,13 @@ async fn hands_the_engine_read_only_mirrors_at_their_heads_with_a_catalogue(pool
     let (lib, commits) = forge_repo(fx.dir.path(), "lib", &[("a", "1"), ("b", "2")]);
     let runner = fx.runner(
         "cp \"$MIRRORS/catalogue.json\" \"$OUT/catalogue.json\"; \
-         git -C \"$MIRRORS/github/acme/lib.git\" rev-parse main > \"$OUT/head\"; \
-         touch \"$MIRRORS/github/new\" 2>/dev/null && echo yes > \"$OUT/writable\"; \
+         git -C \"$MIRRORS/github.com/acme/lib.git\" rev-parse main > \"$OUT/head\"; \
+         touch \"$MIRRORS/github.com/new\" 2>/dev/null && echo yes > \"$OUT/writable\"; \
          echo needs_input",
     );
     let mut spec = fx.spec("r1");
     spec.workspace.mirrors = vec![MirrorSpec {
-        repo: RepoRef::new("github", "acme/lib"),
+        repo: RepoRef::new("github.com", "acme/lib"),
         remote: remote(&lib),
         head: commits[0].clone(),
         default_branch: "main".into(),
@@ -1182,8 +1195,8 @@ async fn hands_the_engine_read_only_mirrors_at_their_heads_with_a_catalogue(pool
     assert_eq!(
         catalogue,
         serde_json::json!([{
-            "repository": "github:acme/lib",
-            "path": "github/acme/lib.git",
+            "repository": "github.com:acme/lib",
+            "path": "github.com/acme/lib.git",
             "default_branch": "main",
             "head": commits[0].0,
             "description": "Shared code",
@@ -1192,7 +1205,7 @@ async fn hands_the_engine_read_only_mirrors_at_their_heads_with_a_catalogue(pool
     assert_eq!(
         manifest.mirrors,
         [MirrorHead {
-            repo: RepoRef::new("github", "acme/lib"),
+            repo: RepoRef::new("github.com", "acme/lib"),
             head: commits[0].clone()
         }]
     );

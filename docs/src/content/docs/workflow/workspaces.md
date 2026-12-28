@@ -9,6 +9,8 @@ sidebar:
 erDiagram
   ACCOUNT ||--o{ MEMBERSHIP : "holds"
   WORKSPACE ||--o{ MEMBERSHIP : "has, each with a role"
+  WORKSPACE ||--o{ FORGE_CONNECTION : "brings"
+  FORGE_CONNECTION |o--o{ STAY : "reaches the repository of"
   WORKSPACE ||--o{ STAY : "held a repository during"
   REPOSITORY ||--o{ STAY : "was held during"
   WORKSPACE ||--o{ MODEL_PROVIDER : "calls models through"
@@ -25,9 +27,8 @@ is in the [roles table](/use/workspaces/#roles). The last owner can
 neither leave nor be demoted, checked under a lock on the workspace's row, so that two owners
 demoting each other at once cannot both succeed. A role change, a removal and a new member
 invitation read the role of the account asking, and of the member it touches, under that same
-lock: an admin's change racing an owner's promotion finds the promoted owner and is refused. An instance admin manages accounts and
-which workspace holds each repository, not what a workspace shows: it reads none it is not a
-member of.
+lock: an admin's change racing an owner's promotion finds the promoted owner and is refused. An instance admin manages accounts, not what a workspace attaches or shows: it reads none it is
+not a member of.
 
 ## Slugs and reads
 
@@ -71,14 +72,17 @@ flowchart TB
   s2 -.->|"B reads the log of this stay,<br/>its own runs and the forge now"| B["workspace B"]
 ```
 
-A workspace holds repositories of the configuration, one workspace at a time. Only an instance admin
-attaches one, at `PUT /api/v1/repositories/{id}/workspace`, and only an instance admin lists them
-all, with the workspace holding each, at `GET /api/v1/repositories`: an account that creates a
-workspace, and owns it, cannot attach to it a repository whose tickets, runs and transcripts it
-should not read. A workspace lists only the repositories it holds, and its owners and admins detach
-them. The attachment lives at the repository's address rather than the workspace's because the
-instance admin who sets it need not be a member, and a `PUT` of the holder states the outcome, so
-that a retry attaches nothing twice. A workspace reads of each what the log recorded from the moment
+A workspace attaches repositories through one of its
+[forge connections](/workflow/forge-connections/#listing-what-a-connection-reaches), at
+`POST /api/v1/workspaces/{slug}/repositories`, which takes up to a hundred paths and attaches all of
+them or none, 200 at most in a workspace. It refuses a repository the connection does not reach, and one to manage that the
+connection's account does not administer: owning a workspace gives nobody a repository the forge
+does not. A unique index keeps one managing workspace per repository, the first to attach it; another
+gets 409 `held-elsewhere`, which does not name the first. Several workspaces may attach one
+repository as context: their agents read its mirror, and the workspaces see nothing of its tickets.
+
+A workspace lists only the repositories it holds, and its owners and admins detach them. It reads of
+each one it manages what the log recorded from the moment
 it attached it until it detached it: tickets, runs, messages and who read them, and events from
 before, or while another workspace held it, stay out. A run and a broker message belong to the
 workspace they were charged to, which their `run.started`, `run.ended` and `message.posted` events
@@ -102,8 +106,8 @@ broker messages and transcripts (403), and keeps the codes.
 `fournil standalone` works a ticket for the workspace that holds its repository when the tick reads it:
 before each pass the scheduler reads, through the `Workspaces` port that
 [fournil/src/workspaces.rs](https://github.com/therealm-tech/fournil/blob/main/fournil/src/workspaces.rs) implements over the database, which
-workspace holds each repository, with its defaults and profiles. A configured repository no
-workspace holds gets no work, and a workspace whose defaults lack a model for some role starts
+workspace holds each repository, with its defaults and profiles. A repository no
+workspace manages gets no work, and a workspace whose defaults lack a model for some role starts
 nothing and moves no ticket, without sending any to a person; each is logged once, at `info`.
 The board of such a workspace says so, from the `defaultModels` of its projects.
 
@@ -112,7 +116,8 @@ workspace that holds its repository now: those charged to it, and those that rec
 workspace but started during its current stay. A ticket whose repository changes workspace keeps
 its label, its branch and its pull request, and starts its next run from the issue, in a session
 of its own: no conversation made under the former workspace, and no answer given to one of its
-questions, reaches the new one, and its attempts and spending start from zero there. The former
+questions, reaches the new one, and its attempts and spending start from zero there. Its reviewer reads the pull request again too:
+an approval under the former workspace enables no auto-merge. The former
 workspace's runs counted against that workspace's own budget already, and setting `ready`
 resets the count anyway, so moving a repository frees nothing a maintainer could not.
 
@@ -122,12 +127,11 @@ Deleting a workspace records, in the transaction that deletes it, one row of `re
 stay of a repository in it: the repository, and when the stay began and ended. `fournil standalone`
 takes the pending purges before each pass
 ([fournil/src/purge.rs](https://github.com/therealm-tech/fournil/blob/main/fournil/src/purge.rs)):
-it cancels the workspace's runs still going, on any repository since each may copy the mirror of this
-one, and leaves the rest to a later pass until they ended; then it erases from the database each run the
-workspace made there, manifest, bundle and transcript, and, unless another workspace
-holds the repository now, the runner's mirror of it; then it marks the
-purge done. Each publisher erases by itself, within a minute, its clone of a repository no workspace
-holds. A run's manifest records the workspace its budget counts against, which is how a purge
+it cancels the workspace's runs still going, on any repository since each may copy the mirror of
+this one, and leaves the rest to a later pass until they ended; then it erases from the database each
+run the workspace made there, manifest, bundle and transcript, and the runner's mirror it kept for
+the workspace; then it marks the purge done. Each publisher erases by itself, within a minute, its
+clone of a repository the workspace no longer manages. A run's manifest records the workspace its budget counts against, which is how a purge
 tells the deleted workspace's runs from those another workspace made since. A run that recorded no
 workspace counts as the deleted workspace's when it started on the repository during the stay. A
 purge that fails is taken again on the next pass, and erasing what is already gone changes nothing.

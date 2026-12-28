@@ -11,10 +11,9 @@ mod tickets;
 pub mod transport;
 
 use std::collections::HashMap;
-use std::path::Path;
 
 use domain::ports::PortResult;
-use domain::repo::{ForgeDirectory, ForgeId, RepoRef};
+use domain::repo::{ForgeId, RepoRef};
 use domain::secret::Secret;
 use domain::ticket::{Access, Account};
 use tracing::debug;
@@ -25,52 +24,30 @@ pub use crate::check::check_token;
 use crate::model::{Member, User, access};
 use crate::transport::{HttpTransport, Transport, TransportError};
 
-/// One GitLab instance behind fournil's forge port.
+/// One GitLab instance behind fournil's forge port, as one token sees it.
 pub struct GitlabForge<T = HttpTransport> {
     forge: ForgeId,
-    directory: ForgeDirectory,
     token: Secret,
     api: Api<T>,
 }
 
 impl GitlabForge<HttpTransport> {
-    /// The adapter of the forge `forge`, served at `web_url`, such as `https://gitlab.com`.
-    /// `directory` resolves the `Depends-on:` entries that point to other forges.
+    /// The adapter of the instance `forge` names.
     ///
     /// # Errors
     ///
-    /// `web_url` is not an `https://` URL, or the TLS backend fails to initialise.
-    pub fn new(
-        forge: ForgeId,
-        web_url: &str,
-        token: Secret,
-        directory: ForgeDirectory,
-    ) -> Result<Self, TransportError> {
-        let transport = HttpTransport::new(web_url, token.clone())?;
-        Ok(Self::with_transport(forge, token, directory, transport))
+    /// The TLS backend fails to initialise.
+    pub fn new(forge: ForgeId, token: Secret) -> Result<Self, TransportError> {
+        let transport = HttpTransport::new(&forge.web_url(), token.clone())?;
+        Ok(Self::with_transport(forge, token, transport))
     }
-}
-
-/// Reads an access token from the file the operator's configuration names.
-///
-/// # Errors
-///
-/// The file cannot be read.
-pub fn read_token(path: &Path) -> std::io::Result<Secret> {
-    Ok(Secret::new(std::fs::read_to_string(path)?.trim()))
 }
 
 impl<T: Transport> GitlabForge<T> {
     /// The adapter over another transport than HTTPS. `token` is what git pushes with.
-    pub fn with_transport(
-        forge: ForgeId,
-        token: Secret,
-        directory: ForgeDirectory,
-        transport: T,
-    ) -> Self {
+    pub fn with_transport(forge: ForgeId, token: Secret, transport: T) -> Self {
         Self {
             forge,
-            directory,
             token,
             api: Api::new(transport),
         }
@@ -135,37 +112,26 @@ impl<'a, T: Transport> Accounts<'a, T> {
 
 #[cfg(test)]
 mod test_support {
-    use domain::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoRef};
+    use domain::repo::{ForgeId, RepoRef};
     use domain::ticket::{IssueNumber, TicketId};
 
     use super::GitlabForge;
     use crate::api::tests::{Route, route, transport};
     use crate::transport::MockTransport;
 
+    pub const FORGE: &str = "gitlab.corp.example";
     pub const PROJECT: &str = "projects/acme%2Fshop";
 
     pub fn forge(routes: Vec<Route>) -> GitlabForge<MockTransport> {
-        let directory = ForgeDirectory::default()
-            .with(
-                &ForgeId("corp".into()),
-                ForgeKind::Gitlab,
-                "https://gitlab.corp.example",
-            )
-            .with(
-                &ForgeId("github".into()),
-                ForgeKind::Github,
-                "https://github.com",
-            );
         GitlabForge::with_transport(
-            ForgeId("corp".into()),
+            ForgeId(FORGE.into()),
             domain::secret::Secret::new("glpat-test"),
-            directory,
             transport(routes),
         )
     }
 
     pub fn shop() -> RepoRef {
-        RepoRef::new("corp", "acme/shop")
+        RepoRef::new(FORGE, "acme/shop")
     }
 
     pub fn ticket(issue: u64) -> TicketId {

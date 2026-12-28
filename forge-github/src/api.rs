@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use tracing::debug;
 
 use crate::GithubError;
-use crate::auth::{AppKey, InstallationToken, Installations};
+use crate::auth::{AppKey, Auth, InstallationToken};
 
 const API_VERSION: &str = "2022-11-28";
 const PER_PAGE: &str = "per_page=100";
@@ -31,8 +31,7 @@ pub(crate) struct Api {
     http: reqwest::Client,
     base: String,
     graphql: String,
-    key: AppKey,
-    installations: tokio::sync::Mutex<Installations>,
+    auth: Auth,
     /// The last answer to every GET, by URL: GitHub does not count a `304 Not Modified`
     /// against the rate limit, which is what keeps polling an unchanged forge cheap.
     cache: Mutex<HashMap<String, Cached>>,
@@ -78,7 +77,7 @@ struct GraphQlRequest<'a, V> {
 }
 
 impl Api {
-    pub(crate) fn new(api_url: &str, key: AppKey) -> Result<Self, GithubError> {
+    pub(crate) fn new(api_url: &str, auth: Auth) -> Result<Self, GithubError> {
         let mut headers = HeaderMap::new();
         headers.insert(
             header::ACCEPT,
@@ -95,16 +94,11 @@ impl Api {
             .timeout(Duration::from_secs(60))
             .build()?;
         let base = api_url.trim_end_matches('/').to_owned();
-        let graphql = match base.strip_suffix("/api/v3") {
-            Some(host) => format!("{host}/api/graphql"),
-            None => format!("{base}/graphql"),
-        };
         Ok(Self {
             http,
+            graphql: format!("{base}/graphql"),
             base,
-            graphql,
-            key,
-            installations: tokio::sync::Mutex::default(),
+            auth,
             cache: Mutex::default(),
         })
     }
@@ -113,14 +107,19 @@ impl Api {
         format!("{}{path}", self.base)
     }
 
-    /// A token of the app's installation on `owner`, minted again shortly before it expires.
+    /// The token that reaches the repositories of `owner`: the app's installation token there,
+    /// minted again shortly before it expires, or the one token there is.
     pub(crate) async fn token(&self, owner: &str) -> PortResult<Secret> {
+        let (key, installations) = match &self.auth {
+            Auth::Token(token) => return Ok(token.clone()),
+            Auth::App { key, installations } => (key, installations),
+        };
         let owner = owner.to_lowercase();
-        let mut installations = self.installations.lock().await;
+        let mut installations = installations.lock().await;
         let id = if let Some(id) = installations.by_owner.get(&owner) {
             *id
         } else {
-            installations.by_owner = self.list_installations().await?;
+            installations.by_owner = self.list_installations(key).await?;
             *installations.by_owner.get(&owner).ok_or_else(|| {
                 PortError::Denied(format!("the GitHub App is not installed on `{owner}`"))
             })?
@@ -131,7 +130,7 @@ impl Api {
         {
             return Ok(token.token.clone());
         }
-        let minted = self.mint_token(id).await?;
+        let minted = self.mint_token(key, id).await?;
         debug!(installation = id, expires_at = %minted.expires_at, "minted an installation token");
         let token = minted.token.clone();
         installations.tokens.insert(id, minted);
@@ -139,17 +138,30 @@ impl Api {
     }
 
     async fn forget_token(&self, owner: &str) {
-        let mut installations = self.installations.lock().await;
+        let Auth::App { installations, .. } = &self.auth else {
+            return;
+        };
+        let mut installations = installations.lock().await;
         if let Some(id) = installations.by_owner.get(&owner.to_lowercase()).copied() {
             installations.tokens.remove(&id);
         }
     }
 
-    async fn list_installations(&self) -> PortResult<HashMap<String, u64>> {
+    /// The owners the app is installed on; `None` for a token, which is not.
+    pub(crate) async fn owners(&self) -> PortResult<Option<Vec<String>>> {
+        let Auth::App { key, .. } = &self.auth else {
+            return Ok(None);
+        };
+        let mut owners: Vec<_> = self.list_installations(key).await?.into_keys().collect();
+        owners.sort();
+        Ok(Some(owners))
+    }
+
+    async fn list_installations(&self, key: &AppKey) -> PortResult<HashMap<String, u64>> {
         let mut found = HashMap::new();
         let mut next = Some(self.url(&format!("/app/installations?{PER_PAGE}")));
         while let Some(url) = next {
-            let jwt = self.key.jwt(Timestamp::now()).map_err(other)?;
+            let jwt = key.jwt(Timestamp::now()).map_err(other)?;
             let response = self
                 .http
                 .get(&url)
@@ -173,9 +185,9 @@ impl Api {
         Ok(found)
     }
 
-    async fn mint_token(&self, installation: u64) -> PortResult<InstallationToken> {
+    async fn mint_token(&self, key: &AppKey, installation: u64) -> PortResult<InstallationToken> {
         let url = self.url(&format!("/app/installations/{installation}/access_tokens"));
-        let jwt = self.key.jwt(Timestamp::now()).map_err(other)?;
+        let jwt = key.jwt(Timestamp::now()).map_err(other)?;
         let response = self
             .http
             .post(&url)
@@ -276,7 +288,18 @@ impl Api {
         owner: &str,
         path: &str,
     ) -> PortResult<Vec<T>> {
-        self.list_with(owner, path, decode::<Vec<T>>).await
+        self.list_with(owner, path, usize::MAX, decode::<Vec<T>>)
+            .await
+    }
+
+    /// The first `limit` items of a list, of the pages they fill and no other.
+    pub(crate) async fn list_first<T: DeserializeOwned>(
+        &self,
+        owner: &str,
+        path: &str,
+        limit: usize,
+    ) -> PortResult<Vec<T>> {
+        self.list_with(owner, path, limit, decode::<Vec<T>>).await
     }
 
     /// Every page of a list GitHub wraps in an object, under `key`.
@@ -286,7 +309,18 @@ impl Api {
         path: &str,
         key: &str,
     ) -> PortResult<Vec<T>> {
-        self.list_with(owner, path, |body, url| {
+        self.list_first_in(owner, path, key, usize::MAX).await
+    }
+
+    /// The first `limit` items of a list GitHub wraps in an object, under `key`.
+    pub(crate) async fn list_first_in<T: DeserializeOwned>(
+        &self,
+        owner: &str,
+        path: &str,
+        key: &str,
+        limit: usize,
+    ) -> PortResult<Vec<T>> {
+        self.list_with(owner, path, limit, |body, url| {
             let mut wrapper: serde_json::Map<String, serde_json::Value> = decode(body, url)?;
             let items = wrapper.remove(key).unwrap_or_default();
             serde_json::from_value(items).map_err(|source| {
@@ -303,16 +337,18 @@ impl Api {
         &self,
         owner: &str,
         path: &str,
+        limit: usize,
         parse: impl Fn(&[u8], &str) -> PortResult<Vec<T>>,
     ) -> PortResult<Vec<T>> {
         let separator = if path.contains('?') { '&' } else { '?' };
         let mut next = Some(self.url(&format!("{path}{separator}{PER_PAGE}")));
         let mut items = Vec::new();
-        while let Some(url) = next {
+        while let Some(url) = next.filter(|_| items.len() < limit) {
             let page = self.page(owner, &url).await?;
             items.extend(parse(&page.body, &url)?);
             next = page.next;
         }
+        items.truncate(limit);
         Ok(items)
     }
 

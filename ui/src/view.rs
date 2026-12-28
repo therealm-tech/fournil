@@ -6,10 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use domain::budget::Budget;
-use domain::config::{OperatorConfig, ProjectConfig, RepositoryConfig};
+use domain::config::OperatorConfig;
 use domain::observation::Tracked;
 use domain::ports::forge::PullRequestState;
-use domain::repo::{ForgeDirectory, RepoRef};
+use domain::repo::RepoRef;
+use domain::repository::{RepositorySettings, Usage};
 use domain::ticket::{DependencyStatus, TicketId, TicketState};
 use uuid::Uuid;
 
@@ -26,7 +27,6 @@ pub struct View<'a> {
     /// Whether the reader sees what agents wrote: transcripts, broker messages, questions and
     /// reasons. A viewer sees codes only.
     pub reads_agents: bool,
-    pub directory: ForgeDirectory,
     pub now: jiff::Timestamp,
 }
 
@@ -70,13 +70,26 @@ impl Budgets {
     }
 }
 
-/// The repositories a workspace holds or held, and when: what it reads of each one's history
-/// is what happened while it held it, and the runs and broker messages charged to it.
+/// The repositories a workspace manages or managed, and when: what it reads of each one's
+/// history is what happened while it managed it, and the runs and broker messages charged to it.
+/// Attaching a repository as context gives nothing of its history, which another workspace may
+/// be making.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scope {
     /// `None` reads no run or message charged to any workspace.
     workspace: Option<Uuid>,
+    /// The name of the workspace's project.
+    pub project: String,
     stays: BTreeMap<RepoRef, Vec<Stay>>,
+    attached: BTreeMap<RepoRef, Attached>,
+}
+
+/// A repository attached to the workspace now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    pub connection: Uuid,
+    pub usage: Usage,
+    pub settings: RepositorySettings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,11 +104,31 @@ impl Scope {
     pub fn of(workspace: Uuid) -> Self {
         Self {
             workspace: Some(workspace),
-            stays: BTreeMap::new(),
+            ..Self::default()
         }
     }
 
-    /// Adds a stay of `repo`, from `from` until `until`, or still going on.
+    pub fn attach(&mut self, repo: RepoRef, attached: Attached) {
+        self.attached.insert(repo, attached);
+    }
+
+    /// How `repo` is attached to the workspace now, if it is.
+    #[must_use]
+    pub fn attachment(&self, repo: &RepoRef) -> Option<&Attached> {
+        self.attached.get(repo)
+    }
+
+    /// The repositories attached to the workspace now, by forge and path.
+    pub fn attached(&self) -> impl Iterator<Item = (&RepoRef, &Attached)> {
+        self.attached.iter()
+    }
+
+    /// The repositories the workspace manages or managed.
+    pub fn known(&self) -> impl Iterator<Item = &RepoRef> {
+        self.stays.keys()
+    }
+
+    /// Adds a stay of `repo` as managed, from `from` until `until`, or still going on.
     pub fn add(&mut self, repo: RepoRef, from: jiff::Timestamp, until: Option<jiff::Timestamp>) {
         self.stays
             .entry(repo)
@@ -103,29 +136,10 @@ impl Scope {
             .push(Stay { from, until });
     }
 
-    /// Every repository of the configuration, held since ever: the whole instance.
-    #[cfg(test)]
-    #[must_use]
-    pub fn everything(config: &OperatorConfig) -> Self {
-        let mut scope = Self::of(Uuid::nil());
-        for repo in config.projects.iter().flat_map(|p| &p.repositories) {
-            scope.add(repo.repo(), jiff::Timestamp::MIN, None);
-        }
-        scope
-    }
-
-    /// Whether the workspace held `repo` at some point.
+    /// Whether the workspace managed `repo` at some point.
     #[must_use]
     pub fn knows(&self, repo: &RepoRef) -> bool {
         self.stays.contains_key(repo)
-    }
-
-    /// Whether the workspace holds `repo` now.
-    #[must_use]
-    pub fn holds(&self, repo: &RepoRef) -> bool {
-        self.stays
-            .get(repo)
-            .is_some_and(|stays| stays.iter().any(|s| s.until.is_none()))
     }
 
     /// Since when the workspace holds `repo`; `None` when it does not hold it now.
@@ -217,21 +231,9 @@ pub fn repository_id(repo: &RepoRef) -> String {
     repo.to_string()
 }
 
-/// Where the forge shows `repo`.
-#[must_use]
-pub fn repository_url(config: &OperatorConfig, repo: &RepoRef) -> String {
-    config
-        .forges
-        .get(&repo.forge)
-        .map_or_else(String::new, |f| {
-            format!("{}/{}", f.web_url().trim_end_matches('/'), repo.path)
-        })
-}
-
 #[must_use]
 pub fn parse_repository_id(id: &str) -> Option<RepoRef> {
-    let (forge, path) = id.split_once(':')?;
-    (!forge.is_empty() && !path.is_empty()).then(|| RepoRef::new(forge, path))
+    id.parse().ok()
 }
 
 /// A ticket's id in the API: `<forge>:<path>#<issue>`.
@@ -272,32 +274,14 @@ impl<'a> View<'a> {
             scope,
             budgets,
             reads_agents: true,
-            directory: config.forge_directory(),
             now: jiff::Timestamp::now(),
         }
-    }
-
-    /// A managed repository the workspace holds or held.
-    #[must_use]
-    pub fn repository(&self, repo: &RepoRef) -> Option<&'a RepositoryConfig> {
-        self.config
-            .repository(repo)
-            .filter(|_| self.scope.knows(repo))
-    }
-
-    /// The managed repositories the workspace holds now.
-    pub fn held(&self) -> impl Iterator<Item = &'a RepositoryConfig> {
-        self.config
-            .projects
-            .iter()
-            .flat_map(|p| &p.repositories)
-            .filter(|r| self.scope.holds(&r.repo()))
     }
 
     /// Whether what happened to `repo` at `at` is the workspace's to read.
     #[must_use]
     pub fn covers(&self, repo: &RepoRef, at: jiff::Timestamp) -> bool {
-        self.repository(repo).is_some() && self.scope.covers(repo, at)
+        self.scope.covers(repo, at)
     }
 
     /// Whether a run or a broker message on `repo` at `at` is the workspace's to read: the
@@ -305,9 +289,7 @@ impl<'a> View<'a> {
     #[must_use]
     pub fn attributes(&self, repo: &RepoRef, at: jiff::Timestamp, charged: Option<Uuid>) -> bool {
         match charged {
-            Some(workspace) => {
-                self.repository(repo).is_some() && self.scope.workspace == Some(workspace)
-            }
+            Some(workspace) => self.scope.knows(repo) && self.scope.workspace == Some(workspace),
             None => self.covers(repo, at),
         }
     }
@@ -317,7 +299,6 @@ impl<'a> View<'a> {
     /// reads the log alone, inside its stays.
     #[must_use]
     pub fn live(&self, ticket: &TicketId) -> Option<&'a ForgeSnapshot> {
-        self.config.repository(&ticket.repo)?;
         let since = self.scope.holds_since(&ticket.repo)?;
         self.forge
             .observed_at(ticket)
@@ -332,36 +313,12 @@ impl<'a> View<'a> {
             .filter(|(ticket, _)| self.live(ticket).is_some())
     }
 
-    /// The projects of the repositories the workspace holds or held.
-    pub fn projects(&self) -> impl Iterator<Item = &'a ProjectConfig> {
-        self.config
-            .projects
-            .iter()
-            .filter(|p| self.repositories_of(p).next().is_some())
-    }
-
-    /// The repositories of `project` the workspace holds or held.
-    pub fn repositories_of(&self, project: &'a ProjectConfig) -> impl Iterator<Item = RepoRef> {
-        project
-            .repositories
-            .iter()
-            .map(RepositoryConfig::repo)
-            .filter(|r| self.scope.knows(r))
-    }
-
+    /// The project of `repo`, for a repository the workspace manages or managed.
     #[must_use]
-    pub fn project_of(&self, repo: &RepoRef) -> Option<&'a ProjectConfig> {
-        self.config.project_of(repo)
-    }
-
-    #[must_use]
-    pub fn repository_url(&self, repo: &RepoRef) -> String {
-        repository_url(self.config, repo)
-    }
-
-    #[must_use]
-    pub fn ticket_url(&self, ticket: &TicketId) -> String {
-        self.directory.issue_url(ticket).unwrap_or_default()
+    pub fn project_of(&self, repo: &RepoRef) -> Option<&'a str> {
+        self.scope
+            .knows(repo)
+            .then_some(self.scope.project.as_str())
     }
 
     /// The tickets the workspace shows: those the log names inside its stays, and those the
@@ -622,7 +579,7 @@ mod tests {
     /// `acme` held `acme/shop` until 2h, `beta` from then on.
     fn scope_of(workspace: Uuid) -> Scope {
         let mut scope = Scope::of(workspace);
-        let shop = RepoRef::new("github", "acme/shop");
+        let shop = RepoRef::new("github.com", "acme/shop");
         if workspace == acme() {
             scope.add(shop, at(0), Some(at(2)));
         } else {

@@ -12,7 +12,7 @@ describe("Flow", () => {
   it("shows how many slots of a repository are in use", async () => {
     renderAt("/w/acme/flow");
 
-    const web = await screen.findByRole("region", { name: "web github 0 of 2 slots in use" });
+    const web = await screen.findByRole("region", { name: "web github.com 0 of 2 slots in use" });
 
     expect(within(web).queryAllByRole("listitem")).toHaveLength(0);
   });
@@ -22,7 +22,7 @@ describe("Flow", () => {
 
     const slot = await screen.findByRole("link", { name: /^#147 Webhook delivery table/ });
 
-    expect(region("worker")).toHaveAccessibleName("worker github 1 of 2 slots in use");
+    expect(region("worker")).toHaveAccessibleName("worker github.com 1 of 2 slots in use");
     expect(slot).toHaveAttribute("href", `/w/acme/runs/${runId("7f3a2c")}`);
     expect(slot).toHaveTextContent("try 2/4 · $4.93 · 887.4K tokenspartial · 14 min · CI red");
   });
@@ -87,7 +87,7 @@ describe("Flow", () => {
   it("fills a free slot when the update stream reports an event", async () => {
     const data = sampleData();
     renderAt("/w/acme/flow", data);
-    await screen.findByRole("region", { name: "web github 0 of 2 slots in use" });
+    await screen.findByRole("region", { name: "web github.com 0 of 2 slots in use" });
     const refund = data.tickets.find((ticket) => ticket.id === ticketId("web", 146));
     if (refund === undefined) throw new Error("the sample data has no web#146");
     Object.assign(refund, { state: "running", activeRunId: runId("9d0e11") });
@@ -97,7 +97,7 @@ describe("Flow", () => {
     expect(
       await screen.findByRole(
         "region",
-        { name: "web github 1 of 2 slots in use" },
+        { name: "web github.com 1 of 2 slots in use" },
         { timeout: 3000 },
       ),
     ).toHaveTextContent("#146 Refund button on the order page");

@@ -111,7 +111,6 @@ pub struct Changes {
     /// The head of the ticket's branch they were measured at.
     pub head: CommitId,
     pub files: Vec<String>,
-    pub lines: u32,
 }
 
 /// What the reviewer reads.

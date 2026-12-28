@@ -1,13 +1,16 @@
 use axum::http::{Method, StatusCode};
+use domain::repo::RepoRef;
 use serde_json::{Value, json};
 use sqlx::PgPool;
+use store_postgres::accounts::Accounts;
+use uuid::Uuid;
 
 use crate::auth::tests::{Browser, Instance};
 
 mod isolation;
 mod updates;
 
-pub(crate) const SHOP: &str = "github%3Aacme%2Fshop";
+pub(crate) const SHOP: &str = "github.com%3Aacme%2Fshop";
 
 /// `browser`'s workspace `slug`, which it owns.
 pub(crate) async fn workspace(ui: &Instance, browser: &mut Browser, slug: &str) {
@@ -22,28 +25,51 @@ pub(crate) async fn workspace(ui: &Instance, browser: &mut Browser, slug: &str) 
     assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
 }
 
-/// Makes `slug` hold the repository of the percent-encoded id `repository`, as `browser`.
-async fn attach_as(
+fn repo(id: &str) -> RepoRef {
+    id.replace("%3A", ":").replace("%2F", "/").parse().unwrap()
+}
+
+/// A forge connection of `slug` that reaches the repository of the percent-encoded id
+/// `repository`, and administers it.
+pub(crate) async fn connection_to(ui: &Instance, slug: &str, repository: &str) -> Uuid {
+    let workspace = Accounts::new(ui.pool.clone())
+        .workspaces()
+        .by_slug(slug)
+        .await
+        .unwrap()
+        .unwrap();
+    store_postgres::testing::connection_to(&ui.pool, workspace.id, &repo(repository)).await
+}
+
+/// Asks to attach the repository of the percent-encoded id `repository` to `slug`, to manage it,
+/// through `connection`.
+pub(crate) async fn attach_through(
     ui: &Instance,
     browser: &mut Browser,
     slug: &str,
+    connection: Uuid,
     repository: &str,
 ) -> (StatusCode, Value) {
     let answer = browser
         .send(
             ui,
-            Method::PUT,
-            &format!("/api/v1/repositories/{repository}/workspace"),
-            Some(json!({"workspaceSlug": slug})),
+            Method::POST,
+            &format!("/api/v1/workspaces/{slug}/repositories"),
+            Some(json!({
+                "connectionId": connection,
+                "usage": "managed",
+                "paths": [repo(repository).path],
+            })),
         )
         .await;
     (answer.status, answer.body)
 }
 
-/// Makes `slug` hold the repository of the percent-encoded id `repository`, as an instance
-/// admin's browser.
+/// Makes `slug` manage the repository of the percent-encoded id `repository`, as the browser of
+/// an owner or an admin.
 pub(crate) async fn attach(ui: &Instance, admin: &mut Browser, slug: &str, repository: &str) {
-    let (status, body) = attach_as(ui, admin, slug, repository).await;
+    let connection = connection_to(ui, slug, repository).await;
+    let (status, body) = attach_through(ui, admin, slug, connection, repository).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body:?}");
 }
 
@@ -476,150 +502,6 @@ async fn revokes_the_api_tokens_of_a_removed_member(pool: PgPool) {
     let status = get(&ui, &mut script, "/api/v1/workspaces/acme/tickets").await;
 
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn reads_no_repository_before_one_is_attached(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let mut owner = ui.root().await;
-    workspace(&ui, &mut owner, "acme").await;
-
-    let answer = owner
-        .send(
-            &ui,
-            Method::GET,
-            "/api/v1/workspaces/acme/repositories",
-            None,
-        )
-        .await;
-
-    assert_eq!(answer.body["total"], 0);
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn reads_a_repository_once_attached(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let mut owner = ui.root().await;
-    workspace(&ui, &mut owner, "acme").await;
-    attach(&ui, &mut owner, "acme", SHOP).await;
-
-    let answer = owner
-        .send(
-            &ui,
-            Method::GET,
-            "/api/v1/workspaces/acme/repositories",
-            None,
-        )
-        .await;
-
-    assert_eq!(answer.body["items"][0]["id"], "github:acme/shop");
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn refuses_a_repository_another_workspace_holds(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let mut owner = ui.root().await;
-    workspace(&ui, &mut owner, "acme").await;
-    workspace(&ui, &mut owner, "globex").await;
-    attach(&ui, &mut owner, "globex", SHOP).await;
-
-    let (status, body) = attach_as(&ui, &mut owner, "acme", SHOP).await;
-
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(body["type"], "held-elsewhere");
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn shows_an_instance_admin_the_workspace_holding_each_repository(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let mut admin = ui.root().await;
-    workspace(&ui, &mut admin, "globex").await;
-    attach(&ui, &mut admin, "globex", SHOP).await;
-
-    let answer = admin
-        .send(&ui, Method::GET, "/api/v1/repositories", None)
-        .await;
-
-    let shop = answer.body["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["id"] == "github:acme/shop")
-        .unwrap()
-        .clone();
-    assert_eq!(shop["workspace"]["slug"], "globex", "{shop}");
-    assert_eq!(shop["url"], "https://github.com/acme/shop");
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn refuses_the_instance_repositories_to_a_plain_account(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let (_, mut bob) = ui.account("bob@acme.example").await;
-
-    let answer = bob
-        .send(&ui, Method::GET, "/api/v1/repositories", None)
-        .await;
-
-    assert_eq!(answer.status, StatusCode::FORBIDDEN);
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn refuses_attaching_to_a_workspace_owner_who_is_no_instance_admin(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let (_, mut bob) = ui.account("bob@acme.example").await;
-    workspace(&ui, &mut bob, "bobs").await;
-
-    let (status, _) = attach_as(&ui, &mut bob, "bobs", SHOP).await;
-
-    assert_eq!(status, StatusCode::FORBIDDEN);
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn lets_an_instance_admin_attach_to_a_workspace_it_is_no_member_of(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let (_, mut bob) = ui.account("bob@acme.example").await;
-    workspace(&ui, &mut bob, "bobs").await;
-    let mut admin = ui.root().await;
-    attach(&ui, &mut admin, "bobs", SHOP).await;
-
-    let answer = bob
-        .send(
-            &ui,
-            Method::GET,
-            "/api/v1/workspaces/bobs/repositories",
-            None,
-        )
-        .await;
-
-    assert_eq!(answer.body["items"][0]["id"], "github:acme/shop");
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn lets_a_workspace_admin_detach_a_repository(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let (mut owner, _, mut admin) = team(&ui, "admin").await;
-    attach(&ui, &mut owner, "acme", SHOP).await;
-
-    let answer = admin
-        .send(
-            &ui,
-            Method::DELETE,
-            &format!("/api/v1/workspaces/acme/repositories/{SHOP}"),
-            None,
-        )
-        .await;
-
-    assert_eq!(answer.status, StatusCode::NO_CONTENT);
-}
-
-#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn answers_404_to_attaching_to_no_workspace(pool: PgPool) {
-    let ui = Instance::new(pool).await;
-    let mut admin = ui.root().await;
-
-    let (status, _) = attach_as(&ui, &mut admin, "nowhere", SHOP).await;
-
-    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

@@ -199,9 +199,10 @@ async fn delete_workspace(
 ) -> Result<StatusCode, ApiError> {
     seat.may_change(WorkspaceRole::Owner)?;
     let auth = from_ui(&state, &headers)?;
+    let now = auth.accounts().repositories().now().await?;
     auth.accounts()
         .workspaces()
-        .delete(seat.workspace.id, jiff::Timestamp::now())
+        .delete(seat.workspace.id, now)
         .await?;
     tracing::info!(user = %seat.caller.user.id, workspace = %seat.workspace.id, "deleted a workspace");
     Ok(StatusCode::NO_CONTENT)

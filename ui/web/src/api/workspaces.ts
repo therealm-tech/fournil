@@ -15,8 +15,10 @@ import {
 } from "./generated/zod.gen";
 import { allPages } from "./queries";
 import type {
+  AttachRepositoriesRequest,
   CreateMemberInvitationRequest,
   CreateWorkspaceRequest,
+  RepositorySettings,
   UpdateWorkspaceRequest,
   WorkspaceResponse,
   WorkspaceRole,
@@ -206,11 +208,11 @@ export function useDeleteMemberInvitation() {
   });
 }
 
-/** Every repository the workspace holds. */
-export function useHeldRepositories() {
+/** Every repository attached to the workspace, those its agents only read included. */
+export function useAttachedRepositories() {
   const { slug } = useWorkspace();
   return useQuery({
-    queryKey: ["repositories", slug, "held"],
+    queryKey: ["repositories", slug, "attached"],
     queryFn: ({ signal }) =>
       allPages(
         workspaceApiPath(slug, "repositories"),
@@ -221,17 +223,44 @@ export function useHeldRepositories() {
   });
 }
 
-export function useDetachRepository() {
+/** Reads again what a change to the workspace's repositories shows in. */
+export function useRepositoriesChanged() {
   const { slug } = useWorkspace();
   const queryClient = useQueryClient();
+  return () =>
+    Promise.all(
+      ["repositories", "reachable-repositories", "projects"].map((key) =>
+        queryClient.invalidateQueries({ queryKey: [key, slug] }),
+      ),
+    );
+}
+
+export function useAttachRepositories() {
+  const { slug } = useWorkspace();
+  const changed = useRepositoriesChanged();
+  return useMutation({
+    mutationFn: (request: AttachRepositoriesRequest) =>
+      send("POST", workspaceApiPath(slug, "repositories"), request),
+    onSettled: changed,
+  });
+}
+
+export function useUpdateRepositorySettings(repositoryId: string) {
+  const { slug } = useWorkspace();
+  const changed = useRepositoriesChanged();
+  return useMutation({
+    mutationFn: (settings: RepositorySettings) =>
+      send("PUT", workspaceApiPath(slug, "repositories", repositoryId, "settings"), settings),
+    onSettled: changed,
+  });
+}
+
+export function useDetachRepository() {
+  const { slug } = useWorkspace();
+  const changed = useRepositoriesChanged();
   return useMutation({
     mutationFn: (repositoryId: string) =>
       send("DELETE", workspaceApiPath(slug, "repositories", repositoryId)),
-    onSettled: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["repositories", slug] }),
-        queryClient.invalidateQueries({ queryKey: ["projects", slug] }),
-      ]);
-    },
+    onSettled: changed,
   });
 }

@@ -103,7 +103,7 @@ impl LoggedEvent {
 mod tests {
     use super::*;
 
-    const RUN_ENDED: &str = r#"{"specversion":"1.0","id":"0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a71","source":"/fournil/scheduler","type":"tech.therealm.fournil.run.ended","subject":"ticket/github:acme/shop#42","time":"2026-12-13T10:30:00Z","correlationid":"c1","causationid":"c1","datacontenttype":"application/json","data":{"forge":"github","repository":"acme/shop","issue":42,"runId":"r1","role":"author","end":"finished","costUsd":1.375,"costComplete":true,"startedAt":"2026-12-13T10:00:00Z"}}"#;
+    const RUN_ENDED: &str = r#"{"specversion":"1.0","id":"0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a71","source":"/fournil/scheduler","type":"tech.therealm.fournil.run.ended","subject":"ticket/github.com:acme/shop#42","time":"2026-12-13T10:30:00Z","correlationid":"c1","causationid":"c1","datacontenttype":"application/json","data":{"forge":"github.com","repository":"acme/shop","issue":42,"runId":"r1","role":"author","end":"finished","costUsd":1.375,"costComplete":true,"startedAt":"2026-12-13T10:00:00Z"}}"#;
 
     fn document(text: &str) -> Value {
         serde_json::from_str(text).unwrap()
@@ -127,7 +127,7 @@ mod tests {
 
         assert_eq!(
             event.ticket().map(|t| t.to_string()),
-            Some("github:acme/shop#42".to_owned())
+            Some("github.com:acme/shop#42".to_owned())
         );
         assert_eq!(event.run_id.as_deref(), Some("r1"));
     }
@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn says_a_known_type_needs_a_person_as_the_catalogue_does() {
         let document = document(
-            r#"{"specversion":"1.0","id":"0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a72","source":"/fournil/scheduler","type":"tech.therealm.fournil.ticket.escalated","subject":"ticket/github:acme/shop#1","time":"2026-12-13T10:00:00Z","correlationid":"c","causationid":"c","data":{"forge":"github","repository":"acme/shop","issue":1,"runId":null,"reason":"attempts spent"}}"#,
+            r#"{"specversion":"1.0","id":"0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a72","source":"/fournil/scheduler","type":"tech.therealm.fournil.ticket.escalated","subject":"ticket/github.com:acme/shop#1","time":"2026-12-13T10:00:00Z","correlationid":"c","causationid":"c","data":{"forge":"github.com","repository":"acme/shop","issue":1,"runId":null,"reason":"attempts spent"}}"#,
         );
 
         let event = LoggedEvent::parse(document).unwrap();
@@ -145,7 +145,7 @@ mod tests {
 
     #[test]
     fn says_a_pull_request_left_for_a_person_to_merge_needs_one() {
-        let document = serde_json::json!({"specversion": "1.0", "id": "0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a73", "source": "/fournil/scheduler", "type": "tech.therealm.fournil.ticket.moved", "subject": "ticket/github:acme/shop#1", "time": "2026-12-13T10:00:00Z", "correlationid": "c", "causationid": "c", "data": {"forge": "github", "repository": "acme/shop", "issue": 1, "runId": null, "version": 1, "from": "review", "trigger": "approved", "to": "awaiting-merge"}});
+        let document = serde_json::json!({"specversion": "1.0", "id": "0193c1f8-2e40-7c3a-a1b5-6d2f9e8c4a73", "source": "/fournil/scheduler", "type": "tech.therealm.fournil.ticket.moved", "subject": "ticket/github.com:acme/shop#1", "time": "2026-12-13T10:00:00Z", "correlationid": "c", "causationid": "c", "data": {"forge": "github.com", "repository": "acme/shop", "issue": 1, "runId": null, "version": 1, "from": "review", "trigger": "approved", "to": "awaiting-merge"}});
 
         let event = LoggedEvent::parse(document).unwrap();
 

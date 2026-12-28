@@ -6,5 +6,6 @@ WHERE
         WHERE
             r.forge = o.forge
             AND r.repository_path = o.repository_path
+            AND r.repository_usage = 'managed'
             AND r.detached_at IS NULL
     )

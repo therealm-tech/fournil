@@ -374,7 +374,10 @@ async fn keeps_a_connection_another_workspace_deletes(pool: PgPool) {
     let connections = ForgeConnections::new(pool);
     let created = gitlab(&connections, acme, owner, None).await;
 
-    connections.delete(globex, created.id).await.unwrap();
+    connections
+        .delete(globex, created.id, at("2026-12-20T11:00:00Z"))
+        .await
+        .unwrap();
 
     assert_eq!(
         connections.connections(acme, WINDOW).await.unwrap().total,

@@ -4,8 +4,13 @@ use std::path::{Path, PathBuf};
 
 use domain::config::{ConfigError, OperatorConfig};
 
-/// The sections that moved to each workspace's *Profiles* page.
-const MOVED: [&str; 2] = ["roles", "budgets"];
+/// The sections that moved to a page of each workspace.
+const MOVED: [(&str, &str); 4] = [
+    ("roles", "Profiles"),
+    ("budgets", "Budgets"),
+    ("forges", "Forge connections"),
+    ("projects", "Repositories"),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum LoadError {
@@ -28,12 +33,13 @@ pub enum LoadError {
         source: ConfigError,
     },
     #[error(
-        "the configuration file {path} sets `[{section}]`, which moved to each workspace: set \
-         its models and budgets on the workspace's Profiles page, then remove the section"
+        "the configuration file {path} sets `{section}`, which moved to the {page} page of each \
+         workspace: set it there, then remove the section"
     )]
     Moved {
         path: PathBuf,
         section: &'static str,
+        page: &'static str,
     },
 }
 
@@ -41,18 +47,18 @@ pub enum LoadError {
 ///
 /// # Errors
 ///
-/// A file that cannot be read, that is not the configuration's TOML, that sets the models or
-/// budgets workspaces now hold, or that names a forge it does not define or puts a repository
-/// in two projects.
+/// A file that cannot be read, that is not the configuration's TOML, that sets what
+/// each workspace now holds, or that contradicts itself.
 pub fn load(path: &Path) -> Result<OperatorConfig, LoadError> {
     let text = std::fs::read_to_string(path).map_err(|source| LoadError::Read {
         path: path.to_owned(),
         source,
     })?;
-    if let Some(section) = moved(&text) {
+    if let Some((section, page)) = moved(&text) {
         return Err(LoadError::Moved {
             path: path.to_owned(),
             section,
+            page,
         });
     }
     let config = parse(&text).map_err(|source| LoadError::Parse {
@@ -67,8 +73,6 @@ pub fn load(path: &Path) -> Result<OperatorConfig, LoadError> {
         })?;
     tracing::debug!(
         path = %path.display(),
-        forges = config.forges.len(),
-        projects = config.projects.len(),
         state_dir = %config.state_dir.display(),
         "configuration loaded"
     );
@@ -81,11 +85,11 @@ fn parse(text: &str) -> Result<OperatorConfig, toml::de::Error> {
 
 /// The first section of `text` that moved to the workspaces, when it is valid TOML: otherwise
 /// parsing it says what is wrong.
-fn moved(text: &str) -> Option<&'static str> {
+fn moved(text: &str) -> Option<(&'static str, &'static str)> {
     let table: toml::Table = toml::from_str(text).ok()?;
     MOVED
         .into_iter()
-        .find(|section| table.contains_key(*section))
+        .find(|(section, _)| table.contains_key(*section))
 }
 
 #[cfg(test)]
@@ -100,25 +104,6 @@ state_dir = "/var/lib/fournil"
 [database]
 url = "postgres://fournil@db.example/fournil?sslmode=verify-full"
 password_file = "/run/secrets/postgres-password"
-
-[forges.github]
-kind = "github"
-app_id = 1234
-private_key_file = "/run/secrets/github-app.pem"
-
-[forges.corp]
-kind = "gitlab"
-url = "https://gitlab.corp.example"
-token_file = "/run/secrets/gitlab-token"
-
-[[projects]]
-name = "shop"
-context = [{ forge = "corp", path = "platform/libs/**" }]
-
-[[projects.repositories]]
-forge = "github"
-path = "acme/shop"
-auto_merge = true
 
 [model_providers]
 private_key_file = "/run/secrets/model-credentials.pem"
@@ -152,8 +137,6 @@ url_file = "/run/secrets/slack-webhook"
 
         let config = parse(text).unwrap();
 
-        let repo = &config.projects[0].repositories[0];
-        assert!(repo.auto_merge);
         assert_eq!(config.timing.poll_interval, Duration::from_secs(30));
         assert_eq!(config.engines.pi.pass_env, ["HTTPS_PROXY"]);
         assert_eq!(config.runner.env["UV_CACHE_DIR"], "/var/cache/uv");
@@ -168,24 +151,6 @@ url_file = "/run/secrets/slack-webhook"
             PathBuf::from("/opt/pi/bin/pi")
         );
         assert_eq!(config.validate(), Ok(()));
-    }
-
-    #[test]
-    fn refuses_a_file_naming_a_forge_it_does_not_define() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("fournil.toml");
-        std::fs::write(
-            &path,
-            EXAMPLE.replace("forge = \"github\"", "forge = \"gitea\""),
-        )
-        .unwrap();
-
-        let loaded = load(&path);
-
-        assert!(
-            matches!(loaded, Err(LoadError::Inconsistent { .. })),
-            "{loaded:?}"
-        );
     }
 
     #[test]
@@ -226,19 +191,23 @@ url_file = "/run/secrets/slack-webhook"
     }
 
     #[test]
-    fn refuses_roles_and_budgets_and_says_where_they_moved() {
+    fn refuses_what_moved_to_the_workspaces_and_says_where() {
         let sections = [
-            "[roles]\nauthor = { model = \"m\" }\n",
-            "[budgets]\nper_ticket = 10.0\n",
+            ("[roles]\nauthor = { model = \"m\" }\n", "Profiles page"),
+            (
+                "[forges.github]\nkind = \"github\"\n",
+                "Forge connections page",
+            ),
+            ("[[projects]]\nname = \"shop\"\n", "Repositories page"),
         ];
 
-        for section in sections {
+        for (section, page) in sections {
             let (_dir, path) = written(&format!("{EXAMPLE}\n{section}"));
 
             let loaded = load(&path);
 
             let message = loaded.map(drop).unwrap_err().to_string();
-            assert!(message.contains("Profiles page"), "{section}: {message}");
+            assert!(message.contains(page), "{section}: {message}");
         }
     }
 

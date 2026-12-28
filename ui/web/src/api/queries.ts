@@ -90,6 +90,7 @@ export function useProjects() {
   });
 }
 
+/** The repositories the workspace manages. */
 export function useRepositories(projectName: string | undefined) {
   const { slug } = useWorkspace();
   return useQuery({
@@ -97,7 +98,7 @@ export function useRepositories(projectName: string | undefined) {
     queryFn: ({ signal }) =>
       allPages(
         workspaceApiPath(slug, "repositories"),
-        { projectName },
+        { projectName, usage: "managed" },
         zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
         signal,
       ),
@@ -107,14 +108,14 @@ export function useRepositories(projectName: string | undefined) {
 
 type OneRepository = z.infer<typeof zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse>;
 
-/** The workspace's repositories, one of them only. */
+/** The repositories the workspace manages, one of them only. */
 function useOneRepository<T>(select: (page: OneRepository) => T) {
   const { slug } = useWorkspace();
   return useQuery({
     queryKey: ["repositories", slug, "count"],
     queryFn: ({ signal }) =>
       getJson(
-        withQuery(workspaceApiPath(slug, "repositories"), { perPage: 1 }),
+        withQuery(workspaceApiPath(slug, "repositories"), { usage: "managed", perPage: 1 }),
         zGetApiV1WorkspacesByWorkspaceSlugRepositoriesResponse,
         signal,
       ),
@@ -122,12 +123,12 @@ function useOneRepository<T>(select: (page: OneRepository) => T) {
   });
 }
 
-/** How many repositories the workspace holds. */
+/** How many repositories the workspace manages. */
 export function useRepositoryCount() {
   return useOneRepository((page) => page.total);
 }
 
-/** The first of the workspace's repositories, `null` when it holds none. */
+/** The first of the repositories the workspace manages, `null` when there is none. */
 export function useFirstRepository() {
   return useOneRepository((page) => page.items[0] ?? null);
 }

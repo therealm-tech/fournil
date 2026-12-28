@@ -91,9 +91,15 @@ impl<'a> History<'a> {
         self.runs.last().copied()
     }
 
+    /// The latest run of `role`. Only a review of the workspace's own counts: another chose the
+    /// model that approved, and its approval would merge with this one's credential.
     #[must_use]
     pub fn last_of(&self, role: Role) -> Option<&'a Manifest> {
-        self.runs.iter().rev().find(|m| m.role == role).copied()
+        let runs = match role {
+            Role::Reviewer => &self.own,
+            Role::SpecCheck | Role::Author => &self.runs,
+        };
+        runs.iter().rev().find(|m| m.role == role).copied()
     }
 
     /// The commit the latest review approved. CI passed on that commit too: a ticket
@@ -223,7 +229,7 @@ mod tests {
         Manifest {
             run: RunId(id.into()),
             ticket: TicketId {
-                repo: RepoRef::new("github", "acme/shop"),
+                repo: RepoRef::new("github.com", "acme/shop"),
                 issue: IssueNumber(1),
             },
             role,

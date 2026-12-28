@@ -5,7 +5,8 @@ use std::future::Future;
 use domain::command::{Answer, Command};
 use domain::event::Cause;
 use domain::ports::PortResult;
-use domain::run::RunModel;
+use domain::repo::RepoRef;
+use domain::run::{MirrorSpec, RunModel};
 use domain::ticket::TicketId;
 use domain::workspace::{Directory, ModelChoice};
 use uuid::Uuid;
@@ -33,8 +34,8 @@ pub trait Publisher: Send + Sync {
         keep: &[Command],
     ) -> impl Future<Output = PortResult<()>> + Send;
 
-    /// The tickets with a command in the queue, done or not.
-    fn tickets(&self) -> impl Future<Output = PortResult<Vec<TicketId>>> + Send;
+    /// The tickets with a command in the queue, done or not, each with the workspace that asked.
+    fn tickets(&self) -> impl Future<Output = PortResult<Vec<(Uuid, TicketId)>>> + Send;
 }
 
 /// Why a run cannot have its model.
@@ -71,8 +72,16 @@ pub trait StuckAlerts: Send + Sync {
 /// The workspaces, read from the database.
 #[cfg_attr(any(test, feature = "mock"), mockall::automock)]
 pub trait Workspaces: Send + Sync {
-    /// Which workspace holds each repository, and its defaults and profiles.
+    /// Which workspace manages each repository, and its context, defaults and profiles.
     fn directory(&self) -> impl Future<Output = PortResult<Directory>> + Send;
+
+    /// What a run of `workspace` reads of `repo`, which it manages or reads as context, through
+    /// the connection the workspace attached it through.
+    fn mirror(
+        &self,
+        workspace: Uuid,
+        repo: &RepoRef,
+    ) -> impl Future<Output = PortResult<MirrorSpec>> + Send;
 
     /// The model `choice` of `workspace`, with its provider's credential opened.
     fn model(

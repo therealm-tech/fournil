@@ -59,6 +59,6 @@ describe("BackLink", () => {
 
     await waitFor(() => expect(window.location.pathname).toBe(`/w/acme/runs/${RUNNING}`));
 
-    expect(await main().findByRole("link", { name: "Runs" })).toBeInTheDocument();
+    expect(await (await page()).findByRole("link", { name: "Runs" })).toBeInTheDocument();
   });
 });

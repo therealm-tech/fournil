@@ -35,17 +35,13 @@ pub enum Rebased {
     Conflict(Vec<String>),
 }
 
-/// The files a change touches and how many lines it adds and removes.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Stat {
-    pub files: Vec<String>,
-    pub lines: u32,
-}
-
 /// The helper hands git the remote's credential from the environment of the one command that
 /// needs it: the token never lands in a git configuration file or on a command line.
-const CREDENTIAL_HELPER: &str = "credential.helper=!f() { test \"$1\" = get || exit 0; \
+const CREDENTIAL_HELPER: &str = "!f() { test \"$1\" = get || exit 0; \
     echo \"username=$FOURNIL_GIT_USERNAME\"; echo \"password=$FOURNIL_GIT_PASSWORD\"; }; f";
+
+/// A branch's `.gitmodules` can ask git to leave the submodules it moves out of a diff.
+const ALL_SUBMODULES: &str = "--ignore-submodules=none";
 
 pub struct Clone {
     dir: PathBuf,
@@ -81,6 +77,8 @@ impl Clone {
             .env("GIT_COMMITTER_NAME", "fournil")
             .env("GIT_COMMITTER_EMAIL", "fournil@localhost")
             .args(["-c", "core.hooksPath=/dev/null"])
+            // What a repository holds never leads git out of the clone, nor to a program.
+            .args(["-c", "core.symlinks=false", "-c", "core.fsmonitor=false"])
             // A transfer that stalls fails after a minute. A TLS handshake that does takes the
             // five minutes of curl, which git has no setting for.
             .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"])
@@ -89,7 +87,10 @@ impl Clone {
             command
                 .env("FOURNIL_GIT_USERNAME", &remote.username)
                 .env("FOURNIL_GIT_PASSWORD", remote.token.expose())
-                .args(["-c", "credential.helper=", "-c", CREDENTIAL_HELPER]);
+                .args(remote.credential_args(CREDENTIAL_HELPER));
+            if let Some(protocols) = remote.allowed_protocols() {
+                command.env("GIT_ALLOW_PROTOCOL", protocols);
+            }
         }
         command
     }
@@ -249,12 +250,7 @@ impl Clone {
         if rebased.is_ok() {
             return self.resolve("HEAD").await.map(Rebased::Clean);
         }
-        let files = self
-            .git(["diff", "--name-only", "--diff-filter=U"])
-            .await?
-            .lines()
-            .map(str::to_owned)
-            .collect();
+        let files = self.names(["--diff-filter=U"]).await?;
         self.git(["rebase", "--abort"]).await?;
         Ok(Rebased::Conflict(files))
     }
@@ -287,25 +283,38 @@ impl Clone {
         Ok(())
     }
 
-    pub async fn stat(&self, base: &CommitId, tip: &CommitId) -> PortResult<Stat> {
-        let numstat = self
-            .git(["diff", "--numstat", "--no-renames", &base.0, &tip.0])
-            .await?;
-        let mut stat = Stat::default();
-        for line in numstat.lines() {
-            let mut fields = line.splitn(3, '\t');
-            let added = fields.next().and_then(|n| n.parse::<u32>().ok());
-            let removed = fields.next().and_then(|n| n.parse::<u32>().ok());
-            stat.lines += added.unwrap_or(0) + removed.unwrap_or(0);
-            if let Some(file) = fields.next() {
-                stat.files.push(file.to_owned());
-            }
-        }
-        Ok(stat)
+    /// The files the change from `base` to `tip` touches.
+    pub async fn changed_files(&self, base: &CommitId, tip: &CommitId) -> PortResult<Vec<String>> {
+        self.names(["--no-renames", &base.0, &tip.0]).await
     }
 
+    /// The names `git diff` gives with `args`, as they are: between NULs, git quotes none.
+    async fn names<'a>(&self, args: impl IntoIterator<Item = &'a str>) -> PortResult<Vec<String>> {
+        let args = ["diff", ALL_SUBMODULES, "--name-only", "-z"]
+            .into_iter()
+            .chain(args);
+        let output = self.output(args, None).await?;
+        Ok(output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|name| !name.is_empty())
+            .map(|name| String::from_utf8_lossy(name).into_owned())
+            .collect())
+    }
+
+    /// Reads no attribute but those of the empty tree, whose name depends on the repository's
+    /// hash: a branch's `.gitattributes` can mark the files it changes as binary.
     pub async fn diff(&self, base: &CommitId, tip: &CommitId) -> PortResult<String> {
-        self.git(["diff", "--no-renames", &base.0, &tip.0]).await
+        let empty = self.git(["hash-object", "-t", "tree", "/dev/null"]).await?;
+        self.git([
+            &format!("--attr-source={empty}"),
+            "diff",
+            ALL_SUBMODULES,
+            "--no-renames",
+            &base.0,
+            &tip.0,
+        ])
+        .await
     }
 }
 

@@ -3,6 +3,7 @@ use domain::config::Component;
 use domain::event::{Cause, RunStarted};
 use domain::outcome::Role;
 use domain::ports::runner::{FiledRun, MockRuns};
+use domain::repository::Usage as Attached;
 use domain::run::{Charge, CommitId, Model, RunId};
 use domain::ticket::{IssueNumber, TicketId};
 use jiff::{SignedDuration, Timestamp};
@@ -10,7 +11,7 @@ use mockall::predicate::eq;
 use sqlx::PgPool;
 use store_postgres::Database;
 use store_postgres::artifacts::PgArtifactStore;
-use uuid::Uuid;
+use store_postgres::testing::attach;
 
 use super::*;
 
@@ -22,7 +23,7 @@ fn at(hour: i64) -> Timestamp {
 }
 
 fn shop() -> RepoRef {
-    RepoRef::new("github", "acme/shop")
+    RepoRef::new("github.com", "acme/shop")
 }
 
 fn run(id: &str, workspace: Option<Uuid>, hour: i64) -> Manifest {
@@ -79,16 +80,10 @@ impl World {
         let workspaces = database.workspaces();
         let acme = workspaces.create("acme", "Acme", owner).await.unwrap().id;
         let beta = workspaces.create("beta", "Beta", owner).await.unwrap().id;
-        workspaces
-            .attach(acme, "github", "acme/shop", at(0))
-            .await
-            .unwrap();
+        attach(pool, acme, &shop(), Attached::Managed, at(0)).await;
         workspaces.delete(acme, at(2)).await.unwrap();
         if held {
-            workspaces
-                .attach(beta, "github", "acme/shop", at(3))
-                .await
-                .unwrap();
+            attach(pool, beta, &shop(), Attached::Managed, at(3)).await;
         }
         let scheduler = store_postgres::testing::as_component(pool, Component::Scheduler).await;
         let artifacts = PgArtifactStore::new(scheduler.clone());
@@ -120,7 +115,6 @@ impl World {
     ) -> Purger<MockRuns, PgArtifactStore, MockCopies> {
         Purger::new(
             self.scheduler.purges(),
-            self.scheduler.workspaces(),
             runner,
             self.artifacts.clone(),
             copies,
@@ -153,7 +147,7 @@ fn copies(forgotten: usize) -> MockCopies {
     copies
         .expect_forget()
         .times(forgotten)
-        .returning(|_| Box::pin(async { Ok(()) }));
+        .returning(|_, _| Box::pin(async { Ok(()) }));
     copies
 }
 
@@ -215,7 +209,7 @@ async fn cancels_the_runs_the_deleted_workspace_has_going_even_before_they_start
 async fn erases_nothing_while_a_run_of_another_repository_may_copy_the_mirror(pool: PgPool) {
     let world = World::new(&pool, true).await;
     let mut going = starting("ours", world.acme);
-    going.ticket.repo = RepoRef::new("github", "acme/billing");
+    going.ticket.repo = RepoRef::new("github.com", "acme/billing");
     going.cancelling = true;
 
     world
@@ -245,7 +239,7 @@ async fn erases_nothing_while_a_run_of_the_deleted_workspace_goes(pool: PgPool) 
 async fn erases_the_deleted_workspaces_ticket_runs_and_keeps_what_another_made_since(pool: PgPool) {
     let world = World::new(&pool, true).await;
 
-    world.purger(idle(), copies(0)).purge(at(5)).await;
+    world.purger(idle(), copies(1)).purge(at(5)).await;
 
     let kept = world.kept().await;
     assert!(
@@ -256,14 +250,15 @@ async fn erases_the_deleted_workspaces_ticket_runs_and_keeps_what_another_made_s
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn erases_the_mirror_and_clone_of_a_repository_no_workspace_holds(pool: PgPool) {
-    let world = World::new(&pool, false).await;
+async fn erases_only_the_deleted_workspace_s_mirror_and_clone(pool: PgPool) {
+    let world = World::new(&pool, true).await;
+    let acme = world.database.purges().pending().await.unwrap()[0].workspace_id;
     let mut copies = MockCopies::new();
     copies
         .expect_forget()
-        .with(eq(shop()))
+        .withf(move |workspace, repo| *workspace == acme && *repo == shop())
         .times(1)
-        .returning(|_| Box::pin(async { Ok(()) }));
+        .returning(|_, _| Box::pin(async { Ok(()) }));
 
     world.purger(idle(), copies).purge(at(5)).await;
 }

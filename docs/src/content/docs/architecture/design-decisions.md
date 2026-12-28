@@ -162,7 +162,7 @@ there, and no configuration, instruction or code it plants may reach a later run
 
 GitHub and GitLab differ on scoped labels, checks versus pipelines, and dependency links. A port
 mirroring either API would make the other adapter a translation layer; a port listing what Fournil
-needs keeps both adapters honest. Several forges at once are several adapters behind the same port.
+needs keeps both adapters honest. Several forge accounts at once are several adapters behind the same port.
 
 ## A ticket is one repository
 
@@ -174,10 +174,24 @@ gates.
 ## Context is mirrored, not lent
 
 Agents read other repositories through mirrors that the runner
-fetches with the operator's credential, outside the sandbox. A credential inside it, even a
-read-only one, could be exfiltrated and would reach everything it sees. Which repositories a
-project reads is the operator's setting: a repository declaring its own context would let a pull
-request widen what the next agent reads.
+fetches with the workspace's credential, outside the sandbox. A credential inside it, even a
+read-only one, could be exfiltrated and would reach everything it sees. Which repositories an agent reads is the choice of
+its workspace's owners and admins: a repository declaring its own context would let a pull request
+widen what the next agent reads.
+
+## The forge says who may attach a repository
+
+A team attaches its repositories with its own forge account, without asking the operator. Managing
+one takes an account that administers it on the forge, so a workspace gets nothing that account
+could not already do. Reading one as context takes only an account that reads it.
+
+Every call about a repository, a fetch included, goes through the connection it is attached through,
+and what is fetched is kept per workspace. One mirror shared by all would save disk, but would let a
+workspace read what another's credential fetched.
+
+A repository is named by its forge's address, `github.com:acme/shop`, not by a name someone picks:
+two workspaces connected to the same instance then speak of the same repository, and only one can
+manage it.
 
 ## Runner, engine and model are three separate choices
 
@@ -217,8 +231,7 @@ to deploy for the run pods.
 
 `fournil gateway` takes the agents' traffic in a pod that holds no forge credential and no key that
 opens the workspaces' stored credentials, only a key of its own that opens those of the runs in
-flight, and it lives in the cluster, where a NetworkPolicy admits the run pods to it, whether
-`fournil standalone` runs there or starts the runs through a kubeconfig. Runs on Fournil's host
+flight, and it lives in the cluster, where a NetworkPolicy admits the run pods to it. Runs on Fournil's host
 reach a gateway inside `fournil standalone`: the local runner is no boundary, and a process more would guard
 nothing there. Run containers reach it there too, as they reach the broker: `fournil standalone` runs on
 their host, which their firewall keeps them from but for those two ports, and a process more
@@ -265,8 +278,7 @@ Tickets of one project often meet at
 a contract, an API one repository serves and another calls, while they run in parallel. A fact
 posted once and kept in the log costs nothing to the agents it does not concern and survives any
 restart; a request would make one agent wait on another, which `Depends-on:` already expresses
-and the forge enforces. A message stays within its project, like the mirrors: projects share no
-context.
+and the forge enforces. A message stays within its project and its workspace.
 
 ## The broker is the sandbox's only way to the other agents, and it is an MCP server
 
@@ -422,5 +434,5 @@ files at a commit, and the commit is recorded in the run's events.
 
 ## Rust, one static binary
 
-The CLI, the reconciler, the MCP server and the UI ship as one
+The CLI, the reconciler and the UI ship as one
 binary, deployable on-premises without a runtime: the UI's built assets are embedded in it.

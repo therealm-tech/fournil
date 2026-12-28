@@ -1,13 +1,18 @@
+use std::collections::BTreeSet;
+
+use domain::connection::ReachableRepository;
 use domain::ports::forge::{Repositories, RepositoryInfo};
 use domain::ports::{PortError, PortResult};
-use domain::repo::{ForgeId, RepoRef};
+use domain::repo::RepoRef;
 use domain::run::CommitId;
-use tracing::debug;
 
 use crate::GitlabForge;
-use crate::api::{GitlabError, encode};
-use crate::model::{Branch, Project};
+use crate::api::encode;
+use crate::model::{Branch, ListedProject, Project};
 use crate::transport::Transport;
+
+/// The access level that may change a project's settings.
+const MAINTAINER: &str = "40";
 
 impl<T: Transport> GitlabForge<T> {
     /// `None` for an empty repository, which has no default branch to work on.
@@ -43,47 +48,37 @@ impl<T: Transport> Repositories for GitlabForge<T> {
             .await?
             .ok_or_else(|| PortError::NotFound(format!("the default branch of {repo}")))
     }
+}
 
-    async fn repositories(
-        &self,
-        forge: &ForgeId,
-        namespace: &str,
-    ) -> PortResult<Vec<RepositoryInfo>> {
-        if *forge != self.forge {
-            return Err(
-                GitlabError::WrongForge(namespace.to_owned(), self.forge.to_string()).into(),
-            );
-        }
-        let group = self
-            .api
-            .get_all(
-                &format!("groups/{}/projects", encode(namespace)),
-                &[
-                    ("include_subgroups", "true"),
-                    ("with_shared", "false"),
-                    ("archived", "false"),
-                ],
-            )
-            .await;
-        let projects: Vec<Project> = match group {
-            Err(PortError::NotFound(_)) => {
-                self.api
-                    .get_all(
-                        &format!("users/{}/projects", encode(namespace)),
-                        &[("archived", "false")],
-                    )
-                    .await?
-            }
-            other => other?,
-        };
-        let mut repositories = Vec::with_capacity(projects.len());
-        for project in projects.into_iter().filter(|p| !p.archived) {
-            if let Some(info) = self.info(project).await? {
-                repositories.push(info);
-            }
-        }
-        debug!(%forge, %namespace, count = repositories.len(), "listed the repositories");
-        Ok(repositories)
+impl<T: Transport> GitlabForge<T> {
+    /// The projects the token's account is a member of, archived ones aside, up to `limit`. It
+    /// administers those where it is a maintainer or an owner.
+    ///
+    /// # Errors
+    ///
+    /// What GitLab answered.
+    pub async fn reachable(&self, limit: usize) -> PortResult<Vec<ReachableRepository>> {
+        let member = [
+            ("membership", "true"),
+            ("archived", "false"),
+            ("simple", "true"),
+            ("order_by", "id"),
+        ];
+        let maintainer = [&member[..], &[("min_access_level", MAINTAINER)]].concat();
+        let administered: Vec<ListedProject> =
+            self.api.get_first("projects", &maintainer, limit).await?;
+        let administered: BTreeSet<String> = administered
+            .into_iter()
+            .map(|p| p.path_with_namespace)
+            .collect();
+        let all: Vec<ListedProject> = self.api.get_first("projects", &member, limit).await?;
+        Ok(all
+            .into_iter()
+            .map(|p| ReachableRepository {
+                administered: administered.contains(&p.path_with_namespace),
+                path: p.path_with_namespace,
+            })
+            .collect())
     }
 }
 
@@ -101,7 +96,6 @@ mod tests {
             "path_with_namespace": path,
             "description": "",
             "default_branch": default_branch,
-            "http_url_to_repo": format!("https://gitlab.corp.example/{path}.git"),
             "only_allow_merge_if_pipeline_succeeds": true,
         })
     }
@@ -135,49 +129,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lists_a_groups_projects_at_any_depth_but_the_empty_ones() {
-        let forge = forge(vec![
-            route(
-                "GET groups/platform/projects?include_subgroups=true&with_shared=false&archived=false&per_page=100",
-                json!([
-                    project(2, "platform/auth", Some("main")),
-                    project(3, "platform/infra/dns", Some("trunk")),
-                    project(4, "platform/empty", None),
-                ]),
-            ),
-            route("GET projects/2/repository/branches/main", branch("a2")),
-            route("GET projects/3/repository/branches/trunk", branch("a3")),
-        ]);
-
-        let repos = forge
-            .repositories(&ForgeId("corp".into()), "platform")
-            .await
-            .unwrap();
-
-        let paths: Vec<_> = repos.iter().map(|r| r.repo.path.as_str()).collect();
-        assert_eq!(paths, ["platform/auth", "platform/infra/dns"]);
-    }
-
-    #[tokio::test]
-    async fn lists_a_users_projects_when_the_namespace_is_no_group() {
-        let forge = forge(vec![
-            route(
-                "GET groups/alice/projects?include_subgroups=true&with_shared=false&archived=false&per_page=100",
-                json!({"message": "404 Group Not Found"}),
+    async fn lists_what_the_token_reaches_and_what_its_account_maintains() {
+        let member = "GET projects?membership=true&archived=false&simple=true&order_by=id";
+        let listed = |paths: &[&str]| {
+            json!(
+                paths
+                    .iter()
+                    .map(|path| json!({"path_with_namespace": path}))
+                    .collect::<Vec<_>>()
             )
-            .status(404),
+        };
+        let forge = forge(vec![
             route(
-                "GET users/alice/projects?archived=false&per_page=100",
-                json!([project(5, "alice/tools", Some("main"))]),
+                &format!("{member}&min_access_level=40&per_page=100"),
+                listed(&["platform/auth"]),
             ),
-            route("GET projects/5/repository/branches/main", branch("a5")),
+            route(
+                &format!("{member}&per_page=100"),
+                listed(&["platform/auth", "platform/infra/dns"]),
+            ),
         ]);
 
-        let repos = forge
-            .repositories(&ForgeId("corp".into()), "alice")
-            .await
-            .unwrap();
+        let repositories = forge.reachable(10).await.unwrap();
 
-        assert_eq!(repos[0].repo, RepoRef::new("corp", "alice/tools"));
+        let reached = |path: &str, administered| ReachableRepository {
+            path: path.to_owned(),
+            administered,
+        };
+        assert_eq!(
+            repositories,
+            [
+                reached("platform/auth", true),
+                reached("platform/infra/dns", false)
+            ]
+        );
     }
 }

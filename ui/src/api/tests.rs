@@ -241,8 +241,6 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/membership-previews",
             "/api/v1/memberships",
             "/api/v1/password-changes",
-            "/api/v1/repositories",
-            "/api/v1/repositories/{repositoryId}/workspace",
             "/api/v1/session",
             "/api/v1/tokens",
             "/api/v1/tokens/{tokenId}",
@@ -258,6 +256,7 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/workspaces/{workspaceSlug}/events",
             "/api/v1/workspaces/{workspaceSlug}/forge-connections",
             "/api/v1/workspaces/{workspaceSlug}/forge-connections/{connectionId}",
+            "/api/v1/workspaces/{workspaceSlug}/forge-connections/{connectionId}/repositories",
             "/api/v1/workspaces/{workspaceSlug}/invitations",
             "/api/v1/workspaces/{workspaceSlug}/invitations/{invitationId}",
             "/api/v1/workspaces/{workspaceSlug}/members",
@@ -272,6 +271,7 @@ async fn documents_every_resource_under_the_versioned_prefix() {
             "/api/v1/workspaces/{workspaceSlug}/projects/{projectName}",
             "/api/v1/workspaces/{workspaceSlug}/repositories",
             "/api/v1/workspaces/{workspaceSlug}/repositories/{repositoryId}",
+            "/api/v1/workspaces/{workspaceSlug}/repositories/{repositoryId}/settings",
             "/api/v1/workspaces/{workspaceSlug}/runs",
             "/api/v1/workspaces/{workspaceSlug}/runs/{runId}",
             "/api/v1/workspaces/{workspaceSlug}/runs/{runId}/transcript",
@@ -324,7 +324,7 @@ async fn takes_a_percent_encoded_repository_id_as_one_segment() {
     let ui = Fixture::new(Vec::new());
 
     let (status, _, body) = ui
-        .get("/api/v1/workspaces/acme/repositories/github%3Aacme%2Fshop")
+        .get("/api/v1/workspaces/acme/repositories/github.com%3Aacme%2Fshop")
         .await;
 
     assert_eq!(status, StatusCode::OK);
@@ -346,8 +346,8 @@ async fn lists_the_projects_with_the_defaults_budgets() {
 
     let page = ui.body("/api/v1/workspaces/acme/projects").await;
 
-    assert_eq!(ids(&page, "name"), ["shop", "blog"]);
-    assert_eq!(page["items"][0]["repositories"], 2);
+    assert_eq!(ids(&page, "name"), ["shop"]);
+    assert_eq!(page["items"][0]["repositories"], 3);
     assert_eq!(
         page["items"][0]["budgets"],
         json!({"attempts": 3, "perTicketUsd": 10.0, "perDayUsd": null})
@@ -385,7 +385,7 @@ async fn gives_a_ticket_the_budget_of_the_profile_a_maintainer_labelled_it_with(
     let ui = Fixture::new(Vec::new()).forge(tracked(vec![labelled]));
 
     let ticket = ui
-        .body("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%231")
+        .body("/api/v1/workspaces/acme/tickets/github.com%3Aacme%2Fshop%231")
         .await;
 
     assert_eq!(ticket["budgetUsd"], 2.0);
@@ -405,7 +405,7 @@ async fn keeps_the_defaults_budget_for_a_profile_label_below_triage() {
     let ui = Fixture::new(Vec::new()).forge(tracked(vec![labelled]));
 
     let ticket = ui
-        .body("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%231")
+        .body("/api/v1/workspaces/acme/tickets/github.com%3Aacme%2Fshop%231")
         .await;
 
     assert_eq!(ticket["budgetUsd"], 10.0);
@@ -420,7 +420,7 @@ async fn adds_up_the_dollars_of_the_priced_runs_and_the_tokens_of_all_apart() {
     .forge(tracked(vec![issue(1, "t", TicketState::Ci)]));
 
     let ticket = ui
-        .body("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%231")
+        .body("/api/v1/workspaces/acme/tickets/github.com%3Aacme%2Fshop%231")
         .await;
 
     assert_eq!(
@@ -445,9 +445,9 @@ async fn lists_the_repositories_by_path_with_their_active_runs() {
     assert_eq!(
         ids(&page, "id"),
         [
-            "github:acme/billing",
-            "github:acme/blog",
-            "github:acme/shop"
+            "github.com:acme/billing",
+            "github.com:acme/blog",
+            "github.com:acme/shop"
         ]
     );
     assert_eq!(page["items"][2]["activeRuns"], 1);
@@ -465,7 +465,7 @@ async fn shows_a_tracked_ticket_with_its_title_and_label_from_the_forge() {
     let page = ui.body("/api/v1/workspaces/acme/tickets").await;
 
     let ticket = &page["items"][0];
-    assert_eq!(ticket["id"], "github:acme/shop#1");
+    assert_eq!(ticket["id"], "github.com:acme/shop#1");
     assert_eq!(ticket["title"], "Add a --json flag");
     assert_eq!(ticket["state"], "review");
     assert_eq!(ticket["url"], "https://github.com/acme/shop/issues/1");
@@ -501,7 +501,7 @@ async fn keeps_the_tickets_in_the_states_asked_for() {
         .body("/api/v1/workspaces/acme/tickets?state=running,ci")
         .await;
 
-    assert_eq!(ids(&page, "id"), ["github:acme/shop#2"]);
+    assert_eq!(ids(&page, "id"), ["github.com:acme/shop#2"]);
 }
 
 #[tokio::test]
@@ -603,7 +603,7 @@ async fn keeps_the_tickets_of_the_profile_asked_for() {
         .body("/api/v1/workspaces/acme/tickets?profileName=fast")
         .await;
 
-    assert_eq!(ids(&page, "id"), ["github:acme/shop#1"]);
+    assert_eq!(ids(&page, "id"), ["github.com:acme/shop#1"]);
     assert_eq!(page["items"][0]["profileName"], "fast");
 }
 
@@ -618,7 +618,7 @@ async fn keeps_the_tickets_on_the_defaults_when_asked_for_defaults() {
         .body("/api/v1/workspaces/acme/tickets?profileName=defaults")
         .await;
 
-    assert_eq!(ids(&page, "id"), ["github:acme/shop#2"]);
+    assert_eq!(ids(&page, "id"), ["github.com:acme/shop#2"]);
     assert_eq!(page["items"][0]["profileName"], Value::Null);
 }
 
@@ -674,7 +674,7 @@ async fn puts_the_latest_ticket_to_change_state_first() {
 
     assert_eq!(
         ids(&page, "id"),
-        ["github:acme/shop#2", "github:acme/shop#1"]
+        ["github.com:acme/shop#2", "github.com:acme/shop#1"]
     );
 }
 
@@ -787,7 +787,7 @@ async fn waits_only_on_the_dependencies_not_merged() {
         .await;
 
     let ticket = &page["items"][0];
-    assert_eq!(ticket["waitsOn"], json!(["github:acme/shop#2"]));
+    assert_eq!(ticket["waitsOn"], json!(["github.com:acme/shop#2"]));
     assert_eq!(ticket["readyAt"], "2026-12-13T07:00:00Z");
 }
 
@@ -806,7 +806,7 @@ async fn keeps_the_tickets_that_entered_their_state_since_the_time_asked_for() {
         .body("/api/v1/workspaces/acme/tickets?state=merged&since=2026-12-06T12:00:00Z")
         .await;
 
-    assert_eq!(ids(&page, "id"), ["github:acme/shop#2"]);
+    assert_eq!(ids(&page, "id"), ["github.com:acme/shop#2"]);
 }
 
 #[tokio::test]
@@ -818,7 +818,7 @@ async fn shows_a_tickets_pull_request_and_its_ci_from_the_forge() {
         });
 
     let ticket = ui
-        .body("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%231")
+        .body("/api/v1/workspaces/acme/tickets/github.com%3Aacme%2Fshop%231")
         .await;
 
     assert_eq!(ticket["pullRequest"]["number"], 71);
@@ -835,7 +835,7 @@ async fn counts_a_tickets_attempts_and_what_they_spent() {
     .forge(tracked(vec![issue(1, "t", TicketState::Ci)]));
 
     let ticket = ui
-        .body("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%231")
+        .body("/api/v1/workspaces/acme/tickets/github.com%3Aacme%2Fshop%231")
         .await;
 
     assert_eq!(ticket["attempts"], json!({"used": 2, "limit": 3}));
@@ -850,7 +850,7 @@ async fn answers_not_found_for_a_ticket_no_one_saw() {
     let ui = Fixture::new(Vec::new());
 
     let (status, _, _) = ui
-        .get("/api/v1/workspaces/acme/tickets/github%3Aacme%2Fshop%2399")
+        .get("/api/v1/workspaces/acme/tickets/github.com%3Aacme%2Fshop%2399")
         .await;
 
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -1017,7 +1017,7 @@ async fn sums_costs_per_ticket_most_expensive_first() {
 
     assert_eq!(
         ids(&page, "key"),
-        ["github:acme/shop#2", "github:acme/shop#1"]
+        ["github.com:acme/shop#2", "github.com:acme/shop#1"]
     );
 }
 
@@ -1065,7 +1065,7 @@ async fn marks_a_cost_partial_when_one_of_its_runs_is_still_going() {
         .body("/api/v1/workspaces/acme/costs?groupBy=ticket")
         .await;
 
-    assert_eq!(page["items"][0]["key"], "github:acme/shop#1");
+    assert_eq!(page["items"][0]["key"], "github.com:acme/shop#1");
     assert_eq!(
         page["items"][0]["cost"],
         json!({"usd": 1.0, "tokens": 0, "unpricedRuns": 0, "complete": false})
@@ -1125,7 +1125,7 @@ async fn keeps_the_events_of_one_ticket() {
     ]);
 
     let page = ui
-        .body("/api/v1/workspaces/acme/events?ticketId=github%3Aacme%2Fshop%232")
+        .body("/api/v1/workspaces/acme/events?ticketId=github.com%3Aacme%2Fshop%232")
         .await;
 
     assert_eq!(ids(&page, "id"), ["e2"]);
@@ -1163,7 +1163,7 @@ async fn finds_the_messages_a_ticket_received() {
     ]);
 
     let page = ui
-        .body("/api/v1/workspaces/acme/messages?ticketId=github%3Aacme%2Fbilling%232&direction=received")
+        .body("/api/v1/workspaces/acme/messages?ticketId=github.com%3Aacme%2Fbilling%232&direction=received")
         .await;
 
     assert_eq!(ids(&page, "id"), ["m1"]);
@@ -1244,7 +1244,7 @@ async fn streams_the_steps_a_running_session_adds_to_its_transcript(pool: PgPool
 }
 
 fn shop() -> RepoRef {
-    RepoRef::new("github", "acme/shop")
+    RepoRef::new("github.com", "acme/shop")
 }
 
 fn budget_exceeded(id: &str) -> LoggedEvent {
@@ -1351,7 +1351,7 @@ async fn lists_the_tickets_to_a_viewer() {
     let (status, _, page) = ui.get("/api/v1/workspaces/acme/tickets").await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(ids(&page, "id"), ["github:acme/shop#1"]);
+    assert_eq!(ids(&page, "id"), ["github.com:acme/shop#1"]);
 }
 
 #[tokio::test]

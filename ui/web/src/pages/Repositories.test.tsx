@@ -1,10 +1,8 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { HttpResponse, http } from "msw";
 import { describe, expect, it } from "vitest";
 import { renderAt } from "../../test/render";
-import { server } from "../../test/setup";
-import { repositoryId, sampleData } from "../fake/data";
+import { ACME, repositoryId, sampleData } from "../fake/data";
 
 const REPOSITORIES = "/w/acme/repositories";
 
@@ -15,42 +13,146 @@ async function row(path: string) {
   return within(found);
 }
 
-function plainAccount() {
-  const data = sampleData();
-  const user = data.session.user;
-  if (!user) throw new Error("the sample data has a session");
-  data.session = { ...data.session, user: { ...user, instanceRole: null } };
-  return data;
+/** The attach form, open on what the GitHub connection reaches. */
+async function attachForm(data = sampleData()) {
+  const user = userEvent.setup();
+  renderAt(REPOSITORIES, data);
+  await user.click(await screen.findByRole("button", { name: "Attach repositories" }));
+  await screen.findByRole("checkbox", { name: /acme\/infra/ });
+  return user;
 }
 
 describe("Repositories", () => {
-  it("lists the repositories the workspace holds", async () => {
+  it("lists the attached repositories with their settings", async () => {
     renderAt(REPOSITORIES);
 
-    expect(await row("acme/api")).toBeDefined();
-    expect(screen.queryByRole("rowheader", { name: /^acme\/infra / })).not.toBeInTheDocument();
+    const api = await row("acme/api");
+
+    expect(api.getAllByRole("cell").map((cell) => cell.textContent)).toEqual([
+      "Managed",
+      "3",
+      "On",
+      "EditDetach",
+    ]);
   });
 
-  it("detaches a repository once confirmed", async () => {
-    let detached: unknown;
-    server.use(
-      http.delete("/api/v1/workspaces/:slug/repositories/:repositoryId", ({ params }) => {
-        detached = params.repositoryId;
-        return new HttpResponse(null, { status: 204 });
-      }),
+  it("attaches several repositories at once", async () => {
+    const data = sampleData();
+    delete data.holders[repositoryId("billing")];
+    const user = await attachForm(data);
+    await user.click(screen.getByRole("checkbox", { name: "acme/infra" }));
+    await user.click(screen.getByRole("checkbox", { name: "acme/billing" }));
+
+    await user.click(screen.getByRole("button", { name: /^Attach 2\srepositories$/ }));
+
+    expect(await row("acme/infra")).toBeDefined();
+    expect(data.holders[repositoryId("infra")]).toBe(ACME);
+    expect(data.holders[repositoryId("billing")]).toBe(ACME);
+  });
+
+  it("greys out a repository another workspace manages, without naming it", async () => {
+    await attachForm();
+
+    const billing = screen.getByRole("checkbox", { name: /acme\/billing/ });
+
+    expect(billing).toBeDisabled();
+    expect(billing.closest("label")).toHaveTextContent(
+      /^acme\/billingManaged by another workspace$/,
     );
+  });
+
+  it("refuses to manage a repository the connection's account does not administer", async () => {
+    await attachForm();
+
+    const handbook = screen.getByRole("checkbox", { name: /acme\/handbook/ });
+
+    expect(handbook).toBeDisabled();
+  });
+
+  it("attaches as context what it may not manage", async () => {
+    const data = sampleData();
+    const user = await attachForm(data);
+    await user.click(screen.getByRole("radio", { name: /^Context/ }));
+    await user.click(await screen.findByRole("checkbox", { name: "acme/billing" }));
+
+    await user.click(screen.getByRole("button", { name: /^Attach 1\srepository$/ }));
+
+    const billing = await row("acme/billing");
+    expect(billing.getByRole("cell", { name: "Context" })).toBeInTheDocument();
+    expect(billing.queryByRole("button", { name: /^Edit/ })).not.toBeInTheDocument();
+  });
+
+  it("finds a repository by part of its path", async () => {
+    const user = await attachForm();
+
+    await user.type(screen.getByRole("searchbox", { name: "Search" }), "infra");
+
+    await waitFor(() =>
+      expect(screen.queryByRole("checkbox", { name: /handbook/ })).not.toBeInTheDocument(),
+    );
+    expect(screen.getByRole("checkbox", { name: "acme/infra" })).toBeInTheDocument();
+  });
+
+  it("says the repositories are being listed while a new connection has no list", async () => {
+    const data = sampleData();
+    for (const connection of data.forgeConnections[ACME] ?? []) connection.listedAt = null;
+    const user = userEvent.setup();
+    renderAt(REPOSITORIES, data);
+
+    await user.click(await screen.findByRole("button", { name: "Attach repositories" }));
+
+    expect(await screen.findByText("Listing what github reaches…")).toBeInTheDocument();
+  });
+
+  it("sends to Forge connections a workspace with none", async () => {
+    const data = sampleData();
+    data.forgeConnections[ACME] = [];
+    const user = userEvent.setup();
+    renderAt(REPOSITORIES, data);
+
+    await user.click(await screen.findByRole("button", { name: "Attach repositories" }));
+
+    expect(
+      await screen.findByRole("link", { name: "Add one in Forge connections" }),
+    ).toHaveAttribute("href", "/w/acme/connections");
+  });
+
+  it("saves a repository's settings", async () => {
+    const data = sampleData();
+    const user = userEvent.setup();
+    renderAt(REPOSITORIES, data);
+    const web = await row("acme/web");
+    await user.click(web.getByRole("button", { name: "Edit acme/web" }));
+    const runs = screen.getByRole("spinbutton", { name: "Runs at once" });
+    await user.clear(runs);
+    await user.type(runs, "5");
+    await user.click(screen.getByRole("checkbox", { name: /^Merge pull requests/ }));
+    await user.type(screen.getByRole("textbox", { name: "Sensitive paths" }), "deploy/**\nkeys/**");
+    await user.type(screen.getByRole("textbox", { name: "Only issues opened by" }), "ada, lin");
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("region", { name: "Edit repository" })).not.toBeInTheDocument(),
+    );
+    expect(data.repositories.find((r) => r.path === "acme/web")?.settings).toEqual({
+      concurrency: 5,
+      autoMerge: false,
+      allowedAuthors: ["ada", "lin"],
+      sensitivePaths: ["deploy/**", "keys/**"],
+    });
+  });
+
+  it("says how many runs detaching a repository cancels", async () => {
     const user = userEvent.setup();
     renderAt(REPOSITORIES);
     const api = await row("acme/api");
+
     await user.click(api.getByRole("button", { name: "Detach" }));
 
-    await user.click(
-      within(api.getByRole("group", { name: "Detach acme/api?" })).getByRole("button", {
-        name: "Detach",
-      }),
+    expect(api.getByRole("group", { name: "Detach acme/api?" })).toHaveTextContent(
+      /Cancels 1\srun in progress/,
     );
-
-    await waitFor(() => expect(detached).toBe(repositoryId("api")));
   });
 
   it("drops a detached repository from the list", async () => {
@@ -68,21 +170,5 @@ describe("Repositories", () => {
     await waitFor(() =>
       expect(screen.queryByRole("rowheader", { name: /^acme\/api / })).not.toBeInTheDocument(),
     );
-  });
-
-  it("links an instance admin to where repositories are attached", async () => {
-    renderAt(REPOSITORIES);
-
-    expect(await screen.findByRole("link", { name: "Attach one" })).toHaveAttribute(
-      "href",
-      "/admin",
-    );
-  });
-
-  it("says who attaches repositories, with no link for an account that is no instance admin", async () => {
-    renderAt(REPOSITORIES, plainAccount());
-
-    expect(await screen.findByText("An instance admin attaches repositories.")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Attach one" })).not.toBeInTheDocument();
   });
 });

@@ -13,6 +13,7 @@ use domain::ports::runner::Runs;
 use domain::run::{CommitId, Manifest};
 use domain::ticket::TicketId;
 use tracing::{debug, warn};
+use uuid::Uuid;
 
 use crate::ports::{Publisher, StuckAlerts, Workspaces};
 use crate::{Error, Scheduler, Tick, workable};
@@ -168,18 +169,15 @@ where
     }
 
     /// Withdraws what the tickets of `filed` that this scheduler no longer works on asked for:
-    /// those no longer tracked, no longer eligible, or in a repository no workspace works in or the
-    /// configuration no longer names. One
-    /// the pass could not read keeps its commands.
-    pub(crate) async fn withdraw(&mut self, tick: &Tick<'_>, filed: &[TicketId]) {
-        for ticket in filed {
+    /// those no longer tracked, no longer eligible, or whose repository the workspace that asked
+    /// no longer works in. One the pass could not read keeps its commands.
+    pub(crate) async fn withdraw(&mut self, tick: &Tick<'_>, filed: &[(Uuid, TicketId)]) {
+        for (workspace, ticket) in filed {
+            let works = workable(tick.directory, &ticket.repo)
+                .is_some_and(|(works, _)| works.id == *workspace);
             let abandoned = match tick.snapshot.ticket(ticket) {
-                _ if workable(tick.directory, &ticket.repo).is_none()
-                    || self.config.repository(&ticket.repo).is_none() =>
-                {
-                    true
-                }
-                Some(seen) => !self.eligible(seen),
+                _ if !works => true,
+                Some(seen) => !self.eligible(tick.directory, seen),
                 None => gone(tick.snapshot, ticket),
             };
             if abandoned {

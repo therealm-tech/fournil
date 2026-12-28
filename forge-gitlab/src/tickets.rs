@@ -90,7 +90,7 @@ impl<T: Transport> GitlabForge<T> {
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
         for entry in parse_depends_on(body) {
-            match self.directory.resolve(&entry, repo) {
+            match entry.resolve(repo) {
                 Some(ticket) => resolved.push(ticket),
                 None => unresolved.push(match entry {
                     DependencyRef::Url(url) => url,
@@ -278,9 +278,7 @@ impl<T: Transport> Tickets for GitlabForge<T> {
 
     async fn create(&self, draft: &TicketDraft) -> PortResult<TicketId> {
         let project = self.project(&draft.repo)?;
-        let body = draft
-            .body(&self.directory)
-            .map_err(|e| PortError::Other(Box::new(e)))?;
+        let body = draft.body();
         let issue: model::Issue = self
             .api
             .send(
@@ -509,9 +507,9 @@ mod tests {
         assert_eq!(
             ids,
             [
-                "corp:acme/shop#2",
-                "corp:acme/billing#7",
-                "corp:platform/auth#3"
+                "gitlab.corp.example:acme/shop#2",
+                "gitlab.corp.example:acme/billing#7",
+                "gitlab.corp.example:platform/auth#3"
             ]
         );
         assert_eq!(
@@ -711,13 +709,13 @@ mod tests {
 
         let result = forge
             .close(&TicketId {
-                repo: RepoRef::new("github", "acme/shop"),
+                repo: RepoRef::new("github.com", "acme/shop"),
                 issue: IssueNumber(1),
             })
             .await;
 
         assert!(
-            matches!(result, Err(PortError::Other(e)) if e.to_string().contains("not on the forge `corp`"))
+            matches!(result, Err(PortError::Other(e)) if e.to_string().contains("not on the forge `gitlab.corp.example`"))
         );
     }
 }

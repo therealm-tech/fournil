@@ -12,7 +12,7 @@ use crate::ticket::{IssueNumber, TicketId, TicketState};
 
 fn ticket() -> TicketId {
     TicketId {
-        repo: RepoRef::new("github", "acme/shop"),
+        repo: RepoRef::new("github.com", "acme/shop"),
         issue: IssueNumber(42),
     }
 }
@@ -65,13 +65,13 @@ fn serializes_as_one_cloudevents_document_in_structured_json() {
             "id": "0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60",
             "source": "/fournil/scheduler",
             "type": "tech.therealm.fournil.ticket.escalated",
-            "subject": "ticket/github:acme/shop#42",
+            "subject": "ticket/github.com:acme/shop#42",
             "time": "2026-12-13T10:00:00Z",
             "correlationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
             "causationid": "0193c1ef-f2d0-7a44-8c11-5b9e0d3a2e18",
             "datacontenttype": "application/json",
             "data": {
-                "forge": "github",
+                "forge": "github.com",
                 "repository": "acme/shop",
                 "issue": 42,
                 "runId": null,

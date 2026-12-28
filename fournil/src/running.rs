@@ -6,7 +6,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use domain::ports::runner::Runner;
@@ -15,17 +15,78 @@ use futures_util::FutureExt as _;
 use store_postgres::accounts::{StoreError, StoreResult};
 use store_postgres::credentials::OpeningKey;
 use store_postgres::runs::Runs;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::Notify;
 use tokio::task::{self, JoinSet};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 /// How many runs start at once: each fetches its repositories, then waits for its container or
 /// its pod.
 const STARTS_AT_ONCE: usize = 4;
+/// How many of them may be of one workspace: its repositories may be slow to fetch, or never end.
+const STARTS_PER_WORKSPACE: usize = 2;
+/// How long a run may take to start, before it gives its place to another.
+const START_WITHIN: Duration = Duration::from_mins(10);
 
 /// How long to wait before telling the database again how a run stands.
 const RETRY: Duration = Duration::from_secs(5);
+
+/// The workspaces of the runs that start, one entry for each run.
+#[derive(Default)]
+struct Starts {
+    workspaces: Mutex<Vec<Uuid>>,
+    freed: Notify,
+}
+
+/// The place of a run that starts, given back when dropped.
+struct Place {
+    starts: Arc<Starts>,
+    workspace: Uuid,
+}
+
+impl Starts {
+    /// The workspaces that may start no other run now, `None` when no run may start.
+    fn full(&self) -> Option<Vec<Uuid>> {
+        let starting = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let count = |id: &Uuid| starting.iter().filter(|other| *other == id).count();
+        (starting.len() < STARTS_AT_ONCE).then(|| {
+            let full = starting
+                .iter()
+                .filter(|id| count(id) >= STARTS_PER_WORKSPACE);
+            full.copied().collect()
+        })
+    }
+
+    fn take(self: &Arc<Self>, workspace: Uuid) -> Place {
+        let mut starting = self
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        starting.push(workspace);
+        Place {
+            starts: Arc::clone(self),
+            workspace,
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let starts = &self.starts;
+        let mut starting = starts
+            .workspaces
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = starting.iter().position(|id| *id == self.workspace) {
+            starting.swap_remove(at);
+        }
+        starts.freed.notify_one();
+    }
+}
 
 /// Starts on `runner` the runs of `runs` sealed to `key`, until `shutdown`, then stops those still
 /// going.
@@ -41,7 +102,7 @@ pub async fn serve<R: Runner + 'static>(
 ) -> Result<(), StoreError> {
     let runner = Arc::new(runner);
     let mut changed = runs.changed().await?;
-    let starts = Arc::new(Semaphore::new(STARTS_AT_ONCE));
+    let starts = Arc::new(Starts::default());
     let mut tasks = JoinSet::new();
     let mut going: HashMap<task::Id, (RunId, CancellationToken)> = HashMap::new();
     while !shutdown.is_cancelled() {
@@ -53,17 +114,19 @@ pub async fn serve<R: Runner + 'static>(
             warn!(%error, "cannot read which runs are to stop");
         }
         while !shutdown.is_cancelled()
-            && let Ok(permit) = Arc::clone(&starts).try_acquire_owned()
+            && let Some(full) = starts.full()
         {
-            match runs.claim(key).await {
+            match runs.claim(key, &full).await {
                 Ok(Some(spec)) => {
                     let stop = CancellationToken::new();
                     let run = spec.run.clone();
+                    let place = starts.take(spec.charge.workspace);
                     let follow = follow(
                         runs.clone(),
                         Arc::clone(&runner),
                         spec,
-                        permit,
+                        place,
+                        START_WITHIN,
                         stop.clone(),
                         shutdown.clone(),
                     );
@@ -83,6 +146,7 @@ pub async fn serve<R: Runner + 'static>(
                 let id = ended.map_or_else(|error| error.id(), |(id, ())| id);
                 going.remove(&id);
             }
+            () = starts.freed.notified() => {}
             _ = changed.wait() => {}
         }
     }
@@ -114,18 +178,20 @@ async fn stop_unwanted(
     Ok(())
 }
 
-/// Starts the run of `spec` and follows it to its end, or to `stop`. `permit` is held until its
-/// engine runs.
+/// Starts the run of `spec` and follows it to its end, or to `stop`. `place` is held until its
+/// engine runs, and a start that lasts longer than `within` is stopped.
 async fn follow<R: Runner>(
     runs: Runs,
     runner: Arc<R>,
     spec: RunSpec,
-    permit: OwnedSemaphorePermit,
+    place: Place,
+    within: Duration,
     stop: CancellationToken,
     shutdown: CancellationToken,
 ) {
     let run = &spec.run.clone();
     let runs = &runs;
+    let started = CancellationToken::new();
     let followed = async {
         // A panic would leave the run going for ever, and its ticket with it.
         match AssertUnwindSafe(runner.start(spec)).catch_unwind().await {
@@ -133,23 +199,44 @@ async fn follow<R: Runner>(
             Ok(Err(error)) => return Some(error.to_string()),
             Err(_) => return Some("its start panicked".to_owned()),
         }
-        drop(permit);
+        started.cancel();
+        drop(place);
         record(run, &shutdown, || runs.started(run)).await;
         runner.ended(run).await;
         None
     };
     tokio::pin!(followed);
+    let mut late = false;
+    let overdue = async {
+        if tokio::time::timeout(within, started.cancelled())
+            .await
+            .is_ok()
+        {
+            std::future::pending::<()>().await;
+        }
+    };
+    let unwanted = async {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            () = overdue => late = true,
+        }
+    };
     let failure = tokio::select! {
         // The start first: a cancel finds nothing to stop before it is under way.
         biased;
         failure = &mut followed => failure,
-        () = stop.cancelled() => {
+        () = unwanted => {
             let (cancelled, failure) = tokio::join!(runner.cancel(run), followed);
             if let Err(error) = cancelled {
                 warn!(%run, %error, "cannot stop the run");
             }
             failure
         }
+    };
+    let failure = if late {
+        failure.map(|_| "it took too long to start".to_owned())
+    } else {
+        failure
     };
     if let Some(failure) = &failure {
         warn!(%run, failure, "the run did not start");

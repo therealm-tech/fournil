@@ -6,7 +6,6 @@ mod place;
 pub mod pod;
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::time::Duration;
 
 use domain::ports::engine::Invocation;
@@ -73,13 +72,9 @@ impl PodsConfig {
 pub enum PodsError {
     #[error("cannot reach the Kubernetes API")]
     Api(#[from] kube::Error),
-    #[error("cannot read the kubeconfig {path}")]
-    Kubeconfig {
-        path: std::path::PathBuf,
-        #[source]
-        source: kube::config::KubeconfigError,
-    },
-    #[error("cannot read the in-cluster configuration")]
+    #[error(
+        "cannot read the in-cluster configuration: with `[runner.kubernetes]`, fournil runs in the cluster itself"
+    )]
     InCluster(#[from] kube::config::InClusterError),
     #[error(
         "no NetworkPolicy of the namespace {0} isolates the run pods, in and out: apply the run \
@@ -107,26 +102,13 @@ impl From<PodsError> for PortError {
     }
 }
 
-/// A client of the cluster fournil runs in, or of the current context of `kubeconfig`.
+/// A client of the cluster fournil runs in.
 ///
 /// # Errors
 ///
-/// The kubeconfig, or the in-cluster configuration, cannot be read.
-pub async fn client(kubeconfig: Option<&Path>) -> Result<Client, PodsError> {
-    let config = match kubeconfig {
-        Some(path) => {
-            let kubeconfig_error = |source| PodsError::Kubeconfig {
-                path: path.to_owned(),
-                source,
-            };
-            let read = kube::config::Kubeconfig::read_from(path).map_err(kubeconfig_error)?;
-            kube::Config::from_custom_kubeconfig(read, &kube::config::KubeConfigOptions::default())
-                .await
-                .map_err(kubeconfig_error)?
-        }
-        None => kube::Config::incluster()?,
-    };
-    Ok(Client::try_from(config)?)
+/// fournil runs outside a cluster, or its in-cluster configuration cannot be read.
+pub fn client() -> Result<Client, PodsError> {
+    Ok(Client::try_from(kube::Config::incluster()?)?)
 }
 
 /// Adds the API server's address to the targets of the isolation probe.

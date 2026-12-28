@@ -96,7 +96,7 @@ impl GithubForge {
         let mut resolved = Vec::new();
         let mut unresolved = Vec::new();
         for entry in parse_depends_on(issue.body.as_deref().unwrap_or_default()) {
-            match self.forges.resolve(&entry, repo) {
+            match entry.resolve(repo) {
                 Some(target) => resolved.push(target),
                 None => {
                     if let DependencyRef::Url(url) = entry {
@@ -111,7 +111,7 @@ impl GithubForge {
         );
         let linked: Vec<LinkedIssue> = match self.api.list(&at.owner, &path).await {
             Ok(linked) => linked,
-            // GitHub Enterprise Server without issue dependencies.
+            // A repository without issue dependencies.
             Err(PortError::NotFound(_)) => Vec::new(),
             Err(e) => return Err(e),
         };
@@ -431,7 +431,7 @@ impl Tickets for GithubForge {
     async fn create(&self, draft: &TicketDraft) -> PortResult<TicketId> {
         let at = self.locate(&draft.repo)?;
         draft.validate().map_err(other)?;
-        let body = draft.body(&self.forges).map_err(other)?;
+        let body = draft.body();
         let created: Created = self
             .api
             .send(
@@ -716,9 +716,9 @@ mod tests {
         assert_eq!(
             issues[0].depends_on,
             [
-                dependency("corp", "platform/auth", 3),
-                dependency("github", "acme/billing", 9),
-                dependency("github", "acme/shop", 4),
+                dependency("github.com", "acme/billing", 9),
+                dependency("github.com", "acme/shop", 4),
+                dependency("gitlab.corp.example", "platform/auth", 3),
             ]
         );
         assert_eq!(

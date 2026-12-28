@@ -25,8 +25,9 @@ without the socket; a flaw in Fournil itself gets root. A sandboxing runtime, su
 around each run.
 :::
 
-1. Write the configuration from the example, then set its forges, its projects and the super
-   admin's email ([Configuration](/reference/configuration/)):
+1. Write the configuration from the example, then set the super admin's email, and
+   [`allowed_hosts`](/reference/configuration/#allowed_hosts) for a GitLab instance or a model endpoint
+   workspaces may connect to ([Configuration](/reference/configuration/)):
 
    ```sh
    cd deploy/docker-compose
@@ -37,7 +38,7 @@ around each run.
    ```
 
 2. Put the secrets the configuration names in `secrets/`, readable by the account the images run
-   as, 65532: the forge's key or token, and keys and passwords drawn at random:
+   as, 65532: keys and passwords drawn at random:
 
    ```sh
    mkdir secrets
@@ -60,17 +61,12 @@ around each run.
    ```
 
    ```sh
-   cp /path/to/github-app.pem secrets/github-app.pem
-   ```
-
-   ```sh
    sudo chown -R 65532:65532 secrets && sudo chmod 0600 secrets/*
    ```
 
    Each service mounts only the files of `secrets/` it reads, which `docker-compose.yaml` lists
    under `secrets`: the owner's password reaches `fournil migrate` and PostgreSQL alone. A
-   secret the configuration adds, such as a GitLab token in place of the GitHub App's key, goes
-   there too, and in the services that read it.
+   secret the configuration adds, such as a chat webhook's URL, goes there too, and in the services that read it.
 
 3. Start it, with the group that owns the engine's socket:
 
@@ -80,7 +76,8 @@ around each run.
 
 The web UI listens on `http://127.0.0.1:8080`: put a reverse proxy in front, and give its public
 URL in `FOURNIL_PUBLIC_URL` when starting Compose ([Serve the web UI](/operate/web-ui/)). Then
-sign in as the super admin, with the password in `secrets/super-admin-password`.
+sign in as the super admin, with the password in `secrets/super-admin-password`, and create a
+[workspace](/use/workspaces/).
 
 Before `fournil standalone` starts, Compose runs `fournil migrate` once, as the database's owner:
 it brings the schema to the one of the image, and gives `fournil standalone` the scheduler's role,

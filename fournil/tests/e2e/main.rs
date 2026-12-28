@@ -14,12 +14,14 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::config::Repository;
+use domain::connection::ConnectionKind;
+
 use crate::fournil::Fournil;
 use crate::github::Github;
 use crate::gitlab::Gitlab;
 use crate::log::Log;
 use crate::sandbox::{IssueView, PullState, Sandbox, wait_until};
+use crate::workspace::Repository;
 
 /// A ticket's way from `ready` to a merged pull request: agent runs, CI and a review.
 const TICKET_DEADLINE: Duration = Duration::from_mins(45);
@@ -104,7 +106,7 @@ async fn scenario<S, Fut>(
     let dir = tempfile::tempdir().unwrap();
     let secrets = tempfile::tempdir().unwrap();
     let sandbox = Arc::new(sandbox);
-    let forge = sandbox.forge(secrets.path());
+    let reach = sandbox.reach();
     let suffix = unique();
     let issue = sandbox
         .create_issue(
@@ -115,16 +117,15 @@ async fn scenario<S, Fut>(
     let config = config::operator(
         dir.path().join("state"),
         secrets.path().join("credentials.pem"),
-        &[&forge],
-        vec![repository.on(&forge)],
+        (reach.kind == ConnectionKind::GitlabToken).then(|| reach.repo.forge.0.clone()),
     );
-    workspace::seed(&config, &forge, &suffix).await;
+    workspace::seed(&config, &reach, repository, &suffix).await;
     let fournil = Arc::new(Fournil::start(dir.path(), &config).await);
     let ticket = Ticket {
         sandbox: Arc::clone(&sandbox),
         fournil: Arc::clone(&fournil),
         issue,
-        id: forge.ticket(issue),
+        id: reach.ticket(issue),
     };
     sandbox.add_label(issue, "fournil::ready").await;
 

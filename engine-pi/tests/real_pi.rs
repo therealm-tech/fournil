@@ -177,7 +177,7 @@ fn budget(model: &RunModel) -> Option<Usd> {
 }
 
 fn plan(role: Role, model: RunModel, input: RunInput) -> Planned {
-    let repo = RepoRef::new("github", "acme/shop");
+    let repo = RepoRef::new("github.com", "acme/shop");
     let spec = RunSpec {
         run: RunId("0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60".into()),
         ticket: TicketId {

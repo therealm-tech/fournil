@@ -10,7 +10,7 @@ use crate::wakeups::POLL;
 
 fn escalated_for(issue: u64, reason: &str) -> NewEvent {
     let ticket = TicketId {
-        repo: RepoRef::new("github", "acme/shop"),
+        repo: RepoRef::new("github.com", "acme/shop"),
         issue: IssueNumber(issue),
     };
     NewEvent::new(
@@ -31,7 +31,7 @@ fn escalated(issue: u64) -> NewEvent {
 
 fn posted() -> NewEvent {
     let ticket = TicketId {
-        repo: RepoRef::new("github", "acme/shop"),
+        repo: RepoRef::new("github.com", "acme/shop"),
         issue: IssueNumber(1),
     };
     NewEvent::new(

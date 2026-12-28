@@ -64,7 +64,7 @@ fn key(view: &View<'_>, run: &Run, grouping: &CostGrouping) -> Option<String> {
             .repository
             .as_ref()
             .and_then(|r| view.project_of(r))
-            .map(|p| p.name.clone()),
+            .map(str::to_owned),
         CostGrouping::Profile => Some(run.profile.as_deref().unwrap_or(DEFAULTS).to_owned()),
     }
 }
@@ -95,7 +95,7 @@ async fn list_costs(
             let kept = query
                 .project_name
                 .as_ref()
-                .is_none_or(|n| view.project_of(repo).is_some_and(|p| p.name == *n))
+                .is_none_or(|n| view.project_of(repo).is_some_and(|p| p == n))
                 && repositories
                     .as_ref()
                     .is_none_or(|r| r.contains(repository_id(repo).as_str()))

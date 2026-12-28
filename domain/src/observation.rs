@@ -169,7 +169,7 @@ mod tests {
 
     fn ticket(issue: u64) -> TicketId {
         TicketId {
-            repo: RepoRef::new("github", "acme/shop"),
+            repo: RepoRef::new("github.com", "acme/shop"),
             issue: IssueNumber(issue),
         }
     }
@@ -203,11 +203,11 @@ mod tests {
             taken_at: "2026-12-13T10:00:00Z".parse().unwrap(),
             cause: Cause::start(),
             repositories: vec![RepositoryObservation {
-                repo: RepoRef::new("github", "acme/shop"),
+                repo: RepoRef::new("github.com", "acme/shop"),
                 tickets: vec![observed(1)],
                 unreadable: vec![ticket(2)],
             }],
-            unreachable: vec![RepoRef::new("corp", "platform/auth")],
+            unreachable: vec![RepoRef::new("gitlab.corp.example", "platform/auth")],
         }
     }
 
@@ -225,8 +225,8 @@ mod tests {
         let snapshot = snapshot();
 
         let observed = [
-            RepoRef::new("github", "acme/shop"),
-            RepoRef::new("corp", "platform/auth"),
+            RepoRef::new("github.com", "acme/shop"),
+            RepoRef::new("gitlab.corp.example", "platform/auth"),
         ]
         .map(|r| snapshot.observed(&r));
 

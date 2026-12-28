@@ -104,17 +104,18 @@ impl Runs {
         }
     }
 
-    /// The oldest run asked of the runners of `key` that none has claimed. It is this runner's
-    /// alone from then on, and what it starts from is erased from the database.
+    /// The oldest run asked of the runners of `key` that none has claimed, those of the workspaces
+    /// `but_of` left aside. It is this runner's alone from then on, and what it starts from is erased from the database.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn claim(&self, key: &OpeningKey) -> StoreResult<Option<RunSpec>> {
+    pub async fn claim(&self, key: &OpeningKey, but_of: &[Uuid]) -> StoreResult<Option<RunSpec>> {
         loop {
             let mut tx = self.pool.begin().await?;
             let row: Option<ClaimedRow> = sqlx::query_as(include_str!("../queries/runs/claim.sql"))
                 .bind(key.sealing_key().to_bytes())
+                .bind(but_of)
                 .fetch_optional(&mut *tx)
                 .await?;
             let Some(row) = row else { return Ok(None) };

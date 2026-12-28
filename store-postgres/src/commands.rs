@@ -55,6 +55,7 @@ struct FoundRow {
 #[derive(sqlx::FromRow)]
 struct ClaimedRow {
     id: i64,
+    workspace_id: Uuid,
     forge: String,
     repository_path: String,
     issue: i64,
@@ -69,7 +70,8 @@ impl Commands {
         Self { pool }
     }
 
-    /// What `command` gave, filed when `ticket` has no such command yet. `urgent` has the puller
+    /// What `command` gave, filed when `ticket` has no such command yet. One another workspace
+    /// asked gives nothing, and holds this one back until it is withdrawn. `urgent` has the puller
     /// read the forges again as soon as it is done.
     ///
     /// # Errors
@@ -90,6 +92,7 @@ impl Commands {
             .bind(&ticket.repo.path)
             .bind(issue)
             .bind(&key)
+            .bind(workspace)
             .fetch_optional(&self.pool)
             .await
             .map_err(unavailable)?;
@@ -145,19 +148,19 @@ impl Commands {
         Ok(())
     }
 
-    /// The tickets with a command, done or not.
+    /// The tickets with a command, done or not, each with the workspace that asked.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn tickets(&self) -> PortResult<Vec<TicketId>> {
-        let rows: Vec<(String, String, i64)> =
+    pub async fn tickets(&self) -> PortResult<Vec<(Uuid, TicketId)>> {
+        let rows: Vec<(Uuid, String, String, i64)> =
             sqlx::query_as(include_str!("../queries/commands/tickets.sql"))
                 .fetch_all(&self.pool)
                 .await
                 .map_err(unavailable)?;
         rows.into_iter()
-            .map(|(forge, path, issue)| ticket(&forge, &path, issue))
+            .map(|(workspace, forge, path, issue)| Ok((workspace, ticket(&forge, &path, issue)?)))
             .collect()
     }
 
@@ -190,6 +193,7 @@ impl Commands {
                         tx,
                         id: row.id,
                         urgent: row.urgent,
+                        workspace: row.workspace_id,
                         ticket,
                         command,
                         cause,
@@ -239,6 +243,8 @@ pub struct Claim {
     tx: Transaction<'static, Postgres>,
     id: i64,
     urgent: bool,
+    /// The one that asked.
+    pub workspace: Uuid,
     pub ticket: TicketId,
     pub command: Command,
     pub cause: Cause,

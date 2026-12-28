@@ -5,8 +5,7 @@ sidebar:
   order: 6
 ---
 
-In a project whose configuration sets [`broker = true`](/reference/configuration/#projects), the agents working on its tickets
-share facts with one another, such as a contract that changes, and every message lands in the
+The agents working on the tickets of a project share facts with one another, such as a contract that changes, and every message lands in the
 event log. To read them, with who read each:
 
 ```sh

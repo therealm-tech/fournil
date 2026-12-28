@@ -9,6 +9,7 @@ use domain::repo::RepoRef;
 use domain::run::{CommitId, GitRemote, MirrorSpec, TargetSpec};
 use serde::Serialize;
 use tracing::debug;
+use uuid::Uuid;
 
 use crate::Shared;
 use crate::tree;
@@ -43,25 +44,33 @@ struct CatalogueEntry<'a> {
 }
 
 impl Shared {
-    /// Fetches the operator-side cache of `repo`, then copies it to `into` with
-    /// `pin` (a branch and its commit) as its `HEAD`. Fetches of one repository take turns.
+    /// Fetches the operator-side cache `workspace` has of `repo`, then copies it to `into` with
+    /// `pin` (a branch and its commit) as its `HEAD`. Fetches of one cache take turns.
     async fn copy_of(
         &self,
+        workspace: Uuid,
         repo: &RepoRef,
         remote: &GitRemote,
         into: &Path,
         pin: Option<(&str, &CommitId)>,
     ) -> PortResult<()> {
-        let cache = tree::repo_dir(&self.config.root.join(CACHE), repo)?;
+        let cache = self.cache(workspace, repo)?;
         let _turn = self.turn(&cache).await;
         self.git.fetch(&cache, remote).await?;
         self.git.snapshot(&cache, into, pin).await?;
         Ok(())
     }
 
-    /// Erases the cache of `repo`, waiting for a fetch of it under way.
-    pub async fn forget(&self, repo: &RepoRef) -> PortResult<()> {
-        let cache = tree::repo_dir(&self.config.root.join(CACHE), repo)?;
+    /// Where the cache of `repo` lives: one for each workspace, so that none reads what the
+    /// credentials of another fetched.
+    fn cache(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<PathBuf> {
+        let base = self.config.root.join(CACHE).join(workspace.to_string());
+        tree::repo_dir(&base, repo)
+    }
+
+    /// Erases the cache `workspace` has of `repo`, waiting for a fetch of it under way.
+    pub async fn forget(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<()> {
+        let cache = self.cache(workspace, repo)?;
         let _turn = self.turn(&cache).await;
         let removing = cache.clone();
         tokio::task::spawn_blocking(move || tree::remove(&removing))
@@ -81,19 +90,16 @@ impl Shared {
         lock.lock_owned().await
     }
 
-    /// Checks the target's `checkout` out in `run_dir/workspace`, on `branch` or detached.
-    /// With `pin`, `checkout` names the branch that the workspace's `origin` holds at the base
-    /// commit.
+    /// Checks the target's `checkout` out in `run_dir/workspace` for the workspace `owner`, on `branch` or detached.
     pub async fn workspace(
         &self,
+        owner: Uuid,
         run_dir: &Path,
         target: &TargetSpec,
         branch: Option<&str>,
-        pin: bool,
     ) -> PortResult<PathBuf> {
         let origin = run_dir.join(ORIGIN);
-        let pin = pin.then_some((target.checkout.as_str(), &target.base));
-        self.copy_of(&target.repo, &target.remote, &origin, pin)
+        self.copy_of(owner, &target.repo, &target.remote, &origin, None)
             .await?;
         let workspace = run_dir.join(WORKSPACE);
         self.git
@@ -140,9 +146,14 @@ impl Shared {
         Ok(workspace)
     }
 
-    /// Copies each mirror at its head into `run_dir/mirrors`, lists them in its catalogue,
+    /// Copies each mirror of the workspace `owner` at its head into `run_dir/mirrors`, lists them in its catalogue,
     /// and leaves the whole directory read-only.
-    pub async fn mirrors(&self, run_dir: &Path, mirrors: &[MirrorSpec]) -> PortResult<PathBuf> {
+    pub async fn mirrors(
+        &self,
+        owner: Uuid,
+        run_dir: &Path,
+        mirrors: &[MirrorSpec],
+    ) -> PortResult<PathBuf> {
         let dir = run_dir.join(MIRRORS);
         tokio::fs::create_dir_all(&dir)
             .await
@@ -151,6 +162,7 @@ impl Shared {
         for mirror in mirrors {
             let into = tree::repo_dir(&dir, &mirror.repo)?;
             self.copy_of(
+                owner,
                 &mirror.repo,
                 &mirror.remote,
                 &into,

@@ -22,13 +22,15 @@ fn safe(segment: &str) -> bool {
 /// `base/<forge>/<path>.git`, a directory of its own for every repository: refuses any name
 /// that would climb out of `base`, or nest in another repository's directory.
 pub fn repo_dir(base: &Path, repo: &RepoRef) -> Result<PathBuf, PortError> {
-    let segments: Vec<_> = std::iter::once(repo.forge.0.as_str())
+    let forge = repo.forge.directory();
+    let segments: Vec<_> = std::iter::once(forge.as_str())
         .chain(repo.path.split('/'))
         .collect();
     let (last, parents) = segments
         .split_last()
         .expect("a name has one segment at least");
-    if !segments.iter().all(|s| safe(s))
+    if !safe(&forge.replace('%', ""))
+        || !segments[1..].iter().all(|s| safe(s))
         || parents.iter().any(|s| {
             Path::new(s)
                 .extension()
@@ -155,12 +157,12 @@ mod tests {
     fn lays_a_repository_out_under_its_forge_and_path() {
         let dir = repo_dir(
             Path::new("/cache"),
-            &RepoRef::new("corp", "platform/libs/proto"),
+            &RepoRef::new("gitlab.corp.example:8443", "platform/libs/proto"),
         );
 
         assert_eq!(
             dir.unwrap(),
-            PathBuf::from("/cache/corp/platform/libs/proto.git")
+            PathBuf::from("/cache/gitlab.corp.example%3A8443/platform/libs/proto.git")
         );
     }
 
@@ -168,15 +170,15 @@ mod tests {
     fn gives_repositories_whose_names_differ_by_an_extension_directories_of_their_own() {
         let paths = ["acme/shop", "acme/shop.js", "acme/shop.v2", "acme/shop.git"];
 
-        let dirs = paths.map(|p| repo_dir(Path::new("/cache"), &RepoRef::new("github", p)));
+        let dirs = paths.map(|p| repo_dir(Path::new("/cache"), &RepoRef::new("github.com", p)));
 
         assert_eq!(
             dirs.map(Result::unwrap),
             [
-                "/cache/github/acme/shop.git",
-                "/cache/github/acme/shop.js.git",
-                "/cache/github/acme/shop.v2.git",
-                "/cache/github/acme/shop.git.git",
+                "/cache/github.com/acme/shop.git",
+                "/cache/github.com/acme/shop.js.git",
+                "/cache/github.com/acme/shop.v2.git",
+                "/cache/github.com/acme/shop.git.git",
             ]
             .map(PathBuf::from)
         );
@@ -184,7 +186,7 @@ mod tests {
 
     #[test]
     fn refuses_a_namespace_that_would_nest_in_a_repository_s_directory() {
-        let repo = RepoRef::new("corp", "platform/libs.git/proto");
+        let repo = RepoRef::new("gitlab.corp.example", "platform/libs.git/proto");
 
         let dir = repo_dir(Path::new("/cache"), &repo);
 
@@ -194,10 +196,10 @@ mod tests {
     #[test]
     fn refuses_a_repository_path_that_climbs_out() {
         let repos = [
-            RepoRef::new("corp", "../../etc"),
+            RepoRef::new("gitlab.corp.example", "../../etc"),
             RepoRef::new("..", "acme/shop"),
-            RepoRef::new("corp", "/abs"),
-            RepoRef::new("corp", "a//b"),
+            RepoRef::new("gitlab.corp.example", "/abs"),
+            RepoRef::new("gitlab.corp.example", "a//b"),
         ];
 
         let dirs = repos.map(|r| repo_dir(Path::new("/cache"), &r));

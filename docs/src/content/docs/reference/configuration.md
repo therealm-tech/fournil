@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`fournil migrate`, `fournil standalone`, `fournil ui` and `fournil mcp` read the operator's configuration from a TOML file,
+`fournil migrate`, `fournil standalone` and `fournil ui` read the operator's configuration from a TOML file,
 `fournil.toml` in the current directory unless [`--config-file`](/reference/command-line/) names
 another. It says what Fournil may do and reach; how a team's tickets run, their models and budgets,
 is each workspace's, set in the UI (see [Models and budgets](/use/models-and-budgets/)).
@@ -13,18 +13,15 @@ is each workspace's, set in the UI (see [Models and budgets](/use/models-and-bud
 - **Credentials stay in files** the configuration points to, never in the file itself: a key, a
   token, a password, a client secret or a webhook URL is always a `*_file` key.
 - **An unknown key is refused**, and so is the file, so a typo never goes unnoticed.
-- **`[roles]` and `[budgets]` are refused** with a message naming the workspace's *Profiles*
-  page: models and budgets belong to each workspace. A file that still has them moves them to a
-  workspace before `fournil standalone` starts again: in the web UI, create a workspace, attach the
-  repositories to it under *Admin* as an instance admin, add a model provider under *Model
-  providers*, create a budget under *Budgets*, and
-  set the default models and pick the budget under *Profiles*. Then remove the two
-  sections from the file.
+- **`[forges]`, `[projects]`, `[roles]` and `[budgets]` are refused** with a message naming the page
+  of the web UI that holds them: forge accounts, repositories, models and budgets belong to each
+  [workspace](/use/workspaces/). A file that has them moves them to a workspace, then drops the
+  sections.
 - **Durations** are written as `30s`, `10m`, `1h`, `7d`, or combined, `1h 30m`.
 
 In the tables below, a key is written as its path in the file: `.` between tables, `[]` after an
-array of tables (`[[projects]]`), and `<name>` for a table's entries the operator names
-(`[forges.<name>]`). *Applies to* says which commands read the key and, for the runners and the
+array of tables (`[[webhooks]]`), and `<name>` for a table's named entries
+(`[database.roles.<name>]`). *Applies to* says which commands read the key and, for the runners and the
 engine, which of them it sets.
 
 ## Top level
@@ -67,82 +64,8 @@ password_file = "/run/secrets/postgres-gateway-password"
 ```
 
 `fournil standalone` connects as the scheduler, as the UI and, unless its runs are pods, as the
-gateway; `fournil ui` connects as the UI, and `fournil gateway` as the gateway.
-
-## `[forges.<name>]`
-
-Each forge Fournil reads or manages, named by the operator: a repository is a forge's name and a
-path. At least one is required. See [Forges](/architecture/forges/).
-
-| Key | Type | Default | Applies to | Description |
-| --- | --- | --- | --- | --- |
-| `forges.<name>.kind` | `github` or `gitlab` | required | `standalone`, `publisher`, `ui`, `mcp` | Which adapter speaks to it. |
-| `forges.<name>.url` | URL | `https://github.com` for `github`; required for `gitlab` | `standalone`, `publisher`, `ui`, `mcp` | Where the forge serves its web pages. A GitLab instance must be served over `https`. |
-| `forges.<name>.api_url` | URL | `https://api.github.com` | `github` | The REST API of a GitHub Enterprise Server. |
-| `forges.<name>.app_id` | integer | required for `github` | `github` | The GitHub App Fournil authenticates as. |
-| `forges.<name>.private_key_file` | path | required for `github` | `github` | The GitHub App's private key, a PEM file. |
-| `forges.<name>.token_file` | path | required for `gitlab` | `gitlab` | An access token with the `api` scope and the Maintainer role on the managed projects. |
-
-```toml
-[forges.github]
-kind = "github"
-app_id = 123456
-private_key_file = "/run/secrets/github-app.pem"
-
-[forges.corp]
-kind = "gitlab"
-url = "https://gitlab.example.com"
-token_file = "/run/secrets/gitlab-token"
-```
-
-The GitHub App has read and write access to contents, issues, pull requests, actions and
-workflows, and read access to checks, commit statuses and metadata, and is installed on every
-owner whose repositories Fournil reads or manages.
-
-## `[[projects]]`
-
-The repositories Fournil manages, grouped into projects whose agents share a context. At least one
-is required. See [Runs](/architecture/runs/#mirrors) for the mirrors and
-[Broker](/architecture/broker/).
-
-| Key | Type | Default | Applies to | Description |
-| --- | --- | --- | --- | --- |
-| `projects[].name` | string | required | `standalone`, `ui`, `mcp` | Unique on the instance. `fournil messages --project` filters on it. |
-| `projects[].broker` | boolean | `false` | `standalone` | Lets the project's author runs share facts through the broker while their tickets advance in parallel. With the Kubernetes or the Docker runner, needs its `broker`. |
-| `projects[].context[].forge` | forge name | required | `standalone` | The forge of a repository the agents read, never work on. |
-| `projects[].context[].path` | string | required | `standalone` | Its path: exact, `group/*` for the repositories right under a namespace, or `group/**` for those at any depth. |
-
-```toml
-[[projects]]
-name = "shop"
-broker = true
-context = [{ forge = "corp", path = "platform/libs/**" }]
-```
-
-## `[[projects.repositories]]`
-
-The repositories of a project, each in one project only.
-
-| Key | Type | Default | Applies to | Description |
-| --- | --- | --- | --- | --- |
-| `projects[].repositories[].forge` | forge name | required | `standalone`, `ui`, `mcp` | The forge it lives on. |
-| `projects[].repositories[].path` | string | required | `standalone`, `ui`, `mcp` | Its path there, `owner/name` or `group/subgroup/name`. |
-| `projects[].repositories[].concurrency` | integer ≥ 1 | `1` | `standalone` | How many of its tickets run at once. |
-| `projects[].repositories[].auto_merge` | boolean | `false` | `standalone` | Enables the forge's native auto-merge once every gate passes. Needs a required CI check on the repository. |
-| `projects[].repositories[].allowed_authors` | list of strings | anyone | `standalone` | When set, only the issues of these accounts become tickets. |
-| `projects[].repositories[].sensitive_paths` | list of globs | none | `standalone` | Paths that turn auto-merge off for a pull request touching them, on top of the [built-in ones](/security/invariants/). `**` stands for any number of directories, `*` for any part of a name. |
-| `projects[].repositories[].max_diff_lines` | integer | `1000` | `standalone` | Above this many changed lines, auto-merge is off for the pull request. |
-
-```toml
-[[projects.repositories]]
-forge = "github"
-path = "acme/shop"
-concurrency = 2
-auto_merge = true
-allowed_authors = ["ada"]
-sensitive_paths = ["infra/**"]
-max_diff_lines = 1000
-```
+gateway; `fournil ui` connects as the UI, `fournil gateway` as the gateway, and
+`fournil publisher` as the publisher.
 
 ## `[model_providers]`
 
@@ -152,8 +75,8 @@ The key the workspaces' credentials are sealed under. See
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
 | `model_providers.public_key_file` | path | none | `standalone`, `ui` | The X25519 public key the workspaces' model credentials and forge connection credentials are sealed to, in PEM, as [`fournil key-pair`](/reference/command-line/#fournil-key-pair) writes it. It seals and cannot open. Without it, no provider with a credential and no forge connection can be added or changed. |
-| `model_providers.private_key_file` | path | none | `standalone` | The private key of `public_key_file`, in PEM (PKCS#8): the only key that opens the stored credentials. Without it, no run on a provider with a credential starts, and no forge connection is checked again. |
-| `model_providers.previous_private_key_files` | list of paths | none | `standalone` | The private keys a [rotation](/operate/deploy/#rotating-the-credentials-key-pair) replaced. Before each tick, `fournil standalone` seals again to the current public key what they open. |
+| `model_providers.private_key_file` | path | none | `standalone`, `publisher` | The private key of `public_key_file`, in PEM (PKCS#8): the only key that opens the stored credentials. Without it, no run on a provider with a credential starts, and no forge connection serves its repositories. |
+| `model_providers.previous_private_key_files` | list of paths | none | `standalone`, `publisher` | The private keys a [rotation](/operate/deploy/#rotating-the-credentials-key-pair) replaced. Before each tick, `fournil standalone` seals again to the current public key what they open. |
 | `model_providers.legacy_key_file` | path | none | `standalone` | A symmetric key, 32 bytes or more read as they are, that model credentials are sealed under with AES-256-GCM. Before each tick, `fournil standalone` seals again to the public key what it opens. |
 
 ```toml
@@ -177,7 +100,7 @@ records only the operator's own people create.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `allowed_hosts` | list of strings | none | `standalone`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. |
+| `allowed_hosts` | list of strings | none | `standalone`, `publisher`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. |
 
 ```toml
 allowed_hosts = ["gitlab.com", "*.git.internal.example", "llm.internal.example", "gpu.internal.example:8443"]
@@ -240,7 +163,8 @@ program = "/usr/local/bin/pi"
 
 ## `[runner.kubernetes]`
 
-Starts each run in a Kubernetes pod of its own instead of a process of Fournil's host. See
+Starts each run in a pod of its own, in the cluster `fournil standalone` runs in, instead of a
+process of Fournil's host. See
 [the Kubernetes mode](/modes/kubernetes/) and
 [Run sandbox](/security/sandbox/).
 
@@ -248,15 +172,14 @@ Starts each run in a Kubernetes pod of its own instead of a process of Fournil's
 | --- | --- | --- | --- | --- |
 | `runner.kubernetes.image` | string | required | Kubernetes runner | The image the run pods start from, with pi, Node.js, git and mise. |
 | `runner.kubernetes.namespace` | string | `fournil-runs` | Kubernetes runner | The namespace of the run pods, which holds nothing else and serves one instance. |
-| `runner.kubernetes.kubeconfig` | path | the cluster Fournil runs in | Kubernetes runner | A kubeconfig, its current context used, when Fournil runs beside the cluster. |
 | `runner.kubernetes.runtime_class` | string | none | Kubernetes runner | The `RuntimeClass` the run pods run with, a sandboxing runtime such as gVisor's. |
 | `runner.kubernetes.requests` | table of strings | none | Kubernetes runner | The resources each run pod requests, as Kubernetes quantities. |
 | `runner.kubernetes.limits` | table of strings | none | Kubernetes runner | The resource limits of each run pod, as Kubernetes quantities. |
 | `runner.kubernetes.storage` | string | none | Kubernetes runner | The most disk a run's files may take, as a Kubernetes quantity: the size of the pod's two empty directories. |
 | `runner.kubernetes.start_timeout` | duration | `5m` | Kubernetes runner | How long a run pod may take to start, its image pulled. |
 | `runner.kubernetes.deadline` | duration | `24h` | Kubernetes runner | How long a run pod may live: the cluster kills it past that, whatever becomes of Fournil. |
-| `runner.kubernetes.broker.listen` | address | none | Kubernetes runner | Where the broker binds for the run pods, such as `0.0.0.0:7070`. Needed when a project turns the broker on; refused alongside `kubeconfig`, since Fournil must then run in the cluster. |
-| `runner.kubernetes.broker.url` | URL | none | Kubernetes runner | The URL the run pods reach the broker at, such as a Service's. |
+| `runner.kubernetes.broker.listen` | address | required | Kubernetes runner | Where the [broker](/architecture/broker/) binds for the run pods, such as `0.0.0.0:7070`. |
+| `runner.kubernetes.broker.url` | URL | required | Kubernetes runner | The URL the run pods reach the broker at, such as a Service's. |
 | `runner.kubernetes.gateway.url` | URL | required | Kubernetes runner | The URL the run pods reach [`fournil gateway`](/reference/command-line/#fournil-gateway) at, which they call their model through, such as a Service's: `http://fournil-gateway.fournil.svc:7080`. |
 | `runner.kubernetes.gateway.public_key_file` | path | required | Kubernetes runner | The gateway's X25519 public key, in PEM, which Fournil seals the credentials of the runs in flight to. `fournil gateway` holds its private key. The key of `model_providers` is refused. |
 
@@ -271,17 +194,6 @@ storage = "10Gi"
 start_timeout = "5m"
 deadline = "24h"
 broker = { listen = "0.0.0.0:7070", url = "http://fournil-broker.fournil.svc:7070" }
-gateway = { url = "http://fournil-gateway.fournil.svc:7080", public_key_file = "/etc/fournil/fournil-gateway.pub" }
-```
-
-Beside the cluster rather than in it, Fournil names its kubeconfig and runs no broker for the pods.
-It never calls the gateway, whose URL stays the one the run pods reach; both connect to the same
-database:
-
-```toml
-[runner.kubernetes]
-image = "registry.example.com/fournil-run:1.10.0"
-kubeconfig = "/etc/fournil/kubeconfig"
 gateway = { url = "http://fournil-gateway.fournil.svc:7080", public_key_file = "/etc/fournil/fournil-gateway.pub" }
 ```
 
@@ -303,8 +215,8 @@ Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]
 | `runner.docker.cpus` | number | `2` | Docker runner | The CPUs a run container may use, such as `1.5`. |
 | `runner.docker.pids` | integer | `4096` | Docker runner | The most processes a run container may hold. |
 | `runner.docker.deadline` | duration | `24h` | Docker runner | How long a run container may live: it ends past that, and the engine removes it, whatever becomes of Fournil. |
-| `runner.docker.broker.listen` | address | none | Docker runner | Where the broker binds for the run containers: the network's gateway, such as `172.30.0.1:7070`. Needed when a project turns the broker on. |
-| `runner.docker.broker.url` | URL | none | Docker runner | The URL the run containers reach the broker at, which the network's firewall lets through. |
+| `runner.docker.broker.listen` | address | required | Docker runner | Where the [broker](/architecture/broker/) binds for the run containers: the network's gateway, such as `172.30.0.1:7070`. |
+| `runner.docker.broker.url` | URL | required | Docker runner | The URL the run containers reach the broker at, which the network's firewall lets through. |
 | `runner.docker.gateway.listen` | address | required | Docker runner | Where the [model gateway](/architecture/model-gateway/) inside `fournil standalone` listens for the run containers: the network's gateway, on a port of its own, such as `172.30.0.1:7080`. |
 | `runner.docker.gateway.url` | URL | required | Docker runner | The URL the run containers reach the model gateway at, which the network's firewall lets through. |
 

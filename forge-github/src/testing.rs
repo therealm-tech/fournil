@@ -1,19 +1,21 @@
 //! A fake GitHub API for the unit tests: an app installed on `acme`, and helpers to answer
 //! the requests of one test.
 
-use domain::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoRef};
+use domain::repo::RepoRef;
+use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::auth::tests::test_private_key;
-use crate::{GithubForge, GithubSettings};
+use crate::{Credential, GithubForge};
 
 pub(crate) const BASE: &str = "/repos/acme/shop";
+pub(crate) const TOKEN: &str = "github_pat_test";
 
 pub(crate) fn repo() -> RepoRef {
-    RepoRef::new("github", "acme/shop")
+    RepoRef::new("github.com", "acme/shop")
 }
 
 pub(crate) fn ticket(issue: u64) -> TicketId {
@@ -29,20 +31,6 @@ pub(crate) fn user(login: &str) -> Value {
 
 pub(crate) fn bot(login: &str) -> Value {
     json!({ "login": login, "type": "Bot" })
-}
-
-pub(crate) fn directory() -> ForgeDirectory {
-    ForgeDirectory::default()
-        .with(
-            &ForgeId("github".into()),
-            ForgeKind::Github,
-            "https://github.com",
-        )
-        .with(
-            &ForgeId("corp".into()),
-            ForgeKind::Gitlab,
-            "https://gitlab.corp.example",
-        )
 }
 
 pub(crate) async fn installed_app(server: &MockServer, expires_at: &str) {
@@ -73,17 +61,19 @@ pub(crate) async fn forge() -> (MockServer, GithubForge) {
 }
 
 pub(crate) fn forge_on(server: &MockServer) -> GithubForge {
-    GithubForge::new(
-        ForgeId("github".into()),
-        &GithubSettings {
-            web_url: "https://github.com".into(),
-            api_url: server.uri(),
-            app_id: 1,
-            private_key: test_private_key(),
-        },
-        directory(),
-    )
-    .unwrap()
+    let credential = Credential::App {
+        id: 1,
+        private_key: test_private_key(),
+    };
+    GithubForge::at(&server.uri(), credential).unwrap()
+}
+
+/// A forge backed by a fake API that `TOKEN` reaches.
+pub(crate) async fn forge_with_token() -> (MockServer, GithubForge) {
+    let server = MockServer::start().await;
+    let credential = Credential::Token(Secret::new(TOKEN));
+    let forge = GithubForge::at(&server.uri(), credential).unwrap();
+    (server, forge)
 }
 
 pub(crate) async fn respond(server: &MockServer, verb: &str, at: &str, status: u16, body: Value) {

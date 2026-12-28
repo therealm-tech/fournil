@@ -14,7 +14,6 @@ the option on the command line wins over the variable.
 | `fournil standalone` | Runs every component in one process, the web UI included: it reconciles the forges with the tickets on every tick, until stopped. See [Deploy Fournil](/operate/deploy/). |
 | `fournil publisher` | Does what the scheduler asks of the forges, from the queue a `fournil standalone` fills, until stopped: one or several, beside the publisher `fournil standalone` runs. See [the publisher's queue](/architecture/components/#the-publishers-queue). |
 | `fournil ui` | Serves the web UI and its API alone, from the database a `fournil standalone` keeps. See [Serve the web UI](/operate/web-ui/). |
-| `fournil mcp` | Serves ticket creation to your own agent over MCP, on stdio. See [Write tickets from your agent](/use/tickets-from-your-agent/). |
 | `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, one replica or several on the same database. See [the Kubernetes mode](/modes/kubernetes/). |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
 | `fournil events` | Exports the event log as JSONL. See [State and events](/architecture/state-and-events/#the-event-log). |
@@ -49,8 +48,9 @@ publisher uses its `state_dir`.
 ## `fournil publisher`
 
 It takes no option of its own. It connects as the publisher's role, and refuses to start until
-`fournil migrate` has brought the database to the schema of its build. It reads the forges and their
-credentials in the configuration, and keeps its clones in a `state_dir` that no other publisher uses,
+`fournil migrate` has brought the database to the schema of its build. It opens the workspaces' forge
+credentials with the private key of [`[model_providers]`](/reference/configuration/#model_providers),
+and keeps its clones in a `state_dir` that no other publisher uses,
 the one of `fournil standalone` included: it refuses to start on a shared one. `SIGTERM` or `SIGINT`
 stops it once its commands under way have ended, ten minutes at most.
 
@@ -66,10 +66,6 @@ database to the schema of its build.
 | `FOURNIL_UI_SESSION_KEY_FILE` | `--session-key-file` | a key drawn at start-up | The key that signs session cookies, at least 32 random bytes. Without it, a restart logs everyone out. |
 | `FOURNIL_UI_ALLOWED_ORIGINS` | `--allowed-origin` | none | Origins, such as `https://dash.example.com`, whose pages may read the API with the person's session. The option repeats; the variable separates them with commas. |
 | `FOURNIL_UI_CLIENT_IP_HEADER` | `--client-ip-header` | the connection's address | The header the reverse proxy in front writes the client's address in, such as `X-Forwarded-For`, its last entry read. The failed-login limits count per address. |
-
-## `fournil mcp`
-
-It takes no option of its own.
 
 ## `fournil gateway`
 

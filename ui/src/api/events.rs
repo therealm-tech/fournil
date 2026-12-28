@@ -132,7 +132,7 @@ async fn list_events(
                                 .repository
                                 .as_ref()
                                 .and_then(|r| view.project_of(r))
-                                .is_some_and(|p| p.name == *name)
+                                .is_some_and(|p| p == name)
                     })
                     && repositories.as_ref().is_none_or(|r| {
                         event

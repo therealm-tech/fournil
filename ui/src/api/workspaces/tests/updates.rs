@@ -14,7 +14,7 @@ use crate::auth::tests::Instance;
 use crate::index::LoggedEvent;
 use crate::testing::{about, event};
 
-const BLOG: &str = "github%3Aacme%2Fblog";
+const BLOG: &str = "github.com%3Aacme%2Fblog";
 
 struct Stream(axum::body::BodyDataStream);
 

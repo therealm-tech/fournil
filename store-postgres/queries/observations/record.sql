@@ -38,7 +38,11 @@ WHERE
     EXISTS (
         SELECT 1
         FROM workspace_repositories
-        WHERE forge = $1 AND repository_path = $2 AND detached_at IS NULL
+        WHERE
+            forge = $1
+            AND repository_path = $2
+            AND repository_usage = 'managed'
+            AND detached_at IS NULL
     )
 ON CONFLICT (forge, repository_path, issue) DO UPDATE
     SET

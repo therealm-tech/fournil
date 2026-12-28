@@ -8,7 +8,7 @@ use crate::testing::as_component;
 
 fn ticket(issue: u64) -> TicketId {
     TicketId {
-        repo: RepoRef::new("github", "acme/shop"),
+        repo: RepoRef::new("github.com", "acme/shop"),
         issue: IssueNumber(issue),
     }
 }
@@ -81,8 +81,8 @@ async fn gives_a_publisher_the_command_the_scheduler_filed(pool: PgPool) {
     let claim = claimed(&publisher).await;
 
     assert_eq!(
-        (&claim.ticket, &claim.command, &claim.cause),
-        (&ticket(1), &publish(), &cause)
+        (claim.workspace, &claim.ticket, &claim.command, &claim.cause),
+        (Uuid::nil(), &ticket(1), &publish(), &cause)
     );
 }
 
@@ -109,7 +109,6 @@ async fn gives_the_scheduler_the_report(pool: PgPool) {
     let report = Report::Measured(Changes {
         head: head(),
         files: vec!["cart.rs".into()],
-        lines: 4,
     });
     let claim = claimed(&publisher).await;
     claim.finish(Ok(report.clone())).await.unwrap();
@@ -228,7 +227,25 @@ async fn leaves_a_command_under_way_to_its_publisher(pool: PgPool) {
     scheduler.settle(&ticket(1), &[]).await.unwrap();
 
     assert!(claim.finish(Ok(Report::Done)).await.is_ok());
-    assert_eq!(scheduler.tickets().await.unwrap(), [ticket(1)]);
+    assert_eq!(
+        scheduler.tickets().await.unwrap(),
+        [(Uuid::nil(), ticket(1))]
+    );
+}
+
+#[sqlx::test]
+async fn gives_no_workspace_the_report_another_one_asked_for(pool: PgPool) {
+    let (scheduler, publisher) = queues(&pool).await;
+    ask(&scheduler, &ticket(1), &changes()).await.unwrap();
+    let claim = claimed(&publisher).await;
+    claim.finish(Ok(Report::Done)).await.unwrap();
+    let other = Uuid::from_u128(2);
+
+    let answer = scheduler
+        .ask(other, &ticket(1), &changes(), &Cause::start(), true)
+        .await;
+
+    assert_eq!(answer.unwrap(), Answer::Waiting);
 }
 
 #[sqlx::test]
@@ -305,7 +322,7 @@ async fn wakes_who_waits_for_a_report(pool: PgPool) {
 async fn passes_over_the_repositories_that_are_busy(pool: PgPool) {
     let (scheduler, publisher) = queues(&pool).await;
     let mut other = ticket(2);
-    other.repo = RepoRef::new("github", "acme/billing");
+    other.repo = RepoRef::new("github.com", "acme/billing");
     ask(&scheduler, &ticket(1), &changes()).await.unwrap();
     ask(&scheduler, &other, &changes()).await.unwrap();
 

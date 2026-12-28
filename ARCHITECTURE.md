@@ -23,7 +23,7 @@ any of them can move to its own process without touching the others.
 | Crate | Role | Design |
 | --- | --- | --- |
 | [domain](domain/) | events, the ticket lifecycle, the ports, the configuration | [Ticket lifecycle](https://therealm-tech.github.io/fournil/workflow/ticket-lifecycle/), [State and events](https://therealm-tech.github.io/fournil/architecture/state-and-events/) |
-| [fournil](fournil/) | the binary: `standalone`, `publisher`, `ui`, `mcp`, `gateway`, `messages`, `events` | [Overview](https://therealm-tech.github.io/fournil/architecture/overview/) |
+| [fournil](fournil/) | the binary: `standalone`, `publisher`, `ui`, `gateway`, `messages`, `events` | [Overview](https://therealm-tech.github.io/fournil/architecture/overview/) |
 | [puller](puller/) | reads the forges into observations | [Components](https://therealm-tech.github.io/fournil/architecture/components/#puller) |
 | [scheduler](scheduler/) | decides each ticket's next step | [Components](https://therealm-tech.github.io/fournil/architecture/components/#scheduler) |
 | [publisher](publisher/) | pushes, opens and merges pull requests | [Components](https://therealm-tech.github.io/fournil/architecture/components/#publisher) |
@@ -39,7 +39,6 @@ any of them can move to its own process without touching the others.
 | [forge-github](forge-github/) | the GitHub adapter | [Forges](https://therealm-tech.github.io/fournil/architecture/forges/#github) |
 | [forge-gitlab](forge-gitlab/) | the GitLab adapter | [Forges](https://therealm-tech.github.io/fournil/architecture/forges/#gitlab) |
 | [store-postgres](store-postgres/) | the migrations, each component's role and grants, accounts, workspaces, providers, forge connections, profiles, the instance lock, the event log, the artifact store: manifests, bundles and transcripts | [Database roles](https://therealm-tech.github.io/fournil/architecture/components/#database-roles), [State and events](https://therealm-tech.github.io/fournil/architecture/state-and-events/#the-event-log), [Runs](https://therealm-tech.github.io/fournil/architecture/runs/#artifact-store), [Workspaces](https://therealm-tech.github.io/fournil/workflow/workspaces/), [Sign-in and tokens](https://therealm-tech.github.io/fournil/security/sign-in/) |
-| [mcp](mcp/) | creates tickets for a person's own agent | [Components](https://therealm-tech.github.io/fournil/architecture/components/#mcp-server-fournil-mcp) |
 | [ui](ui/) | the web UI and its public API | [Web UI](https://therealm-tech.github.io/fournil/architecture/web-ui/) |
 
 The pages of the site live in [docs/src/content/docs/](docs/src/content/docs/), next to the code

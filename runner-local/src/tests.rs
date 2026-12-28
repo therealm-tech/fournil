@@ -990,6 +990,33 @@ async fn leaves_no_end_to_a_run_it_interrupts(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stops_an_engine_while_the_store_does_not_answer(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner(
+        "trap 'touch \"$OUT/stopped\"; exit' TERM; touch \"$OUT/started\"; \
+         until [ -e \"$OUT/locked\" ]; do sleep 0.05; done; echo session; sleep 30 & wait",
+    );
+    runner.start(fx.spec("r1")).await.unwrap();
+    wait_for_file(&fx.out("r1").join("started")).await;
+    let mut locked = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE run_manifests")
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    std::fs::write(fx.out("r1").join("locked"), "").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (run, left) = (RunId("r1".into()), fx.out("r1").join("stopped"));
+
+    let stopped = tokio::select! {
+        () = runner.interrupt(&run) => true,
+        () = wait_for_file(&left) => true,
+        () = tokio::time::sleep(Duration::from_secs(4)) => false,
+    };
+
+    assert!(stopped);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn fetches_a_repository_again_for_another_workspace(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo needs_input");

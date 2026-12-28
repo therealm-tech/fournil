@@ -161,6 +161,29 @@ async fn no_longer_wants_a_claimed_run_once_cancelled(pool: PgPool) {
 }
 
 #[sqlx::test]
+async fn renews_on_another_connection_once_one_no_longer_answers(pool: PgPool) {
+    let (runs, asked, _) = queue(&pool).await;
+    ask(&asked, &run_spec("r1", 7)).await.unwrap();
+    runs.claim(&[], &[]).await.unwrap();
+    runs.renew(&[r1()]).await.unwrap();
+    let mut locked = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE runs")
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    let asked_twice = [r1()];
+    let unanswered = runs.renew(&asked_twice);
+    tokio::time::timeout(Duration::from_millis(200), unanswered)
+        .await
+        .unwrap_err();
+    locked.rollback().await.unwrap();
+
+    let held = runs.renew(&[r1()]).await.unwrap();
+
+    assert_eq!(held.len(), 1);
+}
+
+#[sqlx::test]
 async fn keeps_a_run_that_waits_for_a_runner_and_one_whose_runner_renews_it(pool: PgPool) {
     let (runs, asked, _) = queue(&pool).await;
     ask(&asked, &run_spec("r1", 7)).await.unwrap();

@@ -188,7 +188,7 @@ The runner then records there that the run started, that it ended, or why it nev
 - **A run asked of runners that are gone ends**: the public key of a row tells whom it was sealed to,
   and before each tick the scheduler ends those no runner claimed whose key is not the one it seals to.
 - **A run no runner claims waits.** After five minutes, the scheduler warns of it at each tick: no
-  runner is up, or those that are have another private key.
+  runner is up, those that are have another private key, or the starts under way take all their places.
 
 ## The runners
 

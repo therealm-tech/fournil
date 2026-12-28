@@ -329,7 +329,7 @@ async fn end_abandoned(asked: &SealedRuns) {
         Ok(0) => {}
         Ok(runs) => warn!(
             runs,
-            "no runner has claimed these runs for five minutes: is one up, with the private key of `runner.public_key_file`?"
+            "no runner has claimed these runs for five minutes: is one up, with the private key of `runner.public_key_file`, and free to start them?"
         ),
         Err(error) => warn!(%error, "cannot count the runs that wait for a runner"),
     }

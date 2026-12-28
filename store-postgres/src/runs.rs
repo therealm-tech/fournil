@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod tests;
 
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use domain::event::{Cause, RunStarted};
@@ -16,8 +17,9 @@ use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::PgPool;
+use sqlx::postgres::PgConnection;
 use sqlx::types::time::OffsetDateTime;
+use sqlx::{ConnectOptions, PgPool};
 use uuid::Uuid;
 
 use crate::accounts::{StoreError, StoreResult, timestamp};
@@ -58,8 +60,9 @@ pub struct Runs {
 pub struct HeldRuns {
     pool: PgPool,
     /// For the renewals alone: they wait behind no other work of the process, which would stop
-    /// runs that go well.
-    renewals: PgPool,
+    /// runs that go well. Not a pool: it would keep its one place for a connection that no longer
+    /// answers, until TCP gives up on it.
+    renewals: Arc<Mutex<Option<PgConnection>>>,
     key: OpeningKey,
     runner: Uuid,
 }
@@ -142,7 +145,7 @@ impl Runs {
     pub fn held_with(&self, key: OpeningKey) -> HeldRuns {
         HeldRuns {
             pool: self.pool.clone(),
-            renewals: crate::pool_apart(&self.pool, 1, BEAT),
+            renewals: Arc::default(),
             key,
             runner: Uuid::now_v7(),
         }
@@ -207,11 +210,18 @@ impl HeldRuns {
     ///
     /// The database's.
     pub async fn renew(&self, runs: &[RunId]) -> StoreResult<Vec<HeldRun>> {
+        // Put back once it has answered: one that failed, or was not waited for, is closed.
+        let kept = self.renewals().take();
+        let mut connection = match kept {
+            Some(connection) => connection,
+            None => crate::limited_options(&self.pool, BEAT).connect().await?,
+        };
         let held: Vec<(String, bool)> = sqlx::query_as(include_str!("../queries/runs/renew.sql"))
             .bind(ids(runs))
             .bind(self.runner)
-            .fetch_all(&self.renewals)
+            .fetch_all(&mut connection)
             .await?;
+        *self.renewals() = Some(connection);
         Ok(held
             .into_iter()
             .map(|(run, wanted)| HeldRun {
@@ -219,6 +229,10 @@ impl HeldRuns {
                 wanted,
             })
             .collect())
+    }
+
+    fn renewals(&self) -> std::sync::MutexGuard<'_, Option<PgConnection>> {
+        self.renewals.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Records that the engine of `run` runs.

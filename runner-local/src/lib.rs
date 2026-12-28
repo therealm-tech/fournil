@@ -616,6 +616,15 @@ where
         saved.is_ok()
     }
 
+    /// Saves the manifest, unless the run is stopped meanwhile: a store that does not answer must
+    /// not hold back the end of its engine.
+    async fn save_until(&self, stop: &CancellationToken, manifest: &Manifest) {
+        tokio::select! {
+            () = stop.cancelled() => {}
+            _ = self.save(manifest) => {}
+        }
+    }
+
     /// Stores the files of the run's session, whole, in place of what was recorded of it while
     /// the engine ran; nothing else of the engine's state is kept. Returns whether the store is
     /// left with none of them, or cannot say.
@@ -681,7 +690,7 @@ where
                     metered = used;
                     debug!(run = %spec.run, tokens = metered.usage.tokens.0, cost = ?metered.usage.cost, "usage so far");
                     manifest.usage = metered.usage;
-                    self.save(&manifest).await;
+                    self.save_until(&stop, &manifest).await;
                     if ending.is_none() && metered.spent {
                         break Some(Stop::BudgetSpent);
                     }
@@ -703,9 +712,8 @@ where
                         output.log.keep(&line).await;
                         match reader.read_line(&line) {
                             Ok(Some(event)) => {
-                                if let Some(end) = self.follow(&mut manifest, event).await {
-                                    ending = Some(end);
-                                }
+                                let end = self.follow(&mut manifest, event, &stop).await;
+                                ending = end.or(ending);
                             }
                             Ok(None) => {}
                             Err(error) => unreadable = Some(error.to_string()),
@@ -826,12 +834,17 @@ where
 
     /// Applies one engine event to the manifest; returns how the run ends once the engine
     /// says so.
-    async fn follow(&self, manifest: &mut Manifest, event: EngineEvent) -> Option<RunEnd> {
+    async fn follow(
+        &self,
+        manifest: &mut Manifest,
+        event: EngineEvent,
+        stop: &CancellationToken,
+    ) -> Option<RunEnd> {
         match event {
             EngineEvent::SessionStarted { session } => {
                 debug!(run = %manifest.run, session = %session.0, "session started");
                 manifest.session = Some(session);
-                self.save(manifest).await;
+                self.save_until(stop, manifest).await;
                 None
             }
             EngineEvent::Activity { summary } => {

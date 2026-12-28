@@ -397,19 +397,15 @@ async fn connect(options: PgConnectOptions) -> Result<PgPool, DatabaseError> {
         .map_err(|source| DatabaseError::Connect { user, source })
 }
 
-/// A pool of its own, connected as `pool` is once it is used, of `connections` at most, each
-/// statement of which the server ends after `limit`, and each transaction idle that long.
-pub(crate) fn pool_apart(pool: &PgPool, connections: u32, limit: Duration) -> PgPool {
+/// How to connect as `pool` does, but with each statement ended by the server after `limit`, and
+/// each transaction idle that long.
+pub(crate) fn limited_options(pool: &PgPool, limit: Duration) -> PgConnectOptions {
     let limit_ms = limit.as_millis().to_string();
-    let options = (*pool.connect_options()).clone().options([
+    (*pool.connect_options()).clone().options([
         ("statement_timeout", limit_ms.as_str()),
         ("lock_timeout", limit_ms.as_str()),
         ("idle_in_transaction_session_timeout", limit_ms.as_str()),
-    ]);
-    PgPoolOptions::new()
-        .max_connections(connections)
-        .acquire_timeout(limit)
-        .connect_lazy_with(options)
+    ])
 }
 
 fn connect_options(

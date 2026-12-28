@@ -13,7 +13,7 @@ use std::time::Duration;
 use domain::budget::{Tokens, Usage};
 use domain::ports::gateway::{Metered, SharedDay};
 use domain::run::Usd;
-use sqlx::postgres::PgListener;
+use sqlx::postgres::{PgListener, PgPoolOptions};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -206,7 +206,10 @@ impl Leases {
     #[must_use]
     pub fn apart(&self, connections: u32, limit: Duration) -> Self {
         Self {
-            pool: crate::pool_apart(&self.pool, connections, limit),
+            pool: PgPoolOptions::new()
+                .max_connections(connections)
+                .acquire_timeout(limit)
+                .connect_lazy_with(crate::limited_options(&self.pool, limit)),
         }
     }
 

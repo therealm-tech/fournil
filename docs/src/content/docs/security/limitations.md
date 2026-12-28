@@ -43,7 +43,8 @@ pages it concerns explain the design it follows from.
   still advance, slowly and with no history, while the broker refuses its messages, starts no run
   that has some to read, and no alert goes out. It can also wake the readers for nothing; it can
   neither read nor change an event its grants leave out. The queue of notifications is the
-  server's: any role of any of its databases that fills it makes the appends fail alike.
+  server's: any role of any of its databases that fills it makes the appends fail alike, and the scheduler
+  sees each pass of the puller up to a `timing.poll_interval` later.
 - **A closed ticket's title stays in the database** while a workspace holds its repository, with
   the rest of what the forge last said of it, unless the forge no longer has the issue.
 - **What a run left is kept until its workspace is deleted.** Its manifest, its bundle, up to

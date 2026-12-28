@@ -79,7 +79,7 @@ impl puller::Observations for Observations {
         self.snapshots.now().await.map_err(unavailable)
     }
 
-    async fn publish(&self, snapshot: &Snapshot) -> PortResult<Vec<RepoRef>> {
+    async fn publish(&self, snapshot: &Snapshot) -> PortResult<()> {
         self.snapshots.keep(snapshot).await.map_err(unavailable)
     }
 

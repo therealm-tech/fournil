@@ -70,7 +70,8 @@ holds them, and no other.
 
 Between two passes, one `timing.poll_interval` apart, a state the scheduler moved a ticket to wins
 over the one the forge said before: the event log carries the move with the time of the pass it
-followed. The next pass reads the label back. When `fournil standalone` stops, the UI goes on showing
+followed. A pass that was already reading when the label moved may bring the earlier state back,
+until the one after it. When `fournil standalone` stops, the UI goes on showing
 its last pass.
 
 ## Transcripts and updates

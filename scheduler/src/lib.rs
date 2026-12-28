@@ -290,8 +290,14 @@ where
             if workable(directory, repo).is_some() {
                 self.memory.reported_idle.remove(repo);
             } else if self.memory.reported_idle.insert(repo.clone()) {
-                let workspace = directory.workspace_of(repo).map(|w| w.id);
-                info!(%repo, ?workspace, "no workspace with default models holds the repository, no work starts there");
+                match directory.workspace_of(repo) {
+                    None => info!(%repo, "no workspace holds the repository, no work starts there"),
+                    Some(workspace) => info!(
+                        %repo,
+                        workspace = %workspace.id,
+                        "the workspace has no default models, no work starts there"
+                    ),
+                }
             }
         }
     }

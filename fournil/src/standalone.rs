@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use broker::MessageBroker;
 use domain::config::{Component, DockerConfig, Endpoint, KubernetesConfig, OperatorConfig};
+use domain::observation::Snapshot;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, Tickets};
 use engine_pi::{BinaryError, CatalogueError, Pi};
@@ -22,14 +23,13 @@ use store_postgres::accounts::{Accounts, StoreError};
 use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::credentials::{KeyError, Keyring, LegacyKey, OpeningKey, SealingKey};
 use store_postgres::event_log::PgEventLog;
-use store_postgres::wakeups::Wakeups;
 use store_postgres::{Database, DatabaseError, Heartbeat, InstanceLock, Lease, LockError};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::connections::ConnectionWatch;
-use crate::feed::Feed;
+use crate::feed::{Feed, schedule};
 use crate::forges::{Forges, ForgesError};
 use crate::notifications::Notifications;
 use crate::purge::Purger;
@@ -281,9 +281,8 @@ impl Started<'_> {
             .wakeups()
             .await
             .map_err(StandaloneError::Snapshots)?;
-        let mut feed = Feed::new(snapshots);
-        // Before the first pass starts, which the first ticks would leave out otherwise.
-        feed.acted().await;
+        // Before the first pass starts, which the first tick would leave out otherwise.
+        let mut feed = Feed::start(snapshots, lock.lease()).await;
         let mut puller = Puller::new(forges, events, observations, config);
 
         info!(
@@ -293,27 +292,18 @@ impl Started<'_> {
             "reconciling"
         );
         let interval = config.timing.poll_interval;
-        let mut scheduling = lock.lease();
         let pulls = pull(&mut puller, interval, shutdown, lock.lease());
-        let ticks = reconcile(
+        let ticks = schedule(
+            &mut feed,
+            &mut wakeups,
+            interval,
             shutdown,
-            &mut scheduling,
+            lock.lease(),
             async || {
                 purger.purge(jiff::Timestamp::now()).await;
                 watch.watch(jiff::Timestamp::now()).await;
-                let snapshots = match feed.next().await {
-                    Ok(snapshots) => snapshots,
-                    Err(error) => {
-                        tracing::warn!(%error, "cannot read what the puller kept, skipping this tick");
-                        return;
-                    }
-                };
-                for snapshot in &snapshots {
-                    scheduler.tick(snapshot).await;
-                }
-                feed.acted().await;
             },
-            async || woken(&mut wakeups, interval).await,
+            async |snapshot: &Snapshot| scheduler.tick(snapshot).await,
         );
         tokio::join!(pulls, ticks);
         info!("stopping the runs still going");
@@ -345,15 +335,6 @@ async fn pull<F: Tickets + ChangeRequests, L: EventLog>(
         async || tokio::time::sleep(interval).await,
     )
     .await;
-}
-
-/// Completes once the puller kept a pass, and after `interval` without one: a tick still counts
-/// the runs that ended.
-async fn woken(wakeups: &mut Wakeups, interval: Duration) {
-    let woken = async { while !wakeups.wait().await {} };
-    if tokio::time::timeout(interval, woken).await.is_err() {
-        tracing::debug!("no pass of the puller woke the scheduler");
-    }
 }
 
 type WebTask = JoinHandle<Result<(), ui::ServeError>>;
@@ -561,7 +542,7 @@ async fn start_broker(
 /// Ticks at once, then after each `pause`, while `lease` holds the instance lock: a tick waits
 /// for it. A tick under way when `shutdown` is cancelled runs to its end, and none starts after
 /// it.
-async fn reconcile(
+pub async fn reconcile(
     shutdown: &CancellationToken,
     lease: &mut Lease,
     mut tick: impl AsyncFnMut(),

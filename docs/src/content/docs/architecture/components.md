@@ -48,7 +48,7 @@ sequenceDiagram
   F-->>Pu: changes, or 304 Not Modified
   Pu->>D: snapshot, dated when the pass started
   D-->>S: notification
-  S->>D: read a snapshot dated after its last tick
+  S->>D: read a snapshot started after its last tick
   S->>R: list the runs still alive
   S->>F: set each ticket's next label
   S->>R: start, resume or cancel runs
@@ -67,10 +67,12 @@ unreachable, and an issue it cannot read unreadable: the scheduler leaves their 
 rather than taking them for untracked. A forge that rate-limits it is skipped until the next pass.
 
 Each pass ends in the database, as the snapshot the scheduler works from: a row of
-`repository_snapshots` per repository a workspace holds, with its tracked issues, their bodies, the
-comments of the tickets that wait for an answer and their pull requests. A pass replaces the
-snapshot of the one before, and a repository that no workspace holds is left out, reported once.
-Only the scheduler's role reads that table.
+`repository_snapshots` per repository, with its tracked issues, their bodies, the comments of the
+tickets that wait for an answer and their pull requests. A pass replaces the snapshot of the one
+before. Of a repository no workspace holds, it keeps the numbers of the tracked issues alone, so that
+removing a label still stops a run left going there. Only the scheduler's role reads that table. A
+ticket whose body, comments and change requests exceed 4 MiB is unreadable, and a repository whose
+row the database refuses is unreachable: neither holds back another repository.
 
 Once the snapshot is there, the puller keeps in the database, for the [web UI](/architecture/web-ui/#what-the-forges-said),
 what the forges said of each ticket of a repository a workspace holds: the title, the state, who
@@ -96,10 +98,11 @@ every run of each ticket it advances and for a run it cancels.
 
 A tick starts as soon as a snapshot is kept, and after `timing.poll_interval` without one: it then
 moves no ticket, but still counts what the runs that ended spent, and stops those of a spent day. The
-scheduler acts on a snapshot once, and only when the puller started reading after the scheduler's
-last tick ended. An earlier one may show a ticket as it was before that tick moved it, and the
-scheduler would take the same step again. For the same reason, a scheduler that starts waits for the
-first pass that follows. Both dates come from the database's clock, the one both read.
+scheduler acts on a snapshot once, and only when the puller started reading at least two seconds
+after the scheduler's last tick on a snapshot ended. An earlier one may show a ticket as it was before
+that tick moved it, and the scheduler would take the same step again. For the same reason, a
+scheduler that starts, or that lost the [instance lock](#the-instance-lock) and holds it again, waits
+for a pass that starts after that. Both dates come from the database's clock, the one both read.
 
 ## Publisher
 

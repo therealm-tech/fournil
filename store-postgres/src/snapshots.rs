@@ -3,14 +3,16 @@
 #[cfg(test)]
 mod tests;
 
+use std::collections::BTreeSet;
+
 use domain::event::Cause;
 use domain::observation::{RepositoryObservation, Snapshot};
 use domain::repo::RepoRef;
 use jiff::Timestamp;
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::PgPool;
 use sqlx::types::time::OffsetDateTime;
+use sqlx::{Acquire, PgConnection, PgPool};
 
 use crate::accounts::{StoreResult, offset, timestamp};
 use crate::storable;
@@ -53,50 +55,82 @@ impl Snapshots {
         Ok(timestamp(now))
     }
 
-    /// Keeps `snapshot` in place of the earlier one, then wakes who listens. Returns the
-    /// repositories left out, which no workspace holds.
+    /// Keeps `snapshot` in place of the earlier one, then wakes who listens. A repository no
+    /// workspace holds keeps the ids of its tracked tickets alone, so that removing a label
+    /// still stops a run left going there. One the database refuses is kept as unreachable:
+    /// what a stranger wrote on its issues holds back no other.
     ///
     /// # Errors
     ///
     /// The database's: the earlier snapshot stays then.
-    pub async fn keep(&self, snapshot: &Snapshot) -> StoreResult<Vec<RepoRef>> {
-        let read = snapshot
-            .repositories
-            .iter()
-            .map(|observed| (&observed.repo, Some(observed)));
-        let unreachable = snapshot.unreachable.iter().map(|repo| (repo, None));
+    pub async fn keep(&self, snapshot: &Snapshot) -> StoreResult<()> {
         let cause = document(&snapshot.cause)?;
-        let mut unheld = Vec::new();
         let mut tx = self.pool.begin().await?;
+        let held: BTreeSet<RepoRef> =
+            sqlx::query_as::<_, (String, String)>(include_str!("../queries/snapshots/held.sql"))
+                .fetch_all(&mut *tx)
+                .await?
+                .iter()
+                .map(|(forge, path)| RepoRef::new(forge, path))
+                .collect();
         sqlx::query(include_str!("../queries/snapshots/clear.sql"))
             .execute(&mut *tx)
             .await?;
-        for (repo, observation) in read.chain(unreachable) {
-            let kept = sqlx::query(include_str!("../queries/snapshots/keep.sql"))
-                .bind(&repo.forge.0)
-                .bind(&repo.path)
-                .bind(offset(snapshot.taken_at))
-                .bind(&cause)
-                .bind(observation.map(document).transpose()?)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected();
-            if kept == 0 {
-                unheld.push(repo.clone());
+        for observed in &snapshot.repositories {
+            let repo = &observed.repo;
+            let observation = if held.contains(repo) {
+                document(observed)?
+            } else {
+                document(&without_text(observed))?
+            };
+            let mut savepoint = tx.begin().await?;
+            let row = Row {
+                repo,
+                snapshot,
+                cause: &cause,
+                observation: Some(observation),
+            };
+            match row.insert(&mut savepoint).await {
+                Ok(()) => savepoint.commit().await?,
+                Err(error @ sqlx::Error::Database(_)) => {
+                    tracing::warn!(%repo, %error, "the database refuses what the repository holds, its tickets wait");
+                    savepoint.rollback().await?;
+                    Row {
+                        observation: None,
+                        ..row
+                    }
+                    .insert(&mut tx)
+                    .await?;
+                }
+                Err(error) => return Err(error.into()),
             }
         }
-        sqlx::query(include_str!("../queries/snapshots/notify.sql"))
-            .execute(&mut *tx)
+        for repo in &snapshot.unreachable {
+            Row {
+                repo,
+                snapshot,
+                cause: &cause,
+                observation: None,
+            }
+            .insert(&mut tx)
             .await?;
+        }
         tx.commit().await?;
+        // Apart from the snapshot, which a full queue of notifications would refuse with it: the
+        // scheduler looks at the table without one, only later.
+        if let Err(error) = sqlx::query(include_str!("../queries/snapshots/notify.sql"))
+            .execute(&self.pool)
+            .await
+        {
+            tracing::warn!(%error, "cannot wake the scheduler, which looks at the snapshot later");
+        }
         tracing::debug!(
             taken_at = %snapshot.taken_at,
             repositories = snapshot.repositories.len(),
             unreachable = snapshot.unreachable.len(),
-            unheld = unheld.len(),
             "snapshot kept"
         );
-        Ok(unheld)
+        Ok(())
     }
 
     /// The snapshots whose pass started after `after`, oldest first, one per pass.
@@ -152,6 +186,38 @@ impl Snapshots {
     /// The database's.
     pub async fn wakeups(&self) -> StoreResult<Wakeups> {
         Ok(Wakeups::listen(&self.pool, CHANNEL).await?)
+    }
+}
+
+/// One repository of a snapshot, as it is stored.
+struct Row<'a> {
+    repo: &'a RepoRef,
+    snapshot: &'a Snapshot,
+    cause: &'a Value,
+    observation: Option<Value>,
+}
+
+impl Row<'_> {
+    async fn insert(&self, conn: &mut PgConnection) -> Result<(), sqlx::Error> {
+        sqlx::query(include_str!("../queries/snapshots/keep.sql"))
+            .bind(&self.repo.forge.0)
+            .bind(&self.repo.path)
+            .bind(offset(self.snapshot.taken_at))
+            .bind(self.cause)
+            .bind(&self.observation)
+            .execute(conn)
+            .await
+            .map(drop)
+    }
+}
+
+/// `observed` with every tracked ticket named and none described.
+fn without_text(observed: &RepositoryObservation) -> RepositoryObservation {
+    let described = observed.tickets.iter().map(|t| t.issue.ticket.clone());
+    RepositoryObservation {
+        repo: observed.repo.clone(),
+        tickets: Vec::new(),
+        unreadable: described.chain(observed.unreadable.clone()).collect(),
     }
 }
 

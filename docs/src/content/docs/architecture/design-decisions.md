@@ -105,7 +105,8 @@ falls behind needs the forges as they are, never the passes it missed.
 The scheduler could act on a snapshot read before its own last change, since the two loops overlap.
 It leaves such a pass out whole rather than ticket by ticket, because a step reads more than its
 ticket: the concurrency limit counts the others of the repository. It costs one pass, and only when a
-tick lasts longer than the pause between two of them.
+tick on a snapshot ends less than two seconds before the next pass starts, or after it did. A tick on
+no snapshot moves no ticket, so it leaves no pass out.
 
 ## What a run left is rows, not files
 

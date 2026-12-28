@@ -15,11 +15,15 @@ use domain::ports::forge::{ChangeRequests, PullRequestState, Tickets};
 use domain::ports::{PortError, PortResult};
 use domain::repo::{ForgeId, RepoRef};
 use domain::ticket::{DependencyStatus, Issue, TicketId, TicketState};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 /// How long the questions only the web UI needs answered may take in a pass, beyond the one
 /// under way: the next pass starts with those left, so that none waits for ever.
 const FOLLOW_UP: Duration = Duration::from_secs(10);
+
+/// The most text a ticket may hold, its body, comments and change requests together: far more
+/// than people write, and little enough that no ticket fills the memory or the database.
+const MAX_TEXT: usize = 4 * 1024 * 1024;
 
 /// Where the puller keeps what it read, for the scheduler and the web UI.
 #[cfg_attr(test, mockall::automock)]
@@ -27,10 +31,8 @@ pub trait Observations: Send + Sync {
     /// The time on the clock the scheduler compares a pass with.
     fn now(&self) -> impl Future<Output = PortResult<jiff::Timestamp>> + Send;
 
-    /// Hands `snapshot` to the scheduler, in place of the earlier one, and returns the
-    /// repositories left out, which no workspace holds.
-    fn publish(&self, snapshot: &Snapshot)
-    -> impl Future<Output = PortResult<Vec<RepoRef>>> + Send;
+    /// Hands `snapshot` to the scheduler, in place of the earlier one.
+    fn publish(&self, snapshot: &Snapshot) -> impl Future<Output = PortResult<()>> + Send;
 
     /// The records of `tracked`, and of every other ticket the forge may still say something
     /// new of: its issue or its pull request is not known to be closed.
@@ -59,8 +61,6 @@ pub struct Puller<F, L, O> {
     /// The first ticket the last pass had no time to ask about.
     left: Option<TicketId>,
     last_seen: BTreeMap<TicketId, TicketState>,
-    /// The repositories no workspace holds, reported once until one does.
-    unheld: BTreeSet<RepoRef>,
 }
 
 /// What one pass read: the scheduler's snapshot, and what [`Puller::keep`] needs beside it.
@@ -94,7 +94,6 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             follow_up: FOLLOW_UP,
             left: None,
             last_seen: BTreeMap::new(),
-            unheld: BTreeSet::new(),
         }
     }
 
@@ -111,22 +110,11 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             }
         };
         let pass = self.pull(now).await;
-        match self.observations.publish(&pass.snapshot).await {
-            Ok(unheld) => self.report_unheld(unheld),
-            Err(error) => {
-                warn!(%error, "cannot hand the pass to the scheduler, which waits for the next");
-                return None;
-            }
+        if let Err(error) = self.observations.publish(&pass.snapshot).await {
+            warn!(%error, "cannot hand the pass to the scheduler, which waits for the next");
+            return None;
         }
         Some(pass)
-    }
-
-    fn report_unheld(&mut self, unheld: Vec<RepoRef>) {
-        let unheld: BTreeSet<_> = unheld.into_iter().collect();
-        for repo in unheld.difference(&self.unheld) {
-            info!(%repo, "no workspace holds the repository, no work starts there");
-        }
-        self.unheld = unheld;
     }
 
     /// One pass over the forges. A repository or a ticket that cannot be read is reported as
@@ -151,6 +139,10 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             for issue in issues {
                 let ticket = issue.ticket.clone();
                 match self.observe(issue, &tracked).await {
+                    Ok(observation) if text_size(&observation) > MAX_TEXT => {
+                        warn!(%ticket, max = MAX_TEXT, "the ticket holds too much text, it waits until some is removed");
+                        unreadable.push(ticket);
+                    }
                     Ok(observation) => tickets.push(observation),
                     Err(error) => {
                         warn!(%ticket, %error, "cannot read the ticket, it waits for the next pass");
@@ -444,6 +436,18 @@ impl<F: Tickets + ChangeRequests> Asking<'_, F> {
     }
 }
 
+fn text_size(observed: &TicketObservation) -> usize {
+    let issue = observed.issue.title.len() + observed.issue.body.len();
+    let comments = observed.comments.iter().map(|c| c.body.len());
+    let requested = observed
+        .pull_request
+        .iter()
+        .flat_map(|p| &p.change_requests)
+        .flat_map(|c| &c.comments)
+        .map(|c| c.body.len());
+    issue + comments.chain(requested).sum::<usize>()
+}
+
 fn is_closed(status: DependencyStatus) -> bool {
     matches!(
         status,
@@ -625,7 +629,7 @@ mod tests {
             .withf(|snapshot| snapshot.taken_at == now() && snapshot.repositories.len() == 3)
             .times(1)
             .in_sequence(&mut order)
-            .returning(|_| Box::pin(async { Ok(vec![]) }));
+            .returning(|_| Box::pin(async { Ok(()) }));
         let mut puller = Puller::new(forge, quiet_log(), observations, &config());
 
         let pass = puller.pass().await;
@@ -887,6 +891,20 @@ mod tests {
         let repo = snapshot.repository(&shop()).unwrap();
         assert_eq!(repo.unreadable, [ticket(shop(), 1)]);
         assert!(snapshot.tracks(&ticket(shop(), 1)));
+        assert!(snapshot.ticket(&ticket(shop(), 2)).is_some());
+    }
+
+    #[tokio::test]
+    async fn leaves_a_ticket_holding_too_much_text_unreadable() {
+        let mut flooded = issue(shop(), 1, TicketState::Ready);
+        flooded.body = "a".repeat(MAX_TEXT);
+        let forge = forge_with(vec![flooded, issue(shop(), 2, TicketState::Ready)]);
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+
+        let snapshot = puller.pull(now()).await.snapshot;
+
+        let repo = snapshot.repository(&shop()).unwrap();
+        assert_eq!(repo.unreadable, [ticket(shop(), 1)]);
         assert!(snapshot.ticket(&ticket(shop(), 2)).is_some());
     }
 

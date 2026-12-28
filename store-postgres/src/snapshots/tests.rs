@@ -127,17 +127,39 @@ async fn keeps_the_last_pass_alone(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn leaves_out_a_repository_no_workspace_holds(pool: PgPool) {
+async fn keeps_the_ticket_ids_alone_of_a_repository_no_workspace_holds(pool: PgPool) {
     acme(&pool).await;
     let snapshots = snapshots(&pool).await;
     let other = RepoRef::new("github", "acme/secret");
-    let pass = taken(5, vec![read(shop(), ""), read(other.clone(), "")]);
+    let pass = taken(5, vec![read(other.clone(), "In euros.")]);
+    snapshots.keep(&pass).await.unwrap();
 
-    let unheld = snapshots.keep(&pass).await.unwrap();
-
-    assert_eq!(unheld, [other]);
     let kept = snapshots.after(at(0)).await.unwrap();
-    assert_eq!(kept[0].repositories, [read(shop(), "")]);
+
+    let observed = kept[0].repository(&other).unwrap();
+    assert_eq!(observed.tickets, []);
+    let ids: Vec<_> = observed.unreadable.iter().map(|t| t.issue.0).collect();
+    assert_eq!(ids, [1, 2]);
+}
+
+#[sqlx::test]
+async fn keeps_the_other_repositories_when_the_database_refuses_one(pool: PgPool) {
+    acme(&pool).await;
+    sqlx::query(
+        "ALTER TABLE repository_snapshots ADD CONSTRAINT refused \
+         CHECK (observation::text NOT LIKE '%too much%')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let snapshots = snapshots(&pool).await;
+    let pass = taken(5, vec![read(shop(), "too much"), read(billing(), "")]);
+    snapshots.keep(&pass).await.unwrap();
+
+    let kept = snapshots.after(at(0)).await.unwrap();
+
+    assert_eq!(kept[0].unreachable, [shop()]);
+    assert_eq!(kept[0].repositories, [read(billing(), "")]);
 }
 
 #[sqlx::test]
@@ -146,10 +168,10 @@ async fn keeps_a_pass_whose_issue_holds_a_nul(pool: PgPool) {
     let snapshots = snapshots(&pool).await;
     let pass = taken(5, vec![read(shop(), "a\0b")]);
 
-    let unheld = snapshots.keep(&pass).await;
+    snapshots.keep(&pass).await.unwrap();
 
-    assert!(unheld.is_ok(), "{unheld:?}");
     let kept = snapshots.after(at(0)).await.unwrap();
+
     assert_eq!(kept[0].repositories, [read(shop(), "a\u{FFFD}b")]);
 }
 

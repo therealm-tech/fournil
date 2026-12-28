@@ -1,28 +1,19 @@
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 
 use domain::config::Component;
 use domain::connection::{CredentialFacts, MockConnectionCheck};
 use domain::event::{EventId, EventKind};
 use domain::ports::event_log::MockEventLog;
-use domain::secret::Secret;
 use sqlx::PgPool;
-use store_postgres::Database;
-use store_postgres::connections::{Connection, NewConnection};
+use store_postgres::connections::Connection;
 use store_postgres::credentials::OpeningKey;
 use uuid::Uuid;
 
 use super::*;
+use crate::testing::{OPENING, gitlab, keyring, workspace};
 
-const HASH: &str =
-    "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";
 const GITLAB: &str = "https://gitlab.example";
 const TOKEN: &str = "glpat-secret";
-
-static OPENING: LazyLock<OpeningKey> = LazyLock::new(OpeningKey::generate);
-
-fn keyring() -> Keyring {
-    Keyring::new(OPENING.clone(), Vec::new(), None)
-}
 
 fn at(text: &str) -> jiff::Timestamp {
     text.parse().unwrap()
@@ -42,40 +33,10 @@ fn hosts() -> AllowedHosts {
 
 /// A GitLab connection of the workspace `acme`, checked at noon on 2026-12-20.
 async fn connection(pool: &PgPool, expires_at: Option<&str>) -> (Uuid, Connection) {
-    let database = Database::from_pool(pool.clone());
-    let owner = database
-        .accounts()
-        .make_super_admin("root@acme.example", HASH, false)
-        .await
-        .unwrap()
-        .user
-        .id;
-    let workspace = database
-        .workspaces()
-        .create("acme", "Acme", owner)
-        .await
-        .unwrap()
-        .id;
-    let connection = database
-        .connections()
-        .create(
-            OPENING.sealing_key(),
-            workspace,
-            NewConnection {
-                name: "GitLab",
-                kind: ConnectionKind::GitlabToken,
-                url: GITLAB,
-                app: None,
-                credential: &Secret::new(TOKEN),
-                facts: &facts("project_7_bot", expires_at),
-                checked_at: at("2026-12-20T12:00:00Z"),
-                unusable_reason: None,
-                created_by: owner,
-            },
-        )
-        .await
-        .unwrap();
-    (workspace, connection)
+    let acme = workspace(pool, "acme").await;
+    let facts = facts("project_7_bot", expires_at);
+    let connection = gitlab(pool, acme, GITLAB, TOKEN, &facts).await;
+    (acme.id, connection)
 }
 
 async fn reread(pool: &PgPool, workspace: Uuid, id: Uuid) -> Connection {

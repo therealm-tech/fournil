@@ -1,5 +1,6 @@
 SELECT
     id,
+    workspace_id,
     forge,
     repository_path,
     issue,

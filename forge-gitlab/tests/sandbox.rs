@@ -11,14 +11,12 @@ use domain::ports::forge::{
     ChangeRequests, CiStatus, PullRequestDraft, PullRequestId, PullRequestState, Repositories,
     Tickets,
 };
-use domain::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoRef};
+use domain::repo::{ForgeId, RepoRef};
 use domain::run::RunId;
 use domain::secret::Secret;
 use domain::ticket::{Access, DependencyStatus, IssueNumber, TicketDraft, TicketId, TicketState};
 use forge_gitlab::GitlabForge;
 use serde_json::{Value, json};
-
-const FORGE: &str = "gitlab";
 
 /// How long the sandbox's CI may take to fail the commit the merge request test pushes.
 const CI_DEADLINE: Duration = Duration::from_mins(15);
@@ -48,20 +46,19 @@ impl Sandbox {
         }
     }
 
+    fn id(&self) -> ForgeId {
+        ForgeId::at(&self.url).unwrap()
+    }
+
     fn forge(&self) -> GitlabForge {
-        let directory =
-            ForgeDirectory::default().with(&ForgeId(FORGE.into()), ForgeKind::Gitlab, &self.url);
-        GitlabForge::new(
-            ForgeId(FORGE.into()),
-            &self.url,
-            self.token.clone(),
-            directory,
-        )
-        .unwrap()
+        GitlabForge::new(self.id(), self.token.clone()).unwrap()
     }
 
     fn repo(&self) -> RepoRef {
-        RepoRef::new(FORGE, &self.project)
+        RepoRef {
+            forge: self.id(),
+            path: self.project.clone(),
+        }
     }
 
     fn ticket(&self, iid: u64) -> TicketId {
@@ -372,16 +369,12 @@ async fn reads_the_project_and_the_remote_git_reaches_it_by() {
     let repo = sandbox.repo();
 
     let info = forge.repository(&repo).await.unwrap();
-    let namespace = sandbox.project.rsplit_once('/').unwrap().0;
-    let listed = forge
-        .repositories(&ForgeId(FORGE.into()), namespace)
-        .await
-        .unwrap();
+    let listed = forge.reachable(1000).await.unwrap();
     let remote = forge.remote(&repo).await.unwrap();
 
     assert_eq!(info.default_branch, "main");
     assert!(info.required_check);
-    assert!(listed.iter().any(|r| r.repo == repo));
+    assert!(listed.iter().any(|r| r.path == repo.path));
     let pushes = std::process::Command::new("git")
         .args(["ls-remote", "--heads"])
         .arg(remote.url.replacen(

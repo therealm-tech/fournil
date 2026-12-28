@@ -12,14 +12,15 @@ use domain::ports::PortResult;
 use domain::ports::artifacts::MockArtifactStore;
 use domain::ports::event_log::MockEventLog;
 use domain::ports::forge::{
-    ChangeRequests, CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId,
+    ChangeRequests, CiFailure, CiStatus, Holders, PullRequest, PullRequestDraft, PullRequestId,
     PullRequestState, Repositories, RepositoryInfo,
 };
-use domain::repo::{ForgeId, RepoRef};
+use domain::repo::RepoRef;
 use domain::run::{Bundle, CommitId, GitRemote, RunId};
 use domain::secret::Secret;
 use domain::ticket::TicketId;
 use tempfile::TempDir;
+use uuid::Uuid;
 
 mockall::mock! {
     pub Forge {}
@@ -65,16 +66,20 @@ mockall::mock! {
             &self,
             repo: &RepoRef,
         ) -> impl Future<Output = PortResult<RepositoryInfo>> + Send;
-        fn repositories(
-            &self,
-            forge: &ForgeId,
-            namespace: &str,
-        ) -> impl Future<Output = PortResult<Vec<RepositoryInfo>>> + Send;
+    }
+
+    impl Holders for Forge {
+        fn holder(&self, repo: &RepoRef) -> PortResult<Uuid>;
     }
 }
 
+/// The workspace that manages [`shop`].
+pub fn workspace() -> Uuid {
+    Uuid::from_u128(1)
+}
+
 pub fn shop() -> RepoRef {
-    RepoRef::new("github", "acme/shop")
+    RepoRef::new("github.com", "acme/shop")
 }
 
 pub fn pull_request(number: u64, state: PullRequestState) -> PullRequest {
@@ -182,6 +187,28 @@ impl Origin {
         CommitId(git(&work, &["rev-parse", "HEAD"]))
     }
 
+    /// Commits a symbolic link named `name` to `target` on top of `main`, as `branch`, and pushes it.
+    pub fn commit_link(&self, branch: &str, name: &str, target: &Path) {
+        let work = self.work();
+        git(&work, &["checkout", "--quiet", "-B", branch, "main"]);
+        std::os::unix::fs::symlink(target, work.join(name)).unwrap();
+        git(&work, &["add", name]);
+        git(&work, &["commit", "--quiet", "-m", "link"]);
+        git(&work, &["push", "--quiet", "origin", branch]);
+        git(&work, &["fetch", "--quiet", "origin"]);
+    }
+
+    /// Commits a submodule at `path` on top of `branch`, and pushes it.
+    pub fn commit_submodule(&self, branch: &str, path: &str) {
+        let work = self.work();
+        let entry = format!("160000,{},{path}", "1".repeat(40));
+        git(&work, &["checkout", "--quiet", branch]);
+        git(&work, &["update-index", "--add", "--cacheinfo", &entry]);
+        git(&work, &["commit", "--quiet", "-m", "submodule"]);
+        git(&work, &["push", "--quiet", "origin", branch]);
+        git(&work, &["fetch", "--quiet", "origin"]);
+    }
+
     pub fn head(&self, branch: &str) -> Option<CommitId> {
         let output = Command::new("git")
             .current_dir(self.bare())
@@ -263,6 +290,7 @@ impl Origin {
     /// A forge whose repository and remote are this origin.
     pub fn forge(&self) -> MockForge {
         let mut forge = MockForge::new();
+        forge.expect_holder().returning(|_| Ok(workspace()));
         let remote = self.remote();
         forge
             .expect_remote()

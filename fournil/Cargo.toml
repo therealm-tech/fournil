@@ -15,7 +15,6 @@ forge-github = { path = "../forge-github" }
 forge-gitlab = { path = "../forge-gitlab" }
 gateway = { path = "../gateway" }
 jiff.workspace = true
-mcp = { path = "../mcp" }
 notifier-webhook = { path = "../notifier-webhook" }
 publisher = { path = "../publisher" }
 futures-util = { version = "=0.3.34", default-features = false, features = ["std"] }

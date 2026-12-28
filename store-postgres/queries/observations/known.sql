@@ -20,6 +20,7 @@ INNER JOIN workspace_repositories AS r
     ON
         o.forge = r.forge
         AND o.repository_path = r.repository_path
+        AND r.repository_usage = 'managed'
         AND r.detached_at IS NULL
         AND o.observed_at >= r.attached_at
 WHERE

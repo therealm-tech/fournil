@@ -34,15 +34,18 @@ pub struct Project {
     pub path_with_namespace: String,
     pub description: Option<String>,
     pub default_branch: Option<String>,
-    pub http_url_to_repo: String,
     #[serde(default)]
     pub only_allow_merge_if_pipeline_succeeds: bool,
     #[serde(default)]
     pub merge_trains_enabled: Option<bool>,
     #[serde(default)]
     pub ci_config_path: Option<String>,
-    #[serde(default)]
-    pub archived: bool,
+}
+
+/// A project of a list, which holds no more of it than its path.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ListedProject {
+    pub path_with_namespace: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

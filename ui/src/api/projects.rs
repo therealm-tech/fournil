@@ -3,7 +3,6 @@ use aide::axum::routing::get_with;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use domain::config::ProjectConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
@@ -15,12 +14,13 @@ use crate::error::ApiError;
 use crate::state::AppState;
 use crate::view::View;
 
-/// A project with a repository the workspace holds or held.
+/// A project of the workspace: the repositories whose tickets may depend on one another and
+/// whose agents share facts.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectResponse {
     pub name: String,
-    /// The repositories of the project the workspace holds or held.
+    /// How many repositories the workspace manages in it, or managed.
     pub repositories: u32,
     /// The workspace defaults' caps, which tickets without a profile label count against;
     /// `null` until the workspace has defaults.
@@ -47,11 +47,10 @@ pub struct ProjectPath {
     pub project_name: String,
 }
 
-fn project(view: &View<'_>, project: &ProjectConfig) -> ProjectResponse {
-    let readable = view.repositories_of(project).count();
+fn project(view: &View<'_>) -> ProjectResponse {
     ProjectResponse {
-        name: project.name.clone(),
-        repositories: u32::try_from(readable).unwrap_or(u32::MAX),
+        name: view.scope.project.clone(),
+        repositories: u32::try_from(view.scope.known().count()).unwrap_or(u32::MAX),
         budgets: view.budgets.defaults.as_ref().map(|terms| BudgetsResponse {
             attempts: terms.attempts.get(),
             per_ticket_usd: terms.per_ticket_usd(),
@@ -67,9 +66,7 @@ async fn list_projects(
     Query(page): Query<PageQuery>,
 ) -> Result<Json<Page<ProjectResponse>>, ApiError> {
     page.validate()?;
-    let projects = state.with_view(&seat, |view| {
-        view.projects().map(|p| project(view, p)).collect()
-    });
+    let projects = vec![state.with_view(&seat, project)];
     Ok(Json(page.page(projects, |p| p)))
 }
 
@@ -80,9 +77,7 @@ async fn get_project(
 ) -> Result<Json<ProjectResponse>, ApiError> {
     state
         .with_view(&seat, |view| {
-            view.projects()
-                .find(|p| p.name == path.project_name)
-                .map(|p| project(view, p))
+            (view.scope.project == path.project_name).then(|| project(view))
         })
         .map(Json)
         .ok_or_else(|| ApiError::NotFound(format!("project {}", path.project_name)))

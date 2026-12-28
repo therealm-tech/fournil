@@ -29,7 +29,7 @@ async fn gives_the_runner_the_run_with_its_credentials(pool: PgPool) {
     let spec = run_spec("r1", 7);
     ask(&asked, &spec).await.unwrap();
 
-    let claimed = runs.claim(&key).await.unwrap();
+    let claimed = runs.claim(&key, &[], &[]).await.unwrap();
 
     assert_eq!(claimed, Some(spec));
 }
@@ -39,7 +39,7 @@ async fn gives_a_run_to_one_runner_alone(pool: PgPool) {
     let (runs, asked, key) = queue(&pool).await;
     ask(&asked, &run_spec("r1", 7)).await.unwrap();
 
-    let (one, other) = tokio::join!(runs.claim(&key), runs.claim(&key));
+    let (one, other) = tokio::join!(runs.claim(&key, &[], &[]), runs.claim(&key, &[], &[]));
 
     let claimed = [one.unwrap(), other.unwrap()];
     assert_eq!(claimed.iter().flatten().count(), 1, "{claimed:?}");
@@ -50,7 +50,7 @@ async fn erases_what_a_run_starts_from_once_claimed(pool: PgPool) {
     let (runs, asked, key) = queue(&pool).await;
     ask(&asked, &run_spec("r1", 7)).await.unwrap();
 
-    runs.claim(&key).await.unwrap();
+    runs.claim(&key, &[], &[]).await.unwrap();
 
     let kept: Option<Vec<u8>> = sqlx::query_scalar("SELECT ciphertext FROM runs")
         .fetch_one(&pool)
@@ -74,7 +74,7 @@ async fn leaves_alone_a_run_asked_of_the_runners_of_another_key(pool: PgPool) {
     let (runs, asked, _) = queue(&pool).await;
     ask(&asked, &run_spec("r1", 7)).await.unwrap();
 
-    let claimed = runs.claim(&OpeningKey::generate()).await.unwrap();
+    let claimed = runs.claim(&OpeningKey::generate(), &[], &[]).await.unwrap();
 
     assert_eq!(claimed, None);
     assert!(!asked.list().await.unwrap()[0].ended);
@@ -90,7 +90,7 @@ async fn starts_no_run_moved_to_another_workspace(pool: PgPool) {
         .await
         .unwrap();
 
-    let claimed = runs.claim(&key).await.unwrap();
+    let claimed = runs.claim(&key, &[], &[]).await.unwrap();
 
     assert_eq!(claimed, None);
     let listed = asked.list().await.unwrap();
@@ -116,14 +116,14 @@ async fn ends_at_once_a_run_cancelled_before_a_runner_claims_it(pool: PgPool) {
     asked.cancel(&r1()).await.unwrap();
 
     assert!(asked.list().await.unwrap()[0].ended);
-    assert_eq!(runs.claim(&key).await.unwrap(), None);
+    assert_eq!(runs.claim(&key, &[], &[]).await.unwrap(), None);
 }
 
 #[sqlx::test]
 async fn no_longer_wants_a_claimed_run_once_cancelled(pool: PgPool) {
     let (runs, asked, key) = queue(&pool).await;
     ask(&asked, &run_spec("r1", 7)).await.unwrap();
-    runs.claim(&key).await.unwrap();
+    runs.claim(&key, &[], &[]).await.unwrap();
 
     asked.cancel(&r1()).await.unwrap();
 
@@ -146,7 +146,7 @@ async fn keeps_its_own_runs_when_it_gives_up_those_of_the_others(pool: PgPool) {
 async fn ends_every_run_another_fournil_left(pool: PgPool) {
     let (runs, asked, key) = queue(&pool).await;
     ask(&asked, &run_spec("r1", 7)).await.unwrap();
-    runs.claim(&key).await.unwrap();
+    runs.claim(&key, &[], &[]).await.unwrap();
     runs.started(&r1()).await.unwrap();
     ask(&asked, &run_spec("r2", 8)).await.unwrap();
     let next = runs.sealed_to(OpeningKey::generate().sealing_key().clone());
@@ -194,4 +194,19 @@ async fn lists_a_run_whose_announcement_it_cannot_read(pool: PgPool) {
         matches!(&listed[..], [run] if run.announcement.is_none()),
         "{listed:?}"
     );
+}
+
+#[sqlx::test]
+async fn claims_first_the_run_of_the_workspace_served_the_longest_ago(pool: PgPool) {
+    let (runs, asked, key) = queue(&pool).await;
+    let [first, second] = [1, 2].map(Uuid::from_u128);
+    for (id, issue, workspace) in [("r1", 7, first), ("r2", 8, second)] {
+        let mut spec = run_spec(id, issue);
+        spec.charge.workspace = workspace;
+        ask(&asked, &spec).await.unwrap();
+    }
+
+    let claimed = runs.claim(&key, &[], &[second, first]).await.unwrap();
+
+    assert_eq!(claimed.unwrap().run, RunId("r2".into()));
 }

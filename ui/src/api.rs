@@ -122,7 +122,6 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
         .merge(tokens::routes())
         .merge(workspaces::routes())
         .merge(members::routes())
-        .merge(repositories::instance_routes())
         .merge(connections::routes())
         .merge(providers::routes())
         .merge(profiles::routes())
@@ -246,10 +245,10 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
             "What tickets may spend, in dollars, per ticket and per day, shared by the profiles \
              that pick one budget.",
         ),
-        tag(TAG_PROJECTS, "The repositories fournil manages together."),
+        tag(TAG_PROJECTS, "The repositories whose tickets may depend on one another and whose agents share facts."),
         tag(
             TAG_REPOSITORIES,
-            "The repositories of the instance, and those a workspace holds.",
+            "The repositories attached to a workspace, and the settings of those it manages.",
         ),
         tag(
             TAG_TICKETS,

@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use domain::config::{OperatorConfig, RepositoryConfig};
 use domain::event::{Cause, NewEvent, Source, TicketObserved, ticket_version};
 use domain::observation::{
     Dependency, PullRequestRecord, RepositoryObservation, Snapshot, TicketObservation,
@@ -14,13 +13,27 @@ use domain::observation::{
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{ChangeRequests, PullRequestState, Tickets};
 use domain::ports::{PortError, PortResult};
-use domain::repo::{ForgeId, RepoRef};
+use domain::repo::RepoRef;
 use domain::ticket::{DependencyStatus, Issue, TicketId, TicketState};
+use futures_util::future::join_all;
 use tracing::{debug, warn};
+use uuid::Uuid;
 
 /// How long the questions only the web UI needs answered may take in a pass, beyond the one
 /// under way: the next pass starts with those left, so that none waits for ever.
 const FOLLOW_UP: Duration = Duration::from_secs(10);
+
+/// How long a pass gives each forge connection to read its repositories, then its tickets: one whose
+/// forge hangs holds back the others no longer, and the next pass starts with what this one did not
+/// get to.
+const CONNECTION_TIME: Duration = Duration::from_secs(30);
+
+/// How many passes go by before what took the whole time of one takes its turn again: until then it
+/// comes after the others, with the time they leave.
+const SLOW_PASSES: u32 = 20;
+
+/// How many calls in a row may fail for want of an answer before a pass leaves the connection.
+const MAX_FAILURES: u32 = 3;
 
 /// The most text a ticket may hold, its body and the answers to its questions together: far more
 /// than people write, and little enough that no ticket fills the memory or the database.
@@ -58,16 +71,35 @@ pub trait Observations: Send + Sync {
     ) -> impl Future<Output = PortResult<()>> + Send;
 }
 
-/// Reads every managed repository of every project, and never decides anything.
-pub struct Puller<F, L, O> {
+/// A repository some workspace manages.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Managed {
+    pub repo: RepoRef,
+    pub workspace: Uuid,
+    /// The forge connection it is read through, which its forge counts the requests of.
+    pub connection: Uuid,
+}
+
+/// The repositories to read, which the workspaces' admins change at any time.
+#[cfg_attr(test, mockall::automock)]
+pub trait Holdings: Send + Sync {
+    fn managed(&self) -> impl Future<Output = PortResult<Vec<Managed>>> + Send;
+}
+
+/// Reads every repository a workspace manages, and never decides anything.
+pub struct Puller<F, L, O, H> {
     forge: F,
     events: L,
     observations: O,
-    repositories: Vec<RepoRef>,
+    holdings: H,
     follow_up: Duration,
     /// The first ticket the last pass had no time to ask about.
     left: Option<TicketId>,
     last_seen: BTreeMap<TicketId, TicketState>,
+    connection_time: Duration,
+    /// In which order each connection's repositories, and their tickets, are read.
+    repositories: BTreeMap<Uuid, Rotation<RepoRef>>,
+    tickets: BTreeMap<Uuid, Rotation<TicketId>>,
 }
 
 /// What one pass read: the scheduler's snapshot, and what [`Puller::keep`] needs beside it.
@@ -76,7 +108,136 @@ pub struct Pass {
     pub snapshot: Snapshot,
     /// Every tracked issue read, those left out of the snapshot as unreadable included.
     issues: Vec<(TicketId, String, Tracked)>,
-    rate_limited: BTreeSet<ForgeId>,
+    managed: BTreeMap<RepoRef, Managed>,
+    /// The connections whose forge answers no more in this pass.
+    silent: BTreeSet<Uuid>,
+}
+
+/// What a pass may still ask of a forge connection.
+struct Turn {
+    until: tokio::time::Instant,
+    failures: u32,
+    late: bool,
+    limited: bool,
+}
+
+impl Turn {
+    fn new(time: Duration) -> Self {
+        Self {
+            until: tokio::time::Instant::now() + time,
+            failures: 0,
+            late: false,
+            limited: false,
+        }
+    }
+
+    /// The turn for the next kind of questions, which a rate limit alone still ends.
+    fn renew(&mut self, time: Duration) {
+        *self = Self {
+            limited: self.limited,
+            ..Self::new(time)
+        };
+    }
+
+    /// The answer to `question`, or `None` without asking it once the turn is over.
+    async fn ask<T>(
+        &mut self,
+        question: impl AsyncFnOnce() -> PortResult<T>,
+    ) -> Option<PortResult<T>> {
+        if self.is_over() {
+            return None;
+        }
+        let Ok(answer) = tokio::time::timeout_at(self.until, question()).await else {
+            self.late = true;
+            return Some(Err(PortError::Transient(
+                "the forge did not answer in the time a pass gives it".into(),
+            )));
+        };
+        match &answer {
+            Err(PortError::RateLimited { .. }) => self.limited = true,
+            Err(PortError::Transient(_)) => self.failures += 1,
+            Ok(_) | Err(_) => self.failures = 0,
+        }
+        Some(answer)
+    }
+
+    fn is_over(&self) -> bool {
+        self.late || self.limited || self.failures >= MAX_FAILURES
+    }
+}
+
+fn silent_in(turns: &BTreeMap<Uuid, Turn>) -> BTreeSet<Uuid> {
+    let over = turns.iter().filter(|(_, turn)| turn.is_over());
+    over.map(|(connection, _)| *connection).collect()
+}
+
+/// The `items` of each connection, with its turn.
+fn by_connection<T>(
+    items: Vec<T>,
+    turns: &mut BTreeMap<Uuid, Turn>,
+    connection: impl Fn(&T) -> Uuid,
+) -> Vec<(Uuid, &mut Turn, Vec<T>)> {
+    let mut grouped: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    for item in items {
+        grouped.entry(connection(&item)).or_default().push(item);
+    }
+    turns
+        .iter_mut()
+        .filter_map(|(id, turn)| Some((*id, turn, grouped.remove(id)?)))
+        .collect()
+}
+
+/// The order in which the passes read what a connection holds, so that each is read in the end:
+/// what one pass did not read comes first in the next, which starts as it did otherwise.
+#[derive(Debug)]
+struct Rotation<K> {
+    start: Option<K>,
+    /// Whether the pass did not read something: `start` is the first of it.
+    short: bool,
+    /// What took the whole time of a pass, with the passes left before it takes its turn again.
+    slow: BTreeMap<K, u32>,
+}
+
+impl<K> Default for Rotation<K> {
+    fn default() -> Self {
+        Self {
+            start: None,
+            short: false,
+            slow: BTreeMap::new(),
+        }
+    }
+}
+
+impl<K: Ord + Clone> Rotation<K> {
+    /// Puts `items` in the order of a new pass.
+    fn arrange<T>(&mut self, items: &mut [T], key: impl Fn(&T) -> &K) {
+        self.slow.retain(|_, passes| {
+            *passes -= 1;
+            *passes > 0
+        });
+        items.sort_unstable_by(|a, b| key(a).cmp(key(b)));
+        if let Some(start) = &self.start {
+            let start = items.partition_point(|item| key(item) < start);
+            items.rotate_left(start);
+        }
+        items.sort_by_key(|item| self.slow.contains_key(key(item)));
+        self.start = items.first().map(|item| key(item).clone());
+        self.short = false;
+    }
+
+    /// Records that the pass ended without `item`, the first it was to read when `had_it_all`:
+    /// only then did it have all the time, and is it known to be slow.
+    fn missed(&mut self, item: &K, had_it_all: bool) {
+        if self.slow.contains_key(item) {
+            return;
+        }
+        if had_it_all {
+            self.slow.insert(item.clone(), SLOW_PASSES);
+        } else if !self.short {
+            self.start = Some(item.clone());
+            self.short = true;
+        }
+    }
 }
 
 struct RepositoryRead {
@@ -84,23 +245,26 @@ struct RepositoryRead {
     issues: Vec<Issue>,
 }
 
-impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> {
+impl<F, L, O, H> Puller<F, L, O, H>
+where
+    F: Tickets + ChangeRequests,
+    L: EventLog,
+    O: Observations,
+    H: Holdings,
+{
     #[must_use]
-    pub fn new(forge: F, events: L, observations: O, config: &OperatorConfig) -> Self {
-        let repositories = config
-            .projects
-            .iter()
-            .flat_map(|p| &p.repositories)
-            .map(RepositoryConfig::repo)
-            .collect();
+    pub fn new(forge: F, events: L, observations: O, holdings: H) -> Self {
         Self {
             forge,
             events,
             observations,
-            repositories,
+            holdings,
             follow_up: FOLLOW_UP,
             left: None,
             last_seen: BTreeMap::new(),
+            connection_time: CONNECTION_TIME,
+            repositories: BTreeMap::new(),
+            tickets: BTreeMap::new(),
         }
     }
 
@@ -127,7 +291,23 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
     /// One pass over the forges. A repository or a ticket that cannot be read is reported as
     /// such, never as gone.
     async fn pull(&mut self, now: jiff::Timestamp) -> Pass {
-        let (read, unreachable, rate_limited) = self.read_repositories().await;
+        let managed = match self.holdings.managed().await {
+            Ok(managed) => managed,
+            Err(error) => {
+                warn!(%error, "cannot read which repositories the workspaces manage, reading none");
+                Vec::new()
+            }
+        };
+        let mut turns = managed
+            .iter()
+            .map(|m| (m.connection, Turn::new(self.connection_time)))
+            .collect::<BTreeMap<_, _>>();
+        let (read, unreachable) = self.read_repositories(&managed, &mut turns).await;
+        let mut silent = silent_in(&turns);
+        for turn in turns.values_mut() {
+            turn.renew(self.connection_time);
+        }
+        let managed: BTreeMap<_, _> = managed.into_iter().map(|m| (m.repo.clone(), m)).collect();
         let tracked: BTreeSet<_> = read
             .iter()
             .flat_map(|r| &r.issues)
@@ -139,42 +319,43 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             .map(|i| (i.ticket.clone(), i.title.clone(), Tracked::from(i)))
             .collect();
 
-        let mut repositories = Vec::with_capacity(read.len());
-        for RepositoryRead { repo, issues } in read {
-            let mut tickets = Vec::with_capacity(issues.len());
-            let mut unreadable = Vec::new();
-            for issue in issues {
-                let ticket = issue.ticket.clone();
-                match self.observe(issue, &tracked).await {
-                    Ok(observation) if text_size(&observation) > MAX_TEXT => {
-                        warn!(%ticket, max = MAX_TEXT, "the ticket holds too much text, it waits until some is removed");
-                        unreadable.push(ticket);
-                    }
-                    Ok(observation) => tickets.push(observation),
-                    Err(error) => {
-                        warn!(%ticket, %error, "cannot read the ticket, it waits for the next pass");
-                        unreadable.push(ticket);
-                    }
-                }
+        let mut repositories: BTreeMap<_, _> = read
+            .iter()
+            .map(|r| {
+                let repository = RepositoryObservation {
+                    repo: r.repo.clone(),
+                    tickets: Vec::new(),
+                    unreadable: Vec::new(),
+                };
+                (r.repo.clone(), repository)
+            })
+            .collect();
+        let read = read.into_iter().flat_map(|r| r.issues).collect();
+        let observed = self.observe_all(read, &tracked, &managed, &mut turns).await;
+        for (ticket, observation) in observed {
+            let Some(repository) = repositories.get_mut(&ticket.repo) else {
+                continue;
+            };
+            match observation {
+                Some(observation) => repository.tickets.push(observation),
+                None => repository.unreadable.push(ticket),
             }
-            repositories.push(RepositoryObservation {
-                repo,
-                tickets,
-                unreadable,
-            });
         }
+
+        silent.append(&mut silent_in(&turns));
 
         let snapshot = Snapshot {
             taken_at: now,
             cause: Cause::start(),
-            repositories,
+            repositories: repositories.into_values().collect(),
             unreachable,
         };
         self.record(&snapshot).await;
         Pass {
             snapshot,
             issues,
-            rate_limited,
+            managed,
+            silent,
         }
     }
 
@@ -192,7 +373,8 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
         let Pass {
             snapshot,
             issues,
-            rate_limited,
+            managed,
+            silent,
         } = pass;
         let tickets: Vec<_> = issues.iter().map(|(ticket, ..)| ticket.clone()).collect();
         let mut known: BTreeMap<_, _> = self
@@ -204,7 +386,8 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             .collect();
         let mut asking = Asking {
             forge: &self.forge,
-            limited: rate_limited.clone(),
+            managed,
+            limited: silent.clone(),
             started: Instant::now(),
             follow_up: self.follow_up,
             left: None,
@@ -257,44 +440,134 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
             .await
     }
 
-    async fn read_repositories(&self) -> (Vec<RepositoryRead>, Vec<RepoRef>, BTreeSet<ForgeId>) {
-        let mut read = Vec::with_capacity(self.repositories.len());
-        let mut unreachable = Vec::new();
-        let mut rate_limited = BTreeSet::new();
-        for repo in &self.repositories {
-            if rate_limited.contains(&repo.forge) {
-                debug!(%repo, "skipped, its forge is rate limiting");
-                unreachable.push(repo.clone());
-                continue;
-            }
-            match self.forge.tracked_issues(repo).await {
-                Ok(issues) => {
-                    debug!(%repo, issues = issues.len(), "read");
-                    read.push(RepositoryRead {
-                        repo: repo.clone(),
-                        issues,
-                    });
-                }
-                Err(error) => {
-                    warn!(%repo, %error, "cannot read the repository");
-                    if matches!(error, PortError::RateLimited { .. }) {
-                        rate_limited.insert(repo.forge.clone());
+    /// Reads the repositories of every connection at once, those of one connection in turn.
+    async fn read_repositories(
+        &mut self,
+        managed: &[Managed],
+        turns: &mut BTreeMap<Uuid, Turn>,
+    ) -> (Vec<RepositoryRead>, Vec<RepoRef>) {
+        let forge = &self.forge;
+        let mut rotations = std::mem::take(&mut self.repositories);
+        let reads = by_connection(managed.iter().collect(), turns, |m| m.connection);
+        let reads = reads
+            .into_iter()
+            .map(|(connection, turn, repos)| {
+                let rotation = rotations.remove(&connection).unwrap_or_default();
+                (connection, turn, repos, rotation)
+            })
+            .map(async |(connection, turn, mut repos, mut rotation)| {
+                rotation.arrange(&mut repos, |m| &m.repo);
+                let mut read = Vec::with_capacity(repos.len());
+                let mut unreachable = Vec::new();
+                for (place, Managed { repo, .. }) in repos.into_iter().enumerate() {
+                    match turn.ask(async || forge.tracked_issues(repo).await).await {
+                        Some(Ok(issues)) => {
+                            debug!(%repo, issues = issues.len(), "read");
+                            read.push(RepositoryRead {
+                                repo: repo.clone(),
+                                issues,
+                            });
+                            continue;
+                        }
+                        Some(Err(error)) => {
+                            warn!(%repo, %error, "cannot read the repository");
+                            if turn.late {
+                                rotation.missed(repo, place == 0);
+                            }
+                        }
+                        None => {
+                            debug!(%repo, "skipped, its connection answers no more in this pass");
+                            rotation.missed(repo, false);
+                        }
                     }
                     unreachable.push(repo.clone());
                 }
-            }
+                (connection, read, unreachable, rotation)
+            })
+            .collect::<Vec<_>>();
+        let (mut read, mut unreachable) = (Vec::new(), Vec::new());
+        for (connection, some, missed, rotation) in join_all(reads).await {
+            read.extend(some);
+            unreachable.extend(missed);
+            self.repositories.insert(connection, rotation);
         }
-        (read, unreachable, rate_limited)
+        read.sort_unstable_by(|a, b| a.repo.cmp(&b.repo));
+        unreachable.sort_unstable();
+        (read, unreachable)
+    }
+
+    /// Observes the issues of every connection at once, those of one connection in turn. A ticket
+    /// that cannot be read comes without its observation.
+    async fn observe_all(
+        &mut self,
+        issues: Vec<Issue>,
+        tracked: &BTreeSet<TicketId>,
+        managed: &BTreeMap<RepoRef, Managed>,
+        turns: &mut BTreeMap<Uuid, Turn>,
+    ) -> BTreeMap<TicketId, Option<TicketObservation>> {
+        let mut rotations = std::mem::take(&mut self.tickets);
+        let this = &*self;
+        let issues = by_connection(issues, turns, |issue| {
+            managed[&issue.ticket.repo].connection
+        });
+        let observing = issues
+            .into_iter()
+            .map(|(connection, turn, issues)| {
+                let rotation = rotations.remove(&connection).unwrap_or_default();
+                (connection, turn, issues, rotation)
+            })
+            .map(async |(connection, turn, mut issues, mut rotation)| {
+                rotation.arrange(&mut issues, |issue| &issue.ticket);
+                let mut seen = Vec::with_capacity(issues.len());
+                for (place, issue) in issues.into_iter().enumerate() {
+                    let ticket = issue.ticket.clone();
+                    let observed = match turn.ask(async || this.observe(issue, tracked, managed).await).await {
+                        Some(Ok(observation)) if text_size(&observation) > MAX_TEXT => {
+                            warn!(%ticket, max = MAX_TEXT, "the ticket holds too much text, it waits until some is removed");
+                            None
+                        }
+                        Some(Ok(observation)) => Some(observation),
+                        Some(Err(error)) => {
+                            warn!(%ticket, %error, "cannot read the ticket, it waits for the next pass");
+                            if turn.late {
+                                rotation.missed(&ticket, place == 0);
+                            }
+                            None
+                        }
+                        None => {
+                            debug!(%ticket, "skipped, its connection answers no more in this pass");
+                            rotation.missed(&ticket, false);
+                            None
+                        }
+                    };
+                    seen.push((ticket, observed));
+                }
+                (connection, seen, rotation)
+            })
+            .collect::<Vec<_>>();
+        let mut observations = BTreeMap::new();
+        for (connection, seen, rotation) in join_all(observing).await {
+            observations.extend(seen);
+            rotations.insert(connection, rotation);
+        }
+        // One whose repositories could not be read this time keeps its place.
+        rotations.retain(|connection, _| turns.contains_key(connection));
+        self.tickets = rotations;
+        observations
     }
 
     async fn observe(
         &self,
         issue: Issue,
         tracked: &BTreeSet<TicketId>,
+        managed: &BTreeMap<RepoRef, Managed>,
     ) -> Result<TicketObservation, PortError> {
+        let workspace_of = |repo: &RepoRef| managed.get(repo).map(|m| m.workspace);
+        let workspace = workspace_of(&issue.ticket.repo);
         let mut dependencies = Vec::with_capacity(issue.depends_on.len());
         for target in &issue.depends_on {
-            dependencies.push(self.dependency(target, tracked).await?);
+            let shared = workspace_of(&target.repo) == workspace;
+            dependencies.push(self.dependency(target, shared, tracked).await?);
         }
         let comments = if issue.state == TicketState::WaitingUser {
             self.forge.comments(&issue.ticket, issue.ready_at).await?
@@ -324,13 +597,16 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
         Ok(observed)
     }
 
-    /// A tracked dependency is open by definition.
+    /// A tracked dependency is open by definition. So is one the ticket's workspace does not
+    /// manage, which `shared` tells: no credential of the workspace asks about it, and the
+    /// scheduler refuses it whatever its status.
     async fn dependency(
         &self,
         target: &TicketId,
+        shared: bool,
         tracked: &BTreeSet<TicketId>,
     ) -> Result<Dependency, PortError> {
-        if tracked.contains(target) {
+        if !shared || tracked.contains(target) {
             return Ok(Dependency {
                 ticket: target.clone(),
                 status: DependencyStatus::Open,
@@ -369,11 +645,12 @@ impl<F: Tickets + ChangeRequests, L: EventLog, O: Observations> Puller<F, L, O> 
     }
 }
 
-/// Asks a forge about one ticket at a time, until `follow_up` is spent, and leaves alone those
-/// that rate-limit. A question left unanswered keeps the earlier answer.
+/// Asks a forge about one ticket at a time, until `follow_up` is spent, and leaves alone the
+/// connections that are rate limited. A question left unanswered keeps the earlier answer.
 struct Asking<'a, F> {
     forge: &'a F,
-    limited: BTreeSet<ForgeId>,
+    managed: &'a BTreeMap<RepoRef, Managed>,
+    limited: BTreeSet<Uuid>,
     started: Instant,
     follow_up: Duration,
     left: Option<TicketId>,
@@ -414,7 +691,7 @@ impl<F: Tickets + ChangeRequests> Asking<'_, F> {
 
     /// The ticket's pull request, if it has one; `None` for no answer.
     async fn pull_request(&mut self, ticket: &TicketId) -> Option<Option<PullRequestRecord>> {
-        if self.limited.contains(&ticket.repo.forge) {
+        if self.is_limited(ticket) {
             return None;
         }
         match self.forge.pull_request(ticket).await {
@@ -427,7 +704,7 @@ impl<F: Tickets + ChangeRequests> Asking<'_, F> {
     }
 
     fn leaves(&mut self, ticket: &TicketId) -> bool {
-        if self.limited.contains(&ticket.repo.forge) {
+        if self.is_limited(ticket) {
             return true;
         }
         let late = self.started.elapsed() >= self.follow_up;
@@ -440,8 +717,15 @@ impl<F: Tickets + ChangeRequests> Asking<'_, F> {
     fn failed(&mut self, ticket: &TicketId, error: &PortError) {
         warn!(%ticket, %error, "cannot read the ticket for the web UI, its earlier record stays");
         if matches!(error, PortError::RateLimited { .. }) {
-            self.limited.insert(ticket.repo.forge.clone());
+            self.limited
+                .extend(self.managed.get(&ticket.repo).map(|m| m.connection));
         }
+    }
+
+    fn is_limited(&self, ticket: &TicketId) -> bool {
+        self.managed
+            .get(&ticket.repo)
+            .is_some_and(|m| self.limited.contains(&m.connection))
     }
 }
 
@@ -547,35 +831,42 @@ mod tests {
     }
 
     fn shop() -> RepoRef {
-        RepoRef::new("github", "acme/shop")
+        RepoRef::new("github.com", "acme/shop")
     }
 
     fn billing() -> RepoRef {
-        RepoRef::new("github", "acme/billing")
+        RepoRef::new("github.com", "acme/billing")
     }
 
     fn auth() -> RepoRef {
-        RepoRef::new("corp", "platform/auth")
+        RepoRef::new("gitlab.corp.example", "platform/auth")
     }
 
-    fn config() -> OperatorConfig {
-        serde_json::from_value(serde_json::json!({
-            "forges": {
-                "github": {"kind": "github", "app_id": 1, "private_key_file": "/k.pem"},
-                "corp": {"kind": "gitlab", "url": "https://gitlab.corp.example", "token_file": "/t"},
-            },
-            "projects": [{
-                "name": "shop",
-                "repositories": [
-                    {"forge": "github", "path": "acme/shop"},
-                    {"forge": "github", "path": "acme/billing"},
-                    {"forge": "corp", "path": "platform/auth"},
-                ],
-            }],
-            "state_dir": "/var/lib/fournil",
-            "database": {"url": "postgres://fournil@localhost/fournil"},
-        }))
-        .unwrap()
+    fn managed(repo: RepoRef, workspace: u128, connection: u128) -> Managed {
+        Managed {
+            repo,
+            workspace: Uuid::from_u128(workspace),
+            connection: Uuid::from_u128(connection),
+        }
+    }
+
+    fn holding(managed: Vec<Managed>) -> MockHoldings {
+        let mut holdings = MockHoldings::new();
+        holdings.expect_managed().returning(move || {
+            let managed = managed.clone();
+            Box::pin(async move { Ok(managed) })
+        });
+        holdings
+    }
+
+    /// One workspace that manages the shop and the billing through one connection, and the auth
+    /// through another.
+    fn holdings() -> MockHoldings {
+        holding(vec![
+            managed(shop(), 1, 1),
+            managed(billing(), 1, 1),
+            managed(auth(), 1, 2),
+        ])
     }
 
     fn now() -> jiff::Timestamp {
@@ -670,7 +961,7 @@ mod tests {
             .times(1)
             .in_sequence(&mut order)
             .returning(|_| Box::pin(async { Ok(()) }));
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pass().await;
 
@@ -685,7 +976,7 @@ mod tests {
             .returning(|| Box::pin(async { Err(unavailable()) }));
         let mut forge = MockForge::new();
         forge.expect_tracked_issues().never();
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pass().await;
 
@@ -743,7 +1034,7 @@ mod tests {
             issue(shop(), 1, TicketState::Ready),
             issue(auth(), 3, TicketState::Queued),
         ]);
-        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
         let snapshot = puller.pull(now()).await.snapshot;
 
@@ -752,7 +1043,7 @@ mod tests {
             .iter()
             .map(|r| (r.repo.clone(), r.tickets.len()))
             .collect();
-        assert_eq!(repos, [(shop(), 1), (billing(), 0), (auth(), 1)]);
+        assert_eq!(repos, [(billing(), 0), (shop(), 1), (auth(), 1)]);
         assert_eq!(snapshot.taken_at, now());
         assert_eq!(snapshot.unreachable, []);
     }
@@ -770,7 +1061,7 @@ mod tests {
                 }
             })
         });
-        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
         let snapshot = puller.pull(now()).await.snapshot;
 
@@ -780,23 +1071,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn skips_the_other_repositories_of_a_forge_that_rate_limits() {
+    async fn skips_the_other_repositories_of_a_rate_limited_connection() {
         let mut forge = MockForge::new();
         forge
             .expect_tracked_issues()
-            .with(eq(shop()))
+            .with(eq(billing()))
             .times(1)
             .returning(|_| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
-        forge.expect_tracked_issues().with(eq(billing())).never();
+        forge.expect_tracked_issues().with(eq(shop())).never();
         forge
             .expect_tracked_issues()
             .with(eq(auth()))
             .returning(|_| Box::pin(async { Ok(vec![]) }));
-        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
         let snapshot = puller.pull(now()).await.snapshot;
 
-        assert_eq!(snapshot.unreachable, [shop(), billing()]);
+        assert_eq!(snapshot.unreachable, [billing(), shop()]);
         assert!(snapshot.observed(&auth()));
     }
 
@@ -806,7 +1097,7 @@ mod tests {
         dependent.depends_on = vec![ticket(auth(), 3)];
         let mut forge = forge_with(vec![dependent, issue(auth(), 3, TicketState::Queued)]);
         forge.expect_dependency().never();
-        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
         let snapshot = puller.pull(now()).await.snapshot;
 
@@ -829,7 +1120,7 @@ mod tests {
             .expect_dependency()
             .with(eq(ticket(billing(), 9)))
             .returning(|_| Box::pin(async { Ok(DependencyStatus::Merged) }));
-        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
         let snapshot = puller.pull(now()).await.snapshot;
 
@@ -841,6 +1132,62 @@ mod tests {
                 status: DependencyStatus::Merged,
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn asks_no_forge_about_a_dependency_another_workspace_manages() {
+        let mut dependent = issue(shop(), 1, TicketState::Blocked);
+        dependent.depends_on = vec![ticket(auth(), 3), ticket(billing(), 9)];
+        let mut forge = forge_with(vec![dependent]);
+        forge.expect_dependency().never();
+        let holdings = holding(vec![managed(shop(), 1, 1), managed(auth(), 2, 2)]);
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings);
+
+        let snapshot = puller.pull(now()).await.snapshot;
+
+        let observed = snapshot.ticket(&ticket(shop(), 1)).unwrap();
+        let statuses: Vec<_> = observed.dependencies.iter().map(|d| d.status).collect();
+        assert_eq!(statuses, [DependencyStatus::Open, DependencyStatus::Open]);
+    }
+
+    #[tokio::test]
+    async fn reads_on_the_same_forge_through_a_connection_that_is_not_limited() {
+        let mut forge = MockForge::new();
+        forge
+            .expect_tracked_issues()
+            .with(eq(shop()))
+            .returning(|_| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
+        forge
+            .expect_tracked_issues()
+            .with(eq(billing()))
+            .returning(|_| Box::pin(async { Ok(vec![]) }));
+        let holdings = holding(vec![managed(shop(), 1, 1), managed(billing(), 2, 2)]);
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings);
+
+        let snapshot = puller.pull(now()).await.snapshot;
+
+        assert_eq!(snapshot.unreachable, [shop()]);
+        assert!(snapshot.observed(&billing()));
+    }
+
+    #[tokio::test]
+    async fn reads_at_each_pass_what_the_workspaces_manage_then() {
+        let mut holdings = MockHoldings::new();
+        let mut passes = vec![
+            vec![managed(shop(), 1, 1), managed(auth(), 1, 2)],
+            vec![managed(shop(), 1, 1)],
+        ];
+        holdings.expect_managed().returning(move || {
+            let managed = passes.remove(0);
+            Box::pin(async move { Ok(managed) })
+        });
+        let mut puller = Puller::new(forge_with(vec![]), quiet_log(), forgetful(), holdings);
+        puller.pull(now()).await;
+
+        let snapshot = puller.pull(now()).await.snapshot;
+
+        assert!(snapshot.observed(&shop()));
+        assert!(!snapshot.observed(&auth()));
     }
 
     #[tokio::test]
@@ -867,7 +1214,7 @@ mod tests {
                 let reply = returned.clone();
                 Box::pin(async move { Ok(vec![reply]) })
             });
-        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
         let snapshot = puller.pull(now()).await.snapshot;
 
@@ -989,7 +1336,7 @@ mod tests {
             let pr = pull_request(ticket);
             Box::pin(async move { Ok(Some(pr)) })
         });
-        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
         let snapshot = puller.pull(now()).await.snapshot;
 
@@ -1012,7 +1359,7 @@ mod tests {
         forge
             .expect_pull_request()
             .returning(|_| Box::pin(async { Err(unavailable()) }));
-        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
         let snapshot = puller.pull(now()).await.snapshot;
 
@@ -1027,7 +1374,7 @@ mod tests {
         let mut flooded = issue(shop(), 1, TicketState::Ready);
         flooded.body = "a".repeat(MAX_TEXT);
         let forge = forge_with(vec![flooded, issue(shop(), 2, TicketState::Ready)]);
-        let mut puller = Puller::new(forge, quiet_log(), forgetful(), &config());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
 
         let snapshot = puller.pull(now()).await.snapshot;
 
@@ -1053,7 +1400,7 @@ mod tests {
             .times(1)
             .returning(|_| Box::pin(async { Ok(EventId::generate()) }));
         let forge = forge_with(vec![issue(shop(), 1, TicketState::Ready)]);
-        let mut puller = Puller::new(forge, events, forgetful(), &config());
+        let mut puller = Puller::new(forge, events, forgetful(), holdings());
         puller.pull(now()).await;
 
         let snapshot = puller.pull(now()).await.snapshot;
@@ -1069,7 +1416,7 @@ mod tests {
             Box::pin(async move { Ok(Some(pr)) })
         });
         let (observations, kept) = knowing(vec![]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pull(now()).await;
         puller.keep(&pass).await;
@@ -1090,7 +1437,7 @@ mod tests {
             Box::pin(async move { Ok(Some(pr)) })
         });
         let (observations, kept) = knowing(vec![record(1, Some(TicketState::Merging))]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pull(now()).await;
         puller.keep(&pass).await;
@@ -1114,7 +1461,7 @@ mod tests {
             Box::pin(async move { Ok(Some(pr)) })
         });
         let (observations, kept) = knowing(vec![record(1, Some(TicketState::Ci))]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pull(now()).await;
         puller.keep(&pass).await;
@@ -1135,7 +1482,7 @@ mod tests {
         forge.expect_dependency().never();
         forge.expect_pull_request().never();
         let (observations, kept) = knowing(vec![record(1, Some(TicketState::Ci))]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pull(now()).await;
         puller.keep(&pass).await;
@@ -1152,7 +1499,7 @@ mod tests {
             .returning(|_| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
         forge.expect_pull_request().never();
         let (observations, kept) = knowing(vec![record(1, None), record(2, None)]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pull(now()).await;
         puller.keep(&pass).await;
@@ -1181,7 +1528,7 @@ mod tests {
         let mut settled = record(1, Some(TicketState::Running));
         settled.pull_request = None;
         let (observations, kept) = knowing(vec![settled]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pull(now()).await;
         puller.keep(&pass).await;
@@ -1207,7 +1554,7 @@ mod tests {
             .withf(|_, records, gone| records.is_empty() && *gone == [ticket(shop(), 1)])
             .times(1)
             .returning(|_, _, _| Box::pin(async { Ok(()) }));
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pull(now()).await;
         puller.keep(&pass).await;
@@ -1219,7 +1566,7 @@ mod tests {
         forge.expect_dependency().never();
         forge.expect_pull_request().never();
         let (observations, kept) = knowing(vec![record(1, None)]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
         puller.follow_up = Duration::ZERO;
 
         let pass = puller.pull(now()).await;
@@ -1240,7 +1587,7 @@ mod tests {
         let mut unanswered = record(1, None);
         unanswered.pull_request = None;
         let (observations, kept) = knowing(vec![unanswered.clone()]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
 
         let pass = puller.pull(now()).await;
         puller.keep(&pass).await;
@@ -1257,7 +1604,7 @@ mod tests {
             .times(1)
             .returning(|_| Box::pin(async { Err(PortError::RateLimited { retry_after: None }) }));
         let (observations, _) = knowing(vec![record(1, None), record(2, None)]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
         puller.left = Some(ticket(shop(), 2));
 
         let pass = puller.pull(now()).await;
@@ -1267,7 +1614,7 @@ mod tests {
     #[tokio::test]
     async fn remembers_the_first_ticket_it_had_no_time_for() {
         let (observations, _) = knowing(vec![record(1, None), record(2, None)]);
-        let mut puller = Puller::new(forge_with(vec![]), quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge_with(vec![]), quiet_log(), observations, holdings());
         puller.follow_up = Duration::ZERO;
 
         let pass = puller.pull(now()).await;
@@ -1288,12 +1635,190 @@ mod tests {
             .times(1)
             .returning(|_| Box::pin(async { Ok(None) }));
         let (observations, _) = knowing(vec![record(1, None), record(2, None)]);
-        let mut puller = Puller::new(forge, quiet_log(), observations, &config());
+        let mut puller = Puller::new(forge, quiet_log(), observations, holdings());
         puller.follow_up = Duration::from_millis(500);
 
         let pass = puller.pull(now()).await;
         puller.keep(&pass).await;
 
         assert_eq!(puller.left, Some(ticket(shop(), 2)));
+    }
+
+    /// A forge whose billing never answers.
+    fn forge_with_one_repository_hanging() -> MockForge {
+        let mut forge = MockForge::new();
+        forge.expect_tracked_issues().returning(|repo| {
+            let hangs = *repo == billing();
+            Box::pin(async move {
+                if hangs {
+                    std::future::pending::<()>().await;
+                }
+                Ok(vec![])
+            })
+        });
+        forge
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn leaves_a_connection_whose_forge_hangs_and_reads_the_others() {
+        let forge = forge_with_one_repository_hanging();
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
+        let started = tokio::time::Instant::now();
+
+        let snapshot = puller.pull(now()).await.snapshot;
+
+        assert_eq!(started.elapsed(), CONNECTION_TIME);
+        assert_eq!(snapshot.unreachable, [billing(), shop()]);
+        assert!(snapshot.observed(&auth()));
+    }
+
+    /// What each of four passes read, once `puller` had two to find out what is slow.
+    async fn read_in_four<T>(
+        mut puller: Puller<MockForge, MockEventLog, MockObservations, MockHoldings>,
+        read: impl Fn(&Snapshot) -> T,
+    ) -> Vec<T> {
+        puller.pull(now()).await;
+        puller.pull(now()).await;
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            seen.push(read(&puller.pull(now()).await.snapshot));
+        }
+        seen
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_the_repositories_beside_one_that_never_answers() {
+        let forge = forge_with_one_repository_hanging();
+        let puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
+
+        let read = read_in_four(puller, |s| s.observed(&shop())).await;
+
+        assert_eq!(read, [true; 4]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_every_repository_when_they_take_more_than_a_pass_together() {
+        let mut forge = MockForge::new();
+        forge.expect_tracked_issues().returning(|repo| {
+            let takes = if *repo == billing() { 21 } else { 5 };
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_secs(takes)).await;
+                Ok(vec![])
+            })
+        });
+        let repos = [shop(), billing(), auth()];
+        let holdings = holding(repos.clone().map(|repo| managed(repo, 1, 1)).into());
+        let puller = Puller::new(forge, quiet_log(), forgetful(), holdings);
+
+        let read = read_in_four(puller, |s| repos.clone().map(|repo| s.observed(&repo))).await;
+
+        for place in 0..3 {
+            assert!(read.iter().any(|read| read[place]), "{read:?}");
+        }
+    }
+
+    #[test]
+    fn gives_what_was_slow_its_turn_again_in_the_end() {
+        let mut rotation = Rotation::default();
+        rotation.missed(&1, true);
+
+        let firsts: Vec<_> = (0..=SLOW_PASSES)
+            .map(|_| {
+                let mut items = [1, 2];
+                rotation.arrange(&mut items, |item| item);
+                rotation.missed(&1, false);
+                items[0]
+            })
+            .collect();
+
+        assert_eq!(firsts.iter().position(|first| *first == 1), Some(20));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_the_tickets_beside_one_that_takes_all_the_time() {
+        let mut forge = forge_with(vec![
+            issue(shop(), 1, TicketState::WaitingUser),
+            issue(shop(), 2, TicketState::Ready),
+            issue(shop(), 3, TicketState::Ready),
+        ]);
+        forge.expect_comments().returning(|_, _| {
+            Box::pin(async {
+                std::future::pending::<()>().await;
+                Ok(vec![])
+            })
+        });
+        let puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
+
+        let read = read_in_four(puller, |s| s.tickets().count()).await;
+
+        assert_eq!(read, [2; 4]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reads_the_tickets_beside_three_repositories_that_fail() {
+        let healthy = RepoRef::new("github.com", "acme/z");
+        let mut forge = MockForge::new();
+        let answering = healthy.clone();
+        forge.expect_tracked_issues().returning(move |repo| {
+            let answer = if *repo == answering {
+                Ok(vec![issue(repo.clone(), 9, TicketState::Ready)])
+            } else {
+                Err(unavailable())
+            };
+            Box::pin(async move { answer })
+        });
+        let failing = ["acme/a", "acme/b", "acme/c"].map(|path| RepoRef::new("github.com", path));
+        let repos = failing.into_iter().chain([healthy]);
+        let holdings = holding(repos.map(|repo| managed(repo, 1, 1)).collect());
+        let puller = Puller::new(forge, quiet_log(), forgetful(), holdings);
+
+        let read = read_in_four(puller, |s| s.tickets().count()).await;
+
+        assert_eq!(read, [1; 4]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn gets_to_every_repository_of_a_connection_with_more_than_a_pass_reads() {
+        let mut forge = MockForge::new();
+        forge.expect_tracked_issues().returning(|repo| {
+            let issues = vec![issue(repo.clone(), 9, TicketState::Ready)];
+            Box::pin(async move {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                Ok(issues)
+            })
+        });
+        let repos =
+            (0..100).map(|n| managed(RepoRef::new("github.com", &format!("acme/r{n}")), 1, 1));
+        let holdings = holding(repos.collect());
+        let puller = Puller::new(forge, quiet_log(), forgetful(), holdings);
+
+        let read = read_in_four(puller, |s| {
+            s.tickets()
+                .map(|t| t.issue.ticket.clone())
+                .collect::<BTreeSet<_>>()
+        })
+        .await;
+
+        assert_eq!(
+            read.into_iter().flatten().collect::<BTreeSet<_>>().len(),
+            100
+        );
+    }
+
+    #[tokio::test]
+    async fn leaves_a_connection_after_three_failures_in_a_row() {
+        let mut forge = MockForge::new();
+        forge
+            .expect_tracked_issues()
+            .times(3)
+            .returning(|_| Box::pin(async { Err(unavailable()) }));
+        let repos =
+            (0..5).map(|n| managed(RepoRef::new("github.com", &format!("acme/r{n}")), 1, 1));
+        let holdings = holding(repos.collect());
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings);
+
+        let snapshot = puller.pull(now()).await.snapshot;
+
+        assert_eq!(snapshot.unreachable.len(), 5);
     }
 }

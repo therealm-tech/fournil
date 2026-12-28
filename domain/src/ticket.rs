@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::repo::{ForgeDirectory, RepoRef};
+use crate::repo::{ForgeKind, RepoRef, depends_on_line};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -28,6 +28,16 @@ impl TicketId {
     pub fn branch(&self) -> String {
         format!("fournil/{}", self.issue)
     }
+
+    /// The web page of its issue.
+    #[must_use]
+    pub fn web_url(&self) -> String {
+        let issues = match self.repo.forge.kind() {
+            ForgeKind::Github => "issues",
+            ForgeKind::Gitlab => "-/issues",
+        };
+        format!("{}/{issues}/{}", self.repo.web_url(), self.issue)
+    }
 }
 
 impl fmt::Display for TicketId {
@@ -46,11 +56,9 @@ impl FromStr for TicketId {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let parse = || {
             let (repo, issue) = s.rsplit_once('#')?;
-            let (forge, path) = repo.split_once(':')?;
-            let issue = IssueNumber(issue.parse().ok()?);
-            (!forge.is_empty() && !path.is_empty()).then(|| Self {
-                repo: RepoRef::new(forge, path),
-                issue,
+            Some(Self {
+                repo: repo.parse().ok()?,
+                issue: IssueNumber(issue.parse().ok()?),
             })
         };
         parse().ok_or_else(|| InvalidTicketId(s.to_owned()))
@@ -220,7 +228,7 @@ pub struct Issue {
     pub state_since: Option<jiff::Timestamp>,
     /// The `Depends-on:` entries of the body, merged with the forge's own dependency links.
     pub depends_on: Vec<TicketId>,
-    /// The `Depends-on:` entries that name no issue of a configured forge, as written.
+    /// The `Depends-on:` entries that name no issue, as written.
     pub unresolved_depends_on: Vec<String>,
     /// The `fournil::profile::<name>` labels the issue carries.
     #[serde(default)]
@@ -269,7 +277,7 @@ impl Issue {
     }
 }
 
-/// A ticket as the user's agent drafts it through `fournil mcp`.
+/// A ticket to open on its forge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketDraft {
     pub repo: RepoRef,
@@ -285,12 +293,10 @@ pub enum DraftError {
     NoTitle,
     #[error("the ticket has no acceptance criteria")]
     NoAcceptanceCriteria,
-    #[error("the dependency {0} is on no configured forge")]
-    UnknownForge(TicketId),
 }
 
 impl TicketDraft {
-    /// Checks the ticket format the MCP server enforces.
+    /// Checks the ticket format.
     ///
     /// # Errors
     ///
@@ -307,11 +313,8 @@ impl TicketDraft {
 
     /// The issue body: the description, the acceptance criteria as a checklist, then the
     /// `Depends-on:` line that [`crate::repo::parse_depends_on`] reads back.
-    ///
-    /// # Errors
-    ///
-    /// A dependency on a forge `forges` does not hold.
-    pub fn body(&self, forges: &ForgeDirectory) -> Result<String, DraftError> {
+    #[must_use]
+    pub fn body(&self) -> String {
         let mut body = format!("{}\n\n## Acceptance criteria\n\n", self.description.trim());
         for criterion in self
             .acceptance_criteria
@@ -322,22 +325,19 @@ impl TicketDraft {
             body.push_str(criterion.trim());
             body.push('\n');
         }
-        if let Some(line) = forges
-            .depends_on_line(&self.depends_on, &self.repo)
-            .map_err(DraftError::UnknownForge)?
-        {
+        if let Some(line) = depends_on_line(&self.depends_on, &self.repo) {
             body.push('\n');
             body.push_str(&line);
             body.push('\n');
         }
-        Ok(body)
+        body
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repo::{ForgeId, ForgeKind, parse_depends_on};
+    use crate::repo::parse_depends_on;
 
     fn ticket(forge: &str, path: &str, issue: u64) -> TicketId {
         TicketId {
@@ -348,29 +348,15 @@ mod tests {
 
     fn draft() -> TicketDraft {
         TicketDraft {
-            repo: RepoRef::new("github", "acme/shop"),
+            repo: RepoRef::new("github.com", "acme/shop"),
             title: "Add a cart".into(),
             description: "Users keep items for later.".into(),
             acceptance_criteria: vec!["an item added stays in the cart".into()],
             depends_on: vec![
-                ticket("github", "acme/shop", 12),
-                ticket("corp", "platform/auth", 3),
+                ticket("github.com", "acme/shop", 12),
+                ticket("gitlab.corp.example", "platform/auth", 3),
             ],
         }
-    }
-
-    fn forges() -> ForgeDirectory {
-        ForgeDirectory::default()
-            .with(
-                &ForgeId("github".into()),
-                ForgeKind::Github,
-                "https://github.com",
-            )
-            .with(
-                &ForgeId("corp".into()),
-                ForgeKind::Gitlab,
-                "https://gitlab.corp.example",
-            )
     }
 
     #[test]
@@ -449,7 +435,7 @@ mod tests {
 
     #[test]
     fn a_tickets_branch_is_fournil_slash_issue() {
-        let ticket = ticket("github", "acme/shop", 42);
+        let ticket = ticket("github.com", "acme/shop", 42);
 
         let branch = ticket.branch();
 
@@ -458,11 +444,11 @@ mod tests {
 
     #[test]
     fn a_ticket_displays_its_forge_repository_and_issue() {
-        let ticket = ticket("corp", "platform/auth", 3);
+        let ticket = ticket("gitlab.corp.example", "platform/auth", 3);
 
         let shown = ticket.to_string();
 
-        assert_eq!(shown, "corp:platform/auth#3");
+        assert_eq!(shown, "gitlab.corp.example:platform/auth#3");
     }
 
     #[test]
@@ -500,28 +486,13 @@ mod tests {
     fn a_rendered_draft_lists_its_criteria_and_dependencies_across_forges() {
         let draft = draft();
 
-        let body = draft.body(&forges()).unwrap();
+        let body = draft.body();
 
         assert!(body.contains("- [ ] an item added stays in the cart\n"));
         let targets: Vec<_> = parse_depends_on(&body)
             .iter()
-            .filter_map(|d| forges().resolve(d, &draft.repo))
+            .filter_map(|d| d.resolve(&draft.repo))
             .collect();
         assert_eq!(targets, draft.depends_on);
-    }
-
-    #[test]
-    fn refuses_to_render_a_dependency_on_an_unknown_forge() {
-        let draft = TicketDraft {
-            depends_on: vec![ticket("elsewhere", "x/y", 1)],
-            ..draft()
-        };
-
-        let body = draft.body(&forges());
-
-        assert_eq!(
-            body,
-            Err(DraftError::UnknownForge(ticket("elsewhere", "x/y", 1)))
-        );
     }
 }

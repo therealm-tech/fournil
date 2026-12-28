@@ -268,7 +268,6 @@ pub async fn serve(
         listen = %args.listen,
         public_url,
         allowed_origins = origins.len(),
-        projects = state.config().projects.len(),
         events = state.index().events().len(),
         "serving the UI"
     );

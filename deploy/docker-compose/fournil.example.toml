@@ -1,6 +1,6 @@
 # The configuration of the Docker Compose mode, which the reference lists key by key:
 # https://therealm-tech.github.io/fournil/reference/configuration/
-# Copy it to fournil.toml, then set the forges and the projects.
+# Copy it to fournil.toml, then set the super admin's email.
 state_dir = "/var/lib/fournil"
 
 # The owner, which only `fournil migrate` connects as, then the role of each component
@@ -17,18 +17,6 @@ password_file = "/run/secrets/postgres-ui-password"
 
 [database.roles.gateway]
 password_file = "/run/secrets/postgres-gateway-password"
-
-[forges.github]
-kind = "github"
-app_id = 123456
-private_key_file = "/run/secrets/github-app.pem"
-
-[[projects]]
-name = "shop"
-
-[[projects.repositories]]
-forge = "github"
-path = "acme/shop"
 
 [model_providers]
 public_key_file = "/run/secrets/model-credentials.pub"

@@ -1,12 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-
-use crate::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoPattern, RepoRef};
 
 /// What fournil may do, set by the operator and out of reach of any repository. Credentials
 /// are files, never values.
@@ -14,8 +11,6 @@ use crate::repo::{ForgeDirectory, ForgeId, ForgeKind, RepoPattern, RepoRef};
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct OperatorConfig {
-    pub forges: BTreeMap<ForgeId, ForgeConfig>,
-    pub projects: Vec<ProjectConfig>,
     #[serde(default)]
     pub engines: Engines,
     #[serde(default)]
@@ -162,221 +157,14 @@ fn is_role_name(name: &str) -> bool {
         && name.len() <= 63
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ForgeConfig {
-    Github {
-        #[serde(default = "github_url")]
-        url: String,
-        #[serde(default = "github_api_url")]
-        api_url: String,
-        app_id: u64,
-        private_key_file: PathBuf,
-    },
-    Gitlab {
-        url: String,
-        token_file: PathBuf,
-    },
-}
-
-fn github_url() -> String {
-    "https://github.com".to_owned()
-}
-
-fn github_api_url() -> String {
-    "https://api.github.com".to_owned()
-}
-
-impl ForgeConfig {
-    #[must_use]
-    pub fn kind(&self) -> ForgeKind {
-        match self {
-            Self::Github { .. } => ForgeKind::Github,
-            Self::Gitlab { .. } => ForgeKind::Gitlab,
-        }
-    }
-
-    /// Where the forge serves its web pages, issue URLs included.
-    #[must_use]
-    pub fn web_url(&self) -> &str {
-        match self {
-            Self::Github { url, .. } | Self::Gitlab { url, .. } => url,
-        }
-    }
-}
-
-/// Repositories fournil manages together, and the repositories their agents may read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct ProjectConfig {
-    pub name: String,
-    pub repositories: Vec<RepositoryConfig>,
-    /// Repositories mirrored read-only for the agents, never worked on: listed, or by pattern
-    /// over what the operator's credential sees.
-    #[serde(default)]
-    pub context: Vec<RepoPattern>,
-    /// Whether the author runs of the project share facts through the broker.
-    #[serde(default)]
-    pub broker: bool,
-}
-
-impl ProjectConfig {
-    /// Whether fournil works on `repo` in this project: the only place a dependency may point.
-    #[must_use]
-    pub fn manages(&self, repo: &RepoRef) -> bool {
-        self.repositories.iter().any(|r| r.repo() == *repo)
-    }
-
-    /// Whether an agent of this project reads `repo`: a managed repository or its context.
-    #[must_use]
-    pub fn reads(&self, repo: &RepoRef) -> bool {
-        self.manages(repo) || self.context.iter().any(|p| p.matches(repo))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct RepositoryConfig {
-    pub forge: ForgeId,
-    pub path: String,
-    /// How many tickets of the repository run at once.
-    #[serde(default = "one")]
-    pub concurrency: NonZeroU32,
-    #[serde(default)]
-    pub auto_merge: bool,
-    /// When set, only the issues of these accounts become tickets.
-    #[serde(default)]
-    pub allowed_authors: Option<Vec<String>>,
-    /// Globs on top of [`DEFAULT_SENSITIVE_PATHS`].
-    #[serde(default)]
-    pub sensitive_paths: Vec<String>,
-    /// Above this many changed lines, auto-merge is off for the pull request.
-    #[serde(default = "max_diff_lines")]
-    pub max_diff_lines: u32,
-}
-
-/// The paths through which an agent could widen its own power or get around the gates.
-/// Touching one turns auto-merge off for the pull request.
-pub const DEFAULT_SENSITIVE_PATHS: &[&str] = &[
-    ".github/workflows/**",
-    ".github/actions/**",
-    ".gitlab-ci.yml",
-    ".gitlab/ci/**",
-    "**/CODEOWNERS",
-    "**/Cargo.toml",
-    "**/Cargo.lock",
-    "**/package.json",
-    "**/package-lock.json",
-    "**/pnpm-lock.yaml",
-    "**/yarn.lock",
-    "**/pyproject.toml",
-    "**/uv.lock",
-    "**/requirements*.txt",
-    "**/go.mod",
-    "**/go.sum",
-    "**/.claude/**",
-    "**/CLAUDE.md",
-    "**/.agents/**",
-    "**/.pi/**",
-    "**/AGENTS.md",
-    "mise.toml",
-    "mise.lock",
-];
-
-impl RepositoryConfig {
-    #[must_use]
-    pub fn repo(&self) -> RepoRef {
-        RepoRef {
-            forge: self.forge.clone(),
-            path: self.path.clone(),
-        }
-    }
-
-    pub fn sensitive_paths(&self) -> impl Iterator<Item = &str> {
-        DEFAULT_SENSITIVE_PATHS
-            .iter()
-            .copied()
-            .chain(self.sensitive_paths.iter().map(String::as_str))
-    }
-
-    /// The changed `files` that match one of the repository's sensitive paths.
-    pub fn sensitive_files<'a>(&self, files: &'a [String]) -> Vec<&'a str> {
-        files
-            .iter()
-            .map(String::as_str)
-            .filter(|file| self.sensitive_paths().any(|glob| glob_matches(glob, file)))
-            .collect()
-    }
-}
-
-/// `**` stands for any number of directories, none included, and `*` for any part of a name.
-/// A trailing `/**` matches what is inside the directory, not a file of that name.
-fn glob_matches(glob: &str, path: &str) -> bool {
-    let glob: Vec<_> = glob.split('/').collect();
-    let path: Vec<_> = path.split('/').collect();
-    segments_match(&glob, &path)
-}
-
-fn segments_match(glob: &[&str], path: &[&str]) -> bool {
-    match (glob.split_first(), path.split_first()) {
-        (None, None) => true,
-        (Some((&"**", [])), _) => !path.is_empty(),
-        (Some((&"**", rest)), _) => {
-            segments_match(rest, path) || (!path.is_empty() && segments_match(glob, &path[1..]))
-        }
-        (Some((pattern, glob_rest)), Some((name, path_rest))) => {
-            name_matches(pattern.as_bytes(), name.as_bytes())
-                && segments_match(glob_rest, path_rest)
-        }
-        _ => false,
-    }
-}
-
-fn name_matches(pattern: &[u8], name: &[u8]) -> bool {
-    match pattern.split_first() {
-        None => name.is_empty(),
-        Some((b'*', rest)) => (0..=name.len()).any(|skip| name_matches(rest, &name[skip..])),
-        Some((c, rest)) => name.first() == Some(c) && name_matches(rest, &name[1..]),
-    }
-}
-
-fn one() -> NonZeroU32 {
-    NonZeroU32::MIN
-}
-
-fn max_diff_lines() -> u32 {
-    1000
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
-    #[error("{0} names the forge `{1}`, which `forges` does not define")]
-    UnknownForge(String, ForgeId),
-    #[error("the project `{0}` is defined twice")]
-    DuplicateProject(String),
-    #[error("the project `{0}` has no repository")]
-    EmptyProject(String),
-    #[error("{0} belongs to more than one project")]
-    SharedRepository(RepoRef),
     #[error("the login provider `{0}` is defined twice")]
     DuplicateLoginProvider(String),
     #[error("the login provider `{id}`: {reason}")]
     LoginProvider { id: String, reason: &'static str },
     #[error("`{0}` in `auth.email_allowlist` is neither an email address nor `@` and a domain")]
     EmailPattern(String),
-    #[error(
-        "the project `{0}` turns the broker on, and the runs cannot reach it: set the runner's \
-         `broker`, `runner.kubernetes.broker` or `runner.docker.broker`"
-    )]
-    UnreachableBroker(String),
-    #[error(
-        "`runner.kubernetes.broker` needs fournil in the cluster, where a NetworkPolicy guards \
-         it: drop `runner.kubernetes.kubeconfig`"
-    )]
-    BrokerOutsideTheCluster,
     #[error("`{0}` in `allowed_hosts` is not `host` or `host:port`, with at most a leading `*.`")]
     AllowedHost(String),
     #[error("`runner.kubernetes` and `runner.docker` are both set: pick one runner")]
@@ -396,85 +184,21 @@ pub enum ConfigError {
 }
 
 impl OperatorConfig {
-    /// Checks what serde cannot: every forge named exists, and every repository belongs to
-    /// one project only.
+    /// Checks what serde cannot.
     ///
     /// # Errors
     ///
     /// The first inconsistency found.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let mut names = BTreeSet::new();
-        let mut repos = BTreeSet::new();
-        for project in &self.projects {
-            if !names.insert(project.name.as_str()) {
-                return Err(ConfigError::DuplicateProject(project.name.clone()));
-            }
-            if project.repositories.is_empty() {
-                return Err(ConfigError::EmptyProject(project.name.clone()));
-            }
-            for repo in &project.repositories {
-                self.check_forge(&repo.forge, || repo.repo().to_string())?;
-                if !repos.insert(repo.repo()) {
-                    return Err(ConfigError::SharedRepository(repo.repo()));
-                }
-            }
-            for pattern in &project.context {
-                self.check_forge(&pattern.forge, || {
-                    format!("the context of `{}`", project.name)
-                })?;
-            }
-            if project.broker && !self.runner.reaches_broker() {
-                return Err(ConfigError::UnreachableBroker(project.name.clone()));
-            }
-        }
         if self.runner.kubernetes.is_some() && self.runner.docker.is_some() {
             return Err(ConfigError::TwoRunners);
         }
         if let Some(docker) = &self.runner.docker {
             docker.validate()?;
         }
-        if self
-            .runner
-            .kubernetes
-            .as_ref()
-            .is_some_and(|k| k.broker.is_some() && k.kubeconfig.is_some())
-        {
-            return Err(ConfigError::BrokerOutsideTheCluster);
-        }
         self.database.validate()?;
         self.allowed_hosts.validate()?;
         self.auth.validate()
-    }
-
-    fn check_forge(&self, forge: &ForgeId, what: impl Fn() -> String) -> Result<(), ConfigError> {
-        if self.forges.contains_key(forge) {
-            Ok(())
-        } else {
-            Err(ConfigError::UnknownForge(what(), forge.clone()))
-        }
-    }
-
-    /// The project that manages `repo`.
-    #[must_use]
-    pub fn project_of(&self, repo: &RepoRef) -> Option<&ProjectConfig> {
-        self.projects.iter().find(|p| p.manages(repo))
-    }
-
-    #[must_use]
-    pub fn repository(&self, repo: &RepoRef) -> Option<&RepositoryConfig> {
-        self.projects
-            .iter()
-            .flat_map(|p| &p.repositories)
-            .find(|r| r.repo() == *repo)
-    }
-
-    #[must_use]
-    pub fn forge_directory(&self) -> ForgeDirectory {
-        self.forges
-            .iter()
-            .fold(ForgeDirectory::default(), |directory, (id, forge)| {
-                directory.with(id, forge.kind(), forge.web_url())
-            })
     }
 }
 
@@ -527,13 +251,8 @@ impl RunnerConfig {
     /// Where the broker listens for the runs, when they run apart from fournil's host.
     #[must_use]
     pub fn broker(&self) -> Option<&Endpoint> {
-        let kubernetes = self.kubernetes.as_ref().and_then(|k| k.broker.as_ref());
-        kubernetes.or_else(|| self.docker.as_ref().and_then(|d| d.broker.as_ref()))
-    }
-
-    /// Whether the runs reach a broker on fournil's loopback, or where the runner says.
-    fn reaches_broker(&self) -> bool {
-        (self.kubernetes.is_none() && self.docker.is_none()) || self.broker().is_some()
+        let kubernetes = self.kubernetes.as_ref().map(|k| &k.broker);
+        kubernetes.or_else(|| self.docker.as_ref().map(|d| &d.broker))
     }
 }
 
@@ -603,15 +322,11 @@ fn pi_program() -> PathBuf {
     PathBuf::from("pi")
 }
 
-/// The cluster the runs' pods start in.
+/// The cluster the runs' pods start in, which fournil runs in too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct KubernetesConfig {
-    /// The cluster's kubeconfig, its current context used; the cluster fournil runs in when
-    /// unset.
-    #[serde(default)]
-    pub kubeconfig: Option<PathBuf>,
     /// The namespace of the run pods, which holds nothing else.
     #[serde(default = "runs_namespace")]
     pub namespace: String,
@@ -636,10 +351,8 @@ pub struct KubernetesConfig {
     #[serde(default = "pod_deadline", with = "humantime_serde")]
     #[cfg_attr(test, schemars(with = "String"))]
     pub deadline: Duration,
-    /// Where the broker listens for the run pods, when a project turns it on. fournil must run
-    /// in the cluster, where a `NetworkPolicy` admits the run pods alone to it.
-    #[serde(default)]
-    pub broker: Option<Endpoint>,
+    /// Where the broker listens for the run pods: a `NetworkPolicy` admits them alone to it.
+    pub broker: Endpoint,
     /// The `fournil gateway` the run pods reach their model through.
     pub gateway: GatewayService,
 }
@@ -704,10 +417,9 @@ pub struct DockerConfig {
     #[serde(default = "pod_deadline", with = "humantime_serde")]
     #[cfg_attr(test, schemars(with = "String"))]
     pub deadline: Duration,
-    /// Where the broker listens for the run containers, when a project turns it on: an
-    /// address of the host on the runs' network, which its firewall lets them reach.
-    #[serde(default)]
-    pub broker: Option<Endpoint>,
+    /// Where the broker listens for the run containers: an address of the host on the runs'
+    /// network, which its firewall lets them reach.
+    pub broker: Endpoint,
     /// Where the model gateway listens for the run containers: an address of the host on the
     /// runs' network, which its firewall lets them reach.
     pub gateway: Endpoint,
@@ -1186,89 +898,66 @@ mod reference;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repo::DependencyRef;
-    use crate::ticket::{IssueNumber, TicketId};
 
     fn minimal() -> serde_json::Value {
         serde_json::json!({
-            "forges": {
-                "github": {"kind": "github", "app_id": 1234, "private_key_file": "/run/secrets/app.pem"},
-            },
-            "projects": [{"name": "shop", "repositories": [{"forge": "github", "path": "acme/shop"}]}],
             "state_dir": "/var/lib/fournil",
             "database": {"url": "postgres://fournil@localhost/fournil"},
         })
     }
 
-    fn two_forges() -> OperatorConfig {
+    fn in_pods() -> serde_json::Value {
         let mut json = minimal();
-        json["forges"]["corp"] = serde_json::json!(
-            {"kind": "gitlab", "url": "https://gitlab.corp.example", "token_file": "/run/secrets/gitlab"}
-        );
-        json["projects"] = serde_json::json!([
-            {
-                "name": "shop",
-                "repositories": [
-                    {"forge": "github", "path": "acme/shop"},
-                    {"forge": "corp", "path": "platform/auth"},
-                ],
-                "context": [{"forge": "corp", "path": "platform/libs/**"}],
-            },
-            {"name": "blog", "repositories": [{"forge": "github", "path": "acme/blog"}]},
-        ]);
-        serde_json::from_value(json).unwrap()
-    }
-
-    fn in_pods(broker: Option<serde_json::Value>) -> OperatorConfig {
-        let mut json = minimal();
-        json["projects"][0]["broker"] = serde_json::json!(true);
         json["runner"] = serde_json::json!({
             "kubernetes": {
                 "image": "registry.example/fournil-run:1",
+                "broker": {
+                    "listen": "0.0.0.0:7070",
+                    "url": "http://fournil-broker.fournil.svc:7070",
+                },
                 "gateway": {
                     "url": "http://fournil-gateway.fournil.svc:7080",
                     "public_key_file": "/run/secrets/fournil-gateway.pub",
                 },
             },
         });
-        if let Some(broker) = broker {
-            json["runner"]["kubernetes"]["broker"] = broker;
+        json
+    }
+
+    #[test]
+    fn serves_the_broker_where_the_run_pods_reach_it() {
+        let config: OperatorConfig = serde_json::from_value(in_pods()).unwrap();
+
+        let broker = config.runner.broker().map(|b| b.url.as_str());
+
+        assert_eq!(broker, Some("http://fournil-broker.fournil.svc:7070"));
+    }
+
+    #[test]
+    fn serves_the_broker_where_the_run_containers_reach_it() {
+        let config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
+
+        let broker = config.runner.broker().map(|b| b.url.as_str());
+
+        assert_eq!(broker, Some("http://172.30.0.1:7070"));
+    }
+
+    #[test]
+    fn refuses_run_pods_without_a_broker_or_a_gateway() {
+        for server in ["broker", "gateway"] {
+            let mut json = in_pods();
+            json["runner"]["kubernetes"]
+                .as_object_mut()
+                .unwrap()
+                .remove(server);
+
+            let result = serde_json::from_value::<OperatorConfig>(json);
+
+            assert!(
+                result.is_err_and(|e| e.to_string().contains(server)),
+                "a Kubernetes runner without a {server}"
+            );
         }
-        serde_json::from_value(json).unwrap()
-    }
-
-    #[test]
-    fn refuses_a_broker_the_run_pods_cannot_reach() {
-        let config = in_pods(None);
-
-        let result = config.validate();
-
-        assert!(matches!(result, Err(ConfigError::UnreachableBroker(p)) if p == "shop"));
-    }
-
-    #[test]
-    fn accepts_a_broker_on_the_pod_network() {
-        let config = in_pods(Some(serde_json::json!({
-            "listen": "0.0.0.0:7070",
-            "url": "http://fournil-broker.fournil.svc:7070",
-        })));
-
-        let result = config.validate();
-
-        assert!(result.is_ok(), "{result:?}");
-    }
-
-    #[test]
-    fn refuses_a_broker_fournil_serves_from_outside_the_cluster() {
-        let mut config = in_pods(Some(serde_json::json!({
-            "listen": "0.0.0.0:7070",
-            "url": "http://192.0.2.1:7070",
-        })));
-        config.runner.kubernetes.as_mut().unwrap().kubeconfig = Some("/etc/kubeconfig".into());
-
-        let result = config.validate();
-
-        assert!(matches!(result, Err(ConfigError::BrokerOutsideTheCluster)));
     }
 
     fn in_containers(docker: &serde_json::Value) -> OperatorConfig {
@@ -1277,22 +966,35 @@ mod tests {
             "listen": "172.30.0.1:7080",
             "url": "http://172.30.0.1:7080",
         });
+        docker["broker"] = serde_json::json!({
+            "listen": "172.30.0.1:7070",
+            "url": "http://172.30.0.1:7070",
+        });
         let mut json = minimal();
         json["runner"] = serde_json::json!({ "docker": docker });
         serde_json::from_value(json).unwrap()
     }
 
     #[test]
-    fn refuses_run_containers_without_a_gateway() {
-        let mut json = minimal();
-        json["runner"] = serde_json::json!({"docker": {"image": "fournil-run:1"}});
+    fn refuses_run_containers_without_a_broker_or_a_gateway() {
+        for server in ["broker", "gateway"] {
+            let mut docker = serde_json::json!({"image": "fournil-run:1"});
+            for other in ["broker", "gateway"].iter().filter(|s| **s != server) {
+                docker[other] = serde_json::json!({
+                    "listen": "172.30.0.1:7070",
+                    "url": "http://172.30.0.1:7070",
+                });
+            }
+            let mut json = minimal();
+            json["runner"] = serde_json::json!({ "docker": docker });
 
-        let result = serde_json::from_value::<OperatorConfig>(json);
+            let result = serde_json::from_value::<OperatorConfig>(json);
 
-        assert!(
-            result.is_err_and(|e| e.to_string().contains("gateway")),
-            "a Docker runner without a gateway"
-        );
+            assert!(
+                result.is_err_and(|e| e.to_string().contains(server)),
+                "a Docker runner without a {server}"
+            );
+        }
     }
 
     #[test]
@@ -1338,7 +1040,10 @@ mod tests {
     #[test]
     fn refuses_two_isolated_runners() {
         let mut config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
-        config.runner.kubernetes = in_pods(None).runner.kubernetes;
+        config.runner.kubernetes = serde_json::from_value::<OperatorConfig>(in_pods())
+            .unwrap()
+            .runner
+            .kubernetes;
 
         let result = config.validate();
 
@@ -1358,42 +1063,14 @@ mod tests {
     }
 
     #[test]
-    fn refuses_a_broker_the_run_containers_cannot_reach() {
-        let mut config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
-        config.projects[0].broker = true;
-
-        let result = config.validate();
-
-        assert!(
-            matches!(result, Err(ConfigError::UnreachableBroker(_))),
-            "{result:?}"
-        );
-    }
-
-    #[test]
     fn starts_the_run_pods_in_their_own_namespace_by_default() {
-        let config = in_pods(None);
+        let config: OperatorConfig = serde_json::from_value(in_pods()).unwrap();
 
         let kubernetes = config.runner.kubernetes.unwrap();
 
         assert_eq!(
             (kubernetes.namespace.as_str(), kubernetes.start_timeout),
             ("fournil-runs", Duration::from_mins(5))
-        );
-    }
-
-    #[test]
-    fn refuses_run_pods_without_a_gateway() {
-        let mut json = minimal();
-        json["runner"] = serde_json::json!({
-            "kubernetes": {"image": "registry.example/fournil-run:1"},
-        });
-
-        let result = serde_json::from_value::<OperatorConfig>(json);
-
-        assert!(
-            result.is_err_and(|e| e.to_string().contains("gateway")),
-            "a Kubernetes runner without a gateway"
         );
     }
 
@@ -1604,22 +1281,8 @@ mod tests {
 
         let config: OperatorConfig = serde_json::from_value(json).unwrap();
 
-        let repo = &config.projects[0].repositories[0];
-        assert_eq!(repo.concurrency, NonZeroU32::MIN);
-        assert!(!repo.auto_merge);
-        assert_eq!(repo.allowed_authors, None);
-        assert_eq!(config.projects[0].context, []);
         assert_eq!(config.timing, Timing::default());
         assert_eq!(config.engines.pi.pass_env, Vec::<String>::new());
-        assert_eq!(
-            config.forges[&ForgeId("github".into())],
-            ForgeConfig::Github {
-                url: "https://github.com".into(),
-                api_url: "https://api.github.com".into(),
-                app_id: 1234,
-                private_key_file: "/run/secrets/app.pem".into(),
-            }
-        );
     }
 
     #[test]
@@ -1645,174 +1308,6 @@ mod tests {
         let config = serde_json::from_value::<OperatorConfig>(json);
 
         assert!(config.is_err());
-    }
-
-    #[test]
-    fn adds_the_repositorys_sensitive_paths_to_the_defaults() {
-        let mut json = minimal();
-        json["projects"][0]["repositories"][0]["sensitive_paths"] = serde_json::json!(["infra/**"]);
-        let config: OperatorConfig = serde_json::from_value(json).unwrap();
-
-        let paths: Vec<_> = config.projects[0].repositories[0]
-            .sensitive_paths()
-            .collect();
-
-        assert_eq!(paths.len(), DEFAULT_SENSITIVE_PATHS.len() + 1);
-        assert!(paths.contains(&"infra/**"));
-        assert!(paths.contains(&"**/CLAUDE.md"));
-    }
-
-    #[test]
-    fn finds_the_changed_files_on_a_sensitive_path() {
-        let mut json = minimal();
-        json["projects"][0]["repositories"][0]["sensitive_paths"] = serde_json::json!(["infra/**"]);
-        let config: OperatorConfig = serde_json::from_value(json).unwrap();
-        let files: Vec<String> = [
-            "mise.toml",
-            ".github/workflows/ci.yaml",
-            "CLAUDE.md",
-            "docs/CLAUDE.md",
-            "crates/core/Cargo.toml",
-            "requirements-dev.txt",
-            "infra/dns/main.tf",
-            "src/main.rs",
-            "mise.toml.bak",
-            "infra",
-            ".github/dependabot.yml",
-        ]
-        .map(String::from)
-        .to_vec();
-
-        let sensitive = config.projects[0].repositories[0].sensitive_files(&files);
-
-        assert_eq!(sensitive, &files[..7]);
-    }
-
-    #[test]
-    fn guards_every_file_the_engine_reads_instructions_from() {
-        let config: OperatorConfig = serde_json::from_value(minimal()).unwrap();
-        let files: Vec<String> = [
-            ".agents/skills/release/SKILL.md",
-            ".pi/settings.json",
-            ".pi/extensions/gate.ts",
-            "AGENTS.md",
-            "web/AGENTS.md",
-        ]
-        .map(String::from)
-        .to_vec();
-
-        let sensitive = config.projects[0].repositories[0].sensitive_files(&files);
-
-        assert_eq!(sensitive, files);
-    }
-
-    #[test]
-    fn accepts_projects_spread_over_several_forges() {
-        let config = two_forges();
-
-        let result = config.validate();
-
-        assert_eq!(result, Ok(()));
-    }
-
-    #[test]
-    fn refuses_a_repository_or_a_context_on_an_undefined_forge() {
-        let mut on_repo = two_forges();
-        on_repo.projects[1].repositories[0].forge = ForgeId("gitea".into());
-        let mut on_context = two_forges();
-        on_context.projects[0].context[0].forge = ForgeId("gitea".into());
-
-        let results = [on_repo.validate(), on_context.validate()];
-
-        assert_eq!(
-            results,
-            [
-                Err(ConfigError::UnknownForge(
-                    "gitea:acme/blog".into(),
-                    ForgeId("gitea".into())
-                )),
-                Err(ConfigError::UnknownForge(
-                    "the context of `shop`".into(),
-                    ForgeId("gitea".into())
-                )),
-            ]
-        );
-    }
-
-    #[test]
-    fn refuses_a_repository_in_two_projects() {
-        let mut config = two_forges();
-        config.projects[1].repositories[0].path = "acme/shop".into();
-
-        let result = config.validate();
-
-        assert_eq!(
-            result,
-            Err(ConfigError::SharedRepository(RepoRef::new(
-                "github",
-                "acme/shop"
-            )))
-        );
-    }
-
-    #[test]
-    fn refuses_a_duplicate_or_empty_project() {
-        let mut duplicate = two_forges();
-        duplicate.projects[1].name = "shop".into();
-        let mut empty = two_forges();
-        empty.projects[1].repositories.clear();
-
-        let results = [duplicate.validate(), empty.validate()];
-
-        assert_eq!(
-            results,
-            [
-                Err(ConfigError::DuplicateProject("shop".into())),
-                Err(ConfigError::EmptyProject("blog".into())),
-            ]
-        );
-    }
-
-    #[test]
-    fn finds_the_project_managing_a_repository_on_any_forge() {
-        let config = two_forges();
-
-        let project = config.project_of(&RepoRef::new("corp", "platform/auth"));
-
-        assert_eq!(project.map(|p| p.name.as_str()), Some("shop"));
-    }
-
-    #[test]
-    fn lets_a_project_read_its_context_but_manage_only_its_repositories() {
-        let config = two_forges();
-        let project = &config.projects[0];
-        let repos = [
-            RepoRef::new("github", "acme/shop"),
-            RepoRef::new("corp", "platform/libs/proto"),
-            RepoRef::new("github", "acme/blog"),
-        ];
-
-        let access = repos.map(|r| (project.manages(&r), project.reads(&r)));
-
-        assert_eq!(access, [(true, true), (false, true), (false, false)]);
-    }
-
-    #[test]
-    fn resolves_issue_urls_on_every_configured_forge() {
-        let config = two_forges();
-
-        let target = config.forge_directory().resolve(
-            &DependencyRef::Url("https://gitlab.corp.example/platform/auth/-/issues/3".into()),
-            &RepoRef::new("github", "acme/shop"),
-        );
-
-        assert_eq!(
-            target,
-            Some(TicketId {
-                repo: RepoRef::new("corp", "platform/auth"),
-                issue: IssueNumber(3),
-            })
-        );
     }
 
     fn with_roles(roles: serde_json::Value) -> OperatorConfig {

@@ -1,12 +1,14 @@
 use domain::config::Component;
 use domain::observation::RepositoryObservation;
 use domain::repo::RepoRef;
+use domain::repository::Usage;
 use sqlx::PgPool;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use store_postgres::testing::as_component;
+use store_postgres::testing::{as_component, attach};
 use tokio::sync::watch;
 
 use super::*;
+use crate::testing::workspace;
 
 /// The lease of a lock held until the sender says otherwise.
 fn held() -> (watch::Sender<bool>, Lease) {
@@ -35,15 +37,9 @@ async fn fed(snapshots: &Snapshots) -> Feed {
 
 /// The snapshots of a database whose workspace holds `acme/shop`.
 async fn snapshots(pool: &PgPool) -> Snapshots {
-    sqlx::raw_sql(
-        "INSERT INTO workspaces (id, slug, display_name) \
-         VALUES (gen_random_uuid(), 'acme', 'Acme'); \
-         INSERT INTO workspace_repositories (id, workspace_id, forge, repository_path) \
-         SELECT gen_random_uuid(), id, 'github', 'acme/shop' FROM workspaces",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
+    let acme = workspace(pool, "acme").await.id;
+    let shop = RepoRef::new("github.com", "acme/shop");
+    attach(pool, acme, &shop, Usage::Managed, Timestamp::now()).await;
     Snapshots::new(as_component(pool, Component::Scheduler).await)
 }
 
@@ -51,7 +47,7 @@ async fn snapshots(pool: &PgPool) -> Snapshots {
 async fn pass(snapshots: &Snapshots) -> Snapshot {
     let mut pass = Snapshot::empty(snapshots.now().await.unwrap());
     pass.repositories.push(RepositoryObservation {
-        repo: RepoRef::new("github", "acme/shop"),
+        repo: RepoRef::new("github.com", "acme/shop"),
         tickets: vec![],
         unreadable: vec![],
     });

@@ -1,10 +1,12 @@
 use domain::config::Component;
+use domain::repository::Usage;
 use domain::ticket::TicketState;
 use uuid::Uuid;
 
 use super::*;
 use crate::accounts::Accounts;
-use crate::testing::as_component;
+use crate::repositories::Repositories;
+use crate::testing::{as_component, attach};
 use crate::workspaces::Workspaces;
 
 const HASH: &str =
@@ -15,7 +17,7 @@ fn at(minute: i64) -> Timestamp {
 }
 
 /// A workspace that holds `acme/shop`.
-async fn acme(pool: &PgPool) -> (Workspaces, Uuid) {
+async fn acme(pool: &PgPool) -> Uuid {
     let owner = Accounts::new(pool.clone())
         .make_super_admin("root@fournil.example", HASH, false)
         .await
@@ -24,11 +26,15 @@ async fn acme(pool: &PgPool) -> (Workspaces, Uuid) {
         .id;
     let workspaces = Workspaces::new(pool.clone());
     let acme = workspaces.create("acme", "Acme", owner).await.unwrap().id;
-    workspaces
-        .attach(acme, "github", "acme/shop", at(0))
-        .await
-        .unwrap();
-    (workspaces, acme)
+    attach(
+        pool,
+        acme,
+        &RepoRef::new("github.com", "acme/shop"),
+        Usage::Managed,
+        at(0),
+    )
+    .await;
+    acme
 }
 
 /// The observations, as the scheduler's role reaches them.
@@ -38,7 +44,7 @@ async fn observations(pool: &PgPool) -> Observations {
 
 fn ticket(path: &str, issue: u64) -> TicketId {
     TicketId {
-        repo: RepoRef::new("github", path),
+        repo: RepoRef::new("github.com", path),
         issue: IssueNumber(issue),
     }
 }
@@ -152,13 +158,16 @@ async fn keeps_nothing_of_a_repository_no_workspace_holds(pool: PgPool) {
 
 #[sqlx::test]
 async fn forgets_the_tickets_of_a_deleted_workspace_at_the_next_pass(pool: PgPool) {
-    let (workspaces, acme) = acme(&pool).await;
+    let acme = acme(&pool).await;
     let observations = observations(&pool).await;
     observations
         .record(at(5), &[running("acme/shop", 1)], &[])
         .await
         .unwrap();
-    workspaces.delete(acme, at(6)).await.unwrap();
+    Workspaces::new(pool.clone())
+        .delete(acme, at(6))
+        .await
+        .unwrap();
 
     observations.record(at(7), &[], &[]).await.unwrap();
 
@@ -167,14 +176,14 @@ async fn forgets_the_tickets_of_a_deleted_workspace_at_the_next_pass(pool: PgPoo
 
 #[sqlx::test]
 async fn forgets_the_tickets_of_a_detached_repository_at_the_next_pass(pool: PgPool) {
-    let (workspaces, acme) = acme(&pool).await;
+    let acme = acme(&pool).await;
     let observations = observations(&pool).await;
     observations
         .record(at(5), &[running("acme/shop", 1)], &[])
         .await
         .unwrap();
-    workspaces
-        .detach(acme, "github", "acme/shop", at(6))
+    Repositories::new(pool.clone())
+        .detach(acme, &RepoRef::new("github.com", "acme/shop"), at(6))
         .await
         .unwrap();
 
@@ -219,20 +228,24 @@ async fn keeps_a_ticket_whose_texts_hold_a_nul(pool: PgPool) {
 
 #[sqlx::test]
 async fn hands_nothing_a_former_holder_left_over_to_the_next_pass(pool: PgPool) {
-    let (workspaces, acme) = acme(&pool).await;
+    let acme = acme(&pool).await;
     let observations = observations(&pool).await;
     observations
         .record(at(5), &[running("acme/shop", 1)], &[])
         .await
         .unwrap();
-    workspaces
-        .detach(acme, "github", "acme/shop", at(6))
+    Repositories::new(pool.clone())
+        .detach(acme, &RepoRef::new("github.com", "acme/shop"), at(6))
         .await
         .unwrap();
-    workspaces
-        .attach(acme, "github", "acme/shop", at(7))
-        .await
-        .unwrap();
+    attach(
+        &pool,
+        acme,
+        &RepoRef::new("github.com", "acme/shop"),
+        Usage::Managed,
+        at(7),
+    )
+    .await;
 
     let known = observations.known(&[ticket("acme/shop", 1)]).await.unwrap();
 

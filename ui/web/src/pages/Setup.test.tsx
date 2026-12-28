@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { renderAt, renderInBrowserAt } from "../../test/render";
-import { ACME, type FakeData, repositoryId, sampleData } from "../fake/data";
+import { ACME, type FakeData, GITHUB_CONNECTION, repositoryId, sampleData } from "../fake/data";
 
 const FRESH = "0193c4e2-0000-7000-8000-0000000000f9";
 
@@ -16,6 +16,22 @@ function withFreshWorkspace(): FakeData {
     role: "owner",
     createdAt: new Date().toISOString(),
   });
+  return data;
+}
+
+/** The fresh workspace, connected to GitHub as ACME is. */
+function withConnection(): FakeData {
+  const data = withFreshWorkspace();
+  data.forgeConnections[FRESH] = (data.forgeConnections[ACME] ?? []).filter(
+    (connection) => connection.id === GITHUB_CONNECTION,
+  );
+  return data;
+}
+
+/** The fresh workspace, connected, with a repository of its own. */
+function withRepository(): FakeData {
+  const data = withConnection();
+  data.holders[repositoryId("api")] = FRESH;
   return data;
 }
 
@@ -73,7 +89,7 @@ describe("First sign-in guide", () => {
     expect(screen.queryByRole("list", { name: "Setup steps" })).not.toBeInTheDocument();
   });
 
-  it("moves on from the new workspace to the forges the instance is connected to", async () => {
+  it("moves on from the new workspace to a forge connection", async () => {
     const user = userEvent.setup();
     const data = sampleData();
     data.workspaces = [];
@@ -82,53 +98,34 @@ describe("First sign-in guide", () => {
 
     await user.click(screen.getByRole("button", { name: "Create workspace" }));
 
-    const forges = await screen.findByRole("list", { name: "Forges" });
-    expect(forges).toHaveTextContent("GitHubhttps://github.com");
-    expect(forges).toHaveTextContent("GitLabhttps://gitlab.example.com");
+    expect(await screen.findByRole("button", { name: "Add a connection" })).toBeInTheDocument();
   });
 
-  it("moves past the forge connection to the repository", async () => {
+  it("connects a forge without leaving the guide", async () => {
     const user = userEvent.setup();
     renderAt("/w/mara/setup?step=forge", withFreshWorkspace());
+    await user.click(await screen.findByRole("button", { name: "Add a connection" }));
+    await user.click(screen.getByRole("radio", { name: "GitHub fine-grained token" }));
+    await user.type(screen.getByLabelText("Name"), "github");
+    await user.type(screen.getByLabelText("Token"), "a-test-token");
 
-    await user.click(await screen.findByRole("button", { name: "Next" }));
+    await user.click(screen.getByRole("button", { name: "Add connection" }));
 
-    expect(await screen.findByRole("heading", { name: "Attach a repository" })).toBeInTheDocument();
+    const connections = await screen.findByRole("list", { name: "Forge connections" });
+    expect(connections).toHaveTextContent("github");
+    expect(screen.getByRole("button", { name: "Next" })).toBeInTheDocument();
   });
 
-  it("lets an instance admin attach a repository to the workspace", async () => {
+  it("attaches the first repository, then moves on to the models", async () => {
     const user = userEvent.setup();
-    const data = withFreshWorkspace();
+    const data = withConnection();
     renderAt("/w/mara/setup?step=repository", data);
-    await user.selectOptions(
-      await screen.findByRole("combobox", { name: "Repository" }),
-      "acme/infra",
-    );
+    await user.click(await screen.findByRole("checkbox", { name: "acme/infra" }));
 
-    await user.click(screen.getByRole("button", { name: "Attach" }));
+    await user.click(screen.getByRole("button", { name: /^Attach 1\srepository$/ }));
 
-    expect(await screen.findByRole("button", { name: "Next" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Models" })).toBeInTheDocument();
     expect(data.holders[repositoryId("infra")]).toBe(FRESH);
-  });
-
-  it("asks an instance admin for no workspace slug", async () => {
-    renderAt("/w/mara/setup?step=repository", withFreshWorkspace());
-
-    await screen.findByRole("combobox", { name: "Repository" });
-
-    expect(screen.queryByRole("textbox", { name: "Workspace slug" })).not.toBeInTheDocument();
-  });
-
-  it("tells someone who is no instance admin who attaches the repositories", async () => {
-    const data = withFreshWorkspace();
-    if (data.session.user) data.session.user.instanceRole = null;
-
-    renderAt("/w/mara/setup?step=repository", data);
-
-    expect(
-      await screen.findByText(/An instance admin attaches this workspace's repositories/),
-    ).toHaveTextContent("Its slug: mara");
-    expect(screen.queryByRole("button", { name: "Attach" })).not.toBeInTheDocument();
   });
 
   it("skips the repository to the models", async () => {
@@ -207,19 +204,13 @@ describe("First sign-in guide", () => {
   });
 
   it("says where to put the first label", async () => {
-    const data = withFreshWorkspace();
-    data.holders[repositoryId("infra")] = FRESH;
-
-    renderAt("/w/mara/setup?step=models", data);
+    renderAt("/w/mara/setup?step=models", withRepository());
 
     expect(await screen.findByText(/on an issue of/)).toHaveTextContent("fournil::ready");
   });
 
   it("resumes at the first step whose thing the workspace lacks", async () => {
-    const data = withFreshWorkspace();
-    data.holders[repositoryId("infra")] = FRESH;
-
-    renderAt("/w/mara/setup", data);
+    renderAt("/w/mara/setup", withRepository());
 
     expect(await screen.findByRole("heading", { name: "Models" })).toBeInTheDocument();
   });

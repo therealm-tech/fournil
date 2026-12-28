@@ -55,6 +55,8 @@ pub struct Connection {
     pub scopes: Vec<String>,
     pub expires_at: Option<Timestamp>,
     pub checked_at: Timestamp,
+    /// When the forge last listed the repositories the credential reaches; `None` until it does.
+    pub listed_at: Option<Timestamp>,
     /// Why the forge refused the credential when last asked; `None` while it serves.
     pub unusable_reason: Option<String>,
     /// Absent once that account is gone.
@@ -88,7 +90,8 @@ pub struct Replacement<'a> {
     pub checked_at: Timestamp,
 }
 
-/// A connection whose credential is due for another check.
+/// A connection whose credential is read to be used: due for another check or for another list
+/// of its repositories, or serving attached ones.
 #[derive(Debug, Clone)]
 pub struct Due {
     pub id: Uuid,
@@ -111,6 +114,12 @@ impl Due {
             binding(self.workspace_id, self.id, self.kind, &self.url),
             &self.sealed,
         )
+    }
+
+    /// The credential as the database holds it, which tells one from the one that replaces it.
+    #[must_use]
+    pub fn ciphertext(&self) -> &[u8] {
+        &self.sealed.ciphertext
     }
 }
 
@@ -189,6 +198,7 @@ struct ConnectionRow {
     scopes: Vec<String>,
     expires_at: Option<OffsetDateTime>,
     checked_at: OffsetDateTime,
+    listed_at: Option<OffsetDateTime>,
     unusable_reason: Option<String>,
     created_by: Option<Uuid>,
     created_at: OffsetDateTime,
@@ -208,6 +218,7 @@ impl From<ConnectionRow> for Connection {
             scopes: row.scopes,
             expires_at: row.expires_at.map(timestamp),
             checked_at: timestamp(row.checked_at),
+            listed_at: row.listed_at.map(timestamp),
             unusable_reason: row.unusable_reason,
             created_by: row.created_by,
             created_at: timestamp(row.created_at),
@@ -419,19 +430,84 @@ impl ForgeConnections {
         Ok(self.connection(workspace, id).await?)
     }
 
-    /// Deletes the connection with its credential; one the workspace does not have changes
-    /// nothing.
+    /// Detaches at `now` the repositories attached through the connection, and deletes it with its
+    /// credential; one the workspace does not have changes nothing.
     ///
     /// # Errors
     ///
     /// The database's.
-    pub async fn delete(&self, workspace: Uuid, id: Uuid) -> StoreResult<()> {
+    pub async fn delete(&self, workspace: Uuid, id: Uuid, now: Timestamp) -> StoreResult<()> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(include_str!("../queries/connections/lock_connection.sql"))
+            .bind(workspace)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(include_str!(
+            "../queries/repositories/detach_connection.sql"
+        ))
+        .bind(workspace)
+        .bind(id)
+        .bind(offset(now))
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(include_str!("../queries/connections/delete_connection.sql"))
             .bind(workspace)
             .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Up to `limit` connections of every workspace whose repositories are to be listed at
+    /// `now`, the longest waiting first.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn list_due(&self, now: Timestamp, limit: i64) -> StoreResult<Vec<Due>> {
+        let rows = sqlx::query_as::<_, DueRow>(include_str!("../queries/connections/list_due.sql"))
+            .bind(offset(now))
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(Due::from).collect())
+    }
+
+    /// Lists the connection's repositories again at `next`, not before. A list the forge `refused`
+    /// makes the earlier one worth nothing: the account may have lost what it shows. Nothing changes
+    /// once the credential was replaced.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn postpone_listing(
+        &self,
+        due: &Due,
+        next: Timestamp,
+        refused: bool,
+    ) -> StoreResult<()> {
+        sqlx::query(include_str!("../queries/connections/postpone_listing.sql"))
+            .bind(due.id)
+            .bind(offset(next))
+            .bind(due.ciphertext())
+            .bind(refused)
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// The connections some repository is attached through, of every workspace.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn serving(&self) -> StoreResult<Vec<Due>> {
+        let rows = sqlx::query_as::<_, DueRow>(include_str!("../queries/connections/serving.sql"))
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(Due::from).collect())
     }
 
     /// Up to `limit` connections of every workspace last checked before `before`, the longest

@@ -1,12 +1,12 @@
 import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { Navigate, useNavigate } from "react-router";
+import { useForgeConnections } from "../api/connections";
 import { useDefaults, useModelProviders, useSaveDefaults } from "../api/models";
-import { useFirstRepository, useRepositoryCount, useSession } from "../api/queries";
+import { useFirstRepository, useRepositoryCount } from "../api/queries";
 import type { DefaultsResponse } from "../api/types";
-import { AttachRepository } from "../components/AttachRepository";
+import { AttachRepositories } from "../components/AttachRepositories";
 import { areSet, DefaultModelFields, defaultsRequest, initialModels } from "../components/Defaults";
 import { type Choice, ModelFailure, useChoices } from "../components/models";
-import { FORGE_KIND_LABELS } from "../components/repository";
 import {
   isSetupStep,
   nextStep,
@@ -18,6 +18,7 @@ import { Empty, Failure, Loaded, Loading } from "../components/states";
 import { useFilters } from "../filters";
 import { termsDraft } from "../models";
 import { useWorkspace, WorkspaceLink, workspaceHome } from "../workspace";
+import { AddConnection, CONNECTION_KIND_LABELS, ConnectionHealth } from "./Connections";
 import { AddProvider } from "./Providers";
 
 interface StepProps {
@@ -56,56 +57,60 @@ function SkipButton({ onClick }: { onClick: () => void }) {
 }
 
 function ForgeStep({ onNext }: StepProps) {
-  const session = useSession();
+  const connections = useForgeConnections();
+  const [adding, setAdding] = useState(false);
+  const none = connections.data?.length === 0;
   return (
     <Step
       step="forge"
       actions={
-        <button type="button" className="button primary" onClick={onNext}>
-          Next
-        </button>
+        adding ? null : none ? (
+          <SkipButton onClick={onNext} />
+        ) : (
+          <button type="button" className="button primary" onClick={onNext}>
+            Next
+          </button>
+        )
       }
     >
       <p>
         Your login identifies you. A forge connection gives Fournil its own rights on your
         repositories.
       </p>
-      <Loaded query={session}>
-        {({ forges }) =>
-          forges.length === 0 ? (
-            <Empty>No forge connected.</Empty>
-          ) : (
-            <ul className="plain-list stack" aria-label="Forges">
-              {forges.map((forge) => (
-                <li key={forge.id} className="row">
-                  <span>{FORGE_KIND_LABELS[forge.kind]}</span>
-                  <span className="meta mono">{forge.url}</span>
-                </li>
-              ))}
-            </ul>
-          )
-        }
+      <Loaded query={connections}>
+        {(list) => (
+          <>
+            {list.length > 0 ? (
+              <ul className="plain-list stack" aria-label="Forge connections">
+                {list.map((connection) => (
+                  <li key={connection.id} className="row">
+                    <span>{connection.name}</span>
+                    <span className="meta">{CONNECTION_KIND_LABELS[connection.kind]}</span>
+                    <ConnectionHealth connection={connection} />
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {adding ? (
+              <AddConnection onDone={() => setAdding(false)} />
+            ) : (
+              <button
+                type="button"
+                className={list.length > 0 ? "button" : "button primary"}
+                onClick={() => setAdding(true)}
+              >
+                Add a connection
+              </button>
+            )}
+          </>
+        )}
       </Loaded>
     </Step>
   );
 }
 
-/** Where someone who is no instance admin learns who attaches the workspace's repositories. */
-function AskAnAdmin() {
-  const { slug } = useWorkspace();
-  return (
-    <p>
-      An instance admin attaches this workspace's repositories. Its slug:{" "}
-      <code className="mono">{slug}</code>
-    </p>
-  );
-}
-
 function RepositoryStep({ onNext }: StepProps) {
-  const { slug } = useWorkspace();
-  const session = useSession();
   const held = useRepositoryCount();
-  const admin = Boolean(session.data?.user?.instanceRole);
   return (
     <Step
       step="repository"
@@ -119,13 +124,7 @@ function RepositoryStep({ onNext }: StepProps) {
         )
       }
     >
-      {session.data === undefined ? (
-        <Loading />
-      ) : admin ? (
-        <AttachRepository workspaceSlug={slug} />
-      ) : (
-        <AskAnAdmin />
-      )}
+      <AttachRepositories usage="managed" onDone={onNext} />
     </Step>
   );
 }
@@ -222,15 +221,14 @@ const STEPS: Record<Exclude<SetupStep, "workspace">, (props: StepProps) => React
   models: ModelsStep,
 };
 
-/**
- * Where an interrupted guide resumes: the first step whose thing the workspace lacks, or
- * `done`. The forge step holds nothing of the workspace's, so the guide resumes past it.
- */
+/** Where an interrupted guide resumes: the first step whose thing the workspace lacks, or `done`. */
 function useFirstMissing(enabled: boolean): SetupStep | "done" | undefined {
+  const connections = useForgeConnections(enabled);
   const held = useRepositoryCount();
   const defaults = useDefaults();
   if (!enabled) return undefined;
-  if (held.data === undefined || !defaults.data) return undefined;
+  if (!connections.data || held.data === undefined || !defaults.data) return undefined;
+  if (connections.data.length === 0) return "forge";
   if (held.data === 0) return "repository";
   if (!areSet(defaults.data)) return "models";
   return "done";

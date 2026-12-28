@@ -7,48 +7,17 @@ use std::time::Duration;
 
 use domain::config::{
     AllowedHosts, AuthConfig, DatabaseConfig, Engines, LocalPi, LocalRunnerSettings,
-    ModelProvidersConfig, OperatorConfig, PiConfig, ProjectConfig, RepositoryConfig, RunnerConfig,
-    Timing,
+    ModelProvidersConfig, OperatorConfig, PiConfig, RunnerConfig, Timing,
 };
 
-use crate::sandbox::ForgeSection;
-
-/// What a test sets in the configuration of a repository under test.
-#[derive(Debug, Clone, Copy)]
-pub struct Repository {
-    pub auto_merge: bool,
-}
-
-impl Repository {
-    /// The repository's section, fournil's defaults for everything the test does not set.
-    pub fn on(self, forge: &ForgeSection) -> RepositoryConfig {
-        let mut repository: RepositoryConfig =
-            serde_json::from_value(serde_json::json!({ "forge": forge.id, "path": forge.path }))
-                .unwrap();
-        repository.auto_merge = self.auto_merge;
-        repository
-    }
-}
-
-/// One project over `repositories`, the model credentials sealed to the public key beside
-/// `private_key_file`, and the database at `DATABASE_URL`.
+/// The credentials sealed to the public key beside `private_key_file`, `gitlab` allowed when it
+/// names a host, and the database at `DATABASE_URL`.
 pub fn operator(
     state_dir: PathBuf,
     private_key_file: PathBuf,
-    forges: &[&ForgeSection],
-    repositories: Vec<RepositoryConfig>,
+    gitlab: Option<String>,
 ) -> OperatorConfig {
     OperatorConfig {
-        forges: forges
-            .iter()
-            .map(|f| (f.id.clone(), f.config.clone()))
-            .collect(),
-        projects: vec![ProjectConfig {
-            name: "sandbox".to_owned(),
-            repositories,
-            context: Vec::new(),
-            broker: false,
-        }],
         engines: Engines {
             pi: PiConfig::default(),
         },
@@ -74,7 +43,7 @@ pub fn operator(
             private_key_file: Some(private_key_file),
             ..ModelProvidersConfig::default()
         },
-        allowed_hosts: AllowedHosts::default(),
+        allowed_hosts: AllowedHosts(gitlab.into_iter().collect()),
         state_dir,
         database: DatabaseConfig {
             url: std::env::var("DATABASE_URL").expect("DATABASE_URL names the e2e database"),
@@ -90,33 +59,16 @@ pub fn write(config: &OperatorConfig, path: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use domain::config::ForgeConfig;
-    use domain::repo::ForgeId;
-
     use super::*;
-
-    fn gitlab() -> ForgeSection {
-        ForgeSection {
-            id: ForgeId("gitlab".to_owned()),
-            config: ForgeConfig::Gitlab {
-                url: "https://gitlab.example".to_owned(),
-                token_file: PathBuf::from("/run/secrets/gitlab-token"),
-            },
-            path: "group/sandbox".to_owned(),
-        }
-    }
 
     #[test]
     fn writes_a_configuration_fournil_reads_back() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fournil.toml");
-        let forge = gitlab();
-        let repository = Repository { auto_merge: true };
         let config = operator(
             dir.path().join("state"),
             dir.path().join("credentials.pem"),
-            &[&forge],
-            vec![repository.on(&forge)],
+            Some("gitlab.example".to_owned()),
         );
 
         write(&config, &path);

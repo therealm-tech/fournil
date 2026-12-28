@@ -31,6 +31,8 @@ pub(crate) struct Instance {
     _dir: tempfile::TempDir,
     state: AppState,
     auth: Arc<Auth>,
+    /// The database, with every right on it.
+    pub(crate) pool: PgPool,
 }
 
 struct Setup {
@@ -119,6 +121,7 @@ impl Instance {
             _dir: dir,
             state,
             auth,
+            pool,
         }
     }
 

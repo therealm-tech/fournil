@@ -152,7 +152,7 @@ impl scheduler::ports::Publisher for Leased<Commands> {
         self.guarded.settle(ticket, keep).await
     }
 
-    async fn tickets(&self) -> PortResult<Vec<TicketId>> {
+    async fn tickets(&self) -> PortResult<Vec<(Uuid, TicketId)>> {
         self.guarded.tickets().await
     }
 }
@@ -165,8 +165,8 @@ where
     G: ModelGateway + 'static,
     H: Host,
 {
-    async fn forget(&self, repo: &RepoRef) -> PortResult<()> {
-        self.forget_repository(repo).await
+    async fn forget(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<()> {
+        self.forget_repository(workspace, repo).await
     }
 }
 

@@ -343,13 +343,13 @@ fn render_verdict(verdict: &Verdict, run: &RunId) -> String {
 }
 
 impl<T: Transport> ChangeRequests for GitlabForge<T> {
-    async fn remote(&self, repo: &RepoRef) -> PortResult<GitRemote> {
-        let project = self.project_info(repo).await?;
-        Ok(GitRemote {
-            url: project.http_url_to_repo,
+    fn remote(&self, repo: &RepoRef) -> impl Future<Output = PortResult<GitRemote>> + Send {
+        std::future::ready(self.project(repo).map(|_| GitRemote {
+            // Not the one GitLab gives, which could send the token to another host.
+            url: format!("{}.git", repo.web_url()),
             username: GIT_USERNAME.to_owned(),
             token: self.token.clone(),
-        })
+        }))
     }
 
     async fn pull_request(&self, ticket: &TicketId) -> PortResult<Option<PullRequest>> {
@@ -532,7 +532,6 @@ mod tests {
             "path_with_namespace": "acme/shop",
             "description": null,
             "default_branch": "main",
-            "http_url_to_repo": "https://gitlab.corp.example/acme/shop.git",
             "only_allow_merge_if_pipeline_succeeds": true,
             "ci_config_path": "",
         });
@@ -1151,7 +1150,7 @@ mod tests {
 
     #[tokio::test]
     async fn gives_git_the_https_remote_and_the_token() {
-        let forge = forge(vec![project(&json!({}))]);
+        let forge = forge(vec![]);
 
         let remote = forge.remote(&shop()).await.unwrap();
 

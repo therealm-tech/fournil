@@ -1,24 +1,27 @@
-import { useSession } from "../api/queries";
-import type { ForgeResponse, RepositoryResponse } from "../api/types";
+import type { RepositoryResponse } from "../api/types";
 import { repositoryName } from "../format";
 
-export const FORGE_KIND_LABELS: Record<ForgeResponse["kind"], string> = {
+const FORGE_KIND_LABELS: Record<RepositoryResponse["forgeKind"], string> = {
   github: "GitHub",
   gitlab: "GitLab",
 };
 
-/** The forge a repository lives on, named by its id in the operator's configuration. */
-export function ForgeLabel({ forgeId }: { forgeId: string }) {
-  const { data: session } = useSession();
-  const forge = session?.forges.find((candidate) => candidate.id === forgeId);
+/** The forge a repository lives on, named by its address. */
+export function ForgeLabel({ repository }: { repository: RepositoryResponse }) {
+  const { forgeId, forgeKind } = repository;
   return (
     <span
-      className={`forge ${forge?.kind ?? ""}`}
-      title={forge ? `${FORGE_KIND_LABELS[forge.kind]} · ${forge.url}` : undefined}
+      className={`forge ${forgeKind}`}
+      title={`${FORGE_KIND_LABELS[forgeKind]} · https://${forgeId}`}
     >
       {forgeId}
     </span>
   );
+}
+
+/** How many runs it may have at once: none for a repository nobody works on. */
+export function slots(repository: RepositoryResponse): number {
+  return repository.settings?.concurrency ?? 0;
 }
 
 interface RepositoryNameProps {
@@ -49,7 +52,7 @@ export function RepositoryName({
       ) : (
         <span title={title}>{text}</span>
       )}{" "}
-      <ForgeLabel forgeId={repository.forgeId} />
+      <ForgeLabel repository={repository} />
     </span>
   );
 }

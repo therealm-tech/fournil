@@ -8,16 +8,18 @@ import { ACME, type FakeData, runId, sampleData } from "../fake/data";
 function withTwinOnGitLab(): FakeData {
   const data = sampleData();
   data.repositories.push({
-    id: "gitlab:acme/web",
-    forgeId: "gitlab",
+    id: "gitlab.acme.example:acme/web",
+    forgeId: "gitlab.acme.example",
+    forgeKind: "gitlab",
     path: "acme/web",
-    url: "https://gitlab.example.com/acme/web",
+    url: "https://gitlab.acme.example/acme/web",
     projectName: "shop",
-    concurrency: 1,
+    usage: "managed",
+    connectionId: null,
     activeRuns: 0,
-    autoMerge: true,
+    settings: { concurrency: 1, autoMerge: true, allowedAuthors: null, sensitivePaths: [] },
   });
-  data.holders["gitlab:acme/web"] = ACME;
+  data.holders["gitlab.acme.example:acme/web"] = ACME;
   return data;
 }
 
@@ -29,8 +31,10 @@ describe("RepositoryName", () => {
 
     await user.click(screen.getByRole("combobox", { name: "Repositories" }));
 
-    expect(screen.getByRole("checkbox", { name: "acme/web github" })).toBeInTheDocument();
-    expect(screen.getByRole("checkbox", { name: "acme/web gitlab" })).toBeInTheDocument();
+    expect(screen.getByRole("checkbox", { name: "acme/web github.com" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("checkbox", { name: "acme/web gitlab.acme.example" }),
+    ).toBeInTheDocument();
   });
 
   it("finds a repository in the picker by its forge", async () => {
@@ -41,7 +45,7 @@ describe("RepositoryName", () => {
     await user.type(screen.getByRole("combobox", { name: "Repositories" }), "gitlab");
 
     expect(screen.getAllByRole("checkbox").map((box) => box.closest("label")?.textContent)).toEqual(
-      ["acme/web gitlab"],
+      ["acme/web gitlab.acme.example"],
     );
   });
 
@@ -50,6 +54,6 @@ describe("RepositoryName", () => {
 
     const forge = await screen.findByTitle("GitHub · https://github.com");
 
-    expect(forge).toHaveTextContent("github");
+    expect(forge).toHaveTextContent("github.com");
   });
 });

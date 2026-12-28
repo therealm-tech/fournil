@@ -6,7 +6,7 @@ mod events;
 mod feed;
 mod forges;
 mod key_pair;
-mod mcp;
+mod listing;
 mod messages;
 mod notifications;
 mod ports;
@@ -71,8 +71,6 @@ enum Command {
     /// Do what the scheduler asks of the forges: push branches, open pull requests, post reviews
     /// and turn auto-merge on or off
     Publisher,
-    /// Serve ticket creation to your own agent over MCP, on stdio
-    Mcp,
     /// Print what agents shared through the broker, and who read it, from the event log
     Messages(messages::Args),
     /// Export the event log to standard output, one CloudEvents document per line
@@ -126,7 +124,6 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
             let config = config::load(&cli.config_file)?;
             publishing::publisher(&config, standalone::stop_on_signal()).await?;
         }
-        Command::Mcp => mcp::serve(&config::load(&cli.config_file)?).await?,
         Command::Messages(args) => {
             let text = messages::run(&event_log(&cli.config_file).await?, &args).await?;
             print!("{text}");
@@ -209,12 +206,11 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_mcp_subcommand_with_global_logging_options() {
-        let args = ["fournil", "mcp", "--log-format", "json"];
+    fn parses_the_global_logging_options_after_the_subcommand() {
+        let args = ["fournil", "migrate", "--log-format", "json"];
 
         let cli = Cli::try_parse_from(args).unwrap();
 
-        assert!(matches!(cli.command, Command::Mcp));
         assert!(matches!(cli.log_format, LogFormat::Json));
     }
 

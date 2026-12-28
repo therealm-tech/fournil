@@ -1,15 +1,16 @@
 //! The GitHub sandbox: fournil acts as the GitHub App, the person through their own token.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
-use domain::config::ForgeConfig;
-use domain::repo::ForgeId;
+use domain::connection::{ConnectionKind, GITHUB_URL};
+use domain::repo::RepoRef;
+use domain::secret::Secret;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::sandbox::{
-    Created, ForgeSection, IssueView, Ledger, Pull, PullState, Sandbox, setting, setting_or,
+    Created, IssueView, Ledger, Pull, PullState, Reach, Sandbox, setting, setting_or,
 };
 
 pub struct Github {
@@ -81,16 +82,13 @@ impl Github {
 }
 
 impl Sandbox for Github {
-    fn forge(&self, _secrets: &Path) -> ForgeSection {
-        ForgeSection {
-            id: ForgeId("github".to_owned()),
-            config: ForgeConfig::Github {
-                url: "https://github.com".to_owned(),
-                api_url: "https://api.github.com".to_owned(),
-                app_id: self.app_id,
-                private_key_file: self.private_key_file.clone(),
-            },
-            path: self.repo.clone(),
+    fn reach(&self) -> Reach {
+        Reach {
+            repo: RepoRef::new("github.com", &self.repo),
+            kind: ConnectionKind::GithubApp,
+            url: GITHUB_URL.to_owned(),
+            app: Some(self.app_id),
+            credential: Secret::new(std::fs::read_to_string(&self.private_key_file).unwrap()),
         }
     }
 

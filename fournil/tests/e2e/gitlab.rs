@@ -1,17 +1,16 @@
 //! The GitLab sandbox. fournil and the person share the token in `GITLAB_TOKEN`: fournil tells
 //! its own comments apart by their hidden marker.
 
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
 use std::time::Duration;
 
-use domain::config::ForgeConfig;
-use domain::repo::ForgeId;
+use domain::connection::ConnectionKind;
+use domain::repo::{ForgeId, RepoRef};
+use domain::secret::Secret;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
 use crate::sandbox::{
-    Created, ForgeSection, IssueView, Ledger, Pull, PullState, Sandbox, setting, setting_or,
+    Created, IssueView, Ledger, Pull, PullState, Reach, Sandbox, setting, setting_or,
 };
 
 /// gitlab.com's free plan resets its request budget every minute.
@@ -87,22 +86,16 @@ fn encode(name: &str) -> String {
 }
 
 impl Sandbox for Gitlab {
-    fn forge(&self, secrets: &Path) -> ForgeSection {
-        let token_file = secrets.join("gitlab-token");
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&token_file)
-            .unwrap();
-        std::io::Write::write_all(&mut file, self.token.as_bytes()).unwrap();
-        ForgeSection {
-            id: ForgeId("gitlab".to_owned()),
-            config: ForgeConfig::Gitlab {
-                url: self.url.clone(),
-                token_file,
+    fn reach(&self) -> Reach {
+        Reach {
+            repo: RepoRef {
+                forge: ForgeId::at(&self.url).unwrap(),
+                path: self.project.clone(),
             },
-            path: self.project.clone(),
+            kind: ConnectionKind::GitlabToken,
+            url: self.url.clone(),
+            app: None,
+            credential: Secret::new(self.token.clone()),
         }
     }
 

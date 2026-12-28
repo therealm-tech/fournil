@@ -6,9 +6,7 @@ sidebar:
 ---
 
 The broker lets the author runs of a project, within one workspace, share facts while their
-tickets advance in parallel, such as "`POST /orders` now requires `currency`". The operator turns it on per project, with
-[`projects[].broker`](/reference/configuration/#projects).
-Each author run of such a project reaches it as an MCP server over HTTP, on a port of the
+tickets advance in parallel, such as "`POST /orders` now requires `currency`". Each author run reaches it as an MCP server over HTTP, on a port of the
 loopback, or where the Kubernetes or Docker runner's runs reach it, at the URL the operator
 gives, with
 two tools: `broadcast(message)` posts a fact to the other tickets of the project in the
@@ -37,7 +35,7 @@ sequenceDiagram
 
 ## Grants and tokens
 
-When the runner starts an author run whose spec names a project, the broker admits it with a grant
+When the runner starts an author run, the broker admits it with a grant
 (workspace, project, ticket, run, role) and a token of 256 bits from the operating system's
 generator; the token goes in the run's MCP configuration and is revoked when the run ends. Every
 request must carry an admitted token, compared in constant time, and the tools act under its grant:

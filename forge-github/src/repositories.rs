@@ -1,12 +1,13 @@
-use domain::ports::PortResult;
+use domain::connection::ReachableRepository;
 use domain::ports::forge::{Repositories, RepositoryInfo};
-use domain::repo::{ForgeId, RepoRef};
+use domain::ports::{PortError, PortResult};
+use domain::repo::RepoRef;
 use domain::run::CommitId;
-use tracing::debug;
+use serde::Deserialize;
+use tracing::info;
 
-use crate::api::other;
 use crate::model::Repository;
-use crate::{GithubError, GithubForge, Location};
+use crate::{GithubForge, Location};
 
 impl GithubForge {
     async fn info(&self, at: &Location, repository: Repository) -> PortResult<RepositoryInfo> {
@@ -30,45 +31,73 @@ impl Repositories for GithubForge {
         let repository: Repository = self.api.get(&at.owner, &at.base).await?;
         self.info(&at, repository).await
     }
+}
 
-    /// GitHub has no nested namespaces: `namespace` is an owner, and the repositories are
-    /// those of it the app's installation can reach.
-    async fn repositories(
-        &self,
-        forge: &ForgeId,
-        namespace: &str,
-    ) -> PortResult<Vec<RepositoryInfo>> {
-        if *forge != self.forge {
-            return Err(other(GithubError::ForeignRepo(
-                RepoRef {
-                    forge: forge.clone(),
-                    path: namespace.to_owned(),
-                },
-                self.forge.clone(),
-            )));
+impl GithubForge {
+    /// The repositories the credential reaches, archived ones aside, up to `limit`. An app's are
+    /// all administered by who installed it: GitHub lets no one else.
+    ///
+    /// # Errors
+    ///
+    /// What GitHub answered. An owner that suspended the app is left out instead.
+    pub async fn reachable(&self, limit: usize) -> PortResult<Vec<ReachableRepository>> {
+        let Some(owners) = self.api.owners().await? else {
+            let listed: Vec<Listed> = self.api.list_first("", "/user/repos", limit).await?;
+            return Ok(listed.into_iter().filter_map(Listed::reachable).collect());
+        };
+        let mut found = Vec::new();
+        for owner in owners {
+            let left = limit.saturating_sub(found.len());
+            let listed: Vec<Listed> = match self
+                .api
+                .list_first_in(&owner, "/installation/repositories", "repositories", left)
+                .await
+            {
+                Ok(listed) => listed,
+                Err(PortError::Denied(reason)) => {
+                    info!(
+                        owner,
+                        reason, "cannot list the repositories of an installation"
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            found.extend(
+                listed
+                    .into_iter()
+                    .filter_map(Listed::reachable)
+                    .map(|repository| ReachableRepository {
+                        administered: true,
+                        ..repository
+                    }),
+            );
         }
-        let reachable: Vec<Repository> = self
-            .api
-            .list_in(namespace, "/installation/repositories", "repositories")
-            .await?;
-        let prefix = format!("{}/", namespace.to_lowercase());
-        let mut infos = Vec::new();
-        for repository in reachable
-            .into_iter()
-            .filter(|r| r.full_name.to_lowercase().starts_with(&prefix))
-        {
-            let at = self.locate(&RepoRef {
-                forge: self.forge.clone(),
-                path: repository.full_name.clone(),
-            })?;
-            infos.push(self.info(&at, repository).await?);
-        }
-        debug!(
-            namespace,
-            repositories = infos.len(),
-            "listed a namespace's repositories"
-        );
-        Ok(infos)
+        Ok(found)
+    }
+}
+
+#[derive(Deserialize)]
+struct Listed {
+    full_name: String,
+    #[serde(default)]
+    archived: bool,
+    #[serde(default)]
+    permissions: Permissions,
+}
+
+#[derive(Default, Deserialize)]
+struct Permissions {
+    #[serde(default)]
+    admin: bool,
+}
+
+impl Listed {
+    fn reachable(self) -> Option<ReachableRepository> {
+        (!self.archived).then_some(ReachableRepository {
+            path: self.full_name,
+            administered: self.permissions.admin,
+        })
     }
 }
 
@@ -77,7 +106,9 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{BASE, forge, main_branch, repo, respond};
+    use domain::ports::forge::ChangeRequests;
+
+    use crate::testing::{BASE, TOKEN, forge, forge_with_token, main_branch, repo, respond};
 
     async fn shop(server: &wiremock::MockServer) {
         respond(
@@ -148,8 +179,15 @@ mod tests {
         assert!(!info.required_check);
     }
 
+    fn reached(path: &str, administered: bool) -> ReachableRepository {
+        ReachableRepository {
+            path: path.to_owned(),
+            administered,
+        }
+    }
+
     #[tokio::test]
-    async fn lists_the_repositories_of_an_owner_the_app_reaches() {
+    async fn lists_what_an_app_reaches_as_administered() {
         let (server, forge) = forge().await;
         respond(
             &server,
@@ -157,28 +195,78 @@ mod tests {
             "/installation/repositories",
             200,
             json!({ "repositories": [
-                { "full_name": "acme/shop", "default_branch": "main" },
-                { "full_name": "acmeish/other", "default_branch": "main" },
+                { "full_name": "acme/shop", "permissions": { "admin": false } },
+                { "full_name": "acme/old", "archived": true },
             ] }),
         )
         .await;
-        main_branch(&server, "main1", &[]).await;
 
-        let infos = forge
-            .repositories(&ForgeId("github".into()), "acme")
-            .await
-            .unwrap();
+        let listed = forge.reachable(10).await.unwrap();
 
-        let repos: Vec<_> = infos.into_iter().map(|i| i.repo).collect();
-        assert_eq!(repos, [repo()]);
+        assert_eq!(listed, [reached("acme/shop", true)]);
     }
 
     #[tokio::test]
-    async fn refuses_to_list_another_forges_repositories() {
-        let (_server, forge) = forge().await;
+    async fn lists_nothing_of_an_owner_that_suspended_the_app() {
+        let (server, forge) = forge().await;
+        respond(
+            &server,
+            "GET",
+            "/installation/repositories",
+            403,
+            json!({ "message": "This installation has been suspended" }),
+        )
+        .await;
 
-        let result = forge.repositories(&ForgeId("corp".into()), "acme").await;
+        let listed = forge.reachable(10).await.unwrap();
 
-        assert!(matches!(result, Err(domain::ports::PortError::Other(_))));
+        assert_eq!(listed, []);
+    }
+
+    #[tokio::test]
+    async fn lists_what_a_token_reaches_and_what_its_owner_administers() {
+        let (server, forge) = forge_with_token().await;
+        respond(
+            &server,
+            "GET",
+            "/user/repos",
+            200,
+            json!([
+                { "full_name": "acme/shop", "permissions": { "admin": true } },
+                { "full_name": "corp/libs", "permissions": { "admin": false, "push": true } },
+                { "full_name": "corp/old", "archived": true, "permissions": { "admin": true } },
+            ]),
+        )
+        .await;
+
+        let listed = forge.reachable(10).await.unwrap();
+
+        assert_eq!(
+            listed,
+            [reached("acme/shop", true), reached("corp/libs", false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_no_more_than_asked() {
+        let (server, forge) = forge_with_token().await;
+        let many: Vec<_> = (0..5)
+            .map(|i| json!({ "full_name": format!("acme/r{i}") }))
+            .collect();
+        respond(&server, "GET", "/user/repos", 200, json!(many)).await;
+
+        let listed = forge.reachable(3).await.unwrap();
+
+        assert_eq!(listed.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn gives_git_the_personal_access_token_itself() {
+        let (_server, forge) = forge_with_token().await;
+
+        let remote = forge.remote(&repo()).await.unwrap();
+
+        assert_eq!(remote.url, "https://github.com/acme/shop.git");
+        assert_eq!(remote.token.expose(), TOKEN);
     }
 }

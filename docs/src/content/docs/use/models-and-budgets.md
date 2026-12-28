@@ -15,7 +15,7 @@ it encrypted and never shows it again, in the UI or the API. An account makes 10
 in 10 minutes, and a workspace's admins 20 together; past that, adding a provider or changing
 its credential or base URL waits, and the answer says how long. A new base URL takes the
 endpoint's key again. A provider's credential is sealed to the operator's public key, without
-which no provider can be added or changed; only `fournil standalone` holds the private key, without
+which no provider can be added or changed; only `fournil standalone` and `fournil publisher` hold the private key, without
 which no run on a provider with a credential can start: it opens the credential at the start of each
 run, and seals it for that run's model gateway alone.
 

@@ -3,8 +3,8 @@
 use std::fmt;
 
 use domain::command::Changes;
-use domain::config::RepositoryConfig;
 use domain::ports::forge::{CiStatus, PullRequest};
+use domain::repository::RepositorySettings;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gate {
@@ -13,10 +13,6 @@ pub enum Gate {
     NoRequiredCheck,
     CiNotGreen,
     SensitivePath(String),
-    DiffTooLarge {
-        lines: u32,
-        max: u32,
-    },
     BudgetSpent,
     ChangesRequested,
 }
@@ -28,9 +24,6 @@ impl fmt::Display for Gate {
             Self::NoRequiredCheck => f.write_str("the default branch requires no CI check"),
             Self::CiNotGreen => f.write_str("CI is not green"),
             Self::SensitivePath(path) => write!(f, "{path} is a sensitive path"),
-            Self::DiffTooLarge { lines, max } => {
-                write!(f, "{lines} changed lines, above the limit of {max}")
-            }
             Self::BudgetSpent => f.write_str("the ticket's budget is spent"),
             Self::ChangesRequested => f.write_str("a person requested changes"),
         }
@@ -38,7 +31,7 @@ impl fmt::Display for Gate {
 }
 
 pub struct Inputs<'a> {
-    pub repository: &'a RepositoryConfig,
+    pub repository: &'a RepositorySettings,
     pub required_check: bool,
     pub pull_request: &'a PullRequest,
     pub changes: &'a Changes,
@@ -69,12 +62,6 @@ pub fn failing(inputs: &Inputs<'_>) -> Vec<Gate> {
             .into_iter()
             .map(|f| Gate::SensitivePath(f.to_owned())),
     );
-    if inputs.changes.lines > inputs.repository.max_diff_lines {
-        failing.push(Gate::DiffTooLarge {
-            lines: inputs.changes.lines,
-            max: inputs.repository.max_diff_lines,
-        });
-    }
     if inputs.budget_spent {
         failing.push(Gate::BudgetSpent);
     }
@@ -93,21 +80,18 @@ mod tests {
 
     use super::*;
 
-    fn repository() -> RepositoryConfig {
-        serde_json::from_value(serde_json::json!({
-            "forge": "github",
-            "path": "acme/shop",
-            "auto_merge": true,
-            "max_diff_lines": 100,
-            "sensitive_paths": ["infra/**"],
-        }))
-        .unwrap()
+    fn repository() -> RepositorySettings {
+        RepositorySettings {
+            auto_merge: true,
+            sensitive_paths: vec!["infra/**".into()],
+            ..RepositorySettings::default()
+        }
     }
 
     fn pull_request() -> PullRequest {
         PullRequest {
             id: PullRequestId {
-                repo: RepoRef::new("github", "acme/shop"),
+                repo: RepoRef::new("github.com", "acme/shop"),
                 number: 7,
             },
             url: "https://github.com/acme/shop/pull/7".into(),
@@ -119,19 +103,18 @@ mod tests {
         }
     }
 
-    fn changes(files: &[&str], lines: u32) -> Changes {
+    fn changes(files: &[&str]) -> Changes {
         Changes {
             head: CommitId("abc".into()),
             files: files.iter().map(|&f| f.to_owned()).collect(),
-            lines,
         }
     }
 
     #[test]
-    fn lets_a_small_green_change_off_the_sensitive_paths_merge() {
+    fn lets_a_green_change_off_the_sensitive_paths_merge() {
         let repository = repository();
         let pull_request = pull_request();
-        let changes = changes(&["src/cart.rs"], 40);
+        let changes = changes(&["src/cart.rs"]);
 
         let failing = failing(&Inputs {
             repository: &repository,
@@ -160,7 +143,7 @@ mod tests {
             }],
             ..pull_request()
         };
-        let changes = changes(&["infra/dns.tf", "src/cart.rs"], 400);
+        let changes = changes(&["infra/dns.tf", "src/cart.rs"]);
 
         let failing = failing(&Inputs {
             repository: &repository,
@@ -177,10 +160,6 @@ mod tests {
                 Gate::NoRequiredCheck,
                 Gate::CiNotGreen,
                 Gate::SensitivePath("infra/dns.tf".into()),
-                Gate::DiffTooLarge {
-                    lines: 400,
-                    max: 100
-                },
                 Gate::BudgetSpent,
                 Gate::ChangesRequested,
             ]

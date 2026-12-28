@@ -1,17 +1,20 @@
 //! The workspaces as the scheduler reads them before each tick, from the database: which
-//! repository each holds, its defaults and profiles, and its providers' models with their
+//! repositories each holds, its defaults and profiles, and its providers' models with their
 //! credentials opened, once sealed again to the current public key.
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Mutex;
 
 use domain::budget::Budget;
 use domain::outcome::Role;
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
-use domain::run::{Model, ModelAccess, Prices, RunModel};
-use domain::workspace::{Defaults, Directory, ModelChoice, Profile, Stay, Workspace};
+use domain::repository::Usage;
+use domain::run::{MirrorSpec, Model, ModelAccess, Prices, RunModel};
+use domain::workspace::{
+    Defaults, Directory, Managed, ModelChoice, Profile, Project, Stay, Workspace,
+};
 use engine_pi::Pi;
 use scheduler::ports::Unavailable;
 use store_postgres::Database;
@@ -22,6 +25,8 @@ use store_postgres::providers::{ProviderError, ProviderKind};
 use tracing::{info, warn};
 use uuid::Uuid;
 
+use crate::forges::Forges;
+
 const EVERYTHING: Window = Window {
     limit: i64::MAX,
     offset: 0,
@@ -29,6 +34,9 @@ const EVERYTHING: Window = Window {
 
 pub struct Workspaces {
     database: Database,
+    /// Routed again with each directory, so that a tick writes with the credentials of the
+    /// workspaces it read.
+    forges: Forges,
     /// `None` without `[model_providers] private_key_file`: no sealed credential opens.
     keyring: Option<Keyring>,
     /// What prices an Anthropic model: pi's catalogue.
@@ -38,9 +46,10 @@ pub struct Workspaces {
 }
 
 impl Workspaces {
-    pub fn new(database: Database, keyring: Option<Keyring>, engine: Pi) -> Self {
+    pub fn new(database: Database, forges: Forges, keyring: Option<Keyring>, engine: Pi) -> Self {
         Self {
             database,
+            forges,
             keyring,
             engine,
             reported: Mutex::default(),
@@ -86,8 +95,19 @@ impl Workspaces {
         let store = self.database.profiles();
         let defaults = store.defaults(id).await.map_err(port)?;
         let profiles = store.profiles(id, EVERYTHING).await.map_err(port)?.items;
+        let workspaces = self.database.workspaces();
+        let project = workspaces
+            .default_project(id)
+            .await
+            .map_err(port)?
+            .ok_or_else(|| PortError::NotFound(format!("the project of the workspace {id}")))?;
         Ok(Workspace {
             id,
+            project: Project {
+                id: project.id,
+                name: project.name,
+                context: BTreeSet::new(),
+            },
             defaults: defaults.and_then(|d| defaults_of(&d.settings, d.budget)),
             profiles: profiles
                 .into_iter()
@@ -100,20 +120,34 @@ impl Workspaces {
 impl scheduler::ports::Workspaces for Workspaces {
     async fn directory(&self) -> PortResult<Directory> {
         self.reseal().await;
-        let holdings = self.database.workspaces().holdings().await.map_err(port)?;
+        let holdings = self.forges.refresh().await?;
         let mut directory = Directory::default();
         for holding in holdings {
-            let repo = RepoRef::new(&holding.forge, &holding.path);
-            let stay = Stay {
-                workspace: holding.workspace_id,
-                since: holding.attached_at,
+            let workspace = match directory.workspaces.entry(holding.workspace_id) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(self.workspace(holding.workspace_id).await?),
             };
-            directory.holders.insert(repo, stay);
-            if let Entry::Vacant(entry) = directory.workspaces.entry(holding.workspace_id) {
-                entry.insert(self.workspace(holding.workspace_id).await?);
+            match holding.usage {
+                Usage::Context => {
+                    workspace.project.context.insert(holding.repo);
+                }
+                Usage::Managed => {
+                    let managed = Managed {
+                        stay: Stay {
+                            workspace: holding.workspace_id,
+                            since: holding.attached_at,
+                        },
+                        settings: holding.settings,
+                    };
+                    directory.repositories.insert(holding.repo, managed);
+                }
             }
         }
         Ok(directory)
+    }
+
+    async fn mirror(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<MirrorSpec> {
+        self.forges.mirror(workspace, repo).await
     }
 
     async fn model(
@@ -245,8 +279,9 @@ mod tests {
     use store_postgres::credentials::{OpeningKey, SealingKey};
     use store_postgres::profiles::ModelChoice as StoredChoice;
     use store_postgres::providers::{DeclaredModel, NewProvider};
+    use store_postgres::testing::attach;
 
-    use domain::config::Component;
+    use domain::config::{AllowedHosts, Component};
 
     use super::*;
 
@@ -279,11 +314,8 @@ mod tests {
             .await
             .unwrap()
             .id;
-        database
-            .workspaces()
-            .attach(acme, "github", "acme/shop", jiff::Timestamp::now())
-            .await
-            .unwrap();
+        let shop = RepoRef::new("github.com", "acme/shop");
+        attach(pool, acme, &shop, Usage::Managed, jiff::Timestamp::now()).await;
         let provider = database
             .providers()
             .create(
@@ -330,7 +362,9 @@ mod tests {
     /// The scheduler's port, as the scheduler's role reaches `database`.
     async fn workspaces(database: Database, keyring: Option<Keyring>) -> Workspaces {
         let pool = store_postgres::testing::as_component(database.pool(), Component::Scheduler);
-        Workspaces::new(Database::from_pool(pool.await), keyring, Pi::new("pi"))
+        let database = Database::from_pool(pool.await);
+        let forges = Forges::new(database.clone(), keyring.clone(), AllowedHosts::default());
+        Workspaces::new(database, forges, keyring, Pi::new("pi"))
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -345,10 +379,25 @@ mod tests {
         let directory = workspaces(database, None).await.directory().await.unwrap();
 
         let workspace = directory
-            .workspace_of(&RepoRef::new("github", "acme/shop"))
+            .workspace_of(&RepoRef::new("github.com", "acme/shop"))
             .unwrap();
         assert_eq!(workspace.id, acme);
         assert_eq!(workspace.defaults.as_ref().unwrap().models.len(), 3);
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn reads_what_a_workspace_manages_apart_from_its_context(pool: PgPool) {
+        let (database, acme, _, _) = acme(&pool).await;
+        let docs = RepoRef::new("github.com", "acme/docs");
+        attach(&pool, acme, &docs, Usage::Context, jiff::Timestamp::now()).await;
+
+        let directory = workspaces(database, None).await.directory().await.unwrap();
+
+        let shop = RepoRef::new("github.com", "acme/shop");
+        assert!(directory.managed_by(acme).eq([&shop]));
+        let project = &directory.workspaces[&acme].project;
+        assert_eq!(project.name, "Acme");
+        assert_eq!(project.context, [docs].into());
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

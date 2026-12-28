@@ -23,6 +23,7 @@ import { ConnectionsNotice } from "../components/ConnectionsNotice";
 import { Eyebrow } from "../components/Eyebrow";
 import { NoDefaults } from "../components/NoDefaults";
 import { RepoPicker } from "../components/RepoPicker";
+import { slots } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
 import { TicketTable } from "../components/TicketTable";
 import { Tile } from "../components/tile";
@@ -58,7 +59,7 @@ function Tiles({
   const merged = useTicketCount({ ...scope, state: "merged", since: startOfDaysAgo(6, now) });
   const waitingTurn = tickets ? upNext(tickets).length : 0;
   const used = tickets?.filter((ticket) => ticket.state === "running").length ?? 0;
-  const capacity = repositories.reduce((sum, repository) => sum + repository.concurrency, 0);
+  const capacity = repositories.reduce((sum, repository) => sum + slots(repository), 0);
   const cost = spentToday ?? NO_COST;
   const priced = cost.usd !== null && cost.usd !== undefined;
 

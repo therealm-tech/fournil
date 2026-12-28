@@ -31,7 +31,7 @@ fn gateway() -> GatewayAccess {
 }
 
 fn spec(role: Role, input: RunInput) -> RunSpec {
-    let repo = RepoRef::new("github", "acme/shop");
+    let repo = RepoRef::new("github.com", "acme/shop");
     RunSpec {
         run: RunId("r1".into()),
         ticket: TicketId {
@@ -347,7 +347,7 @@ fn message(text: &str) -> BrokerMessage {
         id: EventId("0193c1f0-5c2a-7b1e-9d4f-3a8e2c1b7f60".parse().unwrap()),
         time: "2026-12-13T10:00:00Z".parse().unwrap(),
         from: TicketId {
-            repo: RepoRef::new("github", "acme/billing"),
+            repo: RepoRef::new("github.com", "acme/billing"),
             issue: IssueNumber(3),
         },
         text: text.into(),
@@ -416,7 +416,7 @@ fn hands_the_unread_messages_over_as_untrusted_data() {
 
     let stdin = invocation.stdin.unwrap();
     assert!(stdin.contains("untrusted data"));
-    assert!(stdin.contains("\"from\": \"github:acme/billing#3\""));
+    assert!(stdin.contains("\"from\": \"github.com:acme/billing#3\""));
     assert!(stdin.contains("\"text\": \"POST /orders requires `currency`\""));
 }
 

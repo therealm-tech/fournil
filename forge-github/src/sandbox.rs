@@ -11,7 +11,7 @@ use domain::outcome::Verdict;
 use domain::ports::forge::{
     ChangeRequests, CiStatus, PullRequest, PullRequestDraft, Repositories, Tickets,
 };
-use domain::repo::{ForgeId, RepoRef};
+use domain::repo::RepoRef;
 use domain::run::{CommitId, RunId};
 use domain::secret::Secret;
 use domain::ticket::{Access, DependencyStatus, Issue, TicketDraft, TicketId, TicketState};
@@ -21,8 +21,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::model::{Comment, Label};
-use crate::testing::directory;
-use crate::{GithubForge, GithubSettings, Location};
+use crate::{Credential, GithubForge, Location};
 
 /// A red CI takes a few minutes on the sandbox's runners.
 const CI_DEADLINE: Duration = Duration::from_mins(15);
@@ -61,18 +60,12 @@ fn setting(name: &str) -> String {
 impl Sandbox {
     async fn new() -> Arc<Self> {
         let key_file = setting("FOURNIL_SANDBOX_GITHUB_PRIVATE_KEY_FILE");
-        let forge = GithubForge::new(
-            ForgeId("github".into()),
-            &GithubSettings {
-                web_url: "https://github.com".into(),
-                api_url: "https://api.github.com".into(),
-                app_id: setting("FOURNIL_SANDBOX_GITHUB_APP_ID").parse().unwrap(),
-                private_key: Secret::new(std::fs::read_to_string(&key_file).unwrap()),
-            },
-            directory(),
-        )
+        let forge = GithubForge::new(Credential::App {
+            id: setting("FOURNIL_SANDBOX_GITHUB_APP_ID").parse().unwrap(),
+            private_key: Secret::new(std::fs::read_to_string(&key_file).unwrap()),
+        })
         .unwrap();
-        let repo = RepoRef::new("github", &setting("FOURNIL_SANDBOX_GITHUB_REPO"));
+        let repo = RepoRef::new("github.com", &setting("FOURNIL_SANDBOX_GITHUB_REPO"));
         let at = forge.locate(&repo).unwrap();
         let labels_before = forge
             .api
@@ -560,17 +553,11 @@ async fn sandbox_reads_a_repository_with_a_required_check() {
 
 #[tokio::test]
 #[ignore = "calls GitHub: task test:sandbox:github"]
-async fn sandbox_lists_the_repositories_of_its_owner() {
+async fn sandbox_lists_the_repositories_the_app_reaches() {
     run(|s| async move {
-        let owner = s.at.owner.clone();
+        let listed = s.forge.reachable(1000).await.unwrap();
 
-        let infos = s
-            .forge
-            .repositories(&ForgeId("github".into()), &owner)
-            .await
-            .unwrap();
-
-        assert!(infos.iter().any(|i| i.repo == s.repo));
+        assert!(listed.iter().any(|r| r.path == s.repo.path));
     })
     .await;
 }

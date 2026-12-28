@@ -10,14 +10,21 @@ whatever the test suite says.
 
 - **An issue is worked on only when it carries `fournil::ready` applied by an account with triage or
   write access**, as the forge's issue timeline reports it. Issue templates can apply labels for
-  anyone, so the label alone is not enough. The operator can also restrict tickets to an allowlist
-  of authors.
+  anyone, so the label alone is not enough. A repository's settings can also restrict tickets to an
+  allowlist of authors.
 - **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
   and merges. The mirrors are fetched outside it and reach the agent read-only.
 - **The web UI calls no forge about a ticket.** `fournil standalone` reads the forges and keeps what
   they said in the database, where the UI's role may only read it.
-- **Only the operator's configuration sets what a project reads.** A context declared in a
-  repository is refused.
+- **Only a workspace's owners and admins set what its agents read**, among what the workspace's own
+  forge connections reach. A context declared in a repository is refused.
+- **What a repository holds never leads the publisher out of its clone**: each clone has a directory no
+  other nests in, and git writes a symbolic link there as a plain file.
+- **Every forge call about a repository goes through the connection it is attached through**: the
+  credential of one workspace never serves another. A step under way keeps the connections it started
+  with, and the publisher does nothing a workspace asked once it no longer manages the repository.
+- **A workspace manages only a repository its connection's account administers on the forge**, and no
+  two workspaces manage the same one.
 - **The reviewer never loads instructions from the branch it reviews**: no skill, no `AGENTS.md`,
   no `CLAUDE.md`, nothing under `.pi/`, no extension and no MCP server from the pull request, and
   no environment from its `mise.toml`: the runner runs no mise for it. Nor does the spec check,
@@ -41,8 +48,8 @@ whatever the test suite says.
   whose model has lost its price goes to a person instead of starting.
 - **A profile label counts only when an account with triage access or more applied it last.**
 - **Auto-merge requires a required CI check on the repository** and every gate passing: green CI,
-  the reviewer's `approve`, no sensitive path touched, a diff within the size limit, the budget
-  not exceeded, and no pending change request from a person.
+  the `approve` of a reviewer the workspace itself ran, no sensitive path touched, the budget not exceeded, and
+  no pending change request from a person.
 - **An approval moves a ticket forward only for the commit the reviewer read.** With
   [another head](/architecture/runs/#every-loop-resumes-the-author), a ticket in `review` or
   `merging` goes back to `ci`, then to a new review.
@@ -55,11 +62,13 @@ whatever the test suite says.
   [limitation](/security/limitations/).
 - **Sensitive paths keep auto-merge from being enabled**, they do not forbid the change. They
   are the paths through which an agent could widen its own power or get around the gates: CI
-  definitions, `CODEOWNERS`, dependency manifests, `.agents/`, `.pi/`, `AGENTS.md`, `.claude/`,
+  definitions, `CODEOWNERS`, `.gitmodules`, `.gitattributes`, dependency manifests, `.agents/`, `.pi/`, `AGENTS.md`, `.claude/`,
   `CLAUDE.md`, `mise.toml`, and any Fournil settings in the repository. The built-in list is
   `DEFAULT_SENSITIVE_PATHS` in
-  [domain/src/config.rs](https://github.com/therealm-tech/fournil/blob/main/domain/src/config.rs); a
-  repository's [`sensitive_paths`](/reference/configuration/#projectsrepositories) add to it.
+  [domain/src/repository.rs](https://github.com/therealm-tech/fournil/blob/main/domain/src/repository.rs); a
+  repository's [sensitive paths](/use/workspaces/#repositories) add to it, and a file whose name is
+  not UTF-8 counts as one. What the branch writes in `.gitmodules` or `.gitattributes` hides no file
+  from that check, nor from the reviewer.
 - **A dependency is satisfied when the issue it points to is merged**, not merely closed. A
   dependency closed as not planned, or outside the ticket's project, sends the dependent ticket to
   `needs-human`.
@@ -70,8 +79,8 @@ whatever the test suite says.
 - **No broker message crosses two projects or two workspaces**, and the sender of a message is
   the run its token was given to. A message recorded with no workspace reaches no run. Under the
   local runner, an agent can read another run's token from its environment and speak as that run.
-- **A run mirrors only the managed repositories its own workspace holds**, whatever workspace
-  holds the project's others, and no two repositories share a mirror. Under the local runner, the
+- **A run mirrors only the repositories its own workspace attached**, fetched with that workspace's
+  credential, and neither two repositories nor two workspaces share a mirror. Under the local runner, the
   agent can still read the runner's other mirrors on disk; a run pod or container holds its own alone.
 - **A run pod holds no Secret but its own and no service account token**, and reaches nothing
   of the cluster but DNS, the broker's port and the model gateway's; `fournil standalone` starts no run
@@ -80,8 +89,8 @@ whatever the test suite says.
   container**, but the broker's port and the model gateway's; no run starts in a container that
   reaches the host, the database, a metadata endpoint or, at start-up, another container of its
   network.
-- **The broker serves the pod network only from inside the cluster**: `runner.kubernetes.broker`
-  is refused alongside a kubeconfig, since no NetworkPolicy would guard it.
+- **The broker serves the pod network only from inside the cluster**, where a NetworkPolicy guards it:
+  `fournil standalone` starts run pods in no cluster but its own.
 - **Only `fournil migrate` connects as the database's owner.** Every other command connects as
   its component's role, granted the tables its component needs and nothing else; the broker's
   role reaches no table but the schema's version, and the gateway's the runs' leases beside it.

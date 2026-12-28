@@ -8,8 +8,7 @@ sidebar:
 A ticket is an issue that a maintainer, an account with triage access or more, labelled
 `fournil::ready`: that label is the only start signal. What it takes to run, its models and its
 budget, comes from its [workspace](/workflow/models-and-budgets/); what Fournil may do with it, such
-as merging it, from the repository's
-[configuration](/reference/configuration/#projectsrepositories).
+as merging it, from the repository's [settings](/use/workspaces/#repositories).
 
 A ticket's state is a single `fournil::<state>` label on its issue. Each adapter keeps it single
 when it sets a state, as GitLab's scoped labels also do on the tiers that offer them, and an issue

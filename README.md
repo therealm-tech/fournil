@@ -40,11 +40,11 @@ Fournil runs that loop. The human work is deciding what to build.
   npm install --global @earendil-works/pi-coding-agent@1.10.0
   ```
 
-- A GitHub App or a GitLab access token, a PostgreSQL database, and a Rust toolchain.
+- A GitHub or GitLab account, a PostgreSQL database, and a Rust toolchain.
 
 On a Linux host with Docker, the
 [Docker Compose](https://therealm-tech.github.io/fournil/modes/docker-compose/) mode needs none
-of these but the forge's credentials, and runs each agent in a container of its own.
+of these but the forge account, and runs each agent in a container of its own.
 [Deploy Fournil](https://therealm-tech.github.io/fournil/operate/deploy/) gives the details.
 
 ### Installation
@@ -72,18 +72,6 @@ password_file = "/run/secrets/postgres-ui-password"
 
 [database.roles.gateway]
 password_file = "/run/secrets/postgres-gateway-password"
-
-[forges.github]
-kind = "github"
-app_id = 123456
-private_key_file = "/run/secrets/github-app.pem"
-
-[[projects]]
-name = "shop"
-
-[[projects.repositories]]
-forge = "github"
-path = "acme/shop"
 
 [model_providers]
 public_key_file = "/run/secrets/fournil-model-credentials.pub"

@@ -1,7 +1,7 @@
 //! The workspaces as `fournil standalone` reads them before each tick: which repository each one
 //! holds, and the models and budgets its defaults and profiles give the tickets there.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use uuid::Uuid;
@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::budget::Budget;
 use crate::outcome::Role;
 use crate::repo::RepoRef;
+use crate::repository::RepositorySettings;
 
 /// A model of one of the workspace's providers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,9 +38,20 @@ pub struct Profile {
     pub budget: Option<Budget>,
 }
 
+/// The repositories whose tickets share facts and may depend on one another: every one the
+/// workspace manages, and those its agents only read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Project {
+    pub id: Uuid,
+    pub name: String,
+    /// The repositories mirrored read-only for the agents, never worked on.
+    pub context: BTreeSet<RepoRef>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
     pub id: Uuid,
+    pub project: Project,
     /// `None` until a model is set for every role: no work starts without them.
     pub defaults: Option<Defaults>,
     pub profiles: BTreeMap<String, Profile>,
@@ -62,19 +74,41 @@ pub struct Stay {
     pub since: jiff::Timestamp,
 }
 
-/// Every workspace that holds a repository, and which one holds each.
+/// A repository a workspace manages now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Managed {
+    pub stay: Stay,
+    pub settings: RepositorySettings,
+}
+
+/// Every workspace that holds a repository, and which one manages each.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Directory {
-    pub holders: BTreeMap<RepoRef, Stay>,
+    pub repositories: BTreeMap<RepoRef, Managed>,
     pub workspaces: BTreeMap<Uuid, Workspace>,
 }
 
 impl Directory {
-    /// The workspace that holds `repo` now.
+    /// The workspace that manages `repo` now.
     #[must_use]
     pub fn workspace_of(&self, repo: &RepoRef) -> Option<&Workspace> {
-        self.holders
+        let managed = self.repositories.get(repo)?;
+        self.workspaces.get(&managed.stay.workspace)
+    }
+
+    /// Whether `workspace` manages `repo` now.
+    #[must_use]
+    pub fn manages(&self, workspace: Uuid, repo: &RepoRef) -> bool {
+        self.repositories
             .get(repo)
-            .and_then(|stay| self.workspaces.get(&stay.workspace))
+            .is_some_and(|managed| managed.stay.workspace == workspace)
+    }
+
+    /// The repositories `workspace` manages now.
+    pub fn managed_by(&self, workspace: Uuid) -> impl Iterator<Item = &RepoRef> {
+        self.repositories
+            .iter()
+            .filter(move |(_, managed)| managed.stay.workspace == workspace)
+            .map(|(repo, _)| repo)
     }
 }

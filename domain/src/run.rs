@@ -235,6 +235,37 @@ pub struct GitRemote {
     pub token: Secret,
 }
 
+impl GitRemote {
+    /// The settings a git command that reaches the remote starts with: `helper`, a shell function
+    /// that prints the credential, answers for the remote's own host alone, whatever that host
+    /// redirects git to.
+    #[must_use]
+    pub fn credential_args(&self, helper: &str) -> [String; 4] {
+        let scope = self.origin().map_or_else(String::new, |o| format!("{o}."));
+        [
+            "-c".to_owned(),
+            "credential.helper=".to_owned(),
+            "-c".to_owned(),
+            format!("credential.{scope}helper={helper}"),
+        ]
+    }
+
+    /// What `GIT_ALLOW_PROTOCOL` holds for a remote served over HTTPS: a redirection sends git
+    /// nowhere else.
+    #[must_use]
+    pub fn allowed_protocols(&self) -> Option<&'static str> {
+        self.url.starts_with("https://").then_some("https")
+    }
+
+    fn origin(&self) -> Option<&str> {
+        let host = self.url.find("://")? + "://".len();
+        let end = self.url[host..]
+            .find('/')
+            .map_or(self.url.len(), |i| host + i);
+        Some(&self.url[..end])
+    }
+}
+
 /// The ticket's repository, which the run works in and whose commits it bundles.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TargetSpec {
@@ -435,5 +466,26 @@ mod tests {
         let total: Usd = costs.into_iter().sum();
 
         assert!((total.0 - 2.0).abs() < f64::EPSILON);
+    }
+
+    fn remote(url: &str) -> GitRemote {
+        GitRemote {
+            url: url.into(),
+            username: "oauth2".into(),
+            token: Secret::new("t"),
+        }
+    }
+
+    #[test]
+    fn answers_for_the_credential_of_the_remote_s_own_host_alone() {
+        let remote = remote("https://gitlab.corp.example:8443/g/p.git");
+
+        let args = remote.credential_args("!f");
+
+        assert_eq!(
+            args[3],
+            "credential.https://gitlab.corp.example:8443.helper=!f"
+        );
+        assert_eq!(remote.allowed_protocols(), Some("https"));
     }
 }

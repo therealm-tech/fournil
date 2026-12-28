@@ -66,6 +66,7 @@ pub trait Transport: Send + Sync {
 }
 
 const API_PATH: &str = "/api/v4";
+const MAX_REDIRECTS: usize = 3;
 
 /// The REST API of one GitLab instance, authenticated with an access token.
 pub struct HttpTransport {
@@ -97,12 +98,26 @@ impl HttpTransport {
             .user_agent(concat!("fournil/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_mins(1))
+            // GitLab redirects a renamed project. `PRIVATE-TOKEN` follows any redirect, which
+            // reqwest does not know to be a credential.
+            .redirect(reqwest::redirect::Policy::custom(same_origin))
             .build()?;
         Ok(Self {
             client,
             api_url: format!("{}{API_PATH}", web_url.trim_end_matches('/')),
             token,
         })
+    }
+}
+
+fn same_origin(attempt: reqwest::redirect::Attempt<'_>) -> reqwest::redirect::Action {
+    let first = attempt.previous().first();
+    if attempt.previous().len() <= MAX_REDIRECTS
+        && first.is_some_and(|first| first.origin() == attempt.url().origin())
+    {
+        attempt.follow()
+    } else {
+        attempt.stop()
     }
 }
 
@@ -129,7 +144,10 @@ impl Transport for HttpTransport {
     }
 }
 
-async fn into_response(response: reqwest::Response) -> Result<Response, BoxError> {
+/// The most a response may hold: far more than any page of GitLab's API.
+const MAX_BODY: usize = 32 * 1024 * 1024;
+
+async fn into_response(mut response: reqwest::Response) -> Result<Response, BoxError> {
     let header = |name: &str| {
         response
             .headers()
@@ -143,7 +161,14 @@ async fn into_response(response: reqwest::Response) -> Result<Response, BoxError
         .and_then(|s| s.parse().ok())
         .map(Duration::from_secs);
     let status = response.status().as_u16();
-    let body = response.text().await?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > MAX_BODY {
+            return Err("the response is too large".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8_lossy(&body).into_owned();
     Ok(Response {
         status,
         etag,

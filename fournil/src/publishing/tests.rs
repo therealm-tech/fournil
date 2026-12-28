@@ -6,8 +6,9 @@ use domain::ports::PortError;
 use domain::repo::RepoRef;
 use domain::run::CommitId;
 use domain::ticket::IssueNumber;
+use jiff::Timestamp;
 use sqlx::PgPool;
-use store_postgres::testing::as_component;
+use store_postgres::testing::{as_component, attach};
 use uuid::Uuid;
 
 use super::*;
@@ -15,7 +16,7 @@ use crate::testing;
 
 fn ticket(issue: u64) -> TicketId {
     TicketId {
-        repo: RepoRef::new("github", "acme/shop"),
+        repo: RepoRef::new("github.com", "acme/shop"),
         issue: IssueNumber(issue),
     }
 }
@@ -23,7 +24,7 @@ fn ticket(issue: u64) -> TicketId {
 /// Ticket `issue` of a repository no other issue is of.
 fn own_repository(issue: u64) -> TicketId {
     TicketId {
-        repo: RepoRef::new("github", &format!("acme/{issue}")),
+        repo: RepoRef::new("github.com", &format!("acme/{issue}")),
         issue: IssueNumber(issue),
     }
 }
@@ -81,7 +82,7 @@ async fn answers_a_command_filed_while_it_waits(pool: PgPool) {
     let mut publisher = MockPublishes::new();
     publisher
         .expect_execute()
-        .returning(|_, _, _| Box::pin(async { Ok(Report::Done) }));
+        .returning(|_, _, _, _| Box::pin(async { Ok(Report::Done) }));
     let given = Mutex::new(None);
 
     work_until(&queue, publisher, async {
@@ -100,7 +101,7 @@ async fn answers_a_command_filed_while_it_waits(pool: PgPool) {
 async fn tells_the_scheduler_the_causes_of_a_failure(pool: PgPool) {
     let (scheduler, queue) = queues(&pool).await;
     let mut publisher = MockPublishes::new();
-    publisher.expect_execute().returning(|_, _, _| {
+    publisher.expect_execute().returning(|_, _, _, _| {
         Box::pin(async { Err(PortError::Transient("the forge is down".into())) })
     });
     let given = Mutex::new(String::new());
@@ -120,7 +121,7 @@ fn slow(most: &Arc<AtomicUsize>) -> MockPublishes {
     let mut publisher = MockPublishes::new();
     let now = Arc::new(AtomicUsize::new(0));
     let most = Arc::clone(most);
-    publisher.expect_execute().returning(move |_, _, _| {
+    publisher.expect_execute().returning(move |_, _, _, _| {
         let (now, most) = (Arc::clone(&now), Arc::clone(&most));
         Box::pin(async move {
             most.fetch_max(now.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
@@ -177,7 +178,7 @@ async fn ends_the_command_under_way_at_shutdown(pool: PgPool) {
     let shutdown = CancellationToken::new();
     let stop = shutdown.clone();
     let mut publisher = MockPublishes::new();
-    publisher.expect_execute().returning(move |_, _, _| {
+    publisher.expect_execute().returning(move |_, _, _, _| {
         let stop = stop.clone();
         Box::pin(async move {
             stop.cancel();
@@ -193,34 +194,26 @@ async fn ends_the_command_under_way_at_shutdown(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn keeps_only_the_clones_of_the_repositories_a_workspace_holds(pool: PgPool) {
-    sqlx::raw_sql(
-        "INSERT INTO workspaces (id, slug, display_name) \
-         VALUES (gen_random_uuid(), 'acme', 'Acme'); \
-         INSERT INTO workspace_repositories \
-         (id, workspace_id, forge, repository_path, attached_at, detached_at) \
-         SELECT gen_random_uuid(), id, 'github', path, now(), gone \
-         FROM workspaces, (VALUES ('acme/shop', NULL), ('acme/old', now())) AS r (path, gone)",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+async fn keeps_only_the_clones_of_the_repositories_a_workspace_manages(pool: PgPool) {
+    let acme = testing::workspace(&pool, "acme").await.id;
+    let (shop, docs) = (ticket(1).repo, RepoRef::new("github.com", "acme/docs"));
+    attach(&pool, acme, &shop, Usage::Managed, Timestamp::now()).await;
+    attach(&pool, acme, &docs, Usage::Context, Timestamp::now()).await;
     let database = Database::from_pool(as_component(&pool, Component::Publisher).await);
     let shutdown = CancellationToken::new();
     let stop = shutdown.clone();
     let kept = Arc::new(Mutex::new(BTreeSet::new()));
     let seen = Arc::clone(&kept);
     let mut publisher = MockPublishes::new();
-    publisher.expect_keep_only().returning(move |held| {
-        seen.lock().unwrap().clone_from(held);
+    publisher.expect_keep_only().returning(move |managed| {
+        seen.lock().unwrap().clone_from(managed);
         stop.cancel();
         Box::pin(async {})
     });
 
-    sweep(&database.workspaces(), &publisher, &shutdown).await;
+    sweep(&database.repositories(), &publisher, &shutdown).await;
 
-    let expected = BTreeSet::from([("github".to_owned(), "acme/shop".to_owned())]);
-    assert_eq!(*kept.lock().unwrap(), expected);
+    assert_eq!(*kept.lock().unwrap(), BTreeSet::from([(acme, shop)]));
 }
 
 #[test]
@@ -260,7 +253,10 @@ async fn runs_alone_as_the_publisher_s_role(pool: PgPool) {
     roles.remove(&pool).await;
     assert!(stopped.is_ok(), "{stopped:?}");
     let error = answered.unwrap().unwrap_err().to_string();
-    assert!(error.contains("no forge `github` is configured"), "{error}");
+    assert!(
+        error.contains("no workspace manages github.com:acme/shop"),
+        "{error}"
+    );
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -275,7 +271,7 @@ async fn answers_another_repository_while_one_hangs(pool: PgPool) {
         .await
         .unwrap();
     let mut publisher = MockPublishes::new();
-    publisher.expect_execute().returning(|ticket, _, _| {
+    publisher.expect_execute().returning(|_, ticket, _, _| {
         let hangs = ticket.repo.path == "acme/shop";
         Box::pin(async move {
             if hangs {
@@ -305,7 +301,7 @@ async fn fails_a_command_that_panics(pool: PgPool) {
     let mut publisher = MockPublishes::new();
     publisher
         .expect_execute()
-        .returning(|_, _, _| Box::pin(async { panic!("a bug") }));
+        .returning(|_, _, _, _| Box::pin(async { panic!("a bug") }));
     let given = Mutex::new(String::new());
 
     work_until(&queue, publisher, async {

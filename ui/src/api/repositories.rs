@@ -1,44 +1,171 @@
+use std::num::NonZeroU32;
+
 use aide::axum::ApiRouter;
 use aide::axum::routing::{get_with, put_with};
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use domain::config::RepositoryConfig;
-use jiff::Timestamp;
+use domain::repo::{ForgeKind, RepoRef};
+use domain::repository::{RepositorySettings, Usage};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use store_postgres::workspaces::WorkspaceRole;
-use validator::Validate;
+use uuid::Uuid;
+use validator::{Validate, ValidationError};
 
 use super::shared::{Page, PageQuery, body};
-use super::{ADMIN, SCHEME_SESSION, TAG_REPOSITORIES, from_ui, problem, read};
-use crate::access::{InstanceAdmin, Seat};
+use super::{SCHEME_SESSION, TAG_REPOSITORIES, from_ui, problem, read};
+use crate::access::Seat;
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::view::{View, parse_repository_id, repository_id, repository_url};
+use crate::view::{Attached, View, parse_repository_id, repository_id};
 
-/// A repository fournil manages, which the caller can read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum UsageResponse {
+    /// Fournil works on its tickets. One workspace at a time manages a repository.
+    Managed,
+    /// The agents read it, and nothing is ever written to it.
+    Context,
+}
+
+impl From<Usage> for UsageResponse {
+    fn from(usage: Usage) -> Self {
+        match usage {
+            Usage::Managed => Self::Managed,
+            Usage::Context => Self::Context,
+        }
+    }
+}
+
+impl From<UsageResponse> for Usage {
+    fn from(usage: UsageResponse) -> Self {
+        match usage {
+            UsageResponse::Managed => Self::Managed,
+            UsageResponse::Context => Self::Context,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ForgeKindResponse {
+    Github,
+    Gitlab,
+}
+
+impl From<ForgeKind> for ForgeKindResponse {
+    fn from(kind: ForgeKind) -> Self {
+        match kind {
+            ForgeKind::Github => Self::Github,
+            ForgeKind::Gitlab => Self::Gitlab,
+        }
+    }
+}
+
+/// A repository of the workspace.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryResponse {
     /// Opaque; percent-encode it as one path segment.
     pub id: String,
+    /// The forge's address: `github.com`, or a GitLab instance's.
     pub forge_id: String,
+    pub forge_kind: ForgeKindResponse,
     /// `owner/name` on GitHub, `group/subgroup/project` on GitLab.
     pub path: String,
     pub url: String,
     pub project_name: String,
-    /// How many runs it may have at once.
-    pub concurrency: u32,
+    pub usage: UsageResponse,
+    /// The forge connection it is reached through; absent once it is detached.
+    pub connection_id: Option<String>,
     pub active_runs: u32,
+    /// Absent for a context repository, and for one that is detached.
+    pub settings: Option<RepositorySettingsBody>,
+}
+
+/// The settings of a managed repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Validate)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RepositorySettingsBody {
+    /// How many runs it may have at once.
+    #[validate(range(min = 1, max = 100))]
+    pub concurrency: u32,
+    /// Merges a pull request once its checks and its review pass, unless it touches a
+    /// sensitive path.
     pub auto_merge: bool,
+    /// When set, only the issues of these accounts become tickets.
+    #[validate(length(min = 1, max = 100), custom(function = entries))]
+    pub allowed_authors: Option<Vec<String>>,
+    /// Globs whose change keeps auto-merge off, on top of those Fournil always applies. `**`
+    /// stands for any number of directories, `*` for any part of a name.
+    #[validate(length(max = 100), custom(function = entries), custom(function = globs))]
+    pub sensitive_paths: Vec<String>,
+}
+
+fn entries(values: &[String]) -> Result<(), ValidationError> {
+    if values
+        .iter()
+        .all(|v| !v.is_empty() && v.len() <= 255 && v.trim() == v && !v.contains(char::is_control))
+    {
+        Ok(())
+    } else {
+        Err(ValidationError::new("entry")
+            .with_message("each one 1 to 255 bytes, on one line, with no space around it".into()))
+    }
+}
+
+/// Matching one takes a time that grows with its depth.
+fn globs(values: &[String]) -> Result<(), ValidationError> {
+    if values.iter().all(|glob| glob.split('/').count() <= 16) {
+        Ok(())
+    } else {
+        Err(ValidationError::new("glob").with_message("each one at most 16 names deep".into()))
+    }
+}
+
+impl From<&RepositorySettings> for RepositorySettingsBody {
+    fn from(settings: &RepositorySettings) -> Self {
+        Self {
+            concurrency: settings.concurrency.get(),
+            auto_merge: settings.auto_merge,
+            allowed_authors: settings.allowed_authors.clone(),
+            sensitive_paths: settings.sensitive_paths.clone(),
+        }
+    }
+}
+
+impl From<RepositorySettingsBody> for RepositorySettings {
+    fn from(settings: RepositorySettingsBody) -> Self {
+        Self {
+            concurrency: NonZeroU32::new(settings.concurrency).unwrap_or(NonZeroU32::MIN),
+            auto_merge: settings.auto_merge,
+            allowed_authors: settings.allowed_authors,
+            sensitive_paths: settings.sensitive_paths,
+        }
+    }
+}
+
+/// The repositories to attach, all of them or none.
+#[derive(Debug, Deserialize, JsonSchema, Validate)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AttachRepositoriesRequest {
+    /// The workspace's forge connection that reaches them.
+    pub connection_id: Uuid,
+    pub usage: UsageResponse,
+    /// As the connection lists them.
+    #[validate(length(min = 1, max = 100))]
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct RepositoriesQuery {
     pub project_name: Option<String>,
+    pub usage: Option<UsageResponse>,
+    /// Those reached through one forge connection.
+    pub connection_id: Option<Uuid>,
     /// Matches part of the path, case ignored.
     pub q: Option<String>,
 }
@@ -49,52 +176,25 @@ pub struct RepositoryPath {
     pub repository_id: String,
 }
 
-/// A repository of the configuration, as an instance admin sees it to attach it.
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct InstanceRepositoryResponse {
-    /// Opaque; percent-encode it as one path segment.
-    pub id: String,
-    pub forge_id: String,
-    pub path: String,
-    pub url: String,
-    /// The workspace that holds it, absent while none does.
-    pub workspace: Option<HolderResponse>,
-}
-
-/// The workspace that holds a repository.
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct HolderResponse {
-    pub id: String,
-    pub slug: String,
-    pub name: String,
-}
-
-/// The workspace to hold a repository.
-#[derive(Debug, Deserialize, JsonSchema, Validate)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct UpdateRepositoryWorkspaceRequest {
-    /// Its current slug, or an earlier one.
-    #[validate(custom(function = super::workspaces::slug))]
-    pub workspace_slug: String,
-}
-
-fn repository(view: &View<'_>, config: &RepositoryConfig) -> RepositoryResponse {
-    let repo = config.repo();
+fn repository(view: &View<'_>, repo: &RepoRef, attached: Option<&Attached>) -> RepositoryResponse {
     let active_runs = view
         .runs()
-        .filter(|r| r.is_active() && r.repository.as_ref() == Some(&repo))
+        .filter(|r| r.is_active() && r.repository.as_ref() == Some(repo))
         .count();
+    let usage = attached.map_or(Usage::Managed, |a| a.usage);
     RepositoryResponse {
-        id: repository_id(&repo),
+        id: repository_id(repo),
         forge_id: repo.forge.0.clone(),
+        forge_kind: repo.forge.kind().into(),
         path: repo.path.clone(),
-        url: view.repository_url(&repo),
-        project_name: view.project_of(&repo).map_or_default(|p| p.name.clone()),
-        concurrency: config.concurrency.get(),
+        url: repo.web_url(),
+        project_name: view.scope.project.clone(),
+        usage: usage.into(),
+        connection_id: attached.map(|a| a.connection.to_string()),
         active_runs: u32::try_from(active_runs).unwrap_or(u32::MAX),
-        auto_merge: config.auto_merge,
+        settings: attached
+            .filter(|_| usage == Usage::Managed)
+            .map(|a| (&a.settings).into()),
     }
 }
 
@@ -108,23 +208,35 @@ async fn list_repositories(
     let needle = query.q.as_deref().map(str::to_lowercase);
     let answer = state.with_view(&seat, |view| {
         let mut repositories: Vec<_> = view
-            .held()
-            .filter(|r| {
+            .scope
+            .attached()
+            .filter(|(repo, attached)| {
                 query
                     .project_name
                     .as_ref()
-                    .is_none_or(|n| view.project_of(&r.repo()).is_some_and(|p| p.name == *n))
-            })
-            .filter(|r| {
-                needle
-                    .as_ref()
-                    .is_none_or(|n| r.path.to_lowercase().contains(n.as_str()))
+                    .is_none_or(|n| *n == view.scope.project)
+                    && query.usage.is_none_or(|u| attached.usage == u.into())
+                    && query.connection_id.is_none_or(|c| attached.connection == c)
+                    && needle
+                        .as_ref()
+                        .is_none_or(|n| repo.path.to_lowercase().contains(n.as_str()))
             })
             .collect();
-        repositories.sort_by(|a, b| (&a.path, &a.forge).cmp(&(&b.path, &b.forge)));
-        page.page(repositories, |r| repository(view, r))
+        repositories.sort_by(|(a, _), (b, _)| (&a.path, &a.forge).cmp(&(&b.path, &b.forge)));
+        page.page(repositories, |(repo, attached)| {
+            repository(view, repo, Some(attached))
+        })
     });
     Ok(Json(answer))
+}
+
+/// The repository the path names, unless its id is none.
+fn named(path: &RepositoryPath) -> Result<RepoRef, ApiError> {
+    parse_repository_id(&path.repository_id).ok_or_else(|| not_found(path))
+}
+
+fn not_found(path: &RepositoryPath) -> ApiError {
+    ApiError::NotFound(format!("repository {}", path.repository_id))
 }
 
 async fn get_repository(
@@ -132,80 +244,71 @@ async fn get_repository(
     seat: Seat,
     Path(path): Path<RepositoryPath>,
 ) -> Result<Json<RepositoryResponse>, ApiError> {
-    let not_found = || ApiError::NotFound(format!("repository {}", path.repository_id));
-    let repo = parse_repository_id(&path.repository_id).ok_or_else(not_found)?;
-    state
-        .with_view(&seat, |view| {
-            view.repository(&repo).map(|r| repository(view, r))
-        })
-        .map(Json)
-        .ok_or_else(not_found)
-}
-
-async fn list_instance_repositories(
-    State(state): State<AppState>,
-    InstanceAdmin(_): InstanceAdmin,
-    Query(page): Query<PageQuery>,
-) -> Result<Json<Page<InstanceRepositoryResponse>>, ApiError> {
-    page.validate()?;
-    let holdings = state.auth()?.accounts().workspaces().holdings().await?;
-    let config = state.config();
-    let mut repositories: Vec<_> = config
-        .projects
-        .iter()
-        .flat_map(|p| &p.repositories)
-        .map(RepositoryConfig::repo)
-        .collect();
-    repositories.sort_by(|a, b| (&a.path, &a.forge).cmp(&(&b.path, &b.forge)));
-    Ok(Json(page.page(repositories, |repo| {
-        let workspace = holdings
-            .iter()
-            .find(|h| h.forge == repo.forge.0 && h.path == repo.path)
-            .map(|h| HolderResponse {
-                id: h.workspace_id.to_string(),
-                slug: h.workspace_slug.clone(),
-                name: h.workspace_name.clone(),
-            });
-        InstanceRepositoryResponse {
-            id: repository_id(&repo),
-            forge_id: repo.forge.0.clone(),
-            url: repository_url(config, &repo),
-            path: repo.path,
-            workspace,
-        }
+    let repo = named(&path)?;
+    let attached = seat.scope.attachment(&repo);
+    if attached.is_none() && !seat.scope.knows(&repo) {
+        return Err(not_found(&path));
+    }
+    Ok(Json(state.with_view(&seat, |view| {
+        repository(view, &repo, attached)
     })))
 }
 
-/// A repository of the instance's configuration, which a workspace may hold.
-fn reachable(state: &AppState, path: &RepositoryPath) -> Result<domain::repo::RepoRef, ApiError> {
-    parse_repository_id(&path.repository_id)
-        .filter(|repo| state.config().repository(repo).is_some())
-        .ok_or_else(|| ApiError::NotFound(format!("repository {}", path.repository_id)))
-}
-
-async fn attach_repository(
+async fn attach_repositories(
     State(state): State<AppState>,
-    InstanceAdmin(caller): InstanceAdmin,
-    Path(path): Path<RepositoryPath>,
+    seat: Seat,
     headers: HeaderMap,
-    request: Result<Json<UpdateRepositoryWorkspaceRequest>, JsonRejection>,
+    request: Result<Json<AttachRepositoriesRequest>, JsonRejection>,
 ) -> Result<StatusCode, ApiError> {
+    seat.may_change(WorkspaceRole::Admin)?;
     let auth = from_ui(&state, &headers)?;
     let request = body(request)?;
-    let repo = reachable(&state, &path)?;
-    let workspaces = auth.accounts().workspaces();
-    let workspace = workspaces
-        .by_slug(&request.workspace_slug)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("workspace".into()))?;
-    workspaces
-        .attach(workspace.id, &repo.forge.0, &repo.path, Timestamp::now())
+    let repositories = auth.accounts().repositories();
+    repositories
+        .attach(
+            seat.workspace.id,
+            request.connection_id,
+            request.usage.into(),
+            &request.paths,
+            repositories.now().await?,
+        )
         .await?;
     tracing::info!(
-        user = %caller.user.id,
-        workspace = %workspace.id,
-        repository = %repository_id(&repo),
-        "attached a repository"
+        user = %seat.caller.user.id,
+        workspace = %seat.workspace.id,
+        connection = %request.connection_id,
+        usage = ?request.usage,
+        repositories = ?request.paths,
+        "attached repositories"
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn update_settings(
+    State(state): State<AppState>,
+    seat: Seat,
+    Path(path): Path<RepositoryPath>,
+    headers: HeaderMap,
+    request: Result<Json<RepositorySettingsBody>, JsonRejection>,
+) -> Result<StatusCode, ApiError> {
+    seat.may_change(WorkspaceRole::Admin)?;
+    let auth = from_ui(&state, &headers)?;
+    let repo = named(&path)?;
+    let settings = RepositorySettings::from(body(request)?);
+    let managed = auth
+        .accounts()
+        .repositories()
+        .update_settings(seat.workspace.id, &repo, &settings)
+        .await?;
+    if !managed {
+        return Err(not_found(&path));
+    }
+    tracing::info!(
+        user = %seat.caller.user.id,
+        workspace = %seat.workspace.id,
+        repository = %repo,
+        ?settings,
+        "changed a repository's settings"
     );
     Ok(StatusCode::NO_CONTENT)
 }
@@ -218,67 +321,23 @@ async fn detach_repository(
 ) -> Result<StatusCode, ApiError> {
     seat.may_change(WorkspaceRole::Admin)?;
     let auth = from_ui(&state, &headers)?;
-    let repo = reachable(&state, &path)?;
-    auth.accounts()
-        .workspaces()
-        .detach(
-            seat.workspace.id,
-            &repo.forge.0,
-            &repo.path,
-            Timestamp::now(),
-        )
-        .await?;
-    tracing::info!(
-        user = %seat.caller.user.id,
-        workspace = %seat.workspace.id,
-        repository = %repository_id(&repo),
-        "detached a repository"
-    );
+    let repo = named(&path)?;
+    let repositories = auth.accounts().repositories();
+    let now = repositories.now().await?;
+    let detached = repositories.detach(seat.workspace.id, &repo, now).await?;
+    if detached {
+        tracing::info!(
+            user = %seat.caller.user.id,
+            workspace = %seat.workspace.id,
+            repository = %repo,
+            "detached a repository"
+        );
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 const ADMINS: &str = "`forbidden` for a member or a viewer, `session-required` for an API \
                       token, `cross-site` for any page but the UI's own.";
-
-/// The repositories of the instance, which its admins attach to workspaces.
-pub fn instance_routes() -> ApiRouter<AppState> {
-    ApiRouter::new()
-        .api_route(
-            "/repositories",
-            get_with(list_instance_repositories, |op| {
-                problem::<403>(
-                    op.tag(TAG_REPOSITORIES)
-                        .summary("List the instance's repositories")
-                        .description(
-                            "Instance admins. Every repository of the configuration, sorted by \
-                             path, and the workspace that holds it: a repository is in one \
-                             workspace at a time.",
-                        )
-                        .security_requirement(SCHEME_SESSION),
-                    ADMIN,
-                )
-            }),
-        )
-        .api_route(
-            "/repositories/{repositoryId}/workspace",
-            put_with(attach_repository, |op| {
-                let op = op
-                    .tag(TAG_REPOSITORIES)
-                    .summary("Attach a repository to a workspace")
-                    .description(
-                        "Instance admins. The workspace's tickets on it start from now on, and \
-                         its history from now on is the workspace's. Attaching it to the \
-                         workspace that holds it changes nothing; the workspace's owners and \
-                         admins detach it.",
-                    )
-                    .security_requirement(SCHEME_SESSION)
-                    .response::<204, ()>();
-                let op = problem::<403>(op, ADMIN);
-                let op = problem::<404>(op, "No such repository or workspace.");
-                problem::<409>(op, "`held-elsewhere`: another workspace holds it.")
-            }),
-        )
-}
 
 pub fn routes() -> ApiRouter<AppState> {
     ApiRouter::new()
@@ -288,7 +347,31 @@ pub fn routes() -> ApiRouter<AppState> {
                 read(
                     op.tag(TAG_REPOSITORIES)
                         .summary("List the repositories")
-                        .description("Those the workspace holds, sorted by path."),
+                        .description("Those attached to the workspace, by path."),
+                )
+            })
+            .post_with(attach_repositories, |op| {
+                let op = op
+                    .tag(TAG_REPOSITORIES)
+                    .summary("Attach repositories")
+                    .description(
+                        "Owners and admins. Every one or none, from now on, with the default \
+                         settings. One the workspace has already for the same usage keeps its \
+                         settings.",
+                    )
+                    .security_requirement(SCHEME_SESSION)
+                    .response::<204, ()>();
+                let op = problem::<403>(op, ADMINS);
+                let op = problem::<404>(op, "No such forge connection in the workspace.");
+                let op = problem::<409>(
+                    op,
+                    "`held-elsewhere`: another workspace manages the repository `detail` names. \
+                     `other-usage`: the workspace has it already for the other usage.",
+                );
+                problem::<422>(
+                    op,
+                    "`invalid`: a repository the connection does not reach, one to manage that \
+                     its account does not administer, or more than a workspace holds.",
                 )
             }),
         )
@@ -298,7 +381,7 @@ pub fn routes() -> ApiRouter<AppState> {
                 read(
                     op.tag(TAG_REPOSITORIES)
                         .summary("Read a repository")
-                        .description("One the workspace holds or held."),
+                        .description("One the workspace has, or managed before."),
                 )
             })
             .delete_with(detach_repository, |op| {
@@ -306,9 +389,9 @@ pub fn routes() -> ApiRouter<AppState> {
                     op.tag(TAG_REPOSITORIES)
                         .summary("Detach a repository")
                         .description(
-                            "Owners and admins. No ticket of it starts any more. What it did \
-                             while the workspace held it stays readable; an instance admin \
-                             attaches it again.",
+                            "Owners and admins. Its runs are cancelled, and no ticket of it \
+                             starts any more. What it did while the workspace managed it stays \
+                             readable. 204 for one detached already.",
                         )
                         .security_requirement(SCHEME_SESSION)
                         .response::<204, ()>(),
@@ -316,4 +399,37 @@ pub fn routes() -> ApiRouter<AppState> {
                 )
             }),
         )
+        .api_route(
+            "/repositories/{repositoryId}/settings",
+            put_with(update_settings, |op| {
+                let op = op
+                    .tag(TAG_REPOSITORIES)
+                    .summary("Replace a repository's settings")
+                    .description(
+                        "Owners and admins. For a repository the workspace manages; they apply \
+                         from the next pass, with no restart.",
+                    )
+                    .security_requirement(SCHEME_SESSION)
+                    .response::<204, ()>();
+                let op = problem::<403>(op, ADMINS);
+                let op = problem::<404>(op, "The workspace manages no such repository.");
+                problem::<422>(op, "`invalid`: a value outside its range.")
+            }),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_a_glob_too_deep_to_match_quickly() {
+        let settings = |glob: String| RepositorySettingsBody {
+            sensitive_paths: vec![glob],
+            ..RepositorySettingsBody::from(&RepositorySettings::default())
+        };
+
+        assert!(settings("**/".repeat(15) + "a").validate().is_ok());
+        assert!(settings("**/".repeat(16) + "a").validate().is_err());
+    }
 }

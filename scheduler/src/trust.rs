@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use domain::config::RepositoryConfig;
+use domain::repository::RepositorySettings;
 use domain::ticket::{Comment, Issue};
 
 use crate::comments;
@@ -28,7 +28,7 @@ impl fmt::Display for Ineligible {
 /// # Errors
 ///
 /// The first reason it may not.
-pub fn eligibility(issue: &Issue, repository: &RepositoryConfig) -> Result<(), Ineligible> {
+pub fn eligibility(issue: &Issue, repository: &RepositorySettings) -> Result<(), Ineligible> {
     let readied = issue
         .ready_by
         .as_ref()
@@ -86,7 +86,7 @@ mod tests {
     fn issue() -> Issue {
         Issue {
             ticket: TicketId {
-                repo: RepoRef::new("github", "acme/shop"),
+                repo: RepoRef::new("github.com", "acme/shop"),
                 issue: IssueNumber(1),
             },
             title: "Add a cart".into(),
@@ -102,12 +102,11 @@ mod tests {
         }
     }
 
-    fn repository(allowed_authors: Option<Vec<String>>) -> RepositoryConfig {
-        let mut repository: RepositoryConfig =
-            serde_json::from_value(serde_json::json!({"forge": "github", "path": "acme/shop"}))
-                .unwrap();
-        repository.allowed_authors = allowed_authors;
-        repository
+    fn repository(allowed_authors: Option<Vec<String>>) -> RepositorySettings {
+        RepositorySettings {
+            allowed_authors,
+            ..RepositorySettings::default()
+        }
     }
 
     fn comment(login: &str, access: Access, hour: i8, body: &str) -> Comment {

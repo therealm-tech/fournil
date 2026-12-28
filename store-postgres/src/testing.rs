@@ -16,16 +16,19 @@ use domain::event::RunStarted;
 use domain::outcome::Role;
 use domain::ports::gateway::GatewayAccess;
 use domain::repo::RepoRef;
+use domain::repository::Usage;
 use domain::run::{
     Charge, CommitId, GitRemote, LeasedModel, MirrorSpec, Model, ModelApi, Prices, RunId, RunInput,
     RunSpec, TargetSpec, TicketText, Usd, WorkspaceSpec,
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
+use jiff::Timestamp;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
 use uuid::Uuid;
 
+use crate::repositories::Repositories;
 use crate::roles;
 
 /// A pool on `pool`'s database whose sessions act as `fournil_test_<component>`, granted that
@@ -49,6 +52,49 @@ pub async fn as_component(pool: &PgPool, component: Component) -> PgPool {
         .clone()
         .options([("role", role.as_str())]);
     PgPoolOptions::new().connect_with(options).await.unwrap()
+}
+
+/// A connection of the workspace to `repo`'s forge, which reaches `repo` and administers it: the
+/// workspace's own when it has one already. Its credential opens with no key, and its list never
+/// grows old.
+pub async fn connection_to(pool: &PgPool, workspace: Uuid, repo: &RepoRef) -> Uuid {
+    let connection: Uuid = sqlx::query_scalar(
+        "INSERT INTO forge_connections (id, workspace_id, display_name, connection_kind, web_url, \
+         recipient, encapsulated_key, ciphertext, account_name, checked_at, listed_at) \
+         VALUES ($1, $2, $3, 'gitlab_token', $3, '', '', '', 'bot', now(), '2100-01-01Z') \
+         ON CONFLICT (workspace_id, display_name) DO UPDATE SET checked_at = now() RETURNING id",
+    )
+    .bind(Uuid::now_v7())
+    .bind(workspace)
+    .bind(repo.forge.web_url())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO connection_repositories (connection_id, repository_path, administered) \
+         VALUES ($1, $2, true) ON CONFLICT DO NOTHING",
+    )
+    .bind(connection)
+    .bind(&repo.path)
+    .execute(pool)
+    .await
+    .unwrap();
+    connection
+}
+
+/// Attaches `repo` to the workspace from `now`, through [`connection_to`].
+pub async fn attach(pool: &PgPool, workspace: Uuid, repo: &RepoRef, usage: Usage, now: Timestamp) {
+    let connection = connection_to(pool, workspace, repo).await;
+    Repositories::new(pool.clone())
+        .attach(
+            workspace,
+            connection,
+            usage,
+            std::slice::from_ref(&repo.path),
+            now,
+        )
+        .await
+        .unwrap();
 }
 
 /// A pool on no server, for a test that never reaches the database: a query fails at once.
@@ -148,7 +194,7 @@ pub fn run_spec(run: &str, issue: u64) -> RunSpec {
         username: "x-access-token".into(),
         token: Secret::new(token),
     };
-    let shop = RepoRef::new("github", "acme/shop");
+    let shop = RepoRef::new("github.com", "acme/shop");
     RunSpec {
         run: RunId(run.into()),
         ticket: TicketId {
@@ -180,7 +226,7 @@ pub fn run_spec(run: &str, issue: u64) -> RunSpec {
                 checkout: "0123abc".into(),
             },
             mirrors: vec![MirrorSpec {
-                repo: RepoRef::new("github", "acme/billing"),
+                repo: RepoRef::new("github.com", "acme/billing"),
                 remote: remote("billing", "billing-token"),
                 head: CommitId("4567def".into()),
                 default_branch: "main".into(),

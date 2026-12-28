@@ -22,7 +22,7 @@ fn run(id: &str) -> RunId {
 
 fn ticket(issue: u64) -> TicketId {
     TicketId {
-        repo: RepoRef::new("github", "acme/shop"),
+        repo: RepoRef::new("github.com", "acme/shop"),
         issue: IssueNumber(issue),
     }
 }

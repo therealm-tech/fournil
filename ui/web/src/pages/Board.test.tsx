@@ -59,7 +59,7 @@ describe("Board", () => {
 
   it("says a ticket waits for a slot when its repository uses them all", async () => {
     const data = sampleData();
-    for (const repository of data.repositories) repository.concurrency = 1;
+    for (const { settings } of data.repositories) if (settings) settings.concurrency = 1;
 
     renderAt("/w/acme", data);
 
@@ -174,7 +174,7 @@ describe("Board", () => {
     await screen.findByText("Webhook delivery table");
 
     await user.click(screen.getByRole("combobox", { name: "Repositories" }));
-    await user.click(screen.getByRole("checkbox", { name: "acme/web github" }));
+    await user.click(screen.getByRole("checkbox", { name: "acme/web github.com" }));
 
     await waitFor(() =>
       expect(screen.queryByText("Webhook delivery table")).not.toBeInTheDocument(),

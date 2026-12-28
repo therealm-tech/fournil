@@ -194,9 +194,77 @@ async fn stops_the_runs_still_going_when_fournil_stops(pool: PgPool) {
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn ends_a_run_claimed_and_never_followed(pool: PgPool) {
     let (runs, asked, key) = one_asked(&pool).await;
-    runs.claim(&key).await.unwrap();
+    runs.claim(&key, &[], &[]).await.unwrap();
 
     let run = serve_until(&runs, &key, going(), once(&asked, |run| run.ended)).await;
 
     assert!(run.failure.is_some(), "{run:?}");
+}
+
+/// A runner none of whose runs ever starts, and that keeps those it is given.
+fn stuck() -> (MockRunner, Arc<Mutex<Vec<RunId>>>) {
+    let given = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&given);
+    let mut runner = MockRunner::new();
+    runner.expect_start().returning(move |spec| {
+        kept.lock().unwrap().push(spec.run);
+        Box::pin(std::future::pending())
+    });
+    runner.expect_shutdown().returning(|| Box::pin(async {}));
+    (runner, given)
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn starts_the_runs_of_each_workspace_in_turn_and_two_of_one_at_most(pool: PgPool) {
+    let (runs, asked, key) = one_asked(&pool).await;
+    for (id, issue, workspace) in [("r2", 8, 1), ("r3", 9, 1), ("other", 10, 2)] {
+        let mut spec = run_spec(id, issue);
+        spec.charge.workspace = Uuid::from_u128(workspace);
+        let started = announcement(&spec);
+        asked.start(&spec, &started, &Cause::start()).await.unwrap();
+    }
+    let (runner, given) = stuck();
+    let shutdown = CancellationToken::new();
+
+    let _ = tokio::time::timeout(
+        Duration::from_secs(2),
+        serve(&runs, &key, runner, &shutdown),
+    )
+    .await;
+
+    let given: Vec<_> = given
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|run| run.0.clone())
+        .collect();
+    assert_eq!(given, ["r1", "other", "r2"]);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stops_a_run_that_takes_too_long_to_start(pool: PgPool) {
+    let (runs, asked, key) = one_asked(&pool).await;
+    let stopped = CancellationToken::new();
+    let mut runner = MockRunner::new();
+    let stop = stopped.clone();
+    runner.expect_start().returning(move |_| {
+        let stop = stop.clone();
+        Box::pin(async move {
+            stop.cancelled().await;
+            Err(domain::ports::PortError::Other("cancelled".into()))
+        })
+    });
+    runner.expect_cancel().returning(move |_| {
+        stopped.cancel();
+        Box::pin(async { Ok(()) })
+    });
+    let spec = runs.claim(&key, &[], &[]).await.unwrap().unwrap();
+    let place = Arc::new(Starts::default()).take(spec.charge.workspace);
+    let (stop, shutdown) = (CancellationToken::new(), CancellationToken::new());
+
+    let within = Duration::ZERO;
+    follow(runs, Arc::new(runner), spec, place, within, stop, shutdown).await;
+
+    let run = asked.list().await.unwrap().remove(0);
+    assert_eq!(run.failure.as_deref(), Some("it took too long to start"));
 }

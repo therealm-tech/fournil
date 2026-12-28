@@ -20,6 +20,17 @@ pub(crate) struct AppKey {
     key: EncodingKey,
 }
 
+/// What every request is authenticated with.
+pub(crate) enum Auth {
+    /// A GitHub App, whose installation on a repository's owner gives the token.
+    App {
+        key: AppKey,
+        installations: tokio::sync::Mutex<Installations>,
+    },
+    /// A fine-grained personal access token, whoever the owner is.
+    Token(Secret),
+}
+
 #[derive(Serialize)]
 struct Claims {
     iat: i64,

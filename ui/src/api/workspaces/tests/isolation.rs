@@ -14,10 +14,10 @@ use crate::forge::ForgeSnapshot;
 use crate::index::LoggedEvent;
 use crate::testing::{about, event};
 
-const BLOG: &str = "github%3Aacme%2Fblog";
+const BLOG: &str = "github.com%3Aacme%2Fblog";
 
 fn shop() -> RepoRef {
-    RepoRef::new("github", "acme/shop")
+    RepoRef::new("github.com", "acme/shop")
 }
 
 fn ingest(ui: &Instance, events: Vec<LoggedEvent>) {
@@ -90,13 +90,13 @@ async fn get(ui: &Instance, browser: &mut Browser, uri: &str) -> (StatusCode, Va
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn lists_no_project_it_never_held_a_repository_of(pool: PgPool) {
+async fn counts_no_repository_it_never_managed_in_its_project(pool: PgPool) {
     let ui = Instance::new(pool).await;
     let mut owner = two_workspaces(&ui).await;
 
     let (_, page) = get(&ui, &mut owner, "/api/v1/workspaces/empty/projects").await;
 
-    assert_eq!(page["total"], 0, "{page}");
+    assert_eq!(page["items"][0]["repositories"], 0, "{page}");
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -109,7 +109,7 @@ async fn counts_only_the_repositories_of_a_project_it_holds(pool: PgPool) {
     assert_eq!(
         page["items"],
         json!([{
-            "name": "shop",
+            "name": "Acme",
             "repositories": 1,
             "budgets": page["items"][0]["budgets"],
             "defaultModels": false,

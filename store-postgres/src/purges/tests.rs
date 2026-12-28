@@ -1,8 +1,12 @@
+use domain::repo::RepoRef;
+use domain::repository::Usage;
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
 
 use super::*;
 use crate::accounts::Accounts;
+use crate::repositories::Repositories;
+use crate::testing::attach;
 use crate::workspaces::Workspaces;
 
 const HASH: &str =
@@ -22,18 +26,26 @@ async fn acme(pool: &PgPool) -> (Workspaces, Uuid) {
         .id;
     let workspaces = Workspaces::new(pool.clone());
     let acme = workspaces.create("acme", "Acme", owner).await.unwrap().id;
-    workspaces
-        .attach(acme, "github", "acme/blog", at(1))
+    attach(
+        pool,
+        acme,
+        &RepoRef::new("github.com", "acme/blog"),
+        Usage::Managed,
+        at(1),
+    )
+    .await;
+    Repositories::new(pool.clone())
+        .detach(acme, &RepoRef::new("github.com", "acme/blog"), at(2))
         .await
         .unwrap();
-    workspaces
-        .detach(acme, "github", "acme/blog", at(2))
-        .await
-        .unwrap();
-    workspaces
-        .attach(acme, "github", "acme/shop", at(3))
-        .await
-        .unwrap();
+    attach(
+        pool,
+        acme,
+        &RepoRef::new("github.com", "acme/shop"),
+        Usage::Managed,
+        at(3),
+    )
+    .await;
     (workspaces, acme)
 }
 

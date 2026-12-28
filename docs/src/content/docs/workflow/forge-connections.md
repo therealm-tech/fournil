@@ -11,9 +11,8 @@ an instance. Owners and admins add,
 rename, renew and delete them under *Forge connections*, through
 `/api/v1/workspaces/{slug}/forge-connections`; members and viewers get 403, and no workspace
 reads another's. Each lives in `forge_connections`, with the account and scopes the forge gave
-for its token, its expiry, when it was last checked and, when it no longer serves, why. The forges
-Fournil polls and the repositories it runs on are the operator's
-[`[forges]`](/reference/configuration/#forgesname).
+for its token, its expiry, when it was last checked and, when it no longer serves, why. Every repository a workspace attaches is
+reached through one of its connections, and through no other workspace's.
 
 ```mermaid
 flowchart TD
@@ -21,7 +20,8 @@ flowchart TD
   api -->|"who is this token?"| forge["GitHub or GitLab"]
   api -->|"sealed token, account, scopes, expiry"| db[("forge_connections")]
   run["fournil standalone, each tick"] -->|"connections checked over an hour ago"| db
-  run -->|"who is this token?"| forge
+  run -->|"who is this token? what does it reach?"| forge
+  run -->|"repositories each connection reaches"| db
   run -->|"connection.expiring, 14 then 3 days before"| log["event log"]
   log --> notifier["notifier: chat webhooks"]
 ```
@@ -91,6 +91,26 @@ a forge that does not answer a 502 `forge-unavailable`. Checks share the UI's li
 workspace in 10 minutes. Renaming a connection checks nothing; a new token is checked as a
 first one is, and replaces the account, scopes and expiry with what the forge says of it.
 
+## Listing what a connection reaches
+
+`fournil ui` cannot open a credential, so `fournil standalone` lists what each connection reaches,
+for the UI to offer: the repositories a GitHub App is installed on, those a GitHub token's account
+reaches, or the projects a GitLab token is a member of, archived ones left out, 5,000 at most.
+`connection_repositories` keeps each path, with whether the credential's owner administers it: always
+for an app, which only an administrator installs, with the admin role for a GitHub token, and with the
+Maintainer role on GitLab.
+
+The listing runs apart from the ticks, so a slow forge holds up no ticket. Every five seconds it
+takes the connections due for a list, five at once. A list holds for ten minutes, or one while it is
+empty, as an app's is until it is installed. A forge that does not answer within a minute is asked
+again a minute later, and the last list stays. One that refuses the credential makes the list worth
+nothing: no repository is attached from it until the forge gives another. Neither is one from a list
+over an hour old, nor through a connection marked unusable.
+
+`GET /api/v1/workspaces/{slug}/forge-connections/{id}/repositories` returns the list, with what the
+workspace already attached each repository as, and whether another workspace manages it, never
+which.
+
 ## Sealing a credential
 
 A token, or an app's private key, is sealed as a model provider's credential is
@@ -123,3 +143,8 @@ A connection whose token expires within 14 days, then within 3, gets one
 [notifier](/architecture/components/#notifier) posts to the chat webhooks; a renewed token, or a
 new expiry, starts them again. The UI shows owners and admins, on the board, which connections
 are unusable or expire within 14 days.
+
+## Deleting a connection
+
+Deleting a connection detaches, in the same transaction, the repositories attached through it, and
+erases its credential. Fournil cancels their runs at its next tick.

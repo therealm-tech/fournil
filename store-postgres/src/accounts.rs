@@ -349,6 +349,12 @@ impl Accounts {
         crate::workspaces::Workspaces::new(self.pool.clone())
     }
 
+    /// The repositories of the workspaces, on the same database.
+    #[must_use]
+    pub fn repositories(&self) -> crate::repositories::Repositories {
+        crate::repositories::Repositories::new(self.pool.clone())
+    }
+
     /// The event log, on the same database.
     #[must_use]
     pub fn event_log(&self) -> crate::event_log::PgEventLog {

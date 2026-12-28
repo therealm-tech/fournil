@@ -29,6 +29,18 @@ pub struct CredentialFacts {
     pub expires_at: Option<jiff::Timestamp>,
 }
 
+/// A repository a credential reaches, which its workspace may attach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReachableRepository {
+    pub path: String,
+    /// Whether the credential's owner administers it on the forge, which having fournil manage it
+    /// takes: its real administrator can then always take it back.
+    pub administered: bool,
+}
+
+/// The most repositories listed of one connection.
+pub const MAX_REPOSITORIES: usize = 5000;
+
 /// The GitHub App GitHub created from a workspace's manifest, with the only copy of its private
 /// key.
 pub struct CreatedApp {
@@ -91,6 +103,15 @@ pub trait ConnectionCheck: Send + Sync {
         app: Option<u64>,
         credential: &Secret,
     ) -> impl Future<Output = Result<CredentialFacts, CheckFailure>> + Send;
+
+    /// The repositories `credential` reaches, archived ones aside, up to [`MAX_REPOSITORIES`].
+    fn repositories(
+        &self,
+        kind: ConnectionKind,
+        url: &str,
+        app: Option<u64>,
+        credential: &Secret,
+    ) -> impl Future<Output = Result<Vec<ReachableRepository>, CheckFailure>> + Send;
 
     /// Turns the one-time `code` GitHub's manifest flow hands back into the app it created.
     fn create_app(

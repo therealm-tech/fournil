@@ -54,7 +54,7 @@ function Why({
     case "to_merge":
       return (
         <span>
-          {repository?.autoMerge === false
+          {repository?.settings?.autoMerge === false
             ? "Approved. Auto-merge is off for this repository."
             : "Approved. A person merges it."}
         </span>

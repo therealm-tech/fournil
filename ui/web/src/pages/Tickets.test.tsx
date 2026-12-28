@@ -69,7 +69,7 @@ describe("Tickets", () => {
     await screen.findByRole("link", { name: "Webhook delivery table" });
 
     await user.click(screen.getByRole("combobox", { name: "Repositories" }));
-    await user.click(screen.getByRole("checkbox", { name: "acme/web github" }));
+    await user.click(screen.getByRole("checkbox", { name: "acme/web github.com" }));
 
     await waitFor(() =>
       expect(

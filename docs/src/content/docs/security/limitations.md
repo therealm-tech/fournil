@@ -8,9 +8,9 @@ sidebar:
 What the design does not handle, as it stands. Each limitation is a property of the system; the
 pages it concerns explain the design it follows from.
 
-- **A transcript can quote any repository of its run's context.** Projects and their contexts
-  come from the configuration, so a run of one workspace's repository can read, and its
-  transcript quote, a context repository another workspace holds.
+- **A transcript can quote any repository of its run's context.** A run reads every repository its
+  workspace attached, as context included, and its transcript can quote them to every member who may
+  read it, whatever that member's own rights on the forge.
 - **Fournil sends no mail.** Invitation and reset links reach a person through an admin, and an
   email proves nothing about who holds it.
 - **Login failures and logouts are counted in memory**, per process: a restart forgets them,
@@ -38,9 +38,14 @@ pages it concerns explain the design it follows from.
   took it, which resumes them, a spec check or a review so stopped counting as an attempt.
 - **A run that never starts is asked for without end**, and costs no attempt. A ticket that was answered
   then goes back and forth between `waiting-user` and `running`, which fills the issue's history, and
-  only the logs tell why.
-- **Four starts that hang hold back the others**, whatever their workspace: a fetch that stalls fails
-  after a minute, a TLS handshake after five, and only the logs tell.
+  only the logs tell why. When a review asked for changes and the author's run does not start, the
+  ticket goes through its publication and CI again, then to another review of the same commit, which
+  costs one more review and does not know what the first one asked for.
+- **Two workspaces whose starts hang hold back the others for ten minutes at a time**: each takes two
+  of the four places. The workspaces take turns, so another waits for one start of each workspace
+  before it, not for all their runs. One never served goes first, though: an account that creates
+  workspaces without end, each with a run slow to start, holds back all those served before. A fetch that stalls fails after a minute, a TLS handshake after five,
+  and only the logs tell.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
   workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
   event log, their agents' messages and questions included; the scheduler's reads every workspace's sealed model credentials and the bodies and comments of its tracked issues: what keeps
@@ -69,13 +74,14 @@ pages it concerns explain the design it follows from.
   the database when the run ends or Fournil stops; the local runner's, every second while the store keeps up.
 - **The schema is checked at start only.** A `fournil standalone` or `fournil ui` already running when a
   newer `fournil migrate` comes goes on with the schema it started on until it stops.
-- **The scheduler believes the publisher.** The gates check the files and the size of a change, and the
+- **The scheduler believes the publisher.** The gates check the files of a change, and the
   reviewer reads its diff, as the publisher reports them; and a ticket goes back to its author once
   the publisher says that auto-merge is off. Its database role alone is enough to lie on each. It
   also reads the manifests and the bundles of every workspace, and appends any event, a message to
   the agents of a project included, which the broker delivers as another run's. A publisher taken
-  over holds the forges' credentials besides, whose own rules, branch protection and required checks,
-  are what it still meets.
+  over also opens the forge credentials of every workspace, with the private key and its role: the
+  forges' own rules, branch protection and required checks, are what it still meets. The same key opens
+  the model credentials, which its role does not reach.
 - **Two publishers may do one command at once for some ten seconds**, when the first loses the
   database in the middle of it: the second starts it again at once, the first notices at its next
   sign of life. The ticket's next commands wait for the second alone, so a request the first had
@@ -130,8 +136,29 @@ pages it concerns explain the design it follows from.
   order.
 - **Context repositories are read, not built.** Nothing is installed and no test runs in them.
 - **No dependency outside the project.** A ticket that depends on one goes to a person.
-- **A wide context costs fetches and disk**: every repository it matches is mirrored and fetched
-  before each run.
+- **A wide context costs fetches and disk**: every repository a workspace attaches is mirrored for that
+  workspace alone, and fetched before each run. A start is stopped after ten minutes, and the next one
+  keeps only the mirrors already fetched: a run whose copies alone, or one of whose fetches, take
+  longer never starts.
+- **The first workspace to attach a repository manages it.** Any account that administers it on the
+  forge can be the first, and another workspace then finds it taken, without being told by whom.
+- **A right lost on the forge shows late.** Fournil checks that the account administers a repository
+  when it is attached, from a list up to ten minutes old, and not again. While the
+  forge does not answer, that list serves for up to an hour. Afterwards, it is the forge
+  that refuses the calls of an account it no longer lets in.
+- **A renamed repository can be managed twice.** Fournil knows a repository by its path: one workspace
+  may keep the former path, which the forge redirects, while another attaches the new one.
+- **Nothing caps the runs of a workspace or of the instance.** Each repository runs up to 100 tickets
+  at once, a workspace holds up to 200, and any account may create workspaces: together they can fill
+  the host or the cluster the runs go to, whose own quotas are what it meets.
+- **A slow forge delays the others.** A pass lasts as long as its slowest connection, a minute or so,
+  and a tick up to a minute and a half longer when contexts are slow to read. The workspaces take turns, so each one's
+  runs start in the end, later the more slow workspaces there are. In the same way, a connection's
+  repositories and tickets are all read in the end, later the more of them are slow. A
+  GitLab instance the operator allows can also redirect git to another host over HTTPS, which gets no
+  credential.
+- **No GitHub Enterprise Server as a forge.** Workspaces connect accounts of github.com, and of the
+  GitLab instances the operator allows.
 - **A purge leaves the event log.** The event log is history, shared by every workspace, and keeps
   the deleted workspace's events: `event_log` grows with the work, and Fournil deletes none of its
   rows.

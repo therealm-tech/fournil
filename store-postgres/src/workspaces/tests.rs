@@ -1,8 +1,12 @@
+use domain::repo::RepoRef;
+use domain::repository::Usage;
 use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
 
 use super::*;
 use crate::accounts::Accounts;
+use crate::repositories::Repositories;
+use crate::testing::attach;
 
 const HASH: &str =
     "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHQ$aGFzaGhhc2hoYXNoaGFzaGhhc2hoYXNoaGFzaGhhc2g";
@@ -275,76 +279,14 @@ async fn lists_the_ways_a_member_signs_in(pool: PgPool) {
 }
 
 #[sqlx::test]
-async fn refuses_a_repository_another_workspace_holds(pool: PgPool) {
+async fn starts_with_a_project_named_after_it(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
     let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
-    let globex = workspaces.create("globex", "Globex", mara).await.unwrap();
-    workspaces
-        .attach(acme.id, "github", "acme/shop", now())
-        .await
-        .unwrap();
 
-    let attached = workspaces
-        .attach(globex.id, "github", "acme/shop", now())
-        .await;
+    let project = workspaces.default_project(acme.id).await.unwrap();
 
-    assert!(
-        matches!(attached, Err(AttachError::HeldElsewhere)),
-        "{attached:?}"
-    );
-}
-
-#[sqlx::test]
-async fn keeps_the_stay_of_a_detached_repository(pool: PgPool) {
-    let workspaces = Workspaces::new(pool.clone());
-    let mara = user(&pool, "mara@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
-    workspaces
-        .attach(acme.id, "github", "acme/shop", now())
-        .await
-        .unwrap();
-    let later = now() + SignedDuration::from_hours(2);
-
-    workspaces
-        .detach(acme.id, "github", "acme/shop", later)
-        .await
-        .unwrap();
-
-    let held = workspaces.repositories(acme.id).await.unwrap();
-    assert_eq!(held.len(), 1);
-    assert_eq!(held[0].detached_at, Some(later));
-    assert_eq!(workspaces.holdings().await.unwrap(), []);
-}
-
-#[sqlx::test]
-async fn dates_a_holding_from_its_latest_attachment(pool: PgPool) {
-    let workspaces = Workspaces::new(pool.clone());
-    let mara = user(&pool, "mara@acme.example").await;
-    let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
-    workspaces
-        .attach(acme.id, "github", "acme/shop", now())
-        .await
-        .unwrap();
-    workspaces
-        .detach(
-            acme.id,
-            "github",
-            "acme/shop",
-            now() + SignedDuration::from_hours(1),
-        )
-        .await
-        .unwrap();
-    let again = now() + SignedDuration::from_hours(2);
-    workspaces
-        .attach(acme.id, "github", "acme/shop", again)
-        .await
-        .unwrap();
-
-    let holdings = workspaces.holdings().await.unwrap();
-
-    let since: Vec<_> = holdings.iter().map(|h| h.attached_at).collect();
-    assert_eq!(since, [again]);
+    assert_eq!(project.map(|p| p.name).as_deref(), Some("Acme"));
 }
 
 #[sqlx::test]
@@ -352,14 +294,12 @@ async fn frees_the_repositories_of_a_deleted_workspace(pool: PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let mara = user(&pool, "mara@acme.example").await;
     let acme = workspaces.create("acme", "Acme", mara).await.unwrap();
-    workspaces
-        .attach(acme.id, "github", "acme/shop", now())
-        .await
-        .unwrap();
+    let shop = RepoRef::new("github.com", "acme/shop");
+    attach(&pool, acme.id, &shop, Usage::Managed, now()).await;
 
     workspaces.delete(acme.id, now()).await.unwrap();
 
-    assert_eq!(workspaces.holdings().await.unwrap(), []);
+    assert_eq!(Repositories::new(pool).holdings().await.unwrap(), []);
 }
 
 #[test]

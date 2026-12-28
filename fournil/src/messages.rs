@@ -151,7 +151,7 @@ mod tests {
 
     fn ticket(repository: &str, issue: u64) -> Ticket {
         Ticket {
-            forge: "github".into(),
+            forge: "github.com".into(),
             repository: repository.into(),
             issue,
         }
@@ -216,8 +216,8 @@ mod tests {
         assert_eq!(
             text,
             format!(
-                "2026-12-13T10:00:00Z {FIRST} shop from github:acme/shop#1 run r1\n  \
-                 \"currency is required\"\n  read 2026-12-13T10:00:00Z by github:acme/billing#7 run r2\n"
+                "2026-12-13T10:00:00Z {FIRST} shop from github.com:acme/shop#1 run r1\n  \
+                 \"currency is required\"\n  read 2026-12-13T10:00:00Z by github.com:acme/billing#7 run r2\n"
             )
         );
     }
@@ -252,7 +252,7 @@ mod tests {
         let some = |value: &str| Some(value.to_owned());
         let matching = Args {
             project: some("shop"),
-            forge: some("github"),
+            forge: some("github.com"),
             repository: some("acme/shop"),
             issue: Some(1),
             run: some("r1"),

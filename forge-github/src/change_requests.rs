@@ -284,7 +284,7 @@ impl ChangeRequests for GithubForge {
     async fn remote(&self, repo: &RepoRef) -> PortResult<GitRemote> {
         let at = self.locate(repo)?;
         Ok(GitRemote {
-            url: format!("{}/{}.git", self.web_url, repo.path),
+            url: format!("{}.git", repo.web_url()),
             username: "x-access-token".to_owned(),
             token: self.api.token(&at.owner).await?,
         })

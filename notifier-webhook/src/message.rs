@@ -5,7 +5,6 @@ use domain::event::{
     ConnectionExpiring, DailyBudgetExceeded, EventKind, QuestionsPosted, Spending, Ticket,
     TicketBudgetExceeded, TicketEscalated, TicketStuck,
 };
-use domain::repo::ForgeDirectory;
 use serde_json::{Value, json};
 
 /// Above this, a question or a reason is cut: the full text is on the issue.
@@ -30,8 +29,8 @@ pub(crate) struct Link {
 
 impl Message {
     /// The message for an event a person must act on, `None` for any other.
-    pub(crate) fn of(kind: &EventKind, forges: &ForgeDirectory) -> Option<Self> {
-        let issue = |ticket: &Ticket, label| issue_link(forges, ticket, label);
+    pub(crate) fn of(kind: &EventKind) -> Option<Self> {
+        let issue = |ticket: &Ticket, label| Some(issue_link(ticket, label));
         let message = match kind {
             EventKind::QuestionsPosted(QuestionsPosted {
                 ticket, questions, ..
@@ -193,10 +192,9 @@ impl Message {
     }
 }
 
-fn issue_link(forges: &ForgeDirectory, ticket: &Ticket, label: &'static str) -> Option<Link> {
-    forges
-        .issue_url(&ticket.id())
-        .map(|url| Link { label, url })
+fn issue_link(ticket: &Ticket, label: &'static str) -> Link {
+    let url = ticket.id().web_url();
+    Link { label, url }
 }
 
 fn name(ticket: &Ticket) -> String {
@@ -239,22 +237,13 @@ fn discord_escape(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use domain::event::AutoMergeEnabled;
-    use domain::repo::{ForgeId, ForgeKind};
     use domain::run::Usd;
 
     use super::*;
 
-    fn forges() -> ForgeDirectory {
-        ForgeDirectory::default().with(
-            &ForgeId("github".into()),
-            ForgeKind::Github,
-            "https://github.com",
-        )
-    }
-
     fn ticket() -> Ticket {
         Ticket {
-            forge: "github".into(),
+            forge: "github.com".into(),
             repository: "acme/shop".into(),
             issue: 42,
         }
@@ -270,7 +259,7 @@ mod tests {
     }
 
     fn message(kind: impl Into<EventKind>) -> Message {
-        Message::of(&kind.into(), &forges()).unwrap()
+        Message::of(&kind.into()).unwrap()
     }
 
     fn issue_link(label: &'static str) -> Link {
@@ -356,7 +345,7 @@ mod tests {
     #[test]
     fn names_what_a_stuck_ticket_waits_on_and_since_when() {
         let dependency = |repository: &str, issue| Ticket {
-            forge: "github".into(),
+            forge: "github.com".into(),
             repository: repository.into(),
             issue,
         };
@@ -415,18 +404,9 @@ mod tests {
             pull_request: 7,
         });
 
-        let message = Message::of(&kind, &forges());
+        let message = Message::of(&kind);
 
         assert_eq!(message, None);
-    }
-
-    #[test]
-    fn links_no_issue_on_a_forge_it_does_not_know() {
-        let kind = escalated();
-
-        let message = Message::of(&kind, &ForgeDirectory::default()).unwrap();
-
-        assert_eq!(message.link, None);
     }
 
     #[test]

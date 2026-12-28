@@ -14,7 +14,7 @@ use crate::env::BaseEnv;
 
 /// Answers git's credential requests from two variables set on the fetch alone: the token is
 /// neither in the command line, which other users can list, nor in a git configuration file.
-const CREDENTIAL_HELPER: &str = "credential.helper=!f() { test \"$1\" = get && \
+const CREDENTIAL_HELPER: &str = "!f() { test \"$1\" = get && \
      printf 'username=%s\\npassword=%s\\n' \"$FOURNIL_GIT_USERNAME\" \"$FOURNIL_GIT_TOKEN\"; }; f";
 
 #[derive(Debug, thiserror::Error)]
@@ -89,18 +89,15 @@ impl Git {
         let mut command = self.command(cache);
         command
             .env("FOURNIL_GIT_USERNAME", &remote.username)
-            .env("FOURNIL_GIT_TOKEN", remote.token.expose());
-        let args = [
-            "-c",
-            "credential.helper=",
-            "-c",
-            CREDENTIAL_HELPER,
+            .env("FOURNIL_GIT_TOKEN", remote.token.expose())
+            .args(remote.credential_args(CREDENTIAL_HELPER))
             // A transfer that stalls fails after a minute, or it would keep its place among the
             // runs that start.
-            "-c",
-            "http.lowSpeedLimit=1",
-            "-c",
-            "http.lowSpeedTime=60",
+            .args(["-c", "http.lowSpeedLimit=1", "-c", "http.lowSpeedTime=60"]);
+        if let Some(protocols) = remote.allowed_protocols() {
+            command.env("GIT_ALLOW_PROTOCOL", protocols);
+        }
+        let args = [
             "fetch",
             "--quiet",
             "--prune",

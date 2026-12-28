@@ -192,7 +192,7 @@ impl Fixture {
         RunSpec {
             run: RunId(run.into()),
             ticket: TicketId {
-                repo: RepoRef::new("github", "acme/shop"),
+                repo: RepoRef::new("github.com", "acme/shop"),
                 issue: IssueNumber(7),
             },
             role: Role::Author,
@@ -214,7 +214,7 @@ impl Fixture {
             resume: None,
             workspace: WorkspaceSpec {
                 target: TargetSpec {
-                    repo: RepoRef::new("github", "acme/shop"),
+                    repo: RepoRef::new("github.com", "acme/shop"),
                     remote: GitRemote {
                         url: self.target.display().to_string(),
                         username: "x-access-token".into(),

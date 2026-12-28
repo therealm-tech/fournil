@@ -6,16 +6,14 @@ sidebar:
 ---
 
 Fournil is one binary with several commands. `fournil standalone` runs every component in one
-process, the web UI included, and is the only command that decides the work; `fournil publisher` does on the
-forges what it decided, beside its own publisher; `fournil ui` serves the
-web UI alone, `fournil gateway` serves the model gateway to the run pods, `fournil mcp` serves
-ticket creation to a person's agent, `fournil messages` prints the broker's messages from the event
-log, `fournil events` exports that log, `fournil migrate` prepares the database, and `fournil
-key-pair` writes the key pair that seals the model credentials, of which `fournil ui` reads only the
-public key and `fournil standalone` both. `fournil ui` shares nothing with `fournil standalone` but
-the database, so they may run on different machines.
-`fournil messages` and `fournil events` need the database alone. `fournil mcp` runs where a person's
-agent does, with the configuration and the forge credentials.
+process, the web UI included, and is the only command that decides the work; `fournil publisher` does
+on the forges what it decided, beside its own publisher; `fournil ui` serves the web UI alone,
+`fournil gateway` serves the model gateway to the run pods, `fournil messages` prints the broker's
+messages from the event log, `fournil events` exports that log, `fournil migrate` prepares the
+database, and `fournil key-pair` writes the key pair that seals the workspaces' credentials, of which
+`fournil ui` reads only the public key, `fournil publisher` the private one and `fournil standalone`
+both. `fournil ui` shares nothing with `fournil standalone` but the database, so they may run on
+different machines. `fournil messages` and `fournil events` need the database alone.
 
 What differs between the [execution modes](/operate/deploy/#pick-an-execution-mode) is where
 each run goes, and what stands between it and the rest.
@@ -81,14 +79,14 @@ nor another run.
 ## Kubernetes
 
 Fournil starts each run in a pod of its own, in a namespace whose NetworkPolicies limit what the
-pods reach. `fournil standalone` runs in the cluster, or beside it with a kubeconfig; the model gateway
+pods reach. `fournil standalone` runs in the cluster; the model gateway
 is `fournil gateway`, one replica or several in pods of their own, which share the runs' leases
 with `fournil standalone` through PostgreSQL.
 
 ```mermaid
 flowchart TB
-  run["fournil standalone<br/>broker, web UI"]
   subgraph cluster["Kubernetes cluster"]
+    run["fournil standalone<br/>broker, web UI<br/>namespace fournil"]
     api["API server"]
     gateway["fournil gateway, one replica or more<br/>namespace fournil"]
     subgraph runs["namespace fournil-runs"]

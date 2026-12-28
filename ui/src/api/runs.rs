@@ -183,7 +183,7 @@ async fn list_runs(
                     query
                         .project_name
                         .as_ref()
-                        .is_none_or(|n| view.project_of(repo).is_some_and(|p| p.name == *n))
+                        .is_none_or(|n| view.project_of(repo).is_some_and(|p| p == n))
                         && repositories
                             .as_ref()
                             .is_none_or(|r| r.contains(repository_id(repo).as_str()))

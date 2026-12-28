@@ -112,6 +112,16 @@ impl<T: Transport> Api<T> {
         path: &str,
         query: &[(&str, &str)],
     ) -> PortResult<Vec<R>> {
+        self.get_first(path, query, usize::MAX).await
+    }
+
+    /// The first `limit` items of a list, of the pages they fill and no other.
+    pub async fn get_first<R: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        limit: usize,
+    ) -> PortResult<Vec<R>> {
         let mut items = Vec::new();
         let mut page: Option<String> = None;
         loop {
@@ -126,8 +136,11 @@ impl<T: Transport> Api<T> {
                 &response.body,
             )?);
             match response.next_page {
-                Some(next) => page = Some(next),
-                None => return Ok(items),
+                Some(next) if items.len() < limit => page = Some(next),
+                _ => {
+                    items.truncate(limit);
+                    return Ok(items);
+                }
             }
         }
     }

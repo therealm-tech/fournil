@@ -15,7 +15,7 @@ use crate::{Review, review, spec};
 fn issue() -> Issue {
     Issue {
         ticket: TicketId {
-            repo: RepoRef::new("github", "acme/shop"),
+            repo: RepoRef::new("github.com", "acme/shop"),
             issue: IssueNumber(42),
         },
         title: "Add a cart".into(),
@@ -103,7 +103,7 @@ fn manifest(end: Option<RunEnd>) -> Manifest {
 #[test]
 fn reviews_in_a_fresh_session_at_the_head_of_the_base_branch() {
     let mirrors = [MirrorSpec {
-        repo: RepoRef::new("github", "acme/billing"),
+        repo: RepoRef::new("github.com", "acme/billing"),
         remote: remote(),
         head: CommitId("c".repeat(40)),
         default_branch: "main".into(),

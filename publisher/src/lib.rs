@@ -3,7 +3,7 @@
 
 mod git;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -16,13 +16,14 @@ use domain::outcome::{AuthorOutcome, Outcome, Verdict};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::event_log::EventLog;
 use domain::ports::forge::{
-    ChangeRequests, PullRequestDraft, PullRequestId, PullRequestState, Repositories,
+    ChangeRequests, Holders, PullRequestDraft, PullRequestId, PullRequestState, Repositories,
 };
 use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{Bundle, CommitId, GitRemote, Manifest, RunEnd, RunId};
 use domain::ticket::TicketId;
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 use crate::git::{Clone, Rebased};
 
@@ -34,6 +35,10 @@ pub enum PublishError {
     BundleMismatch(RunId),
     #[error("the artifact store has no run {0}")]
     NoRun(RunId),
+    #[error("the workspace that asked no longer manages {0}")]
+    NotManaged(RepoRef),
+    #[error("the workspace of run {0} no longer manages its repository")]
+    OtherWorkspace(RunId),
     #[error("{repo} has no branch `{branch}`")]
     NoBranch { repo: RepoRef, branch: String },
 }
@@ -44,14 +49,116 @@ impl From<PublishError> for PortError {
     }
 }
 
-/// One clone per repository, each behind its own lock: two tickets of one repository never
-/// move its checkout at the same time.
+/// The publisher's clones, in `<state_dir>/publisher/<workspace>`: one per repository of each
+/// workspace, behind its own lock. Two tickets of one repository never move its checkout at the
+/// same time, and no workspace reads what the credentials of another fetched.
+#[derive(Debug, Clone)]
+pub struct Clones {
+    root: PathBuf,
+    locks: Arc<Mutex<Locks>>,
+}
+
+/// The longest part of a repository's path in one file name, which most systems cap at 255 bytes.
+const MAX_NAME: usize = 200;
+
+type Locks = HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>;
+
+impl Clones {
+    #[must_use]
+    pub fn new(state_dir: &Path) -> Self {
+        Self {
+            root: state_dir.join("publisher"),
+            locks: Arc::default(),
+        }
+    }
+
+    /// One directory name for the whole path, whose `%` no repository's name holds: a repository
+    /// under a group that took the place of another has no clone inside that other's. A path too
+    /// long for a file name goes on under a directory ending in `%`, as no path does, and its last part
+    /// starts with one: it could be `..` otherwise.
+    fn of(&self, workspace: Uuid, repo: &RepoRef) -> PathBuf {
+        let mut dir = self
+            .root
+            .join(workspace.to_string())
+            .join(repo.forge.directory());
+        let path = repo.path.replace('/', "%");
+        if path.len() <= MAX_NAME {
+            return dir.join(path);
+        }
+        let mut rest = path.as_str();
+        while rest.len() > MAX_NAME {
+            let (start, end) = rest.split_at(rest.floor_char_boundary(MAX_NAME));
+            dir.push(format!("{start}%"));
+            rest = end;
+        }
+        dir.join(format!("%{rest}"))
+    }
+
+    async fn lock(&self, clone: &Path) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = {
+            let mut locks = self
+                .locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(locks.entry(clone.to_owned()).or_default())
+        };
+        lock.lock_owned().await
+    }
+
+    /// Erases every clone but those of `managed`, each once the command that uses it is over. One
+    /// that cannot be erased is left for the next time.
+    ///
+    /// # Errors
+    ///
+    /// A directory that cannot be read.
+    pub async fn keep_only(&self, managed: &BTreeSet<(Uuid, RepoRef)>) -> std::io::Result<()> {
+        let kept: Vec<_> = managed
+            .iter()
+            .map(|(workspace, repo)| self.of(*workspace, repo))
+            .collect();
+        for clone in self.present().await? {
+            if kept.contains(&clone) {
+                continue;
+            }
+            let _turn = self.lock(&clone).await;
+            match tokio::fs::remove_dir_all(&clone).await {
+                Ok(()) => {
+                    info!(clone = %clone.display(), "its workspace no longer manages the repository, the clone is erased");
+                }
+                Err(error) => warn!(clone = %clone.display(), %error, "cannot erase the clone"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn present(&self) -> std::io::Result<Vec<PathBuf>> {
+        let mut clones = Vec::new();
+        let mut directories = vec![self.root.clone()];
+        while let Some(directory) = directories.pop() {
+            if directory.join(".git").is_dir() {
+                clones.push(directory);
+                continue;
+            }
+            let mut entries = match tokio::fs::read_dir(&directory).await {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                entries => entries?,
+            };
+            while let Some(entry) = entries.next_entry().await? {
+                if entry.file_type().await?.is_dir() {
+                    directories.push(entry.path());
+                }
+            }
+        }
+        Ok(clones)
+    }
+}
+
+/// Does commands through one forge, whose routes must not change while it does.
 pub struct Publisher<F, A, E> {
     forge: F,
     artifacts: A,
     events: E,
-    clones: PathBuf,
-    locks: Mutex<HashMap<RepoRef, Arc<tokio::sync::Mutex<()>>>>,
+    clones: Clones,
 }
 
 fn event(cause: &Cause, kind: impl Into<EventKind>) -> NewEvent {
@@ -67,32 +174,35 @@ struct Fetched {
 
 impl<F, A, E> Publisher<F, A, E>
 where
-    F: ChangeRequests + Repositories,
+    F: ChangeRequests + Repositories + Holders,
     A: ArtifactStore,
     E: EventLog,
 {
-    /// The clones live in `<state_dir>/publisher`.
-    pub fn new(forge: F, artifacts: A, events: E, state_dir: &Path) -> Self {
+    pub fn new(forge: F, artifacts: A, events: E, clones: Clones) -> Self {
         Self {
             forge,
             artifacts,
             events,
-            clones: state_dir.join("publisher"),
-            locks: Mutex::default(),
+            clones,
         }
     }
 
-    /// Does `command` for `ticket`.
+    /// Does the `command` that `workspace` asked for `ticket`.
     ///
     /// # Errors
     ///
-    /// Those of the command.
+    /// [`PublishError::NotManaged`] once the workspace no longer manages the repository, and those
+    /// of the command.
     pub async fn execute(
         &self,
+        workspace: Uuid,
         ticket: &TicketId,
         command: &Command,
         cause: &Cause,
     ) -> PortResult<Report> {
+        if self.forge.holder(&ticket.repo)? != workspace {
+            return Err(PublishError::NotManaged(ticket.repo.clone()).into());
+        }
         Ok(match command {
             Command::Publish { run, title } => {
                 let manifest = self
@@ -133,55 +243,6 @@ where
         })
     }
 
-    /// The repositories it holds a clone of.
-    ///
-    /// # Errors
-    ///
-    /// A directory that cannot be read.
-    pub async fn cloned(&self) -> std::io::Result<Vec<RepoRef>> {
-        let mut repositories = Vec::new();
-        let mut directories = vec![self.clones.clone()];
-        while let Some(directory) = directories.pop() {
-            if directory.join(".git").is_dir() {
-                let relative = directory.strip_prefix(&self.clones).unwrap_or(&directory);
-                if let Some((forge, path)) = relative.to_str().and_then(|r| r.split_once('/')) {
-                    repositories.push(RepoRef::new(forge, path));
-                }
-                continue;
-            }
-            let mut entries = match tokio::fs::read_dir(&directory).await {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                entries => entries?,
-            };
-            while let Some(entry) = entries.next_entry().await? {
-                if entry.file_type().await?.is_dir() {
-                    directories.push(entry.path());
-                }
-            }
-        }
-        Ok(repositories)
-    }
-
-    /// Erases the clone of `repo`, waiting for a publication to it under way; the next one
-    /// clones it again.
-    ///
-    /// # Errors
-    ///
-    /// A clone that cannot be removed.
-    pub async fn forget_repository(&self, repo: &RepoRef) -> PortResult<()> {
-        let _turn = self.lock(repo).await;
-        let clone = self.clones.join(&repo.forge.0).join(&repo.path);
-        match tokio::fs::remove_dir_all(&clone).await {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                Err(PortError::Other(Box::new(error)))
-            }
-            _ => {
-                debug!(%repo, clone = %clone.display(), "clone erased");
-                Ok(())
-            }
-        }
-    }
-
     /// Records what the forge already did. A log that cannot take the event does not make it
     /// fail: the caller would do it again, or find it done and miss that a rebased branch
     /// needs its CI and its review again.
@@ -191,21 +252,10 @@ where
         }
     }
 
-    async fn lock(&self, repo: &RepoRef) -> tokio::sync::OwnedMutexGuard<()> {
-        let lock = {
-            let mut locks = self
-                .locks
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            Arc::clone(locks.entry(repo.clone()).or_default())
-        };
-        lock.lock_owned().await
-    }
-
-    async fn fetch_default(&self, repo: &RepoRef) -> PortResult<Fetched> {
+    async fn fetch_default(&self, clone: &Path, repo: &RepoRef) -> PortResult<Fetched> {
         let info = self.forge.repository(repo).await?;
         let remote = self.forge.remote(repo).await?;
-        let clone = Clone::open(&self.clones.join(&repo.forge.0).join(&repo.path)).await?;
+        let clone = Clone::open(clone).await?;
         let head = clone
             .fetch_branch(&remote, &info.default_branch)
             .await?
@@ -230,7 +280,7 @@ where
         branch: &str,
         bundle: &Bundle,
     ) -> PortResult<CommitId> {
-        let dir = self.clones.join("bundles");
+        let dir = self.clones.root.join("bundles");
         tokio::fs::create_dir_all(&dir)
             .await
             .map_err(|e| PortError::Other(Box::new(e)))?;
@@ -285,7 +335,8 @@ where
     ///
     /// # Errors
     ///
-    /// [`PublishError::NotDone`] for a run with no bundle, [`PublishError::BundleMismatch`]
+    /// [`PublishError::NotDone`] for a run with no bundle, [`PublishError::OtherWorkspace`] once
+    /// another workspace manages the repository, [`PublishError::BundleMismatch`]
     /// for a bundle that does not hold the commits of the manifest, and the forge's errors.
     pub async fn publish(
         &self,
@@ -302,8 +353,18 @@ where
         let Outcome::Author(AuthorOutcome::Done { summary }) = outcome else {
             return Err(PublishError::NotDone(run.clone()).into());
         };
-        let _guard = self.lock(&ticket.repo).await;
-        let fetched = self.fetch_default(&ticket.repo).await?;
+        let workspace = self.forge.holder(&ticket.repo)?;
+        // Only its own workspace publishes a run, even once another attached the repository.
+        if manifest
+            .charge
+            .as_ref()
+            .is_some_and(|c| c.workspace != workspace)
+        {
+            return Err(PublishError::OtherWorkspace(run.clone()).into());
+        }
+        let clone = self.clones.of(workspace, &ticket.repo);
+        let _guard = self.clones.lock(&clone).await;
+        let fetched = self.fetch_default(&clone, &ticket.repo).await?;
         let replaced = fetched
             .clone
             .fetch_branch(&fetched.remote, &ticket.branch())
@@ -362,8 +423,12 @@ where
         Ok(Publication::Opened(pull_request))
     }
 
-    async fn fetch_ticket(&self, ticket: &TicketId) -> PortResult<(Fetched, CommitId)> {
-        let fetched = self.fetch_default(&ticket.repo).await?;
+    async fn fetch_ticket(
+        &self,
+        clone: &Path,
+        ticket: &TicketId,
+    ) -> PortResult<(Fetched, CommitId)> {
+        let fetched = self.fetch_default(clone, &ticket.repo).await?;
         let tip = fetched
             .clone
             .fetch_branch(&fetched.remote, &ticket.branch())
@@ -387,8 +452,11 @@ where
         pull_request: &PullRequestId,
         cause: &Cause,
     ) -> PortResult<Update> {
-        let _guard = self.lock(&ticket.repo).await;
-        let (fetched, tip) = self.fetch_ticket(ticket).await?;
+        let clone = self
+            .clones
+            .of(self.forge.holder(&ticket.repo)?, &ticket.repo);
+        let _guard = self.clones.lock(&clone).await;
+        let (fetched, tip) = self.fetch_ticket(&clone, ticket).await?;
         if fetched.clone.is_ancestor(&fetched.head, &tip).await? {
             debug!(%ticket, pull_request = pull_request.number, "up to date");
             return Ok(Update::UpToDate { head: tip });
@@ -414,15 +482,14 @@ where
     ///
     /// The forge's, and [`PublishError::NoBranch`] when the ticket's branch is gone.
     pub async fn changes(&self, ticket: &TicketId) -> PortResult<Changes> {
-        let _guard = self.lock(&ticket.repo).await;
-        let (fetched, tip) = self.fetch_ticket(ticket).await?;
+        let clone = self
+            .clones
+            .of(self.forge.holder(&ticket.repo)?, &ticket.repo);
+        let _guard = self.clones.lock(&clone).await;
+        let (fetched, tip) = self.fetch_ticket(&clone, ticket).await?;
         let from = fetched.clone.merge_base(&tip, &fetched.head).await?;
-        let stat = fetched.clone.stat(&from, &tip).await?;
-        Ok(Changes {
-            head: tip,
-            files: stat.files,
-            lines: stat.lines,
-        })
+        let files = fetched.clone.changed_files(&from, &tip).await?;
+        Ok(Changes { head: tip, files })
     }
 
     /// The diff of the ticket's pull request: the input of the reviewer.
@@ -431,8 +498,11 @@ where
     ///
     /// The forge's, and [`PublishError::NoBranch`] when the ticket's branch is gone.
     pub async fn under_review(&self, ticket: &TicketId) -> PortResult<UnderReview> {
-        let _guard = self.lock(&ticket.repo).await;
-        let (fetched, tip) = self.fetch_ticket(ticket).await?;
+        let clone = self
+            .clones
+            .of(self.forge.holder(&ticket.repo)?, &ticket.repo);
+        let _guard = self.clones.lock(&clone).await;
+        let (fetched, tip) = self.fetch_ticket(&clone, ticket).await?;
         let from = fetched.clone.merge_base(&tip, &fetched.head).await?;
         let diff = fetched.clone.diff(&from, &tip).await?;
         Ok(UnderReview { head: tip, diff })

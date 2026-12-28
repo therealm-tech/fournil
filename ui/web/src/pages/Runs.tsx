@@ -20,6 +20,7 @@ import { RoleChip } from "../components/chips";
 import { Cost } from "../components/cost";
 import { RepoPicker } from "../components/RepoPicker";
 import { RunLink, ticketPath } from "../components/refs";
+import { slots } from "../components/repository";
 import { Empty, Failure, Loading } from "../components/states";
 import { Meter, Tile } from "../components/tile";
 import { joinList, splitList, useFilters } from "../filters";
@@ -310,7 +311,7 @@ function RunsBody({
   const inScope = repositories.data.filter(
     (repo) => picked.length === 0 || picked.includes(repo.id),
   );
-  const capacity = inScope.reduce((sum, repo) => sum + repo.concurrency, 0);
+  const capacity = inScope.reduce((sum, repo) => sum + slots(repo), 0);
   const spent = new Map(costs.data.items.map((group) => [group.key, group.cost]));
   const total = sumCosts(costs.data.items.map((group) => group.cost));
   const kept = (run: RunSummaryResponse) =>

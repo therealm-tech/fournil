@@ -2,6 +2,7 @@ import { useBudgets } from "../api/models";
 import type { BudgetResponse, RepositoryResponse, TicketSummaryResponse } from "../api/types";
 import { useNow } from "../clock";
 import { ago, between, duration, repositoryName } from "../format";
+import { slots } from "./repository";
 import { Empty } from "./states";
 import { ProfileCell, TicketCell } from "./TicketTable";
 import { BlockedBy, StatePill } from "./ticket-state";
@@ -47,7 +48,7 @@ function WaitsFor({
   const budget = budgetOf(ticket, budgets);
   if (budget && isDaySpent(budget)) return <>Budget {budget.name}, spent for today</>;
   if (ticket.state === "ready") return <>Its spec check</>;
-  if (repository && running >= repository.concurrency) {
+  if (repository && running >= slots(repository)) {
     return <>A slot in {repositoryName(repository, repository.id)}</>;
   }
   return <>Nothing, starts next</>;

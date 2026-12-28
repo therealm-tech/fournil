@@ -9,7 +9,6 @@ use domain::config::{ChatKind, Webhook};
 use domain::event::{Event, Payload};
 use domain::ports::notifier::Notifier;
 use domain::ports::{PortError, PortResult};
-use domain::repo::ForgeDirectory;
 use domain::secret::Secret;
 use reqwest::StatusCode;
 
@@ -44,7 +43,6 @@ struct Target {
 pub struct WebhookNotifier {
     client: reqwest::Client,
     targets: Vec<Target>,
-    forges: ForgeDirectory,
 }
 
 impl WebhookNotifier {
@@ -54,7 +52,7 @@ impl WebhookNotifier {
     /// # Errors
     ///
     /// A file that cannot be read or does not hold an `https` URL.
-    pub fn load(webhooks: &[Webhook], forges: ForgeDirectory) -> Result<Self, LoadError> {
+    pub fn load(webhooks: &[Webhook]) -> Result<Self, LoadError> {
         let targets = webhooks
             .iter()
             .map(|w| {
@@ -66,11 +64,7 @@ impl WebhookNotifier {
             .collect::<Result<_, LoadError>>()?;
         let client = client(reqwest::Client::builder().https_only(true))?;
         tracing::debug!(webhooks = webhooks.len(), "webhooks loaded");
-        Ok(Self {
-            client,
-            targets,
-            forges,
-        })
+        Ok(Self { client, targets })
     }
 }
 
@@ -105,7 +99,7 @@ impl Notifier for WebhookNotifier {
             tracing::debug!(event_id = %event.id, event_type = event.type_name(), subject = event.subject, correlation_id = event.cause.correlation_id, "skipping an event of a type this notifier does not know");
             return Ok(());
         };
-        let Some(message) = Message::of(kind, &self.forges) else {
+        let Some(message) = Message::of(kind) else {
             tracing::trace!(event_id = %event.id, event_type = event.type_name(), "nothing to notify");
             return Ok(());
         };
@@ -173,7 +167,6 @@ mod tests {
     use domain::event::{
         AutoMergeEnabled, Cause, EventId, EventKind, NewEvent, Source, Ticket, TicketEscalated,
     };
-    use domain::repo::{ForgeId, ForgeKind};
     use serde_json::json;
     use wiremock::matchers::{body_json, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -182,7 +175,7 @@ mod tests {
 
     fn ticket() -> Ticket {
         Ticket {
-            forge: "github".into(),
+            forge: "github.com".into(),
             repository: "acme/shop".into(),
             issue: 42,
         }
@@ -227,11 +220,6 @@ mod tests {
                     url: Secret::new(format!("{}/hook", server.uri())),
                 })
                 .collect(),
-            forges: ForgeDirectory::default().with(
-                &ForgeId("github".into()),
-                ForgeKind::Github,
-                "https://github.com",
-            ),
         }
     }
 
@@ -414,7 +402,7 @@ mod tests {
             "https://hooks.slack.com/services/T0/B0/s3cr3t\n",
         );
 
-        let notifier = WebhookNotifier::load(&[webhook], ForgeDirectory::default()).unwrap();
+        let notifier = WebhookNotifier::load(&[webhook]).unwrap();
 
         assert_eq!(
             notifier.targets[0].url.expose(),
@@ -428,7 +416,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let webhook = url_file(dir.path(), "http://hooks.example/s3cr3t");
 
-        let result = WebhookNotifier::load(&[webhook], ForgeDirectory::default());
+        let result = WebhookNotifier::load(&[webhook]);
 
         let error = result.unwrap_err();
         assert!(matches!(error, LoadError::NotHttps { .. }), "{error:?}");
@@ -442,7 +430,7 @@ mod tests {
             url_file: "/nonexistent/fournil/hook".into(),
         };
 
-        let result = WebhookNotifier::load(&[webhook], ForgeDirectory::default());
+        let result = WebhookNotifier::load(&[webhook]);
 
         assert!(matches!(result, Err(LoadError::Read { .. })), "{result:?}");
     }

@@ -10,6 +10,7 @@ use axum::extract::{ConnectInfo, FromRequestParts, OriginalUri, RawPathParams, R
 use axum::http::request::Parts;
 use axum::middleware::Next;
 use axum::response::{IntoResponse as _, Response};
+use domain::repository::Usage;
 use jiff::Timestamp;
 use store_postgres::accounts::{InstanceRole, User};
 use store_postgres::profiles::ModelRole;
@@ -18,7 +19,7 @@ use store_postgres::workspaces::{Workspace, WorkspaceRole};
 use crate::auth::{Auth, SessionId};
 use crate::error::ApiError;
 use crate::state::AppState;
-use crate::view::{Budgets, Scope, Terms};
+use crate::view::{Attached, Budgets, Scope, Terms};
 
 /// Who a request proved to be.
 #[derive(Debug, Clone)]
@@ -253,7 +254,7 @@ impl Seat {
                     return Ok(None);
                 };
                 let Some((role, scope)) =
-                    standing(&workspaces, workspace.id, self.caller.user.id).await?
+                    standing(auth.accounts(), workspace.id, self.caller.user.id).await?
                 else {
                     return Ok(None);
                 };
@@ -338,36 +339,48 @@ async fn seat(
                 .await?
                 .filter(|w| caller.workspace.is_none_or(|token| token == w.id))
                 .ok_or_else(not_found)?;
-            let (role, scope) = standing(&workspaces, workspace.id, caller.user.id)
+            let (role, scope) = standing(auth.accounts(), workspace.id, caller.user.id)
                 .await?
                 .ok_or_else(not_found)?;
             let budgets = budgets(auth.accounts(), workspace.id).await?;
             Ok((workspace, role, scope, budgets))
         }
         #[cfg(test)]
-        Gate::As(_) => test_seat(state, slug, WorkspaceRole::Owner),
+        Gate::As(_) => test_seat(slug, WorkspaceRole::Owner),
         #[cfg(test)]
-        Gate::Seated(_, role) => test_seat(state, slug, *role),
+        Gate::Seated(_, role) => test_seat(slug, *role),
     }
 }
 
 /// The role of `user` in the workspace and the repositories it reads, `None` for someone who is
 /// not a member.
 async fn standing(
-    workspaces: &store_postgres::workspaces::Workspaces,
+    accounts: &store_postgres::accounts::Accounts,
     workspace: uuid::Uuid,
     user: uuid::Uuid,
 ) -> Result<Option<(WorkspaceRole, Scope)>, ApiError> {
+    let workspaces = accounts.workspaces();
     let Some(role) = workspaces.role_of(workspace, user).await? else {
         return Ok(None);
     };
     let mut scope = Scope::of(workspace);
-    for held in workspaces.repositories(workspace).await? {
-        scope.add(
-            domain::repo::RepoRef::new(&held.forge, &held.path),
-            held.attached_at,
-            held.detached_at,
-        );
+    if let Some(project) = workspaces.default_project(workspace).await? {
+        scope.project = project.name;
+    }
+    for stay in accounts.repositories().stays(workspace).await? {
+        if stay.usage == Usage::Managed {
+            scope.add(stay.repo.clone(), stay.attached_at, stay.detached_at);
+        }
+        if let (None, Some(connection)) = (stay.detached_at, stay.connection_id) {
+            scope.attach(
+                stay.repo,
+                Attached {
+                    connection,
+                    usage: stay.usage,
+                    settings: stay.settings,
+                },
+            );
+        }
     }
     Ok(Some((role, scope)))
 }
@@ -428,7 +441,6 @@ fn test_budgets() -> Budgets {
 
 #[cfg(test)]
 fn test_seat(
-    state: &AppState,
     slug: &str,
     role: WorkspaceRole,
 ) -> Result<(Workspace, WorkspaceRole, Scope, Budgets), ApiError> {
@@ -442,12 +454,7 @@ fn test_seat(
         created_by: None,
         created_at: Timestamp::UNIX_EPOCH,
     };
-    Ok((
-        workspace,
-        role,
-        Scope::everything(state.config()),
-        test_budgets(),
-    ))
+    Ok((workspace, role, crate::testing::scope(), test_budgets()))
 }
 
 /// `uri` with the workspace's earlier slug replaced by its current one.

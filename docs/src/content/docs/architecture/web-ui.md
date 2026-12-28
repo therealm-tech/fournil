@@ -13,7 +13,8 @@ reference at `/docs`, and a React single-page app, embedded in the binary, that 
 API. Its sources are the event log, which it indexes in memory at start-up and then follows as it
 grows, for the history, the runs, their costs and the broker's messages; the artifact store, for
 the transcripts; and what the forges last said of the tickets. All three are in the database. It calls no forge
-about them, and holds none of the credentials that `[forges]` names. The API pushes what changes as server-sent events, so a page follows a running
+about them, and cannot open the credentials of the workspaces'
+[forge connections](/workflow/forge-connections/). The API pushes what changes as server-sent events, so a page follows a running
 transcript or the board without polling.
 
 ```mermaid

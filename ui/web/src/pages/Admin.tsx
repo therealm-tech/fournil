@@ -9,7 +9,6 @@ import {
 } from "../api/accounts";
 import { useSession } from "../api/queries";
 import type { SessionResponse, UserResponse } from "../api/types";
-import { AttachRepository } from "../components/AttachRepository";
 import { Shown } from "../components/Shown";
 import { Empty, Failure, Loaded } from "../components/states";
 import { date } from "../format";
@@ -173,16 +172,7 @@ function Invitations() {
   );
 }
 
-function Repositories() {
-  return (
-    <section className="section stack" aria-label="Repositories">
-      <h2>Attach a repository to a workspace</h2>
-      <AttachRepository />
-    </section>
-  );
-}
-
-/** The accounts of the instance, their invitations and the repositories' workspaces, for its admins. */
+/** The accounts of the instance and their invitations, for its admins. */
 export function Admin() {
   const session = useSession();
   return (
@@ -198,7 +188,6 @@ export function Admin() {
             <>
               <Accounts session={data} me={data.user} />
               <Invitations />
-              <Repositories />
             </>
           ) : (
             <Empty>Only admins of this instance manage its accounts.</Empty>

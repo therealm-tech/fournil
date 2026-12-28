@@ -26,7 +26,7 @@ use domain::run::{
     Allotment, CommitId, Feedback, Manifest, MirrorSpec, RunEnd, RunId, RunInput, RunSpec,
     SessionId, TargetSpec, TicketText, WorkspaceSpec,
 };
-use domain::ticket::{Comment, DependencyStatus, TicketId, TicketState};
+use domain::ticket::{Comment, DependencyStatus, TicketState};
 use tracing::{debug, info, warn};
 
 use crate::history::{History, RunStatus};
@@ -282,7 +282,7 @@ where
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
     ) -> Result<(), Error> {
-        match self.prerequisites(ticket) {
+        match Self::prerequisites(tick, ticket) {
             Prerequisites::Unsatisfiable(reason) => {
                 self.needs_human(
                     tick,
@@ -466,7 +466,7 @@ where
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
     ) -> Result<(), Error> {
-        match self.prerequisites(ticket) {
+        match Self::prerequisites(tick, ticket) {
             Prerequisites::Met => {
                 self.transition(
                     tick,
@@ -538,7 +538,7 @@ where
         ticket: &TicketObservation,
         history: &History<'_>,
     ) -> Result<(), Error> {
-        match self.prerequisites(ticket) {
+        match Self::prerequisites(tick, ticket) {
             Prerequisites::Unsatisfiable(reason) => {
                 return self
                     .needs_human(
@@ -555,7 +555,7 @@ where
             Prerequisites::Met => {}
         }
         let repo = &ticket.issue.ticket.repo;
-        let limit = self.repository(repo).concurrency.get();
+        let limit = tick.settings(repo).concurrency.get();
         let running = tick.running.get(repo).copied().unwrap_or_default();
         if running >= limit {
             debug!(ticket = %ticket.issue.ticket, running, limit, "no free slot");
@@ -1015,7 +1015,7 @@ where
         }
         let required_check = self.ports.forge.repository(repo).await?.required_check;
         let failing = gates::failing(&gates::Inputs {
-            repository: self.repository(repo),
+            repository: tick.settings(repo),
             required_check,
             pull_request,
             changes: &changes,
@@ -1089,7 +1089,7 @@ where
         let changes = self
             .changes(tick, id, &pull_request.head, Pace::Routine)
             .await?;
-        let repository = self.repository(&ticket.issue.ticket.repo);
+        let repository = tick.settings(&ticket.issue.ticket.repo);
         let sensitive = repository
             .sensitive_files(&changes.files)
             .first()
@@ -1244,6 +1244,15 @@ where
                             .await;
                     }
                     Some(Ok(_) | Err(NoRun::Ticket)) | None => {}
+                }
+                // Before the label: the next tick would find the ticket in `running` with its
+                // last run done, and what sends it back to the author would be lost.
+                if let Err(error) = self.workspace(tick, &ticket.issue.ticket.repo).await {
+                    if back.from == TicketState::Publishing {
+                        warn!(ticket = %ticket.issue.ticket, %error, "cannot read the author's context, trying again");
+                        return Err(Error::Waiting);
+                    }
+                    return Err(error);
                 }
                 self.transition(tick, ticket, back.from, trigger, None)
                     .await?;
@@ -1445,7 +1454,8 @@ where
                 mirrors,
             },
             input: request.input,
-            broker_project: self.broker_project(id, request.role),
+            broker_project: (request.role == Role::Author)
+                .then(|| tick.plan().workspace.project.id.to_string()),
         };
         let started = RunStarted {
             ticket: id.into(),
@@ -1467,22 +1477,14 @@ where
         Ok(Ok(run))
     }
 
-    /// The project whose broker a run uses: only an author's, in a project that has one.
-    fn broker_project(&self, ticket: &TicketId, role: Role) -> Option<String> {
-        self.config
-            .project_of(&ticket.repo)
-            .filter(|project| project.broker && role == Role::Author)
-            .map(|project| project.name.clone())
-    }
-
-    /// The ticket's repository and the other repositories its project reads.
+    /// The ticket's repository and the other repositories its workspace reads.
     async fn workspace(
-        &self,
+        &mut self,
         tick: &mut Tick<'_>,
         repo: &RepoRef,
     ) -> Result<(Target, Vec<MirrorSpec>), Error> {
         let (target, mirrors): (Vec<_>, Vec<_>) = self
-            .project_repositories(tick, repo)
+            .mirrors(tick)
             .await?
             .into_iter()
             .partition(|m| m.repo == *repo);
@@ -1497,18 +1499,18 @@ where
         Ok((target, mirrors))
     }
 
-    fn prerequisites(&self, ticket: &TicketObservation) -> Prerequisites {
+    fn prerequisites(tick: &Tick<'_>, ticket: &TicketObservation) -> Prerequisites {
         let id = &ticket.issue.ticket;
-        let project = self.project(&id.repo);
+        let workspace = tick.stay(&id.repo).workspace;
         if let Some(entry) = ticket.issue.unresolved_depends_on.first() {
             return Prerequisites::Unsatisfiable(format!(
-                "the dependency {entry} is on no configured forge"
+                "the dependency {entry} is no issue's address"
             ));
         }
         for dependency in &ticket.dependencies {
-            if !project.manages(&dependency.ticket.repo) {
+            if !tick.directory.manages(workspace, &dependency.ticket.repo) {
                 return Prerequisites::Unsatisfiable(format!(
-                    "the dependency {} is outside the project",
+                    "the dependency {} is in a repository the workspace does not manage",
                     dependency.ticket
                 ));
             }

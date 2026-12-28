@@ -37,7 +37,9 @@ const UI: &[Grant] = &[
     grant("workspace_slugs", "SELECT, INSERT, UPDATE"),
     grant("workspace_members", READ_WRITE),
     grant("member_invitations", READ_WRITE),
+    grant("projects", "SELECT, INSERT"),
     grant("workspace_repositories", "SELECT, INSERT, UPDATE"),
+    grant("connection_repositories", "SELECT"),
     grant("model_providers", READ_WRITE),
     grant("provider_models", "SELECT, INSERT, DELETE"),
     grant("budgets", READ_WRITE),
@@ -46,7 +48,8 @@ const UI: &[Grant] = &[
     grant(
         "forge_connections",
         "SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, \
-         ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days)",
+         ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, \
+         listed_at, list_due_at)",
     ),
     grant("repository_purges", "INSERT"),
     grant("ticket_observations", "SELECT"),
@@ -56,7 +59,7 @@ const UI: &[Grant] = &[
     grant("run_state", "SELECT"),
 ];
 
-/// The scheduler reads the workspaces before each tick, checks their forge connections again,
+/// The scheduler reads the workspaces before each tick, checks their forge connections again and lists what they reach,
 /// records the alerts it sends for stuck tickets, its purger marks the purges done, the puller
 /// beside it keeps what the forges said, it opens and closes the runs' leases, every component
 /// beside it appends to the event log, which its notifier and its broker read, and its runner and
@@ -64,7 +67,9 @@ const UI: &[Grant] = &[
 const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
     grant("workspaces", "SELECT"),
+    grant("projects", "SELECT"),
     grant("workspace_repositories", "SELECT"),
+    grant("connection_repositories", "SELECT, INSERT, DELETE"),
     grant("budgets", "SELECT"),
     grant("profiles", "SELECT"),
     grant("profile_models", "SELECT"),
@@ -76,7 +81,7 @@ const SCHEDULER: &[Grant] = &[
     grant(
         "forge_connections",
         "SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, \
-         expires_at, checked_at, unusable_reason, warned_days)",
+         expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at)",
     ),
     grant("repository_purges", "SELECT, UPDATE (done_at)"),
     grant("stuck_alerts", "SELECT, INSERT, UPDATE (blocked_since)"),
@@ -119,16 +124,19 @@ const GATEWAY: &[Grant] = &[
 ];
 
 /// The publisher does what the scheduler files, and files nothing itself: it reads what an author
-/// run left, and which repositories are held, to erase its clones of the others.
+/// run left, and through which connections the workspaces manage their repositories, whose
+/// credentials it opens. It can neither attach one nor change a connection.
 const PUBLISHER: &[Grant] = &[
     SCHEMA_VERSION,
     grant(
         "publisher_commands",
         "SELECT, UPDATE (finished_at, report, failure)",
     ),
+    grant("workspace_repositories", "SELECT"),
     grant(
-        "workspace_repositories",
-        "SELECT (forge, repository_path, detached_at)",
+        "forge_connections",
+        "SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, \
+         ciphertext)",
     ),
     grant("run_manifests", "SELECT"),
     grant("run_bundles", "SELECT"),

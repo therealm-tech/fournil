@@ -1,15 +1,58 @@
-use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
 use crate::ticket::{IssueNumber, TicketId};
 
-/// The operator's name for one forge instance, the key of `forges` in the configuration.
+/// GitHub's and GitLab's paths are shorter.
+const MAX_PATH_BYTES: usize = 1024;
+const SCHEME: &str = "https://";
+/// The address of GitHub, the one GitHub fournil reaches: every other forge is a GitLab.
+const GITHUB: &str = "github.com";
+
+/// A forge's address, its web URL without the scheme: `github.com`, `gitlab.example:8443`. Two
+/// workspaces connected to one forge name it alike.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(transparent)]
 pub struct ForgeId(pub String);
+
+impl ForgeId {
+    /// The forge served at `web_url`; `None` unless it is an `https://` URL.
+    #[must_use]
+    pub fn at(web_url: &str) -> Option<Self> {
+        let address = web_url.strip_prefix(SCHEME)?.trim_end_matches('/');
+        (!address.is_empty()).then(|| Self(address.to_owned()))
+    }
+
+    #[must_use]
+    pub fn github() -> Self {
+        Self(GITHUB.to_owned())
+    }
+
+    #[must_use]
+    pub fn kind(&self) -> ForgeKind {
+        if self.0 == GITHUB {
+            ForgeKind::Github
+        } else {
+            ForgeKind::Gitlab
+        }
+    }
+
+    #[must_use]
+    pub fn web_url(&self) -> String {
+        format!("{SCHEME}{}", self.0)
+    }
+
+    /// The forge as one directory name, which no other forge has: `/`, `:` and `%` escaped.
+    #[must_use]
+    pub fn directory(&self) -> String {
+        self.0
+            .replace('%', "%25")
+            .replace('/', "%2F")
+            .replace(':', "%3A")
+    }
+}
 
 impl fmt::Display for ForgeId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -24,8 +67,7 @@ pub enum ForgeKind {
     Gitlab,
 }
 
-/// A repository on one of the configured forges: `owner/name` on GitHub,
-/// `group/subgroup/project` on GitLab.
+/// A repository on a forge: `owner/name` on GitHub, `group/subgroup/project` on GitLab.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RepoRef {
     pub forge: ForgeId,
@@ -40,44 +82,49 @@ impl RepoRef {
             path: path.to_owned(),
         }
     }
+
+    /// Whether the path is one a forge gives: names of letters, digits, `.`, `_` and `-`, none
+    /// of which leaves the directory it is joined to. fournil keeps files under it.
+    #[must_use]
+    pub fn is_well_formed(&self) -> bool {
+        self.path.len() <= MAX_PATH_BYTES
+            && self.path.contains('/')
+            && self.path.split('/').all(|name| {
+                !matches!(name, "" | "." | "..")
+                    && !name.starts_with('-')
+                    && !name.to_ascii_lowercase().ends_with(".git")
+                    && name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            })
+    }
+
+    /// Where the forge shows it.
+    #[must_use]
+    pub fn web_url(&self) -> String {
+        format!("{}/{}", self.forge.web_url(), self.path)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is no repository: `<forge>:<path>`")]
+pub struct InvalidRepoRef(pub String);
+
+impl FromStr for RepoRef {
+    type Err = InvalidRepoRef;
+
+    /// Splits at the last `:`, which no path holds: the one before a port is the forge's.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.rsplit_once(':')
+            .filter(|(forge, path)| !forge.is_empty() && !path.is_empty())
+            .map(|(forge, path)| Self::new(forge, path))
+            .ok_or_else(|| InvalidRepoRef(s.to_owned()))
+    }
 }
 
 impl fmt::Display for RepoRef {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}:{}", self.forge, self.path)
-    }
-}
-
-/// Repositories of one forge: an exact path, `namespace/*` for the repositories right under a
-/// namespace, or `namespace/**` for those at any depth, such as a GitLab group's subgroups.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct RepoPattern {
-    pub forge: ForgeId,
-    pub path: String,
-}
-
-impl RepoPattern {
-    #[must_use]
-    pub fn matches(&self, repo: &RepoRef) -> bool {
-        if repo.forge != self.forge {
-            return false;
-        }
-        if let Some(namespace) = self.path.strip_suffix("/**") {
-            return repo
-                .path
-                .strip_prefix(namespace)
-                .is_some_and(|rest| rest.len() > 1 && rest.starts_with('/'));
-        }
-        if let Some(namespace) = self.path.strip_suffix("/*") {
-            return repo
-                .path
-                .strip_prefix(namespace)
-                .and_then(|rest| rest.strip_prefix('/'))
-                .is_some_and(|name| !name.is_empty() && !name.contains('/'));
-        }
-        repo.path == self.path
     }
 }
 
@@ -88,7 +135,7 @@ pub enum DependencyRef {
     Issue(IssueNumber),
     /// `owner/repo#12`: the same forge.
     Path { path: String, issue: IssueNumber },
-    /// The full URL of an issue, on any configured forge.
+    /// The full URL of an issue, on any forge.
     Url(String),
 }
 
@@ -108,6 +155,55 @@ impl DependencyRef {
             })
         }
     }
+
+    /// The ticket the entry points to, read from an issue of `from`; `None` for a URL that is
+    /// no issue's.
+    #[must_use]
+    pub fn resolve(&self, from: &RepoRef) -> Option<TicketId> {
+        match self {
+            Self::Issue(issue) => Some(TicketId {
+                repo: from.clone(),
+                issue: *issue,
+            }),
+            Self::Path { path, issue } => Some(TicketId {
+                repo: RepoRef {
+                    forge: from.forge.clone(),
+                    path: path.clone(),
+                },
+                issue: *issue,
+            }),
+            Self::Url(url) => issue_at(url, &from.forge),
+        }
+    }
+}
+
+/// The ticket whose issue `url` shows. The forge's address is the URL's host, unless the URL is
+/// under `near`, whose address may hold a path.
+fn issue_at(url: &str, near: &ForgeId) -> Option<TicketId> {
+    let address = url.strip_prefix(SCHEME)?;
+    let under_near = address
+        .strip_prefix(near.0.as_str())
+        .and_then(|rest| rest.strip_prefix('/'));
+    let (forge, rest) = if let Some(rest) = under_near {
+        (near.clone(), rest)
+    } else {
+        let (host, rest) = address.split_once('/')?;
+        (ForgeId(host.to_ascii_lowercase()), rest)
+    };
+    let separator = match forge.kind() {
+        ForgeKind::Github => "/issues/",
+        ForgeKind::Gitlab => "/-/issues/",
+    };
+    let (path, number) = rest.trim_end_matches('/').rsplit_once(separator)?;
+    if forge.kind() == ForgeKind::Github && path.matches('/').count() != 1 {
+        return None;
+    }
+    let repo = RepoRef {
+        forge,
+        path: path.to_owned(),
+    };
+    let issue = IssueNumber(number.parse().ok()?);
+    repo.is_well_formed().then_some(TicketId { repo, issue })
 }
 
 const DEPENDS_ON: &str = "Depends-on:";
@@ -122,114 +218,21 @@ pub fn parse_depends_on(body: &str) -> Vec<DependencyRef> {
         .collect()
 }
 
-/// Where each configured forge serves its web pages: what turns an issue URL into a ticket,
-/// and a ticket into a `Depends-on:` entry.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct ForgeDirectory {
-    forges: BTreeMap<ForgeId, (ForgeKind, String)>,
+/// The `Depends-on:` line for `targets` in an issue of `from`, each entry the shortest that
+/// reads back to its target; `None` when there are none.
+#[must_use]
+pub fn depends_on_line(targets: &[TicketId], from: &RepoRef) -> Option<String> {
+    let entries: Vec<_> = targets.iter().map(|t| reference(t, from)).collect();
+    (!entries.is_empty()).then(|| format!("{DEPENDS_ON} {}", entries.join(", ")))
 }
 
-impl ForgeDirectory {
-    #[must_use]
-    pub fn with(mut self, forge: &ForgeId, kind: ForgeKind, web_url: &str) -> Self {
-        self.forges.insert(
-            forge.clone(),
-            (kind, web_url.trim_end_matches('/').to_owned()),
-        );
-        self
-    }
-
-    /// Where `forge` serves its web pages, or `None` for a forge the directory does not hold.
-    #[must_use]
-    pub fn web_url(&self, forge: &ForgeId) -> Option<&str> {
-        self.forges.get(forge).map(|(_, url)| url.as_str())
-    }
-
-    /// The ticket a `Depends-on:` entry points to, read from the issue in `from`; `None` for an
-    /// URL on no configured forge.
-    #[must_use]
-    pub fn resolve(&self, dependency: &DependencyRef, from: &RepoRef) -> Option<TicketId> {
-        match dependency {
-            DependencyRef::Issue(issue) => Some(TicketId {
-                repo: from.clone(),
-                issue: *issue,
-            }),
-            DependencyRef::Path { path, issue } => Some(TicketId {
-                repo: RepoRef {
-                    forge: from.forge.clone(),
-                    path: path.clone(),
-                },
-                issue: *issue,
-            }),
-            DependencyRef::Url(url) => self.parse_issue_url(url),
-        }
-    }
-
-    fn parse_issue_url(&self, url: &str) -> Option<TicketId> {
-        self.forges.iter().find_map(|(forge, (kind, web_url))| {
-            let rest = url.strip_prefix(web_url.as_str())?.strip_prefix('/')?;
-            let separator = match kind {
-                ForgeKind::Github => "/issues/",
-                ForgeKind::Gitlab => "/-/issues/",
-            };
-            let (path, number) = rest.trim_end_matches('/').rsplit_once(separator)?;
-            if *kind == ForgeKind::Github && path.matches('/').count() != 1 {
-                return None;
-            }
-            Some(TicketId {
-                repo: RepoRef {
-                    forge: forge.clone(),
-                    path: path.to_owned(),
-                },
-                issue: IssueNumber(number.parse().ok()?),
-            })
-        })
-    }
-
-    /// The shortest `Depends-on:` entry for `target` written in an issue of `from`.
-    #[must_use]
-    pub fn reference(&self, target: &TicketId, from: &RepoRef) -> Option<String> {
-        if target.repo == *from {
-            return Some(format!("#{}", target.issue));
-        }
-        if target.repo.forge == from.forge {
-            return Some(format!("{}#{}", target.repo.path, target.issue));
-        }
-        self.issue_url(target)
-    }
-
-    /// The web page of the ticket's issue, or `None` on a forge the directory does not hold.
-    #[must_use]
-    pub fn issue_url(&self, ticket: &TicketId) -> Option<String> {
-        let (kind, web_url) = self.forges.get(&ticket.repo.forge)?;
-        let separator = match kind {
-            ForgeKind::Github => "issues",
-            ForgeKind::Gitlab => "-/issues",
-        };
-        Some(format!(
-            "{web_url}/{}/{separator}/{}",
-            ticket.repo.path, ticket.issue
-        ))
-    }
-
-    /// The `Depends-on:` line for `targets`, or `None` when there are none.
-    ///
-    /// # Errors
-    ///
-    /// The first target on a forge the directory does not hold.
-    pub fn depends_on_line(
-        &self,
-        targets: &[TicketId],
-        from: &RepoRef,
-    ) -> Result<Option<String>, TicketId> {
-        if targets.is_empty() {
-            return Ok(None);
-        }
-        let entries = targets
-            .iter()
-            .map(|t| self.reference(t, from).ok_or_else(|| t.clone()))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Some(format!("{DEPENDS_ON} {}", entries.join(", "))))
+fn reference(target: &TicketId, from: &RepoRef) -> String {
+    if target.repo == *from {
+        format!("#{}", target.issue)
+    } else if target.repo.forge == from.forge {
+        format!("{}#{}", target.repo.path, target.issue)
+    } else {
+        target.web_url()
     }
 }
 
@@ -237,22 +240,8 @@ impl ForgeDirectory {
 mod tests {
     use super::*;
 
-    fn directory() -> ForgeDirectory {
-        ForgeDirectory::default()
-            .with(
-                &ForgeId("github".into()),
-                ForgeKind::Github,
-                "https://github.com",
-            )
-            .with(
-                &ForgeId("corp".into()),
-                ForgeKind::Gitlab,
-                "https://gitlab.corp.example/",
-            )
-    }
-
     fn shop() -> RepoRef {
-        RepoRef::new("github", "acme/shop")
+        RepoRef::new("github.com", "acme/shop")
     }
 
     fn ticket(forge: &str, path: &str, issue: u64) -> TicketId {
@@ -263,16 +252,102 @@ mod tests {
     }
 
     #[test]
-    fn gives_a_forges_web_url_without_its_trailing_slash() {
-        let directory = ForgeDirectory::default().with(
-            &ForgeId("corp".into()),
-            ForgeKind::Gitlab,
-            "https://gitlab.corp.example/",
+    fn names_a_forge_after_its_address() {
+        let urls = [
+            "https://github.com",
+            "https://gitlab.example:8443/",
+            "https://corp.example/gitlab",
+            "http://gitlab.example",
+            "https://",
+        ];
+
+        let forges = urls.map(|url| ForgeId::at(url).map(|forge| forge.0));
+
+        assert_eq!(
+            forges,
+            [
+                Some("github.com".into()),
+                Some("gitlab.example:8443".into()),
+                Some("corp.example/gitlab".into()),
+                None,
+                None
+            ]
         );
+    }
 
-        let url = directory.web_url(&ForgeId("corp".into()));
+    #[test]
+    fn names_a_directory_apart_for_each_forge() {
+        let forges = [
+            "corp.example/gitlab",
+            "corp.example:8443",
+            "corp.example%2Fgitlab",
+        ];
 
-        assert_eq!(url, Some("https://gitlab.corp.example"));
+        let directories = forges.map(|f| ForgeId(f.into()).directory());
+
+        assert_eq!(
+            directories,
+            [
+                "corp.example%2Fgitlab",
+                "corp.example%3A8443",
+                "corp.example%252Fgitlab"
+            ]
+        );
+    }
+
+    #[test]
+    fn reads_a_repository_back_from_its_name() {
+        let repos = [
+            shop(),
+            RepoRef::new("gitlab.example:8443", "platform/infra/dns"),
+        ];
+
+        for repo in repos {
+            assert_eq!(repo.to_string().parse(), Ok(repo));
+        }
+    }
+
+    #[test]
+    fn refuses_a_name_without_a_forge_or_a_path() {
+        for name in ["acme/shop", ":acme/shop", "github.com:"] {
+            let parsed = name.parse::<RepoRef>();
+
+            assert_eq!(parsed, Err(InvalidRepoRef(name.into())));
+        }
+    }
+
+    #[test]
+    fn takes_the_paths_a_forge_gives() {
+        for path in [
+            "acme/shop",
+            "platform/infra/dns",
+            "a.b/c_d-e",
+            "acme/.github",
+        ] {
+            assert!(RepoRef::new("github.com", path).is_well_formed(), "{path}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_path_that_could_leave_its_directory() {
+        let paths = [
+            "acme",
+            "../shop",
+            "acme/..",
+            "acme/./shop",
+            "acme//shop",
+            "/acme/shop",
+            "acme/shop/",
+            "acme/-shop",
+            "acme/shop.git/x",
+            "acme/shop\0",
+            "acme/s hop",
+            "acme\\shop/x",
+        ];
+
+        for path in paths {
+            assert!(!RepoRef::new("github.com", path).is_well_formed(), "{path}");
+        }
     }
 
     #[test]
@@ -307,9 +382,9 @@ mod tests {
     fn resolves_a_bare_number_in_the_same_repository() {
         let entry = DependencyRef::Issue(IssueNumber(12));
 
-        let target = directory().resolve(&entry, &shop());
+        let target = entry.resolve(&shop());
 
-        assert_eq!(target, Some(ticket("github", "acme/shop", 12)));
+        assert_eq!(target, Some(ticket("github.com", "acme/shop", 12)));
     }
 
     #[test]
@@ -319,9 +394,9 @@ mod tests {
             issue: IssueNumber(7),
         };
 
-        let target = directory().resolve(&entry, &shop());
+        let target = entry.resolve(&shop());
 
-        assert_eq!(target, Some(ticket("github", "acme/billing", 7)));
+        assert_eq!(target, Some(ticket("github.com", "acme/billing", 7)));
     }
 
     #[test]
@@ -329,31 +404,47 @@ mod tests {
         let urls = [
             (
                 "https://github.com/acme/billing/issues/7",
-                ticket("github", "acme/billing", 7),
+                ticket("github.com", "acme/billing", 7),
             ),
             (
-                "https://gitlab.corp.example/platform/auth/-/issues/3",
-                ticket("corp", "platform/auth", 3),
+                "https://GitLab.corp.example/platform/auth/-/issues/3",
+                ticket("gitlab.corp.example", "platform/auth", 3),
             ),
         ];
 
         for (url, expected) in urls {
-            let target = directory().resolve(&DependencyRef::Url(url.into()), &shop());
+            let target = DependencyRef::Url(url.into()).resolve(&shop());
 
             assert_eq!(target, Some(expected), "{url}");
         }
     }
 
     #[test]
-    fn resolves_no_url_off_the_configured_forges_or_not_an_issue() {
+    fn resolves_an_issue_url_under_the_path_of_its_own_forge() {
+        let from = RepoRef::new("corp.example/gitlab", "platform/shop");
+        let entry =
+            DependencyRef::Url("https://corp.example/gitlab/platform/auth/-/issues/3".into());
+
+        let target = entry.resolve(&from);
+
+        assert_eq!(
+            target,
+            Some(ticket("corp.example/gitlab", "platform/auth", 3))
+        );
+    }
+
+    #[test]
+    fn resolves_no_url_that_is_not_an_issues() {
         let urls = [
-            "https://gitlab.com/acme/shop/-/issues/1",
+            "http://gitlab.com/acme/shop/-/issues/1",
+            "https://gitlab.com/acme/shop/issues/1",
             "https://github.com/acme/shop/pull/1",
             "https://github.com/acme/issues/1",
+            "https://gitlab.com/../shop/-/issues/1",
         ];
 
         for url in urls {
-            let target = directory().resolve(&DependencyRef::Url(url.into()), &shop());
+            let target = DependencyRef::Url(url.into()).resolve(&shop());
 
             assert_eq!(target, None, "{url}");
         }
@@ -362,96 +453,36 @@ mod tests {
     #[test]
     fn writes_the_shortest_reference_that_reads_back_to_the_target() {
         let targets = [
-            ticket("github", "acme/shop", 12),
-            ticket("github", "acme/billing", 7),
-            ticket("corp", "platform/auth", 3),
+            ticket("github.com", "acme/shop", 12),
+            ticket("github.com", "acme/billing", 7),
+            ticket("gitlab.corp.example", "platform/auth", 3),
         ];
 
-        let line = directory().depends_on_line(&targets, &shop());
+        let line = depends_on_line(&targets, &shop());
 
         assert_eq!(
-            line,
-            Ok(Some(
+            line.as_deref(),
+            Some(
                 "Depends-on: #12, acme/billing#7, https://gitlab.corp.example/platform/auth/-/issues/3"
-                    .into()
-            ))
+            )
         );
     }
 
     #[test]
     fn links_an_issue_on_each_kind_of_forge() {
         let tickets = [
-            ticket("github", "acme/shop", 12),
-            ticket("corp", "platform/auth", 3),
-            ticket("elsewhere", "x/y", 1),
+            ticket("github.com", "acme/shop", 12),
+            ticket("gitlab.corp.example", "platform/auth", 3),
         ];
 
-        let urls = tickets.map(|t| directory().issue_url(&t));
+        let urls = tickets.map(|t| t.web_url());
 
         assert_eq!(
             urls,
             [
-                Some("https://github.com/acme/shop/issues/12".into()),
-                Some("https://gitlab.corp.example/platform/auth/-/issues/3".into()),
-                None,
+                "https://github.com/acme/shop/issues/12",
+                "https://gitlab.corp.example/platform/auth/-/issues/3",
             ]
         );
-    }
-
-    #[test]
-    fn refuses_a_reference_on_an_unknown_forge() {
-        let targets = [ticket("elsewhere", "x/y", 1)];
-
-        let line = directory().depends_on_line(&targets, &shop());
-
-        assert_eq!(line, Err(ticket("elsewhere", "x/y", 1)));
-    }
-
-    #[test]
-    fn matches_an_exact_path_on_its_forge_only() {
-        let pattern = RepoPattern {
-            forge: ForgeId("github".into()),
-            path: "acme/shop".into(),
-        };
-
-        let matches = [shop(), RepoRef::new("corp", "acme/shop")].map(|r| pattern.matches(&r));
-
-        assert_eq!(matches, [true, false]);
-    }
-
-    #[test]
-    fn matches_one_level_under_a_namespace_with_a_star() {
-        let pattern = RepoPattern {
-            forge: ForgeId("corp".into()),
-            path: "platform/*".into(),
-        };
-        let repos = [
-            "platform/auth",
-            "platform/infra/dns",
-            "platform",
-            "platforms/x",
-        ];
-
-        let matches = repos.map(|p| pattern.matches(&RepoRef::new("corp", p)));
-
-        assert_eq!(matches, [true, false, false, false]);
-    }
-
-    #[test]
-    fn matches_any_depth_under_a_namespace_with_two_stars() {
-        let pattern = RepoPattern {
-            forge: ForgeId("corp".into()),
-            path: "platform/**".into(),
-        };
-        let repos = [
-            "platform/auth",
-            "platform/infra/dns",
-            "platform",
-            "platforms/x",
-        ];
-
-        let matches = repos.map(|p| pattern.matches(&RepoRef::new("corp", p)));
-
-        assert_eq!(matches, [true, true, false, false]);
     }
 }

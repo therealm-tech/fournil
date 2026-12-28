@@ -1,10 +1,13 @@
 use domain::config::Component;
 use domain::observation::TicketObservation;
+use domain::repository::Usage;
 use domain::ticket::{Access, Account, Issue, IssueNumber, TicketId, TicketState};
+
+use uuid::Uuid;
 
 use super::*;
 use crate::accounts::Accounts;
-use crate::testing::as_component;
+use crate::testing::{as_component, attach};
 use crate::workspaces::Workspaces;
 
 const HASH: &str =
@@ -15,15 +18,15 @@ fn at(minute: i64) -> Timestamp {
 }
 
 fn shop() -> RepoRef {
-    RepoRef::new("github", "acme/shop")
+    RepoRef::new("github.com", "acme/shop")
 }
 
 fn billing() -> RepoRef {
-    RepoRef::new("github", "acme/billing")
+    RepoRef::new("github.com", "acme/billing")
 }
 
 /// A workspace that holds `acme/shop` and `acme/billing`.
-async fn acme(pool: &PgPool) {
+async fn acme(pool: &PgPool) -> Uuid {
     let owner = Accounts::new(pool.clone())
         .make_super_admin("root@fournil.example", HASH, false)
         .await
@@ -33,11 +36,9 @@ async fn acme(pool: &PgPool) {
     let workspaces = Workspaces::new(pool.clone());
     let acme = workspaces.create("acme", "Acme", owner).await.unwrap().id;
     for repo in [shop(), billing()] {
-        workspaces
-            .attach(acme, "github", &repo.path, at(0))
-            .await
-            .unwrap();
+        attach(pool, acme, &repo, Usage::Managed, at(0)).await;
     }
+    acme
 }
 
 /// The snapshots, as the scheduler's role reaches them.
@@ -130,7 +131,7 @@ async fn keeps_the_last_pass_alone(pool: PgPool) {
 async fn keeps_the_ticket_ids_alone_of_a_repository_no_workspace_holds(pool: PgPool) {
     acme(&pool).await;
     let snapshots = snapshots(&pool).await;
-    let other = RepoRef::new("github", "acme/secret");
+    let other = RepoRef::new("github.com", "acme/secret");
     let pass = taken(5, vec![read(other.clone(), "In euros.")]);
     snapshots.keep(&pass).await.unwrap();
 
@@ -140,6 +141,20 @@ async fn keeps_the_ticket_ids_alone_of_a_repository_no_workspace_holds(pool: PgP
     assert_eq!(observed.tickets, []);
     let ids: Vec<_> = observed.unreadable.iter().map(|t| t.issue.0).collect();
     assert_eq!(ids, [1, 2]);
+}
+
+#[sqlx::test]
+async fn keeps_the_ticket_ids_alone_of_a_repository_only_read_as_context(pool: PgPool) {
+    let acme = acme(&pool).await;
+    let docs = RepoRef::new("github.com", "acme/docs");
+    attach(&pool, acme, &docs, Usage::Context, at(0)).await;
+    let snapshots = snapshots(&pool).await;
+    let pass = taken(5, vec![read(docs.clone(), "In euros.")]);
+    snapshots.keep(&pass).await.unwrap();
+
+    let kept = snapshots.after(at(0)).await.unwrap();
+
+    assert_eq!(kept[0].repository(&docs).unwrap().tickets, []);
 }
 
 #[sqlx::test]

@@ -1,6 +1,6 @@
 ---
 title: Components
-description: "The puller, the scheduler, the publisher, the reviewer, the notifier, the database and the MCP server."
+description: "The puller, the scheduler, the publisher, the reviewer, the notifier and the database."
 sidebar:
   order: 2
 ---
@@ -72,11 +72,17 @@ sequenceDiagram
 
 ## Puller
 
-Lists the open issues carrying a `fournil::*` label, their dependencies, comments and pull requests,
+Lists, in the repositories the workspaces manage, the open issues carrying a `fournil::*` label, their dependencies, comments and pull requests,
 and turns them into observations. It uses conditional requests, so an unchanged forge costs next to
 nothing in API quota. It never decides anything. A repository it cannot read is reported
 unreachable, and an issue it cannot read unreadable: the scheduler leaves their tickets as they are
-rather than taking them for untracked. A forge that rate-limits it is skipped until the next pass.
+rather than taking them for untracked. It reads
+the forge connections side by side, and gives each thirty seconds a pass for its repositories, then
+thirty for their tickets: one whose forge hangs holds back the others no longer than that. Once a
+connection has spent the time of one of the two, or its forge failed three calls in a row, the rest
+of them waits for the next pass, which starts with it. What one pass could not read in all its time
+goes last in the next twenty. A connection that is rate limited is left altogether until the next
+pass.
 
 Each pass ends in the database, as the snapshot the scheduler works from: a row of
 `repository_snapshots` per repository, with its tracked issues, their bodies, the answers to the
@@ -111,6 +117,11 @@ publisher [through a queue](#the-publishers-queue), and records what it does in 
 too: the scheduler reports them from the run's manifest once the run ended, whether it still works on
 the ticket or not.
 
+Before it asks for a run, a tick reads from the forge the heads of the repositories of its workspace,
+once for all the workspace's runs, in thirty seconds at most. Past a minute of these reads in all, it
+begins no other: the workspaces left wait for the next tick, where the one that has waited the longest goes
+first.
+
 A tick starts as soon as a snapshot is kept, and after `timing.poll_interval` without one: it then
 moves no ticket, but still counts what the runs that ended spent, and stops those of a spent day. The
 scheduler acts on a snapshot once, and only when the puller started reading at least two seconds
@@ -122,7 +133,8 @@ for a pass that starts after that. Both dates come from the database's clock, th
 ### The runs asked for
 
 The scheduler never calls the runner. It files each run it wants as a row of `runs`, and the runner's
-own loop claims it: the oldest first, with `SELECT … FOR UPDATE SKIP LOCKED`, four starting at once.
+own loop claims it, with `SELECT … FOR UPDATE SKIP LOCKED`: the workspaces take turns, each with its
+oldest run first. Four start at once, two of one workspace at most. A start that takes ten minutes is stopped, and its place given to another.
 The runner then records there that the run started, that it ended, or why it never started.
 
 - **What a run starts from is sealed.** The row carries the run's whole specification, its git tokens
@@ -133,7 +145,8 @@ The runner then records there that the run started, that it ended, or why it nev
   going before it starts, and its ticket waits until it does.
 - **A cancel is a mark on the row.** A run no runner claimed ends at once. The runner stops the others
   as soon as it is notified, or within five seconds, and the scheduler sees the end at a later tick.
-- **A run that did not start is asked for again**, and the logs say why it did not. One that was to go
+- **A run that did not start is asked for again**, and the logs say why it did not. An author sent
+  back by a review is the [exception](/security/limitations/). One that was to go
   on from a person's replies first puts its ticket back in `waiting-user`, without asking the
   questions again, so that every reply counts, those posted since included. One whose engine alone did
   not start has a manifest: it is a crashed attempt, and the next one is not given the replies.
@@ -152,7 +165,7 @@ it against the run's manifest, rebases it on the default branch, pushes the bran
 `fournil/<issue>`, opens or updates the pull request, posts the reviewer's verdict, rebases a branch
 that fell behind its default branch, and enables native auto-merge once the scheduler finds every
 gate passing. It turns auto-merge off before each push to an open pull request, and when the
-scheduler asks. It measures each pull request (files and lines changed) for the scheduler's gates.
+scheduler asks. It lists the files each pull request changes for the scheduler's gates.
 It replaces the head it started from and no other: a push that
 came meanwhile fails its own, which the scheduler asks for again. These steps can be done again: a rebase replays the commits with their author dates as
 committer dates, so publishing the same run onto the same base pushes the same commits, and a
@@ -161,9 +174,12 @@ again posts nothing.
 
 It runs inside `fournil standalone`, and alone as [`fournil
 publisher`](/reference/command-line/#fournil-publisher), one or several, on machines of their own: a
-publisher needs the database, the operator's configuration with the forges' credentials, and a state
-directory no other publisher uses, which it locks. Every minute, it erases its clones of the
-repositories no workspace holds.
+publisher needs the database, the operator's configuration with the private key that opens the
+workspaces' forge credentials, and a state directory no other publisher uses, which it locks. Before
+each command, it reads from the database which connection the repository is attached through, and
+keeps to it until the command ends; it refuses a command whose workspace no longer manages the
+repository. Each workspace has a clone of its own of a repository, and every minute the publisher
+erases those of the repositories their workspace no longer manages.
 
 ### The publisher's queue
 
@@ -174,6 +190,8 @@ its start, reads the report and goes on. The commands are `publish`, `update`, `
 gives the diff the [reviewer](#reviewer) reads, and the scheduler starts the run, so that no publisher
 has the means to.
 
+- **A report belongs to the workspace that asked.** When another workspace takes over a repository, the
+  scheduler withdraws what the former one asked, and reads none of its reports.
 - **One command at a time per ticket.** A publisher claims the oldest unfinished command of a ticket
   with `SELECT … FOR UPDATE SKIP LOCKED`, and works on up to four tickets at once, two of a
   repository at most for what uses its clone, so that a remote that hangs leaves room for the others
@@ -278,15 +296,18 @@ gateway; `fournil ui` connects as the UI alone, `fournil gateway` as the gateway
 publisher` as the publisher. The UI writes the accounts, the workspaces, their providers, forge
 connections and profiles, and requests the purges of a deleted workspace; the scheduler reads the
 workspaces, their models and budgets, seals a credential again to the current public key, records
-what a forge says of a connection's credential and the alerts it sent for stuck tickets, marks a
-purge done, files and deletes the publisher's commands and the runs asked for, whose progress the runner records as the same role, keeps what the puller, which runs beside it, read of each ticket, for the UI to show,
+what a forge says of a connection's credential, the repositories it reaches and the alerts it sent
+for stuck tickets, marks a purge done, files and deletes the publisher's commands and the runs asked
+for, whose progress the runner records as the same role, keeps what the puller, which runs beside
+it, read of each ticket, for the UI to show,
 and opens and closes the runs' leases, whose counts the gateway keeps. As the scheduler's role
 too, the runner writes the [artifact store](/architecture/runs/#artifact-store) and the purger erases runs from it; the UI's role reads the manifests and the
 transcripts, never the bundles. In `fournil standalone`, the
 puller, the publisher and the broker append to the event log as the scheduler's role, and the broker
 and the notifier read it as that role; the UI's role only reads it, and `fournil messages` and
 `fournil events` connect as the UI's. The publisher's role does the commands of the queue and can file
-none, reads the manifests and the bundles, and appends to the event log. The other components' roles
+none, reads the manifests, the bundles, the repositories the workspaces attached and the sealed forge
+credentials, and appends to the event log. The other components' roles
 reach the schema's version alone:
 
 | Table | `ui` | `scheduler` | `gateway` | `publisher` | `puller`, `runner`, `broker` |
@@ -301,13 +322,15 @@ reach the schema's version alone:
 | `workspace_slugs` | SELECT, INSERT, UPDATE | | | | |
 | `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | |
 | `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | |
-| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | | SELECT (forge, repository_path, detached_at) | |
+| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT | | SELECT | |
+| `projects` | SELECT, INSERT | SELECT | | | |
+| `connection_repositories` | SELECT | SELECT, INSERT, DELETE | | | |
 | `model_providers` | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, nonce) | | | |
 | `provider_models` | SELECT, INSERT, DELETE | SELECT | | | |
 | `budgets` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | |
 | `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | |
 | `profile_models` | SELECT, INSERT, DELETE | SELECT | | | |
-| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days) | | | |
+| `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext) | |
 | `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | | |
 | `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | | |
 | `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | | |
@@ -358,18 +381,3 @@ finish, and the runs they ask for are refused. Runs already going or asked for g
 instance takes the lock and [ends them](#the-runs-asked-for). The task opens a new connection
 every second until one takes the lock again, which another instance may hold in the meantime, and
 the ticks resume once it does.
-
-## MCP server (`fournil mcp`)
-
-Exposes ticket creation to the user's own agent, with an accompanying skill that enforces the ticket
-format: testable acceptance criteria, and a `Depends-on:` line when the ticket needs another one
-merged first. The skill splits a change spanning repositories into one ticket per repository.
-
-Its tools are `list_projects` and `create_ticket`. The skill guides what a machine cannot judge,
-such as whether a criterion is testable; the server refuses what it can check: a repository outside
-every project, a ticket with no acceptance criterion, a dependency outside the ticket's project,
-missing, or closed without a merge. It opens the issue with no `fournil::*` label. The skill is
-[skills/fournil-tickets/SKILL.md](https://github.com/therealm-tech/fournil/blob/main/skills/fournil-tickets/SKILL.md),
-compiled into the binary and sent as the server's instructions to every client, so an agent gets the
-format without installing anything; [Write tickets from your agent](/use/tickets-from-your-agent/)
-says how to install it as a skill as well.

@@ -258,6 +258,14 @@ impl Default for Browser {
 }
 
 impl Browser {
+    /// The browser on a page of another site.
+    pub(crate) fn lured(self) -> Self {
+        Self {
+            origin: Some("https://evil.example"),
+            ..self
+        }
+    }
+
     pub(crate) fn script(token: &str) -> Self {
         Self {
             origin: None,

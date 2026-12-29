@@ -1,5 +1,5 @@
 //! The publisher's own loop: it does what the scheduler files in the queue, a few tickets at a
-//! time, and erases its clones of the repositories their workspace no longer manages.
+//! time, opens the tickets the web UI asks for, and erases its clones of the repositories their workspace no longer manages.
 
 #[cfg(test)]
 mod tests;
@@ -33,6 +33,7 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 use crate::forges::{Forges, Refusals, keyring};
+use crate::opening;
 use crate::ticking::chain;
 
 /// How many commands one publisher works on at once, each holding a connection to the database.
@@ -101,6 +102,7 @@ pub async fn serve(
     shutdown: &CancellationToken,
 ) -> Result<(), PublishingError> {
     let _own = lock(&state_dir.join("publisher"))?;
+    let routes = Arc::new(forges.clone());
     let publisher = Arc::new(Forge {
         forges,
         artifacts: database.artifacts(),
@@ -110,8 +112,11 @@ pub async fn serve(
     info!(state_dir = %state_dir.display(), at_once = AT_ONCE, "publishing");
     let commands = database.commands();
     let repositories = database.repositories();
-    let (worked, ()) = tokio::join!(
+    let requests = database.ticket_requests();
+    let filed = requests.filed().await.map_err(PublishingError::Queue)?;
+    let (worked, (), ()) = tokio::join!(
         work(&commands, &publisher, shutdown),
+        opening::serve(&requests, filed, routes, shutdown),
         sweep(&repositories, &*publisher, shutdown),
     );
     worked.map_err(PublishingError::Queue)
@@ -242,7 +247,7 @@ async fn work(
     Ok(())
 }
 
-async fn pause(shutdown: &CancellationToken) {
+pub async fn pause(shutdown: &CancellationToken) {
     tokio::select! {
         () = shutdown.cancelled() => {}
         () = tokio::time::sleep(RETRY) => {}

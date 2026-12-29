@@ -32,6 +32,8 @@ pub struct Caller {
     /// The one workspace an API token reads; `None` for a session, which reads every
     /// workspace of its account.
     pub workspace: Option<uuid::Uuid>,
+    /// Whether the API token creates tickets there; a session does what its role may.
+    pub creates_tickets: bool,
 }
 
 impl Caller {

@@ -2,6 +2,7 @@ SELECT
     id,
     user_id,
     workspace_id,
+    creates_tickets,
     title,
     created_at,
     expires_at,

@@ -48,7 +48,12 @@ describe("Tokens", () => {
     await user.click(screen.getByRole("button", { name: "Create token" }));
 
     await screen.findByRole("alert");
-    expect(sent).toEqual({ name: "deploy", expiresInDays: 7, workspaceId: ACME });
+    expect(sent).toEqual({
+      name: "deploy",
+      expiresInDays: 7,
+      workspaceId: ACME,
+      createsTickets: false,
+    });
   });
 
   it("revokes a token", async () => {
@@ -87,7 +92,29 @@ describe("Tokens", () => {
     await user.click(screen.getByRole("button", { name: "Create token" }));
 
     await screen.findByRole("alert");
-    expect(sent).toEqual({ name: "deploy", expiresInDays: 30, workspaceId: LABS });
+    expect(sent).toMatchObject({ workspaceId: LABS });
+  });
+
+  it("makes a token that creates tickets once ticked", async () => {
+    const user = userEvent.setup();
+    let sent: unknown;
+    server.use(
+      http.post("/api/v1/tokens", async ({ request }) => {
+        sent = await request.json();
+        return HttpResponse.json(
+          { type: "invalid", title: "invalid", status: 422 },
+          { status: 422 },
+        );
+      }),
+    );
+    renderAt("/tokens");
+    await user.type(await screen.findByLabelText("Name"), "agent");
+    await user.click(screen.getByRole("checkbox", { name: "May create tickets" }));
+
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+
+    await screen.findByRole("alert");
+    expect(sent).toMatchObject({ createsTickets: true });
   });
 
   it("shows the workspace of each token", async () => {

@@ -352,6 +352,9 @@ impl<T: Transport> Tickets for GitlabForge<T> {
 
     async fn create(&self, draft: &TicketDraft) -> PortResult<TicketId> {
         let project = self.project(&draft.repo)?;
+        draft
+            .validate()
+            .map_err(|error| PortError::Other(Box::new(error)))?;
         let body = draft.body();
         let issue: model::Issue = self
             .api
@@ -947,13 +950,32 @@ mod tests {
         let forge = forge(vec![
             route(&format!("POST {PROJECT}/issues"), issue(12, &[], "")).expecting(json!({
                 "title": "Add a cart",
-                "description": "Keep items.\n\n## Acceptance criteria\n\n- [ ] an item stays\n",
+                "description": "Keep items.\n\n## Acceptance criteria\n\n- [ ] an item stays\n\n_Opened through Fournil, for a member of its workspace._\n",
             })),
         ]);
 
         let created = forge.create(&draft).await.unwrap();
 
         assert_eq!(created, ticket(12));
+    }
+
+    #[tokio::test]
+    async fn sends_no_issue_that_holds_a_quick_action() {
+        let draft = TicketDraft {
+            repo: shop(),
+            title: "Add a cart".into(),
+            description: "Keep items.\n/label ~\"fournil::ready\"".into(),
+            acceptance_criteria: vec!["an item stays".into()],
+            depends_on: vec![],
+        };
+        let forge = forge(vec![]);
+
+        let result = forge.create(&draft).await;
+
+        assert!(
+            matches!(&result, Err(PortError::Other(e)) if e.to_string().contains("quick action")),
+            "{result:?}"
+        );
     }
 
     #[tokio::test]

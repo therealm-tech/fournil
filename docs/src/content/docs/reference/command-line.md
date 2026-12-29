@@ -21,13 +21,14 @@ the option on the command line wins over the variable.
 | `fournil broker` | Serves the [broker](/architecture/broker/) the run pods and containers share facts through, one replica or several on the same database. |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
 | `fournil events` | Exports the event log as JSONL. See [State and events](/architecture/state-and-events/#the-event-log). |
+| `fournil mcp` | Gives a person's own agent the tools to open tickets, over MCP. See [Write tickets from your agent](/use/tickets-from-your-agent/). |
 | `fournil key-pair` | Writes a new key pair, for the workspaces' credentials, the model gateway or the runners. See [Deploy Fournil](/operate/deploy/#configuration). |
 
 ## Every command
 
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
-| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The [configuration](/reference/configuration/) file. `fournil gateway` uses its `[database]` alone, and `fournil key-pair` reads none. |
+| `FOURNIL_CONFIG_FILE` | `--config-file` | `fournil.toml` | The [configuration](/reference/configuration/) file. `fournil gateway` uses its `[database]` alone, and `fournil key-pair` and `fournil mcp` read none. |
 | `FOURNIL_LOG_FILTER` | `--log-filter` | `info` | A [`tracing` filter directive](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html#directives), such as `info,scheduler=debug`. |
 | `FOURNIL_LOG_FORMAT` | `--log-format` | `text` | `text` or `json`, written to standard error. |
 
@@ -168,6 +169,17 @@ fournil events > events.jsonl
 It takes no option of its own. It connects as the UI's role, like `fournil messages`, and writes
 every event of the log to standard output in the order they were appended, one CloudEvents document
 per line, then exits.
+
+## `fournil mcp`
+
+It runs on a person's machine, started by their agent, and speaks MCP on standard input and output. It
+reads no configuration and connects to no database: it calls the API of the web UI at `--url`, and
+follows no redirect.
+
+| Variable | Option | Default | Description |
+| --- | --- | --- | --- |
+| `FOURNIL_MCP_URL` | `--url` | required | The URL people reach the web UI at. `https://`, or `http://` on the loopback. |
+| `FOURNIL_MCP_TOKEN_FILE` | `--token-file` | required | The file that holds the [API token](/use/api/), one created with *May create tickets*. |
 
 ## `fournil key-pair`
 

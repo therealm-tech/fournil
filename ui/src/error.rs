@@ -4,6 +4,8 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use store_postgres::limits::CountError;
 
+use crate::auth::limiter::CreationError;
+
 /// Every failure of the API, answered as `application/problem+json` (RFC 9457).
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
@@ -28,6 +30,8 @@ pub enum ApiError {
     TooManyAttempts(jiff::SignedDuration),
     #[error("too many credential checks: try again later")]
     TooManyChecks(jiff::SignedDuration),
+    #[error("too many tickets opened: try again later")]
+    TooManyTickets(jiff::SignedDuration),
     /// An invitation or a reset link unknown, used or expired.
     #[error("this link no longer works")]
     InvalidLink,
@@ -41,6 +45,9 @@ pub enum ApiError {
     /// An API token asked to manage accounts or credentials, which takes a browser session.
     #[error("sign in from a browser to do this")]
     SessionRequired,
+    /// An API token its owner did not let create tickets.
+    #[error("this API token only reads")]
+    TokenReadsOnly,
     #[error("the database did not answer")]
     Unavailable,
     /// Also what a resource the caller may not read answers, so that its existence stays
@@ -49,6 +56,12 @@ pub enum ApiError {
     NotFound(String),
     #[error("the forge did not answer")]
     Forge,
+    #[error("the forge refused the workspace's connection: nothing was opened")]
+    ForgeRefused,
+    #[error("no publisher is running: nothing was opened")]
+    PublisherAway,
+    #[error("the forge did not confirm: look there for the issue before you ask again")]
+    Unconfirmed,
     /// A workspace reached by a slug it no longer has: the same address under its current one.
     #[error("the workspace moved")]
     Moved(String),
@@ -111,6 +124,15 @@ impl From<CountError> for ApiError {
     }
 }
 
+impl From<CreationError> for ApiError {
+    fn from(CreationError(error): CreationError) -> Self {
+        match error {
+            CountError::Full(wait) => Self::TooManyTickets(wait),
+            CountError::Store(error) => error.into(),
+        }
+    }
+}
+
 impl ApiError {
     fn status(&self) -> StatusCode {
         match self {
@@ -120,8 +142,12 @@ impl ApiError {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
             Self::Unauthenticated | Self::WrongCredentials => StatusCode::UNAUTHORIZED,
-            Self::Forbidden | Self::CrossSite | Self::SessionRequired => StatusCode::FORBIDDEN,
-            Self::TooManyAttempts(_) | Self::TooManyChecks(_) => StatusCode::TOO_MANY_REQUESTS,
+            Self::Forbidden | Self::CrossSite | Self::SessionRequired | Self::TokenReadsOnly => {
+                StatusCode::FORBIDDEN
+            }
+            Self::TooManyAttempts(_) | Self::TooManyChecks(_) | Self::TooManyTickets(_) => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
             Self::EmailTaken
             | Self::LastSignInMethod
             | Self::SlugTaken
@@ -135,11 +161,13 @@ impl ApiError {
             | Self::ProviderInUse(_)
             | Self::BudgetInUse(_)
             | Self::UnpricedProfiles(_)
-            | Self::CredentialUnreadable => StatusCode::CONFLICT,
+            | Self::CredentialUnreadable
+            | Self::ForgeRefused => StatusCode::CONFLICT,
             Self::Moved(_) => StatusCode::PERMANENT_REDIRECT,
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Forge | Self::ProviderUnavailable => StatusCode::BAD_GATEWAY,
-            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unavailable | Self::PublisherAway => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unconfirmed => StatusCode::GATEWAY_TIMEOUT,
         }
     }
 
@@ -153,6 +181,11 @@ impl ApiError {
             Self::WrongCredentials => "wrong-credentials",
             Self::TooManyAttempts(_) => "too-many-attempts",
             Self::TooManyChecks(_) => "too-many-checks",
+            Self::TooManyTickets(_) => "too-many-tickets",
+            Self::TokenReadsOnly => "token-reads-only",
+            Self::ForgeRefused => "forge-refused",
+            Self::PublisherAway => "publisher-unavailable",
+            Self::Unconfirmed => "ticket-unconfirmed",
             Self::InvalidLink => "invalid-link",
             Self::EmailTaken => "email-taken",
             Self::LastSignInMethod => "last-sign-in-method",
@@ -255,7 +288,10 @@ impl IntoResponse for ApiError {
                 .headers_mut()
                 .insert(axum::http::header::LOCATION, value);
         }
-        if let Self::TooManyAttempts(wait) | Self::TooManyChecks(wait) = &self {
+        if let Self::TooManyAttempts(wait)
+        | Self::TooManyChecks(wait)
+        | Self::TooManyTickets(wait) = &self
+        {
             let seconds = wait.as_secs().max(1).to_string();
             if let Ok(value) = axum::http::HeaderValue::from_str(&seconds) {
                 response

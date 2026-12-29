@@ -119,7 +119,19 @@ export const zCreateSessionRequest = z.object({
     password: z.string().min(1).max(1024)
 });
 
+/**
+ * A ticket to open.
+ */
+export const zCreateTicketRequest = z.object({
+    acceptanceCriteria: z.array(z.string()).max(100),
+    dependsOn: z.array(z.string()).max(20).optional().default([]),
+    description: z.string(),
+    repositoryId: z.string(),
+    title: z.string()
+});
+
 export const zCreateTokenRequest = z.object({
+    createsTickets: z.boolean().optional().default(false),
     expiresInDays: z.int().gte(1).lte(90),
     name: z.string().min(1).max(100),
     workspaceId: z.uuid()
@@ -147,6 +159,17 @@ export const zCreateWorkspaceRequest = z.object({
 
 export const zCreatedProjectResponse = z.object({
     id: z.string()
+});
+
+/**
+ * The issue just opened. It carries no `fournil::*` label: the ticket is listed once a maintainer
+ * sets `fournil::ready`.
+ */
+export const zCreatedTicketResponse = z.object({
+    id: z.string(),
+    issue: z.int().gte(0),
+    repositoryId: z.string(),
+    url: z.string()
 });
 
 /**
@@ -544,6 +567,7 @@ export const zCostsQuery = z.object({
  */
 export const zCreatedTokenResponse = z.object({
     createdAt: zTime,
+    createsTickets: z.boolean(),
     expiresAt: zTime,
     id: z.string(),
     name: z.string(),
@@ -885,6 +909,7 @@ export const zTokenPath = z.object({
  */
 export const zTokenResponse = z.object({
     createdAt: zTime,
+    createsTickets: z.boolean(),
     expiresAt: zTime,
     id: z.string(),
     lastUsedAt: zTime.nullish(),
@@ -1972,6 +1997,21 @@ export const zGetApiV1WorkspacesByWorkspaceSlugTicketsQuery = z.object({
  * One page of a collection.
  */
 export const zGetApiV1WorkspacesByWorkspaceSlugTicketsResponse = zPage14;
+
+/**
+ * A ticket to open.
+ */
+export const zPostApiV1WorkspacesByWorkspaceSlugTicketsBody = zCreateTicketRequest;
+
+export const zPostApiV1WorkspacesByWorkspaceSlugTicketsPath = z.object({
+    workspaceSlug: z.string()
+});
+
+/**
+ * The issue just opened. It carries no `fournil::*` label: the ticket is listed once a maintainer
+ * sets `fournil::ready`.
+ */
+export const zPostApiV1WorkspacesByWorkspaceSlugTicketsResponse = zCreatedTicketResponse;
 
 export const zGetApiV1WorkspacesByWorkspaceSlugTicketsByTicketIdPath = z.object({
     workspaceSlug: z.string(),

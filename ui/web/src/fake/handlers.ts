@@ -1124,6 +1124,7 @@ export function createHandlers(data: FakeData) {
         id: "0193c4e2-7b5a-7c3e-9f1d-2a4b6c8d0e20",
         name: body.name,
         workspaceId: body.workspaceId,
+        createsTickets: body.createsTickets ?? false,
         createdAt: now.toISOString(),
         expiresAt: new Date(now.getTime() + body.expiresInDays * 24 * 3_600_000).toISOString(),
         lastUsedAt: null,

@@ -180,6 +180,51 @@ impl ProviderChecks {
     }
 }
 
+/// The tickets one account opens within [`CREATION_WINDOW`], in any workspace, before its next one
+/// waits.
+pub const TICKETS_PER_ACCOUNT: u32 = 30;
+/// The tickets one workspace opens within [`CREATION_WINDOW`], whoever asks, before the next one
+/// waits: the calls go against the quota its connection does everything else with.
+pub const TICKETS_PER_WORKSPACE: u32 = 60;
+pub const CREATION_WINDOW: Duration = Duration::from_mins(10);
+
+/// Why an account may not open a ticket now.
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct CreationError(#[from] pub CountError);
+
+/// How often tickets are opened: an agent that loops floods no repository.
+#[derive(Debug)]
+pub struct TicketCreations(Limits);
+
+impl TicketCreations {
+    #[must_use]
+    pub fn new(limits: Limits) -> Self {
+        Self(limits)
+    }
+
+    /// Lets `account` open a ticket in `workspace`, counting it, or says how long it must wait.
+    ///
+    /// # Errors
+    ///
+    /// The wait, when the account or the workspace holds its limit within [`CREATION_WINDOW`], or
+    /// the database's.
+    pub async fn create(&self, account: Uuid, workspace: Uuid) -> Result<(), CreationError> {
+        let counts = vec![
+            Count {
+                key: digest("tickets account", &[account.as_bytes()]),
+                most: TICKETS_PER_ACCOUNT,
+            },
+            Count {
+                key: digest("tickets workspace", &[workspace.as_bytes()]),
+                most: TICKETS_PER_WORKSPACE,
+            },
+        ];
+        self.0.count(counts, CREATION_WINDOW).await?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use domain::config::Component;
@@ -204,6 +249,23 @@ mod tests {
 
     fn ip(value: &str) -> IpAddr {
         value.parse().unwrap()
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn makes_an_account_wait_after_its_tickets_in_any_workspace(pool: PgPool) {
+        let creations = TicketCreations::new(limits(&pool).await);
+        let ada = Uuid::from_u128(1);
+        for n in 0..TICKETS_PER_ACCOUNT {
+            let workspace = Uuid::from_u128(u128::from(n) + 10);
+            creations.create(ada, workspace).await.unwrap();
+        }
+
+        let waited = creations.create(ada, Uuid::from_u128(2)).await;
+
+        assert!(
+            matches!(waited, Err(CreationError(CountError::Full(_)))),
+            "{waited:?}"
+        );
     }
 
     async fn failed(limiter: &Limiter, email: &str, address: &str, times: u32) {

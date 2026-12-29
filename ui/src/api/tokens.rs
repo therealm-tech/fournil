@@ -7,7 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use jiff::{SignedDuration, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use store_postgres::accounts::ApiToken;
+use store_postgres::accounts::{ApiToken, NewToken};
 use uuid::Uuid;
 use validator::Validate;
 
@@ -30,6 +30,9 @@ pub struct CreateTokenRequest {
     pub expires_in_days: i32,
     /// The one workspace it reads, under the caller's role there.
     pub workspace_id: Uuid,
+    /// Whether it creates tickets there too, if that role may.
+    #[serde(default)]
+    pub creates_tickets: bool,
 }
 
 /// A token just created. Fournil keeps only its SHA-256: this answer is the only one to show
@@ -42,6 +45,7 @@ pub struct CreatedTokenResponse {
     pub id: String,
     pub name: String,
     pub workspace_id: String,
+    pub creates_tickets: bool,
     pub created_at: Time,
     pub expires_at: Time,
 }
@@ -63,6 +67,8 @@ pub struct TokenResponse {
     pub name: String,
     /// The one workspace it reads.
     pub workspace_id: String,
+    /// Whether it creates tickets there too.
+    pub creates_tickets: bool,
     pub created_at: Time,
     pub expires_at: Time,
     /// Within a minute.
@@ -75,6 +81,7 @@ impl From<ApiToken> for TokenResponse {
             id: token.id.to_string(),
             name: token.name,
             workspace_id: token.workspace_id.to_string(),
+            creates_tickets: token.creates_tickets,
             created_at: Time(token.created_at),
             expires_at: Time(token.expires_at),
             last_used_at: token.last_used_at.map(Time),
@@ -106,10 +113,13 @@ async fn create_token(
         .accounts()
         .create_token(
             caller.user.id,
-            request.workspace_id,
-            request.name.trim(),
+            &NewToken {
+                workspace_id: request.workspace_id,
+                name: request.name.trim(),
+                creates_tickets: request.creates_tickets,
+                expires_at: expires,
+            },
             &drawn.digest,
-            expires,
             now,
         )
         .await?
@@ -118,6 +128,7 @@ async fn create_token(
         token_id = %created.id,
         user = %caller.user.id,
         workspace = %created.workspace_id,
+        creates_tickets = created.creates_tickets,
         %expires,
         "created an API token"
     );
@@ -128,6 +139,7 @@ async fn create_token(
             id: created.id.to_string(),
             name: created.name,
             workspace_id: created.workspace_id.to_string(),
+            creates_tickets: created.creates_tickets,
             created_at: Time(created.created_at),
             expires_at: Time(created.expires_at),
         }),
@@ -182,7 +194,8 @@ pub fn routes() -> ApiRouter<AppState> {
                     .description(
                         "A token reads one workspace, under its owner's role there, until it \
                          expires, its owner revokes it or leaves the workspace, or an admin \
-                         removes its owner from the workspace or deactivates them. A new \
+                         removes its owner from the workspace or deactivates them. With \
+                         `createsTickets`, it also opens tickets there. A new \
                          password leaves it working. The answer shows it once: fournil keeps \
                          only its SHA-256, so there is nothing to read back.",
                     )

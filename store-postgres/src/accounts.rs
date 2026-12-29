@@ -86,10 +86,21 @@ pub struct ApiToken {
     pub user_id: Uuid,
     /// The one workspace it reads.
     pub workspace_id: Uuid,
+    /// Whether it creates tickets there too.
+    pub creates_tickets: bool,
     pub name: String,
     pub created_at: Timestamp,
     pub expires_at: Timestamp,
     pub last_used_at: Option<Timestamp>,
+}
+
+/// What a token to create is for.
+#[derive(Debug, Clone, Copy)]
+pub struct NewToken<'a> {
+    pub workspace_id: Uuid,
+    pub name: &'a str,
+    pub creates_tickets: bool,
+    pub expires_at: Timestamp,
 }
 
 /// Who an API token proves, and what it reaches.
@@ -98,6 +109,7 @@ pub struct TokenBearer {
     pub token_id: Uuid,
     pub expires_at: Timestamp,
     pub workspace_id: Uuid,
+    pub creates_tickets: bool,
     pub user: User,
 }
 
@@ -217,6 +229,7 @@ struct TokenRow {
     id: Uuid,
     user_id: Uuid,
     workspace_id: Uuid,
+    creates_tickets: bool,
     title: String,
     created_at: OffsetDateTime,
     expires_at: OffsetDateTime,
@@ -229,6 +242,7 @@ impl From<TokenRow> for ApiToken {
             id: row.id,
             user_id: row.user_id,
             workspace_id: row.workspace_id,
+            creates_tickets: row.creates_tickets,
             name: row.title,
             created_at: timestamp(row.created_at),
             expires_at: timestamp(row.expires_at),
@@ -249,6 +263,7 @@ struct TokenUserRow {
     token_id: Uuid,
     token_expires_at: OffsetDateTime,
     token_workspace_id: Uuid,
+    token_creates_tickets: bool,
     #[sqlx(flatten)]
     user: UserRow,
 }
@@ -362,6 +377,12 @@ impl Accounts {
     #[must_use]
     pub fn limits(&self) -> crate::limits::Limits {
         crate::limits::Limits::new(self.pool.clone())
+    }
+
+    /// The tickets asked of the publishers, on the same database.
+    #[must_use]
+    pub fn ticket_requests(&self) -> crate::ticket_requests::TicketRequests {
+        crate::ticket_requests::TicketRequests::new(self.pool.clone())
     }
 
     /// The event log, on the same database.
@@ -1038,8 +1059,8 @@ impl Accounts {
         Ok(())
     }
 
-    /// Stores a token of the account for `workspace_id` under `digest`, and forgets its
-    /// tokens expired at `now`; `None` when the account is no member of that workspace.
+    /// Stores the token `new` of the account under `digest`, and forgets its tokens expired at
+    /// `now`; `None` when the account is no member of the token's workspace.
     ///
     /// # Errors
     ///
@@ -1047,10 +1068,8 @@ impl Accounts {
     pub async fn create_token(
         &self,
         user_id: Uuid,
-        workspace_id: Uuid,
-        name: &str,
+        new: &NewToken<'_>,
         digest: &Digest,
-        expires_at: Timestamp,
         now: Timestamp,
     ) -> StoreResult<Option<ApiToken>> {
         let mut tx = self.begin().await?;
@@ -1065,10 +1084,11 @@ impl Accounts {
             sqlx::query_as::<_, TokenRow>(include_str!("../queries/accounts/insert_token.sql"))
                 .bind(Uuid::now_v7())
                 .bind(user_id)
-                .bind(name)
+                .bind(new.name)
                 .bind(&digest[..])
-                .bind(offset(expires_at))
-                .bind(workspace_id)
+                .bind(offset(new.expires_at))
+                .bind(new.workspace_id)
+                .bind(new.creates_tickets)
                 .fetch_optional(&mut *tx)
                 .await?;
         tx.commit().await?;
@@ -1142,6 +1162,7 @@ impl Accounts {
             token_id: row.token_id,
             expires_at: timestamp(row.token_expires_at),
             workspace_id: row.token_workspace_id,
+            creates_tickets: row.token_creates_tickets,
             user: row.user.into(),
         }))
     }

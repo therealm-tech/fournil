@@ -27,6 +27,7 @@ flowchart TB
     internet["internet"]
   end
   browser -->|"session or API token, origin checked"| ui
+  ui -->|"tickets to open, through the database"| run
   forges -->|"issues, comments, labels: untrusted text"| run
   runner -->|"bundle in, nothing out but the run's own files"| agent
   agent -->|"whatever the run reaches"| internet
@@ -55,6 +56,12 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | API tokens | a copy of the database | only their SHA-256 is stored |
 | API tokens | a token leaked | one workspace, its owner's role there, 1 to 90 days, revoked by its owner or with their membership, refused once the account is disabled, spotted by its prefix |
 | API tokens | a stolen token escalating | no token creates a token, nor manages any account |
+| API tokens | a token leaked, used to open tickets | only one its owner let create tickets, in the repositories its workspace manages, 30 in ten minutes and 60 for the workspace; the issues start no run until a maintainer labels them |
+| API tokens | `fournil mcp` led to send its token elsewhere | the address is the person's, over `https://` or the loopback; no redirect is followed, and the token is read from a file, never from the command line |
+| the forges | a ticket's text that acts on the forge | GitLab quick actions, `Depends-on:` lines and control characters are refused by the web UI, then by the publisher; the dependencies are written by Fournil |
+| the forges | another workspace's connection used to open an issue or probe one | the web UI names the caller's workspace in the request, and the publisher uses the connection of the workspace that manages the repository, for the ticket and for each dependency, only when it is that one |
+| the forges | `fournil ui` taken over, or its role leaked | it asks the publisher to open issues in every workspace, with a text the publisher checks; it gets no credential, and no issue starts a run without a maintainer |
+| the person's agent | a page or a file that has it open a ticket, or publish what it read | nothing in Fournil: the agent shows the ticket first, as the guide asks, and a maintainer reads the issue before labelling it ([Limitations](/security/limitations/)) |
 | linked identities | a provider account claiming someone's email | sign-up only on a verified email the allowlist names, never onto an existing account |
 | linked identities | linking the attacker's identity to a victim's account | linking takes the victim's session and the UI's own page, and the `state` of the login cookie |
 | linked identities | one identity on two accounts | unique per provider and subject |

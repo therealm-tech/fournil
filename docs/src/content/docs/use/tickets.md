@@ -57,5 +57,7 @@ the tickets waiting on a person, `profileName`, `defaults` naming the tickets on
 defaults, and `q`, part of a title or an issue number; one ticket is `GET /api/v1/workspaces/<slug>/tickets/<ticketId>`. The reference at `/docs` on the UI's
 address gives every field, and [Call the API from a script](/use/api/) says how to authenticate.
 
+[Write tickets from your agent](/use/tickets-from-your-agent/) says how to open one.
+
 What the states mean, and what moves a ticket between them, is the
 [ticket lifecycle](/workflow/ticket-lifecycle/).

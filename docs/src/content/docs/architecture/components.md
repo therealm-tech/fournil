@@ -274,6 +274,44 @@ A command that succeeds has the puller read the forges without waiting for the e
 every pass does not: the checks of a ticket in `merging`, or turning auto-merge off again while a
 change request waits for the next day's budget.
 
+### Tickets opened through the API
+
+The web UI holds no key to the forge credentials, so
+[`POST …/tickets`](/use/api/#open-a-ticket) goes through the publisher:
+
+```mermaid
+sequenceDiagram
+  participant Client as script or fournil mcp
+  participant UI as web UI
+  participant DB as PostgreSQL
+  participant Publisher
+  participant Forge
+  Client->>UI: POST …/tickets
+  UI->>UI: role, token, repository, projects, text
+  UI->>DB: files the request in ticket_requests
+  DB-->>Publisher: wakes it
+  Publisher->>DB: marks it started
+  Publisher->>Forge: reads the dependencies
+  Publisher->>Forge: opens the issue
+  Publisher->>DB: writes how it ended
+  UI->>DB: reads the answer, deletes the request
+  UI-->>Client: 201 and the issue's URL
+```
+
+- **Each checks what it alone knows.** The web UI checks what the workspace holds: the caller's role,
+  the repository, the projects its dependencies share with it. The publisher checks that the request's
+  workspace is the one that manages every repository named, then what the forge says of the
+  dependencies, and checks the text again.
+- **A request is started once.** Opening an issue twice leaves two, so a publisher marks a request
+  started before it calls the forge, and no other takes it after a crash: the caller is told that the
+  issue may be there. This is why requests are not commands of the
+  [queue](#the-publishers-queue), which are done again.
+- **Nothing is opened for a caller who left.** A request no publisher started within 12 seconds is
+  withdrawn, and answers that nothing was opened. One started has 45 seconds.
+- **A workspace opens one ticket at a time**, and a publisher serves four workspaces at once.
+- **Requests do not stay.** The web UI deletes each one with its answer, and a publisher those an hour
+  old, left by a web UI that stopped.
+
 ## Reviewer
 
 A run of the reviewer role, which the scheduler asks the runner for once CI is green, in a fresh
@@ -377,7 +415,7 @@ transcripts, never the bundles. In `fournil standalone`, the
 puller, the publisher and the broker append to the event log as the scheduler's role, and the broker
 and the notifier read it as that role; the UI's role only reads it, and `fournil messages` and
 `fournil events` connect as the UI's. The publisher's role does the commands of the queue and can file
-none, reads the manifests, the bundles, the repositories the workspaces attached and the sealed forge
+none, answers the tickets the UI's role asks for, reads the manifests, the bundles, the repositories the workspaces attached and the sealed forge
 credentials, and appends to the event log. The puller's role shares the workspaces, keeps what the
 forges said, reads the same attached repositories and sealed forge credentials, and appends to the event log.
 Neither reads a model credential. The runner's role claims the runs and files none, closes their leases
@@ -420,6 +458,7 @@ and append what these runs post and read:
 | `pullers` | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | |
 | `puller_workspaces` | | SELECT, INSERT, DELETE | | | SELECT, INSERT, DELETE | | |
 | `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | | | |
+| `ticket_requests` | SELECT, DELETE, INSERT (id, workspace_id, draft) | SELECT, DELETE, UPDATE (started_at, opening) | | SELECT, DELETE, UPDATE (started_at, opening) | | | |
 | `runs` | SELECT (workspace_id, forge, repository_path, ended_at) | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, renewed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure) | | | | SELECT (run_id, workspace_id, forge, repository_path, issue, recipient, encapsulated_key, ciphertext, filed_at, runner_id, claimed_at, cancel_asked_at, ended_at), UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, renewed_at, started_at, ended_at, failure) | |
 | `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | SELECT (id), INSERT (cloudevent) | | |
 | `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | | | |

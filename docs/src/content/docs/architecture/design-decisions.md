@@ -27,6 +27,11 @@ holds no state of its own: an answer, a label or a merge happens on the forge, w
 working on the issue see it and where Fournil reads it back. A button in the UI would be a second
 way to change a ticket that the forge's permissions and history do not cover.
 
+Opening a ticket is the exception, and it stops short of a decision: the issue has no `fournil::*`
+label, so nothing runs until someone with triage access on the forge has read it and set
+`fournil::ready`. It goes through the API because an agent that files tickets would otherwise need a
+forge credential on the person's machine, wider than what it is for.
+
 ## The API first, the UI its first client
 
 The single-page app reads only the public API, so
@@ -179,6 +184,16 @@ for none: a forge that is down would have the passes follow one another.
 
 In one process the publisher goes through the same queue, for the reason the puller goes through the
 database.
+
+## The publisher opens the tickets the web UI asks for
+
+The web UI is what browsers and scripts reach, so it holds no key that opens a forge credential. Giving
+it one to open issues would put every workspace's repositories behind the component most exposed. The
+publisher already writes to the forges, so the UI asks it, through a table, and waits for the answer: a
+caller learns at once that a dependency is closed, instead of finding out later that no ticket came.
+
+`fournil mcp` runs on the person's machine and calls the public API. The checks are then in one place,
+and a script gets the same ones as an agent.
 
 ## What a run left is rows, not files
 

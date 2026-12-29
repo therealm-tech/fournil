@@ -3,7 +3,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::repo::{ForgeKind, RepoRef, depends_on_line};
+use crate::repo::{DEPENDS_ON, ForgeKind, RepoRef, depends_on_line};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -325,6 +325,38 @@ pub enum DraftError {
     NoTitle,
     #[error("the ticket has no acceptance criteria")]
     NoAcceptanceCriteria,
+    #[error("the title is over {MAX_TITLE} characters, or on several lines")]
+    Title,
+    #[error("the ticket is over {MAX_BODY} characters")]
+    TooLong,
+    #[error("the ticket holds a control character")]
+    ControlCharacter,
+    /// It would set a dependency nobody checked.
+    #[error("a line starts with `Depends-on:`: give the dependencies apart from the text")]
+    DependencyInText,
+    /// GitLab would run it with the rights of the workspace's connection, `/label` included.
+    #[error("the line `{0}` is a GitLab quick action: put it in backticks or reword it")]
+    QuickAction(String),
+}
+
+/// The most characters GitLab takes in a title, one under GitHub's.
+pub const MAX_TITLE: usize = 255;
+
+/// Under the 65 536 characters GitHub takes in a body.
+pub const MAX_BODY: usize = 60_000;
+
+/// The lines of `text`, trimmed, for whatever a forge may take as the end of one.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.split(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .map(str::trim)
+}
+
+/// Whether GitLab may read `line` as a quick action: a slash, one word, then a space or nothing.
+fn is_quick_action(line: &str) -> bool {
+    line.strip_prefix('/').is_some_and(|rest| {
+        let word = rest.split(char::is_whitespace).next().unwrap_or_default();
+        !word.is_empty() && word.chars().all(|c| c.is_alphanumeric() || c == '_')
+    })
 }
 
 impl TicketDraft {
@@ -332,7 +364,8 @@ impl TicketDraft {
     ///
     /// # Errors
     ///
-    /// An empty title or no non-blank acceptance criterion.
+    /// An empty title, no non-blank acceptance criterion, a text over what the forges take, or
+    /// one that would do more there than describe the ticket.
     pub fn validate(&self) -> Result<(), DraftError> {
         if self.title.trim().is_empty() {
             return Err(DraftError::NoTitle);
@@ -340,13 +373,45 @@ impl TicketDraft {
         if self.acceptance_criteria.iter().all(|c| c.trim().is_empty()) {
             return Err(DraftError::NoAcceptanceCriteria);
         }
+        if self.title.chars().count() > MAX_TITLE || lines(&self.title).nth(1).is_some() {
+            return Err(DraftError::Title);
+        }
+        let text = self.text();
+        let forbidden = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
+        if self.title.contains(forbidden) || text.contains(forbidden) {
+            return Err(DraftError::ControlCharacter);
+        }
+        for line in lines(&text) {
+            if line.starts_with(DEPENDS_ON) {
+                return Err(DraftError::DependencyInText);
+            }
+            if self.repo.forge.kind() == ForgeKind::Gitlab && is_quick_action(line) {
+                return Err(DraftError::QuickAction(line.chars().take(80).collect()));
+            }
+        }
+        if self.body().chars().count() > MAX_BODY {
+            return Err(DraftError::TooLong);
+        }
         Ok(())
     }
 
-    /// The issue body: the description, the acceptance criteria as a checklist, then the
-    /// `Depends-on:` line that [`crate::repo::parse_depends_on`] reads back.
+    /// The issue body: what was written, where it comes from, as the forge shows the account of
+    /// the workspace's connection alone, then the `Depends-on:` line that
+    /// [`crate::repo::parse_depends_on`] reads back.
     #[must_use]
     pub fn body(&self) -> String {
+        let mut body = self.text();
+        body.push_str("\n_Opened through Fournil, for a member of its workspace._\n");
+        if let Some(line) = depends_on_line(&self.depends_on, &self.repo) {
+            body.push('\n');
+            body.push_str(&line);
+            body.push('\n');
+        }
+        body
+    }
+
+    /// The description, then the acceptance criteria as a checklist.
+    fn text(&self) -> String {
         let mut body = format!("{}\n\n## Acceptance criteria\n\n", self.description.trim());
         for criterion in self
             .acceptance_criteria
@@ -355,11 +420,6 @@ impl TicketDraft {
         {
             body.push_str("- [ ] ");
             body.push_str(criterion.trim());
-            body.push('\n');
-        }
-        if let Some(line) = depends_on_line(&self.depends_on, &self.repo) {
-            body.push('\n');
-            body.push_str(&line);
             body.push('\n');
         }
         body
@@ -510,6 +570,100 @@ mod tests {
             [
                 Err(DraftError::NoTitle),
                 Err(DraftError::NoAcceptanceCriteria),
+            ]
+        );
+    }
+
+    #[test]
+    fn refuses_a_dependency_written_in_the_text() {
+        let texts = [
+            "Depends-on: acme/secret#1",
+            "Why.\n  Depends-on: #3",
+            "Why.\rDepends-on: #3",
+        ];
+
+        for text in texts {
+            let described = TicketDraft {
+                description: text.into(),
+                ..draft()
+            };
+            let criterion = TicketDraft {
+                acceptance_criteria: vec![format!("it works\n{text}")],
+                ..draft()
+            };
+
+            let results = [described.validate(), criterion.validate()];
+
+            let refused = Err(DraftError::DependencyInText);
+            assert_eq!(results, [refused.clone(), refused], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_a_gitlab_quick_action_wherever_a_line_starts() {
+        let texts = [
+            "/label ~\"fournil::ready\"",
+            "Why.\n/close",
+            "Why.\r\n  /LABEL ~x",
+            "```\n/assign @ada\n```",
+        ];
+
+        for text in texts {
+            let draft = TicketDraft {
+                repo: RepoRef::new("gitlab.com", "acme/shop"),
+                description: text.into(),
+                ..draft()
+            };
+
+            let result = draft.validate();
+
+            assert!(
+                matches!(result, Err(DraftError::QuickAction(_))),
+                "{text:?}: {result:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn takes_a_path_that_is_no_quick_action() {
+        let gitlab = TicketDraft {
+            repo: RepoRef::new("gitlab.com", "acme/shop"),
+            description: "/api/v1/prices answers 404.\nRun `/label` by hand.".into(),
+            acceptance_criteria: vec!["/prices answers 200".into()],
+            ..draft()
+        };
+        let github = TicketDraft {
+            description: "/close is a command here.".into(),
+            ..draft()
+        };
+
+        let results = [gitlab.validate(), github.validate()];
+
+        assert_eq!(results, [Ok(()), Ok(())]);
+    }
+
+    #[test]
+    fn refuses_a_text_the_forges_would_not_take() {
+        let title = |title: String| TicketDraft { title, ..draft() }.validate();
+
+        let results = [
+            title("a".repeat(MAX_TITLE + 1)),
+            title("two\nlines".into()),
+            title("a\0b".into()),
+            TicketDraft {
+                description: "a".repeat(MAX_BODY),
+                ..draft()
+            }
+            .validate(),
+        ];
+
+        assert_eq!(
+            results,
+            [
+                Err(DraftError::Title),
+                Err(DraftError::Title),
+                Err(DraftError::ControlCharacter),
+                Err(DraftError::TooLong),
             ]
         );
     }

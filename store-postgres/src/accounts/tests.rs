@@ -431,10 +431,8 @@ async fn authenticates_a_token_until_it_expires(pool: PgPool) {
     let token = accounts
         .create_token(
             ada.id,
-            workspace_of(&accounts, ada.id).await,
-            "ci",
+            &reading(workspace_of(&accounts, ada.id).await, "ci", expires),
             &digest(5),
-            expires,
             now(),
         )
         .await
@@ -465,10 +463,12 @@ async fn records_when_a_token_was_last_used(pool: PgPool) {
     accounts
         .create_token(
             ada.id,
-            workspace_of(&accounts, ada.id).await,
-            "ci",
+            &reading(
+                workspace_of(&accounts, ada.id).await,
+                "ci",
+                now() + SignedDuration::from_hours(24),
+            ),
             &digest(5),
-            now() + SignedDuration::from_hours(24),
             now(),
         )
         .await
@@ -491,10 +491,12 @@ async fn refuses_the_token_of_a_deactivated_account(pool: PgPool) {
     accounts
         .create_token(
             ada.id,
-            workspace_of(&accounts, ada.id).await,
-            "ci",
+            &reading(
+                workspace_of(&accounts, ada.id).await,
+                "ci",
+                now() + SignedDuration::from_hours(24),
+            ),
             &digest(5),
-            now() + SignedDuration::from_hours(24),
             now(),
         )
         .await
@@ -519,10 +521,8 @@ async fn lists_and_revokes_only_its_owners_tokens(pool: PgPool) {
     let token = accounts
         .create_token(
             ada.id,
-            workspace_of(&accounts, ada.id).await,
-            "ci",
+            &reading(workspace_of(&accounts, ada.id).await, "ci", later),
             &digest(5),
-            later,
             now(),
         )
         .await
@@ -531,10 +531,8 @@ async fn lists_and_revokes_only_its_owners_tokens(pool: PgPool) {
     accounts
         .create_token(
             grace.id,
-            workspace_of(&accounts, grace.id).await,
-            "laptop",
+            &reading(workspace_of(&accounts, grace.id).await, "laptop", later),
             &digest(6),
-            later,
             now(),
         )
         .await
@@ -666,10 +664,12 @@ async fn a_reset_takes_the_tokens_and_identities_away(pool: PgPool) {
     accounts
         .create_token(
             ada.id,
-            workspace_of(&accounts, ada.id).await,
-            "ci",
+            &reading(
+                workspace_of(&accounts, ada.id).await,
+                "ci",
+                now() + SignedDuration::from_hours(1),
+            ),
             &digest(3),
-            now() + SignedDuration::from_hours(1),
             now(),
         )
         .await
@@ -709,10 +709,12 @@ async fn strips_an_account_that_becomes_the_super_admin(pool: PgPool) {
     accounts
         .create_token(
             squatter.id,
-            workspace_of(&accounts, squatter.id).await,
-            "ci",
+            &reading(
+                workspace_of(&accounts, squatter.id).await,
+                "ci",
+                now() + SignedDuration::from_hours(1),
+            ),
             &digest(3),
-            now() + SignedDuration::from_hours(1),
             now(),
         )
         .await
@@ -870,10 +872,8 @@ async fn creates_no_token_for_a_workspace_the_account_is_not_in(pool: PgPool) {
     let token = accounts
         .create_token(
             ada.id,
-            theirs,
-            "ci",
+            &reading(theirs, "ci", now() + SignedDuration::from_hours(1)),
             &digest(5),
-            now() + SignedDuration::from_hours(1),
             now(),
         )
         .await
@@ -919,4 +919,39 @@ async fn forgets_a_revoked_session_only_well_after_its_cookie_expired(pool: PgPo
             .await
             .unwrap();
     assert_eq!(kept, ["just gone", "live"]);
+}
+
+/// A token to create that only reads.
+fn reading(workspace_id: Uuid, name: &str, expires_at: Timestamp) -> NewToken<'_> {
+    NewToken {
+        workspace_id,
+        name,
+        creates_tickets: false,
+        expires_at,
+    }
+}
+
+#[sqlx::test]
+async fn keeps_whether_a_token_creates_tickets(pool: PgPool) {
+    let accounts = Accounts::new(pool);
+    let ada = invited(&accounts, "ada@acme.example").await;
+    let new = NewToken {
+        creates_tickets: true,
+        ..reading(
+            workspace_of(&accounts, ada.id).await,
+            "agent",
+            now() + SignedDuration::from_hours(1),
+        )
+    };
+    accounts
+        .create_token(ada.id, &new, &digest(5), now())
+        .await
+        .unwrap();
+
+    let found = accounts
+        .authenticate_token(&digest(5), now())
+        .await
+        .unwrap();
+
+    assert!(found.unwrap().creates_tickets);
 }

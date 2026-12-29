@@ -78,17 +78,19 @@ jobs:
       contents: read
       packages: read
     steps:
-      - name: check out the repository with its tags
+      - name: check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
+      # A release page exists only once every image of its tag is published.
       - name: find the last stable release
         id: published
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version="$(git tag --list 'v*' --sort=version:refname | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | tail -n 1)"
+          version="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName' | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort --version-sort | tail -n 1)"
           if [[ -z "$version" ]]; then
             echo "::notice::no stable release is published: nothing to scan"
           fi

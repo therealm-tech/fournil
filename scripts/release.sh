@@ -26,8 +26,22 @@ usage_error() {
   exit 1
 }
 
+# Whether version $1 comes after $2: a release comes after its release candidates.
+comes_after() {
+  local next="${1%%-*}" last="${2%%-*}"
+  if [[ "$next" != "$last" ]]; then
+    [[ "$(printf '%s\n%s\n' "$last" "$next" | sort --version-sort | tail -n 1)" == "$next" ]]
+  elif [[ "$2" != *-* ]]; then
+    return 1
+  elif [[ "$1" != *-* ]]; then
+    return 0
+  else
+    [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$2" "$1" | sort --version-sort | tail -n 1)" == "$1" ]]
+  fi
+}
+
 manifest=fournil/Cargo.toml
-semver='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
+semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
 
 artefact=""
 target=""
@@ -90,9 +104,13 @@ default_branch="${remote_head#origin/}"
 branch="$(git symbolic-ref --quiet --short HEAD || true)"
 [[ "$branch" == "$default_branch" ]] || die "release from $default_branch, not from ${branch:-a detached HEAD}."
 git fetch --quiet --tags origin
-[[ "$(git rev-list --count "HEAD..origin/$default_branch")" == 0 ]] || die "$branch is behind origin: pull first."
+[[ "$(git rev-parse HEAD)" == "$(git rev-parse "origin/$default_branch")" ]] ||
+  die "$branch differs from origin/$default_branch: release only what is merged, pull first."
 ! git rev-parse --quiet --verify "refs/tags/$tag" > /dev/null || die "$tag exists already."
-[[ "$target" != "$current" ]] || die "$manifest says $current already."
+comes_after "$target" "$current" || die "$target does not come after $current."
+
+# Until the commit, a failure leaves the files as they were.
+trap 'git checkout --quiet HEAD -- "$manifest" Cargo.lock' ERR
 
 awk -v version="$target" '
   !done && /^version = "[^"]*"$/ { print "version = \"" version "\""; done = 1; next }
@@ -103,7 +121,9 @@ cargo update --workspace --quiet
 
 git add "$manifest" Cargo.lock
 git commit --quiet --message "$subject"
+trap 'printf "the commit of %s is made but not tagged: undo it with git reset --hard HEAD~1.\n" "$tag" >&2' ERR
 git tag --annotate "$tag" --message "$subject"
+trap - ERR
 printf 'committed "%s" and tagged %s.\n' "$subject" "$tag"
 
 reply=""

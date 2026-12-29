@@ -144,6 +144,23 @@ async fn relays_why_the_api_refused() {
 }
 
 #[tokio::test]
+async fn says_the_issue_may_be_there_when_the_answer_is_not_fournils() {
+    let answers = [
+        ResponseTemplate::new(504).set_body_string("<html>Gateway Timeout</html>"),
+        ResponseTemplate::new(201).set_body_string("cut"),
+    ];
+
+    for answer in answers {
+        let lost = created(answer).await;
+
+        assert!(
+            matches!(&lost, Err(e) if e.contains("may have been opened")),
+            "{lost:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn never_sends_the_token_after_a_redirect() {
     let elsewhere = MockServer::start().await;
     Mock::given(wiremock::matchers::any())

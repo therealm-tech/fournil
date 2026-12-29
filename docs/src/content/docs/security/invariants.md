@@ -24,7 +24,7 @@ whatever the test suite says.
 - **A ticket opened through the API starts nothing.** Its issue has no `fournil::*` label, and its text
   can set none: a line GitLab would run as a quick action is refused. A maintainer sets
   `fournil::ready` on the forge.
-- **A ticket opened through the API names only what its workspace holds**: a repository it manages, and
+- **A ticket opened through the API goes to and waits for what its workspace holds alone**: a repository it manages, and
   dependencies in the projects of that repository, written on the `Depends-on:` line by Fournil alone.
 - **Only a workspace's owners and admins set what its agents read**, among what the workspace's own
   forge connections reach. A context declared in a repository is refused.

@@ -201,6 +201,18 @@ async fn refuses_a_ticket_with_no_acceptance_criterion(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn takes_the_line_ends_of_windows(pool: PgPool) {
+    let ui = Instance::new(pool).await;
+    let (_, mut member) = shop(&ui, "member").await;
+    let body = cart_with("description", json!("Why.\r\nBecause."));
+
+    let (answer, asked) = answered(&ui, &mut member, body, opened(12)).await;
+
+    assert_eq!(answer.status, StatusCode::CREATED, "{:?}", answer.body);
+    assert_eq!(asked.description, "Why.\nBecause.");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn refuses_a_dependency_written_in_the_description(pool: PgPool) {
     let ui = Instance::new(pool).await;
     let (_, mut member) = shop(&ui, "member").await;

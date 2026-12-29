@@ -90,8 +90,13 @@ fn dependency(scope: &Scope, repo: &RepoRef, id: &str) -> Result<TicketId, ApiEr
     }
 }
 
+/// `text` with the line ends of the forges: a form on Windows sends `\r\n`.
+fn unix(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
 /// The ticket asked for, once everything the workspace itself can tell is checked.
-fn draft(scope: &Scope, request: CreateTicketRequest) -> Result<TicketDraft, ApiError> {
+fn draft(scope: &Scope, request: &CreateTicketRequest) -> Result<TicketDraft, ApiError> {
     let repo = parse_repository_id(&request.repository_id)
         .filter(|repo| manages(scope, repo))
         .ok_or_else(|| {
@@ -107,14 +112,19 @@ fn draft(scope: &Scope, request: CreateTicketRequest) -> Result<TicketDraft, Api
     let draft = TicketDraft {
         repo,
         title: request.title.trim().to_owned(),
-        description: request.description,
-        acceptance_criteria: request.acceptance_criteria,
+        description: unix(&request.description),
+        acceptance_criteria: request
+            .acceptance_criteria
+            .iter()
+            .map(|criterion| unix(criterion))
+            .collect(),
         depends_on,
     };
     draft.validate().map_err(|error| {
         let field = match error {
             DraftError::NoTitle | DraftError::Title => "title",
             DraftError::NoAcceptanceCriteria => "acceptanceCriteria",
+            DraftError::TooManyDependencies => "dependsOn",
             DraftError::TooLong
             | DraftError::ControlCharacter
             | DraftError::DependencyInText
@@ -139,7 +149,7 @@ pub async fn create_ticket(
     } else {
         return Err(ApiError::TokenReadsOnly);
     };
-    let draft = draft(&seat.scope, body(request)?)?;
+    let draft = draft(&seat.scope, &body(request)?)?;
     let user = seat.caller.user.id;
     let workspace = seat.workspace.id;
     auth.creations().create(user, workspace).await?;
@@ -147,7 +157,12 @@ pub async fn create_ticket(
         .accounts()
         .ticket_requests()
         .open(workspace, &draft)
-        .await?;
+        .await
+        .map_err(|error| {
+            // A publisher may have the request all the same.
+            tracing::warn!(%user, %workspace, repo = %draft.repo, %error, "lost a ticket to open");
+            ApiError::Unconfirmed
+        })?;
     let Waited::Ended(opening) = waited else {
         tracing::warn!(%user, %workspace, repo = %draft.repo, "no publisher took the ticket to open");
         return Err(ApiError::PublisherAway);
@@ -213,7 +228,8 @@ pub fn describe(op: TransformOperation<'_>) -> TransformOperation<'_> {
     );
     let op = problem::<503>(
         op,
-        "`publisher-unavailable`: no publisher is running. Nothing was opened. `unavailable`: \
+        "`publisher-unavailable`: no publisher took the ticket in time, as none runs or all are \
+         busy. Nothing was opened. `unavailable`: \
          the database did not answer.",
     );
     problem::<504>(

@@ -26,9 +26,11 @@ use crate::ticking::chain;
 /// How many workspaces are served at once.
 const AT_ONCE: usize = 4;
 
-/// How long reading the dependencies may take, then opening the issue: together, less than
+/// How long finding the forges may take, then reading the dependencies, then opening the issue:
+/// together, less than
 /// [`store_postgres::ticket_requests::OPENED_WITHIN`].
-const CHECKED_WITHIN: Duration = Duration::from_secs(25);
+const ROUTED_WITHIN: Duration = Duration::from_secs(5);
+const CHECKED_WITHIN: Duration = Duration::from_secs(20);
 const CREATED_WITHIN: Duration = Duration::from_secs(15);
 
 /// Where each request finds the forges, routed again before it starts.
@@ -90,9 +92,10 @@ async fn answer(requests: TicketRequests, claimed: Claimed, forges: Arc<impl Rou
         workspace,
         draft,
     } = claimed;
-    let opening = match forges.routed().await {
-        Ok(forge) => open(&forge, workspace, &draft).await,
-        Err(error) => failed(&draft.repo, &error),
+    let opening = match tokio::time::timeout(ROUTED_WITHIN, forges.routed()).await {
+        Ok(Ok(forge)) => open(&forge, workspace, &draft).await,
+        Ok(Err(error)) => failed(&draft.repo, &error),
+        Err(_) => Opening::Unavailable,
     };
     if let Opening::Opened { issue } = &opening {
         info!(request = %id, %workspace, repo = %draft.repo, %issue, "opened a ticket");

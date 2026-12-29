@@ -331,15 +331,20 @@ pages it concerns explain the design it follows from.
 - **On GitLab, an edit is told by the wording of the note it leaves**: a version that words it otherwise
   hides the edits until Fournil knows the new wording.
 - **A ticket opened through the API is its connection's on the forge.** The issue's author is the account
-  of the workspace's forge connection, and its last line says it came through Fournil, not who asked: that
+  of the workspace's forge connection, and its first line says it came through Fournil, not who asked: that
   is in the logs of the web UI alone. In a repository that takes only issues opened by some accounts, listing
   that account lets every member of the workspace open eligible ones.
 - **A member opens issues without an account on the forge**, in any repository the workspace manages. Give
   the viewer role to someone who should not.
 - **An issue can hold text its page does not show**, such as an HTML comment, which the agent reads. A
-  maintainer who did not write a ticket reads its source before labelling it.
+  maintainer who did not write a ticket reads its source before labelling it. Mentions and references to
+  other issues in the text are the forge's to follow: they notify and link in the connection's name.
+- **A member can tell whether an issue exists**, a confidential one included, in a repository that shares a
+  project with the ticket's, by naming it as a dependency.
 - **A ticket asked for twice is two issues.** The API has no key that makes a call safe to send again, and
   when the forge or the publisher fails while the issue is opened, the caller is told to look for it.
+- **Four slow openings hold a publisher's places**: the tickets other workspaces ask for meanwhile are
+  refused after 12 seconds, unless another publisher runs.
 - **What a person's agent puts in a ticket is published** to whoever reads the repository, and Fournil
   does not look for secrets in it.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a

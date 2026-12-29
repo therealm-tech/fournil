@@ -950,7 +950,7 @@ mod tests {
         let forge = forge(vec![
             route(&format!("POST {PROJECT}/issues"), issue(12, &[], "")).expecting(json!({
                 "title": "Add a cart",
-                "description": "Keep items.\n\n## Acceptance criteria\n\n- [ ] an item stays\n\n_Opened through Fournil, for a member of its workspace._\n",
+                "description": "_Opened through Fournil, for a member of its workspace._\n\nKeep items.\n\n## Acceptance criteria\n\n- [ ] an item stays\n",
             })),
         ]);
 

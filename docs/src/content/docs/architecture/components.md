@@ -306,9 +306,11 @@ sequenceDiagram
   started before it calls the forge, and no other takes it after a crash: the caller is told that the
   issue may be there. This is why requests are not commands of the
   [queue](#the-publishers-queue), which are done again.
-- **Nothing is opened for a caller who left.** A request no publisher started within 12 seconds is
-  withdrawn, and answers that nothing was opened. One started has 45 seconds.
-- **A workspace opens one ticket at a time**, and a publisher serves four workspaces at once.
+- **An answer comes within a minute.** A request no publisher started within 12 seconds is withdrawn, and
+  answers that nothing was opened. One started has 45 seconds. A caller that hangs up withdraws nothing:
+  the issue may be opened all the same.
+- **No workspace takes every place.** A publisher works on four requests at once, and starts none of a
+  workspace that has one under way; two publishers that claim at the same instant may each start one.
 - **Requests do not stay.** The web UI deletes each one with its answer, and a publisher those an hour
   old, left by a web UI that stopped.
 

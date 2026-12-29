@@ -331,6 +331,8 @@ pub enum DraftError {
     TooLong,
     #[error("the ticket holds a control character")]
     ControlCharacter,
+    #[error("the ticket has over {MAX_DEPENDENCIES} dependencies")]
+    TooManyDependencies,
     /// It would set a dependency nobody checked.
     #[error("a line starts with `Depends-on:`: give the dependencies apart from the text")]
     DependencyInText,
@@ -341,6 +343,9 @@ pub enum DraftError {
 
 /// The most characters GitLab takes in a title, one under GitHub's.
 pub const MAX_TITLE: usize = 255;
+
+/// The most tickets one waits for: each is a call to a forge.
+pub const MAX_DEPENDENCIES: usize = 20;
 
 /// Under the 65 536 characters GitHub takes in a body.
 pub const MAX_BODY: usize = 60_000;
@@ -377,7 +382,8 @@ impl TicketDraft {
             return Err(DraftError::Title);
         }
         let text = self.text();
-        let forbidden = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
+        // GitLab deletes each `\r` before it looks for quick actions: `/\rlabel` is one there.
+        let forbidden = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
         if self.title.contains(forbidden) || text.contains(forbidden) {
             return Err(DraftError::ControlCharacter);
         }
@@ -389,24 +395,28 @@ impl TicketDraft {
                 return Err(DraftError::QuickAction(line.chars().take(80).collect()));
             }
         }
+        if self.depends_on.len() > MAX_DEPENDENCIES {
+            return Err(DraftError::TooManyDependencies);
+        }
         if self.body().chars().count() > MAX_BODY {
             return Err(DraftError::TooLong);
         }
         Ok(())
     }
 
-    /// The issue body: what was written, where it comes from, as the forge shows the account of
-    /// the workspace's connection alone, then the `Depends-on:` line that
-    /// [`crate::repo::parse_depends_on`] reads back.
+    /// The issue body: where it comes from, as the forge shows the account of the workspace's
+    /// connection alone, the `Depends-on:` line that [`crate::repo::parse_depends_on`] reads
+    /// back, then what was written, whose unclosed HTML comment would hide what follows it.
     #[must_use]
     pub fn body(&self) -> String {
-        let mut body = self.text();
-        body.push_str("\n_Opened through Fournil, for a member of its workspace._\n");
+        let mut body = "_Opened through Fournil, for a member of its workspace._\n".to_owned();
         if let Some(line) = depends_on_line(&self.depends_on, &self.repo) {
             body.push('\n');
             body.push_str(&line);
             body.push('\n');
         }
+        body.push('\n');
+        body.push_str(&self.text());
         body
     }
 
@@ -579,7 +589,7 @@ mod tests {
         let texts = [
             "Depends-on: acme/secret#1",
             "Why.\n  Depends-on: #3",
-            "Why.\rDepends-on: #3",
+            "Why.\u{2028}Depends-on: #3",
         ];
 
         for text in texts {
@@ -604,7 +614,7 @@ mod tests {
         let texts = [
             "/label ~\"fournil::ready\"",
             "Why.\n/close",
-            "Why.\r\n  /LABEL ~x",
+            "Why.\n  /LABEL ~x",
             "```\n/assign @ada\n```",
         ];
 
@@ -622,6 +632,59 @@ mod tests {
                 "{text:?}: {result:?}"
             );
         }
+    }
+
+    #[test]
+    fn refuses_a_carriage_return_the_forge_would_delete() {
+        for text in [
+            "/\rlabel ~\"fournil::ready\"",
+            "Depends-\ron: acme/secret#1",
+        ] {
+            let repo = RepoRef::new("gitlab.com", "acme/shop");
+            let described = TicketDraft {
+                repo: repo.clone(),
+                description: text.into(),
+                ..draft()
+            };
+            let criterion = TicketDraft {
+                repo,
+                acceptance_criteria: vec![format!("it works\n{text}")],
+                ..draft()
+            };
+
+            let results = [described.validate(), criterion.validate()];
+
+            let refused = Err(DraftError::ControlCharacter);
+            assert_eq!(results, [refused.clone(), refused], "{text:?}");
+        }
+    }
+
+    #[test]
+    fn refuses_more_dependencies_than_the_publisher_reads() {
+        let draft = TicketDraft {
+            depends_on: (1..=21)
+                .map(|n| ticket("github.com", "acme/shop", n))
+                .collect(),
+            ..draft()
+        };
+
+        let result = draft.validate();
+
+        assert_eq!(result, Err(DraftError::TooManyDependencies));
+    }
+
+    #[test]
+    fn keeps_where_a_ticket_comes_from_ahead_of_what_was_written() {
+        let draft = TicketDraft {
+            description: "<!-- hides what follows".into(),
+            ..draft()
+        };
+
+        let body = draft.body();
+
+        let written = body.find("<!--").unwrap();
+        assert!(body.find("Opened through Fournil").unwrap() < written);
+        assert!(body.find(DEPENDS_ON).unwrap() < written);
     }
 
     #[test]

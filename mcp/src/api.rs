@@ -37,9 +37,11 @@ pub enum ApiError {
         "lost Fournil's answer: the issue may have been opened, look on the forge before trying \
          again"
     )]
-    Lost(#[source] reqwest::Error),
+    Lost,
     #[error("{0}")]
     Refused(String),
+    #[error("Fournil answered {0}")]
+    Unexplained(reqwest::StatusCode),
     #[error("Fournil's answer does not read: is this the address of its web UI?")]
     Unreadable,
     #[error("the API token belongs to no workspace any more")]
@@ -130,14 +132,17 @@ impl Api {
         }
         base.set_query(None);
         base.set_fragment(None);
-        let http = reqwest::Client::builder()
+        let mut http = reqwest::Client::builder()
             // An answer never sends the token elsewhere.
             .redirect(Policy::none())
             .user_agent(concat!("fournil-mcp/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(10))
-            .timeout(TIMEOUT)
-            .build()
-            .expect("the TLS backend starts");
+            .timeout(TIMEOUT);
+        if base.scheme() == "http" {
+            // `HTTP_PROXY` applies to the loopback too, and would carry the token in the clear.
+            http = http.no_proxy();
+        }
+        let http = http.build().expect("the TLS backend starts");
         Ok(Self { http, base, token })
     }
 
@@ -215,10 +220,16 @@ impl Api {
                 if error.is_connect() {
                     ApiError::Unreachable(error)
                 } else {
-                    ApiError::Lost(error)
+                    ApiError::Lost
                 }
             })?;
-        answered(answer).await
+        let failed = answer.status().is_server_error();
+        match answered(answer).await {
+            // A proxy in front may have given up on an answer that was coming.
+            Err(ApiError::Unreadable) => Err(ApiError::Lost),
+            Err(ApiError::Unexplained(_)) if failed => Err(ApiError::Lost),
+            other => other,
+        }
     }
 }
 
@@ -229,7 +240,7 @@ async fn answered<T: DeserializeOwned>(answer: reqwest::Response) -> Result<T, A
         return answer.json().await.map_err(|_| ApiError::Unreadable);
     }
     let Ok(problem) = answer.json::<Problem>().await else {
-        return Err(ApiError::Refused(format!("Fournil answered {status}")));
+        return Err(ApiError::Unexplained(status));
     };
     tracing::debug!(%status, title = problem.title, "the API refused a call");
     Err(ApiError::Refused(match problem.detail {

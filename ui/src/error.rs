@@ -58,7 +58,7 @@ pub enum ApiError {
     Forge,
     #[error("the forge refused the workspace's connection: nothing was opened")]
     ForgeRefused,
-    #[error("no publisher is running: nothing was opened")]
+    #[error("no publisher took the ticket in time: nothing was opened, try again later")]
     PublisherAway,
     #[error("the forge did not confirm: look there for the issue before you ask again")]
     Unconfirmed,

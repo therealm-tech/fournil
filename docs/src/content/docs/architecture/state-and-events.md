@@ -143,6 +143,11 @@ commits. The order of the log is thus the order of the commits: a reader that re
 appending. No role of a component may change or delete a row, nor choose its `seq` ([Database
 roles](/architecture/components/#database-roles)).
 
+A transaction that goes on after its append, to clear what a run was handed or to commit what a
+call to the broker posted or read, holds that lock until it ends. PostgreSQL ends it once it stays
+idle a few seconds, so a scheduler or a broker cut off from the network between two of its
+statements holds up the others no longer than that.
+
 A second trigger notifies the channel `fournil_event_log`, with nothing in the notification: it
 only tells the readers to look at the table. A reader also looks every five seconds, ten while it
 reconnects, so one whose connection dropped misses nothing, and skips a document it cannot read.

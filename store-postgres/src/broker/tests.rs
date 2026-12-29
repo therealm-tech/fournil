@@ -3,6 +3,11 @@ use domain::event::{Payload, TicketMoved};
 use domain::ports::event_log::{EventHistory as _, EventLog as _, Position};
 use domain::ports::runner::Runs as _;
 
+use sqlx::postgres::PgSslMode;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch::{self, Receiver};
+
 use super::*;
 use crate::Database;
 use crate::credentials::OpeningKey;
@@ -325,9 +330,9 @@ async fn lets_no_project_crowd_out_the_messages_of_another(pool: PgPool) {
     assert_eq!(texts(&read), expected);
 }
 
-/// Logs that the ticket was let go.
-async fn let_go(pool: &PgPool, issue: u64) {
-    let moved = NewEvent::new(
+/// The event that says the ticket was let go.
+fn gone(issue: u64) -> NewEvent {
+    NewEvent::new(
         Source::Scheduler,
         jiff::Timestamp::now(),
         &Cause::start(),
@@ -339,8 +344,15 @@ async fn let_go(pool: &PgPool, issue: u64) {
             trigger: "merged".into(),
             to: None,
         },
-    );
-    PgEventLog::new(pool.clone()).append(&moved).await.unwrap();
+    )
+}
+
+/// Logs that the ticket was let go.
+async fn let_go(pool: &PgPool, issue: u64) {
+    PgEventLog::new(pool.clone())
+        .append(&gone(issue))
+        .await
+        .unwrap();
 }
 
 #[sqlx::test]
@@ -672,4 +684,84 @@ async fn shows_the_broker_s_role_no_message_no_run_may_read(pool: PgPool) {
         .unwrap();
 
     assert_eq!(shown, [""; 0]);
+}
+
+/// A pool whose client loses the network as it sends the statement holding `cut_at`: nothing more
+/// reaches the server, and no connection closes. The receiver says when.
+async fn losing_the_network(pool: &PgPool, cut_at: &'static [u8]) -> (PgPool, Receiver<bool>) {
+    let options = (*pool.connect_options()).clone();
+    let server = format!("{}:{}", options.get_host(), options.get_port());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (lost, is_lost) = watch::channel(false);
+    tokio::spawn(async move {
+        loop {
+            let (client, _) = listener.accept().await.unwrap();
+            let upstream = TcpStream::connect(&server).await.unwrap();
+            let (mut from_client, mut to_client) = client.into_split();
+            let (mut from_server, mut to_server) = upstream.into_split();
+            tokio::spawn(async move { tokio::io::copy(&mut from_server, &mut to_client).await });
+            let lost = lost.clone();
+            tokio::spawn(async move {
+                let mut sent = vec![0; 65536];
+                loop {
+                    let read = from_client.read(&mut sent).await.unwrap();
+                    if sent[..read]
+                        .windows(cut_at.len())
+                        .any(|part| part == cut_at)
+                    {
+                        lost.send_replace(true);
+                        // Held open, and silent from here on.
+                        return std::future::pending::<()>().await;
+                    }
+                    if read == 0 || to_server.write_all(&sent[..read]).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    let through = options
+        .host("127.0.0.1")
+        .port(port)
+        .ssl_mode(PgSslMode::Disable);
+    (
+        PgPoolOptions::new().connect_with(through).await.unwrap(),
+        is_lost,
+    )
+}
+
+#[sqlx::test]
+async fn frees_the_log_of_a_scheduler_that_lost_the_network_before_its_commit(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    roles.admit(&grant("r1", 1)).await;
+    roles.post(&grant("r1", 1), "currency is required").await;
+    roles.admit(&grant("r2", 2)).await;
+    let scheduler = as_component(&pool, Component::Scheduler).await;
+    let log = PgEventLog::new(scheduler.clone());
+    let clearing = include_str!("../../queries/broker/clear_handed.sql");
+    let (cut_off, mut lost) = losing_the_network(&scheduler, clearing.trim().as_bytes()).await;
+    let cut_off = Broker::new(cut_off);
+    let started = tokio::spawn(async move { cut_off.started(&RunId("r2".into())).await });
+    tokio::time::timeout(Duration::from_secs(30), lost.wait_for(|lost| *lost))
+        .await
+        .expect("the network was never lost")
+        .unwrap();
+    let held: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND database \
+         = (SELECT oid FROM pg_database WHERE datname = current_database()))",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(held, "the log was not locked");
+    let other = gone(3);
+
+    let appended = tokio::time::timeout(Duration::from_secs(30), async {
+        while log.append(&other).await.is_err() {}
+    })
+    .await;
+
+    started.abort();
+    assert!(appended.is_ok(), "the log stayed locked");
 }

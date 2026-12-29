@@ -2,10 +2,12 @@
 
 use std::time::Duration;
 
-use k8s_openapi::api::core::v1::{Pod, Secret};
+use k8s_openapi::api::core::v1::{ContainerStatus, Pod, Secret};
 use kube::Api;
 use kube::api::DeleteParams;
 use tracing::{debug, warn};
+
+use crate::pod;
 
 /// Waiting reasons from which a container does not start on its own. Not
 /// `CreateContainerConfigError`, which the pod shows until its Secret, created after it, exists.
@@ -31,14 +33,21 @@ pub fn running(pod: &Pod) -> bool {
     wanted > 0 && running.count() == wanted
 }
 
-/// Whether the pod waits for its tools container alone, whose image is slow to come.
+/// Whether the pod waits for its tools image. The relay's container ran, so the engine's image is
+/// there; the engine's own state says nothing, for the kubelet reports it once the pull is over.
 pub fn lacks_its_tools(pod: &Pod) -> bool {
-    let statuses = pod.status.iter();
-    let mut late = statuses
-        .flat_map(|s| s.container_statuses.iter().flatten())
-        .filter(|c| c.state.as_ref().is_none_or(|s| s.running.is_none()))
-        .peekable();
-    late.peek().is_some() && late.all(|c| c.name == crate::pod::TOOLS)
+    let Some(status) = &pod.status else {
+        return false;
+    };
+    let state = |containers: &Option<Vec<ContainerStatus>>, name: &str| {
+        let mut containers = containers.iter().flatten();
+        containers.find(|c| c.name == name)?.state.clone()
+    };
+    let relayed = state(&status.init_container_statuses, pod::RELAY)
+        .and_then(|s| s.terminated)
+        .is_some_and(|t| t.exit_code == 0);
+    let up = state(&status.container_statuses, pod::TOOLS).is_some_and(|s| s.running.is_some());
+    relayed && !up
 }
 
 /// Why a pod will not start.
@@ -146,7 +155,7 @@ async fn delete(pods: &Api<Pod>, secrets: &Api<Secret>, name: &str) {
 mod tests {
     use k8s_openapi::api::core::v1::{
         Container, ContainerState, ContainerStateRunning, ContainerStateTerminated,
-        ContainerStateWaiting, ContainerStatus, PodSpec, PodStatus,
+        ContainerStateWaiting, PodSpec, PodStatus,
     };
 
     use super::*;
@@ -188,6 +197,16 @@ mod tests {
         }
     }
 
+    fn ended(exit_code: i32) -> ContainerState {
+        ContainerState {
+            terminated: Some(ContainerStateTerminated {
+                exit_code,
+                ..ContainerStateTerminated::default()
+            }),
+            ..ContainerState::default()
+        }
+    }
+
     #[test]
     fn waits_for_the_tools_container_too() {
         let pod = pod(up(), waiting("ContainerCreating"));
@@ -197,12 +216,25 @@ mod tests {
     }
 
     #[test]
-    fn lacks_its_tools_when_they_alone_are_late() {
-        let late = || waiting("ContainerCreating");
+    fn lacks_its_tools_once_the_relay_is_there_and_they_are_not() {
+        let with_relay = |relay: ContainerState, tools: ContainerState| {
+            let mut pod = pod(waiting("ContainerCreating"), tools);
+            pod.status.as_mut().unwrap().init_container_statuses = Some(vec![ContainerStatus {
+                name: "relay".to_owned(),
+                state: Some(relay),
+                ..ContainerStatus::default()
+            }]);
+            pod
+        };
+        let late = || waiting("PodInitializing");
 
-        let lacking = [pod(up(), late()), pod(late(), late()), pod(up(), up())]
-            .each_ref()
-            .map(lacks_its_tools);
+        let lacking = [
+            with_relay(ended(0), late()),
+            with_relay(late(), late()),
+            with_relay(ended(0), up()),
+        ]
+        .each_ref()
+        .map(lacks_its_tools);
 
         assert_eq!(lacking, [true, false, false]);
     }
@@ -232,14 +264,7 @@ mod tests {
 
     #[test]
     fn blames_the_tools_for_a_first_process_that_ends_at_once() {
-        let ended = ContainerState {
-            terminated: Some(ContainerStateTerminated {
-                exit_code: 126,
-                ..ContainerStateTerminated::default()
-            }),
-            ..ContainerState::default()
-        };
-        let pod = pod(up(), ended);
+        let pod = pod(up(), ended(126));
 
         let failure = failed(&pod);
 

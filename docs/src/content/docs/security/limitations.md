@@ -210,7 +210,8 @@ pages it concerns explain the design it follows from.
 - **A tools image is pulled with the credentials of the engine or of the cluster's nodes**, or none: a
   workspace holds no registry credential, and a private image those reach, in a registry `allowed_hosts`
   names, is one any workspace may name. The Docker runner removes none it pulled.
-- **A tools image has about five minutes to come**: past it, the run ends with `tools_unavailable`. A ticket whose
+- **A tools image has five minutes to come**, or
+  [`runner.kubernetes.start_timeout`](/reference/configuration/#runnerkubernetes): past it, the run ends with `tools_unavailable`. A ticket whose
   repositories also take minutes to fetch can reach the ten minutes a run has to start first: it is
   then started again, with no attempt counted.
 - **On Kubernetes, a volume a tools image declares may not count against `storage`.** containerd gives it a

@@ -152,13 +152,19 @@ impl Fixture {
     }
 
     async fn runner(&self, script: &str) -> TestRunner {
+        self.runner_starting_within(script, Duration::from_mins(5))
+            .await
+    }
+
+    async fn runner_starting_within(&self, script: &str, start_timeout: Duration) -> TestRunner {
         let mut config = LocalRunnerConfig::new(self.dir.path().join("runner"));
         config.stop_grace = Duration::from_secs(2);
         config.pass_env = vec![CREDENTIAL.to_owned()];
         let pods = Pods::connect(
             cluster(true).await,
             PodsConfig {
-                registries: AllowedHosts(vec!["docker.io".into()]),
+                registries: AllowedHosts(vec!["docker.io".into(), "192.0.2.1".into()]),
+                start_timeout,
                 ..PodsConfig::new(RUNS, "fournil-run:dev", "fournil-tools:dev")
             },
         )
@@ -741,4 +747,29 @@ async fn runs_the_commands_in_the_image_of_the_repository(pool: PgPool) {
         manifest.end
     );
     all_removed("own-image").await;
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn blames_the_tools_for_an_image_that_does_not_come(pool: PgPool) {
+    let fx = Fixture::new(pool);
+    // Nothing answers at this address, which is reserved for documentation: the pull hangs.
+    let image = format!("192.0.2.1/acme/tools@sha256:{}", "0a".repeat(32));
+    let runner = fx
+        .runner_starting_within("sleep 60", Duration::from_secs(15))
+        .await;
+    let mut spec = fx.spec("slow-image");
+    spec.tooling = Tooling::Image(ToolsImage::parse(&image).unwrap());
+
+    let started = runner.start(spec).await;
+
+    assert!(started.is_err());
+    let run = RunId("slow-image".into());
+    let manifest = fx.artifacts.manifest(&run).await.unwrap().unwrap();
+    assert!(
+        matches!(&manifest.end, Some(RunEnd::ToolsUnavailable { reason }) if reason.contains("still pending")),
+        "{:?}",
+        manifest.end
+    );
+    all_removed("slow-image").await;
 }

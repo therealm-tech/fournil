@@ -23,8 +23,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    name: build
+  docs-build:
+    name: docs-build
     runs-on: ubuntu-26.04
     steps:
       - name: check out the repository with its tags
@@ -52,7 +52,7 @@ jobs:
     name: deploy
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs:
-      - build
+      - docs-build
     runs-on: ubuntu-26.04
     permissions:
       pages: write

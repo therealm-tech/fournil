@@ -65,7 +65,7 @@ From a clone of the repository:
    In `kustomization.yaml`, set Fournil's image, the web UI's public URL and the namespace of your
    ingress controller. In `fournil.toml`, set the database's URL, the images of the runs, the super
    admin's email, and [`allowed_hosts`](/reference/configuration/#allowed_hosts) for a GitLab instance
-   or a model endpoint workspaces may connect to.
+   or a model endpoint workspaces may connect to, or a registry their tools images may come from.
 
 3. Put the secrets in `secrets/`: three key pairs, for the workspaces' credentials, the model gateway
    and the runners, the session key, and the passwords, all drawn at random:

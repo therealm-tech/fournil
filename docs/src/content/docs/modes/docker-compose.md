@@ -35,7 +35,7 @@ wall around each run.
 
 1. Write the configuration from the example, then set the super admin's email, and
    [`allowed_hosts`](/reference/configuration/#allowed_hosts) for a GitLab instance or a model endpoint
-   workspaces may connect to ([Configuration](/reference/configuration/)):
+   workspaces may connect to, or a registry their tools images may come from ([Configuration](/reference/configuration/)):
 
    ```sh
    cd deploy/docker-compose

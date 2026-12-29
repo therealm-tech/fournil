@@ -596,7 +596,7 @@ where
             let shared = workspace_of(&target.repo) == workspace;
             dependencies.push(self.dependency(target, shared, tracked).await?);
         }
-        let comments = if issue.state == TicketState::WaitingUser {
+        let comments = if issue.state == TicketState::WaitingUser && issue.edited.is_none() {
             self.forge.comments(&issue.ticket, issue.ready_at).await?
         } else {
             Vec::new()

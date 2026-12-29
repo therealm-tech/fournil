@@ -450,7 +450,6 @@ pub(crate) fn rate_limited(status: StatusCode, headers: &HeaderMap) -> bool {
         || (status == StatusCode::FORBIDDEN && (headers.contains_key("retry-after") || spent()))
 }
 
-/// Sorts a GitHub error answer by what the caller can do about it.
 fn retry_after(headers: &HeaderMap, now: Timestamp) -> Option<Duration> {
     let header = |name: &str| {
         headers
@@ -463,6 +462,7 @@ fn retry_after(headers: &HeaderMap, now: Timestamp) -> Option<Duration> {
         .map(|secs| Duration::from_secs(secs.max(0).unsigned_abs()))
 }
 
+/// Sorts a GitHub error answer by what the caller can do about it.
 fn status_error(
     status: StatusCode,
     headers: &HeaderMap,

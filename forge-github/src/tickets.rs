@@ -301,8 +301,14 @@ impl GithubForge {
                 .and_then(|d| d.repository)
                 .ok_or_else(|| unanswered(repo))?;
             for (ready_at, issue) in batch {
-                let found = read.remove(&edits_alias(issue.ticket.issue.0)).flatten();
-                if found.is_none() && !missing.is_empty() {
+                let alias = edits_alias(issue.ticket.issue.0);
+                let found = read.remove(&alias).flatten();
+                let not_found = |e: &GraphQlError| {
+                    e.path
+                        .as_ref()
+                        .is_some_and(|p| *p == ["repository", alias.as_str()])
+                };
+                if missing.iter().any(not_found) {
                     info!(ticket = %issue.ticket, "the issue is gone since it was listed");
                     gone.push(issue.ticket.clone());
                     continue;

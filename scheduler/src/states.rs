@@ -172,18 +172,22 @@ where
         if ticket.issue.state == TicketState::NeedsHuman {
             return Ok(());
         }
-        // A merged pull request is past stopping: its state closes the issue.
-        let merged = ticket
-            .pull_request
-            .as_ref()
-            .is_some_and(|p| p.state == PullRequestState::Merged);
+        // A merged pull request is past stopping: its state closes the issue, except `publishing`,
+        // which does not look at it.
+        let merged = ticket.issue.state != TicketState::Publishing
+            && ticket
+                .pull_request
+                .as_ref()
+                .is_some_and(|p| p.state == PullRequestState::Merged);
         if let Some(edit) = &ticket.issue.edited
             && !merged
         {
-            let by = edit.by.as_ref().map_or("someone", |a| a.login.as_str());
-            let reason = format!(
-                "{by} edited the issue after it was set ready, and a maintainer has to read it again"
+            let what = edit.by.as_ref().map_or_else(
+                || "the issue may have been edited".to_owned(),
+                |by| format!("{} edited the issue", by.login),
             );
+            let reason =
+                format!("{what} after it was set ready, and a maintainer has to read it again");
             return self
                 .stop(tick, ticket, &manifests, Trigger::IssueEdited, &reason)
                 .await;

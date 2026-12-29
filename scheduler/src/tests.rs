@@ -1242,6 +1242,17 @@ mod edited_issue {
     }
 
     #[tokio::test]
+    async fn accuses_nobody_of_an_edit_the_forge_does_not_attribute() {
+        let mut unknown = edited(TicketState::Ready);
+        unknown.issue.edited.as_mut().unwrap().by = None;
+        let world = World::new().with(unknown);
+
+        let calls = world.tick().await;
+
+        assert!(calls.comments[0].1.contains("may have been edited"));
+    }
+
+    #[tokio::test]
     async fn still_closes_the_issue_of_a_merged_pull_request() {
         let merged = PullRequest {
             state: PullRequestState::Merged,

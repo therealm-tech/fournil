@@ -21,7 +21,7 @@ use uuid::Uuid;
 
 use crate::accounts::{StoreError, StoreResult};
 use crate::leases::TokenDigest;
-use crate::storable;
+use crate::{storable, turns};
 
 /// How many of the latest messages of each of its projects a ticket can still receive.
 pub const WINDOW: i64 = 20;
@@ -246,7 +246,8 @@ impl Broker {
     ///
     /// The database's.
     pub async fn started(&self, run: &RunId) -> StoreResult<()> {
-        let mut tx = self.pool.begin().await?;
+        // The append takes the log's lock, held until this transaction ends.
+        let mut tx = turns::begin(&self.pool).await?;
         let handed: Option<HandedRow> =
             sqlx::query_as(include_str!("../queries/broker/handed.sql"))
                 .bind(&run.0)

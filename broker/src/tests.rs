@@ -17,6 +17,7 @@ use sqlx::PgPool;
 use store_postgres::Database;
 use store_postgres::credentials::OpeningKey;
 use store_postgres::testing::{announcement, as_component, run_spec, unreachable};
+use tokio::net::TcpStream;
 use tokio_util::sync::{CancellationToken, DropGuard};
 use uuid::Uuid;
 
@@ -90,6 +91,13 @@ impl Replica {
             port,
             stop: stop.clone(),
             _stopped: stop.drop_guard(),
+        }
+    }
+
+    /// Waits for the replica to have taken its stop: it listens no more.
+    async fn refusing_connections(&self) {
+        while TcpStream::connect(("127.0.0.1", self.port)).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 
@@ -250,6 +258,19 @@ async fn answers_that_it_is_unavailable_when_it_cannot_check_a_token() {
     assert_eq!(answered.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// Waits for an append to be held back by the log's lock.
+async fn append_waiting(pool: &PgPool) {
+    let waiting = "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
+         WHERE d.datname = current_database() AND l.locktype = 'advisory' AND NOT l.granted)";
+    while !sqlx::query_scalar::<_, bool>(waiting)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn finishes_the_call_under_way_when_it_stops(pool: PgPool) {
     let replica = Replica::on(&pool).await;
@@ -261,9 +282,9 @@ async fn finishes_the_call_under_way_when_it_stops(pool: PgPool) {
         .await
         .unwrap();
     let stopping = async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        append_waiting(&pool).await;
         replica.stop.cancel();
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        replica.refusing_connections().await;
         writer.rollback().await.unwrap();
     };
 

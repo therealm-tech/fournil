@@ -160,6 +160,11 @@ The whole suite, which must be green before a pull request:
 task test
 ```
 
+Two runs of the Rust tests at once, from two worktrees for instance, need a PostgreSQL each:
+`#[sqlx::test]` names a database after its test, so on a shared server one run drops the other's
+databases, and both reach the server's limit of connections. `DATABASE_URL` points a run at
+another server.
+
 The tests whose path matches a filter:
 
 ```sh

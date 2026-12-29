@@ -1,5 +1,6 @@
 [package]
 name = "fournil"
+version = "0.0.0"
 description = "A headless software factory: coding agents work through your tickets"
 edition.workspace = true
 license.workspace = true

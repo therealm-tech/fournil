@@ -1,4 +1,4 @@
-# The default image the agents' commands run in, built and scanned. No workflow publishes it.
+# The default image the agents' commands run in, built and scanned as release.yaml publishes it.
 name: tools-image
 
 on:

@@ -44,7 +44,7 @@ enum LogFormat {
 }
 
 #[derive(Debug, Parser)]
-#[command(about)]
+#[command(about, version)]
 struct Cli {
     /// `tracing` filter directive (e.g. `info`, `fournil=debug,scheduler=trace`)
     ///
@@ -236,6 +236,17 @@ mod tests {
         let cli = Cli::try_parse_from(args).unwrap();
 
         assert!(matches!(cli.command, Command::Messages(_)));
+    }
+
+    #[test]
+    fn prints_the_version_of_the_release() {
+        let error = Cli::try_parse_from(["fournil", "--version"]).unwrap_err();
+
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert_eq!(
+            error.to_string(),
+            format!("fournil {}\n", env!("CARGO_PKG_VERSION"))
+        );
     }
 
     #[test]

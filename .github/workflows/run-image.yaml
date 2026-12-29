@@ -1,4 +1,4 @@
-# The image each run's engine starts in, built and scanned as release-run-image.yaml publishes it.
+# The image each run's engine starts in, built and scanned as release.yaml publishes it.
 name: run-image
 
 on:

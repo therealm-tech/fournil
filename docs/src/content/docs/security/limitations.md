@@ -398,15 +398,16 @@ pages it concerns explain the design it follows from.
   connections a run pod opens, nor a deadline on the headers that open a request.
 - **The model gateway forwards what the pinned version of pi sends**: a version that sends a new
   field, beta or tool type has its calls refused until the gateway lets it through.
-- **A published image of the runs is never rebuilt**: a vulnerability found after its tag stays in it,
-  and in the instances that run it, until a new tag and until they move to it. Its attestation says
-  which commit and workflow built it, not that the commit is a good one: whoever can push to Fournil's
+- **A published image is never rebuilt**: a vulnerability found after its release stays in it, and in
+  the instances that run it, until a new release and until they move to it. Its attestation says which
+  commit and workflow built it, not that the commit is a good one: whoever can push to Fournil's
   repository can publish an image.
 - **The scan of the runs' image sees its Debian and npm packages alone**: a vulnerability of Node.js
   itself, of the OpenSSL it embeds or of the relay's crates does not stop its publication, nor fail the
   daily scan of the image. The scan of the lockfiles covers the crates.
-- **The default tools image is scanned when it changes, not daily**: rebuild your own to get the fixes of its
-  Debian packages.
+- **The default tools image of an unreleased commit is scanned when it changes, not daily**: the daily
+  scan covers the published images of the last release. Rebuild your own to get the fixes of its Debian
+  packages.
 - **pi applies nothing of `.claude/skills` nor of `.pi/`.** A repository's skills reach the author from
   `.agents/skills` alone, and the extensions, MCP servers, settings and prompts it declares for pi are
   not loaded; its `CLAUDE.md` is read only where it has no `AGENTS.md`, and an `AGENTS.override.md`

@@ -12,7 +12,8 @@
   "rangeStrategy": "pin",
   "semanticCommits": "disabled",
   "addLabels": [
-    "renovate"
+    "renovate",
+    "dependencies"
   ],
   "lockFileMaintenance": {
     "enabled": true,

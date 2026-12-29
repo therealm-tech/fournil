@@ -327,14 +327,17 @@ repository, change its configuration in the same pull request and say why.
 | [quality](.github/workflows/quality.yaml) | the hooks, the tests, and the binary built with its web UI | `task lint`, `task test`, `task build` |
 | [coverage](.github/workflows/coverage.yaml) | test coverage report, not required | `task coverage` |
 | [security](.github/workflows/security.yaml) | vulnerabilities and secrets in the code and the lockfiles, also daily | `trivy fs .` |
+| [codeql](.github/workflows/codeql.yaml) | static analysis of the web code and the workflows, not required, also weekly | — |
+| [codeql-rust](.github/workflows/codeql-rust.yaml) | static analysis of the Rust code, not required, on the pull requests that change some, also weekly | — |
 | [docs](.github/workflows/docs.yaml) | builds every version of the site, checking its links, and deploys it to GitHub Pages from `main` | `task docs:build` |
 | [scorecard](.github/workflows/scorecard.yaml) | publishes the OpenSSF Scorecard results, never on a pull request | — |
 | [renovate](.github/workflows/renovate.yaml) | opens the dependency update pull requests | — |
 
 Merging requires every job of `quality` and `security`. `docs` runs only when the site, the logo
 or its workflow changes, so it is never required. A red scheduled `security` run means a
-vulnerability was published against a dependency, with no change of anyone's. CodeQL runs from the
-repository's default setup, with no workflow file. The `renovate` workflow needs the `RENOVATE_TOKEN` secret: a pull request opened with
+vulnerability was published against a dependency, with no change of anyone's. CodeQL runs from
+these workflows rather than the repository's default setup, which analyses the Rust code of every
+pull request, changed or not; the two cannot be on together. The `renovate` workflow needs the `RENOVATE_TOKEN` secret: a pull request opened with
 `GITHUB_TOKEN` triggers no CI. It mounts the `uv` pinned in `mise.toml` into Renovate's container,
 where `mise lock` needs it to lock `sqlfluff`'s dependencies.
 

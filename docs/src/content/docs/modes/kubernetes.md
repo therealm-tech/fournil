@@ -50,7 +50,7 @@ From a clone of the repository:
    for image in fournil-run fournil-tools fournil; do docker push "registry.example.com/$image:1.10.0"; done
    ```
 
-   The image of the runs may also be a [published one](#the-published-run-image).
+   The images may also be [published ones](#the-published-images).
 
 2. Copy the example to `instance`, which git ignores:
 
@@ -121,31 +121,34 @@ A run namespace serves one Fournil instance: its runners delete the run pods the
 follows.
 :::
 
-## The published run image
+## The published images
 
-Each [tag `run-<version>`](https://github.com/therealm-tech/fournil/tags) of the repository publishes
-the image of the runs as `ghcr.io/therealm-tech/fournil-run:<version>`, for amd64 and arm64. The
-version is that of the pi it holds; a suffix, as in `1.12.0-2`, is another image with the same pi.
-Take a tag of the commit you deploy, or one with the same `runner-kubernetes/Dockerfile`, `tools-exec/`,
-`Cargo.toml`, `Cargo.lock`, `mise.toml` and `mise.lock`.
+Each [release `v<version>`](https://github.com/therealm-tech/fournil/releases) publishes Fournil's
+images under that version, for amd64 and arm64:
 
-The [tools image](/security/sandbox/#the-tools-image) is not published: build it from the commit you
-deploy.
+| Image | What it holds |
+| --- | --- |
+| `ghcr.io/therealm-tech/fournil` | every component, with the web UI |
+| `ghcr.io/therealm-tech/fournil-run` | the image each run's engine starts in, with pi |
+| `ghcr.io/therealm-tech/fournil-tools` | the default [tools image](/security/sandbox/#the-tools-image) |
+| `ghcr.io/therealm-tech/fournil-firewall` | the firewall of the [Docker Compose](/modes/docker-compose/) mode |
 
-GitHub attests which commit and which workflow built it. With the
-[GitHub CLI](https://cli.github.com/), check it before you deploy it:
+Deploy the images of one release together: Fournil and its run image change in step.
+
+GitHub attests which commit and which workflow built each one. With the
+[GitHub CLI](https://cli.github.com/), check an image before you deploy it:
 
 ```sh
-gh attestation verify oci://ghcr.io/therealm-tech/fournil-run:<version> --repo therealm-tech/fournil --signer-workflow therealm-tech/fournil/.github/workflows/release-run-image.yaml --source-ref refs/tags/run-<version>
+gh attestation verify oci://ghcr.io/therealm-tech/fournil-run:<version> --repo therealm-tech/fournil --signer-workflow therealm-tech/fournil/.github/workflows/release.yaml --source-ref refs/tags/v<version>
 ```
 
-It prints the digest it checked. Name the image by that digest in `fournil.toml`,
-`ghcr.io/therealm-tech/fournil-run@sha256:…`, so that the runs start from it. The image of each
-architecture has an attested SBOM too, on its own digest, of the type `https://cyclonedx.org/bom`.
+It prints the digest it checked. Name the image by that digest, `ghcr.io/therealm-tech/fournil-run@sha256:…`
+in `fournil.toml` for the runs, and likewise for the others. The image of each architecture has an
+attested SBOM too, on its own digest, of the type `https://cyclonedx.org/bom`.
 
 An image is not published with a vulnerability of high or critical severity that is known and has a
-fix, in its Debian and npm packages ([Limitations](/security/limitations/)). The publication refuses to
-replace a version already published: a fix comes under a new one.
+fix, in its Debian and npm packages ([Limitations](/security/limitations/)). A release never replaces
+an image already published: a fix comes under a new version.
 
 ## Choose the replicas
 

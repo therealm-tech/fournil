@@ -348,11 +348,11 @@ repository, change its configuration in the same pull request and say why.
 | --- | --- | --- |
 | [quality](.github/workflows/quality.yaml) | the hooks, the tests of the Rust code and of the two sites, and the binary built with its web UI | `task lint`, `task test`, `task build` |
 | [coverage](.github/workflows/coverage.yaml) | test coverage report, not required | `task coverage` |
-| [security](.github/workflows/security.yaml) | vulnerabilities and secrets in the code and the lockfiles, also daily, with the last published run image | `trivy fs .` |
+| [security](.github/workflows/security.yaml) | vulnerabilities and secrets in the code and the lockfiles, also daily, with the images of the last release | `trivy fs .` |
 | [run-image](.github/workflows/run-image.yaml) | builds the run image and scans it, not required, on the pull requests that change it | `docker build --file runner-kubernetes/Dockerfile --tag fournil-run:dev .`, then `trivy image fournil-run:dev` |
 | [tools-image](.github/workflows/tools-image.yaml) | builds the default tools image and scans it, not required, on the pull requests that change it | `docker build --tag fournil-tools:dev tools-image`, then `trivy image fournil-tools:dev` |
 | [kubernetes](.github/workflows/kubernetes.yaml) | the Kubernetes runner's tests in a disposable cluster, not required, on the pull requests that change the runner, its manifests or its images | `task test:kubernetes` |
-| [release-run-image](.github/workflows/release-run-image.yaml) | publishes the run image from a `run-*` tag ([Releasing](#releasing)) | — |
+| [release](.github/workflows/release.yaml) | publishes every image from a `v*` tag, then the release page ([Releasing](#releasing)) | — |
 | [codeql](.github/workflows/codeql.yaml) | static analysis of the web code and the workflows, not required, also weekly | — |
 | [codeql-rust](.github/workflows/codeql-rust.yaml) | static analysis of the Rust code, not required, on the pull requests that change some, also weekly | — |
 | [docs](.github/workflows/docs.yaml) | builds every version of the site, checking its links, and deploys it to GitHub Pages from `main` | `task docs:build` |
@@ -375,24 +375,31 @@ mounts the `uv` pinned in `mise.toml` into Renovate's container, where `mise loc
 
 - Commit subjects are short, imperative and lowercase, with an optional `area:` prefix.
 - A pull request is green on CI and updates the documentation it affects.
+- A pull request carries the label of its category in [.github/release.yaml](.github/release.yaml),
+  which the release notes are sorted by, and `breaking` beside it when an operator must act on upgrade.
 
 ## Releasing
 
-The run image is versioned with the pi it holds, the one [mise.toml](mise.toml) pins. To publish it, a
-maintainer tags a commit of `main` with that version:
+A release publishes every image of Fournil, for amd64 and arm64: `fournil`, `fournil-run`,
+`fournil-tools` and `fournil-firewall`, under `ghcr.io/therealm-tech/`. The version lives in
+[fournil/Cargo.toml](fournil/Cargo.toml), and only [scripts/release.sh](scripts/release.sh) changes it:
+from an up-to-date `main`, it bumps the version, commits, tags `v<version>`, then asks before pushing.
 
 ```sh
-git fetch origin && git tag --annotate run-<version of pi> --message "run image" origin/main
+task release -- app --minor
 ```
 
 ```sh
-git push origin run-<version of pi>
+task release -- app 1.0.0-rc1
 ```
 
-To publish the same pi on newer packages, or after a change to the image, add a number:
-`run-<version of pi>-2`. [release-run-image](.github/workflows/release-run-image.yaml) refuses a tag
-that is not on `main` or that names another pi, then builds, scans, pushes and attests
-`ghcr.io/therealm-tech/fournil-run`, for amd64 and arm64. It never replaces a published version: when
-its last job fails, re-run the failed jobs alone within a week, or else tag the next number. GitHub
-creates the package private: after the first publication, an administrator makes it public in the
-package's settings.
+`--major`, `--minor` and `--patch` start from the committed version; a release candidate takes an
+explicit version. `--dry-run` says what would happen and changes nothing.
+
+[release](.github/workflows/release.yaml) refuses a tag that is not on `main` or that disagrees with
+`fournil/Cargo.toml`, then builds, scans, pushes and attests each image, and never replaces one already
+published: when a job fails, re-run the failed jobs alone within a week, or else release the next
+version. A stable version then gets its release page, with notes generated from the labels of the pull
+requests ([.github/release.yaml](.github/release.yaml)) since the last stable version, and the site is
+deployed again; a release candidate gets neither. GitHub creates each package private: after the first
+release, an administrator makes them public in the packages' settings.

@@ -57,6 +57,12 @@ tasks:
       - task: web:build
       - cargo build --workspace --locked {{.CLI_ARGS}}
 
+  release:
+    desc: Bump the version, commit and tag a release, then ask before pushing
+    interactive: true
+    cmds:
+      - scripts/release.sh {{.CLI_ARGS}}
+
   db:
     desc: Start the PostgreSQL of docker-compose.yaml and wait until it accepts connections
     cmds:

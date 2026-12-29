@@ -20,6 +20,7 @@ use domain::config::AllowedHosts;
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
 use domain::run::{RunDirs, RunId};
+use domain::tools::{Tooling, ToolsImage};
 use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use runner_container::exec::{ExecError, LONG, Shell};
@@ -593,25 +594,30 @@ impl Containers {
         Ok((Shells { engine, tools }, removal))
     }
 
-    /// Pulls `image`, a repository's own, unless the host has it. The operator's is never
-    /// missing: it is checked at start-up.
-    async fn pull_missing(&self, image: &str) -> Result<(), String> {
-        match check_image(&self.docker, image).await {
+    /// Pulls `image`, a repository's own, unless the host has it. Never the operator's, which a
+    /// registry could hold under the same name.
+    async fn pull_missing(&self, image: &ToolsImage) -> Result<(), ContainersError> {
+        match check_image(&self.docker, image.as_str()).await {
             Err(ContainersError::MissingImage(_)) => {}
-            found => return found.map_err(|error| error.to_string()),
+            found => return found,
         }
-        info!(image, "pulling a tools image");
+        info!(%image, "pulling a repository's tools image");
         let options = CreateImageOptionsBuilder::default()
-            .from_image(image)
+            .from_image(image.as_str())
             .build();
         let pulled = self
             .docker
             .create_image(Some(options), None, None)
             .try_for_each(|_| std::future::ready(Ok(())));
-        match tokio::time::timeout(PULL_LIMIT, pulled).await {
-            Ok(pulled) => pulled.map_err(|error| format!("cannot pull it: {error}")),
-            Err(_) => Err(format!("not pulled within {PULL_LIMIT:?}")),
-        }
+        let reason = match tokio::time::timeout(PULL_LIMIT, pulled).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(error)) => format!("cannot pull it: {error}"),
+            Err(_) => format!("not pulled within {PULL_LIMIT:?}"),
+        };
+        Err(ContainersError::ToolsNotStarted {
+            image: image.to_string(),
+            reason,
+        })
     }
 
     async fn start_tools(
@@ -621,12 +627,6 @@ impl Containers {
     ) -> Result<Shell<DockerExec>, ContainersError> {
         let name = container::tools_name(&container::name(&self.config.instance, run));
         let image = &self.config.tools_image;
-        self.pull_missing(image)
-            .await
-            .map_err(|reason| ContainersError::ToolsNotStarted {
-                image: image.clone(),
-                reason,
-            })?;
         let body = container::tools(run, &self.config, env);
         // The engine refuses to create or start a container for a fault of its image: the image is
         // missing, or cannot run the relay.
@@ -662,6 +662,9 @@ impl Host for Containers {
         let mut containers = self.clone();
         containers.config.tools_image =
             runner_container::tools_image(layout, &config.tools_image, &config.registries)?;
+        if let Some(Tooling::Image(image)) = &layout.tools {
+            self.pull_missing(image).await?;
+        }
         let start = |variables| Box::pin(containers.start_isolated(&layout.run, variables));
         runner_container::prepare(&name, git, layout, invocation, env, start).await
     }

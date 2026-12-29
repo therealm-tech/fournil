@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use domain::config::AllowedHosts;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
@@ -18,7 +19,7 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
-use domain::tools::Tooling;
+use domain::tools::{Tooling, ToolsImage};
 use k8s_openapi::api::core::v1::{Node, Pod, Secret as KubeSecret};
 use kube::api::{AttachParams, ListParams};
 use kube::{Api, Client};
@@ -156,7 +157,10 @@ impl Fixture {
         config.pass_env = vec![CREDENTIAL.to_owned()];
         let pods = Pods::connect(
             cluster(true).await,
-            PodsConfig::new(RUNS, "fournil-run:dev", "fournil-tools:dev"),
+            PodsConfig {
+                registries: AllowedHosts(vec!["docker.io".into()]),
+                ..PodsConfig::new(RUNS, "fournil-run:dev", "fournil-tools:dev")
+            },
         )
         .await
         .unwrap();
@@ -696,4 +700,40 @@ async fn starts_no_tools_for_a_reviewer(pool: PgPool) {
     let started = containers_of("reviewer").await;
     runner.cancel(&RunId("reviewer".into())).await.unwrap();
     assert_eq!(started, 1);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn prepares_nothing_of_a_repository_without_tooling(pool: PgPool) {
+    let fx = Fixture::with_files(pool, &[("mise.toml", "[tools]\nnosuchtool = \"1\"\n")]);
+    let runner = fx.runner("sleep 60").await;
+    let mut spec = fx.spec("no-tooling");
+    spec.tooling = Tooling::None;
+
+    let started = runner.start(spec).await;
+
+    assert!(started.is_ok(), "{started:?}");
+    runner.cancel(&RunId("no-tooling".into())).await.unwrap();
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn runs_the_commands_in_the_image_of_the_repository(pool: PgPool) {
+    let fx = Fixture::new(pool);
+    // It has bash and no git, which the runner tries first.
+    let image = "docker.io/library/bash:5.3.20-alpine3.25@sha256:86e6fc84d9b6aee1501da6eeaf3b5c89b7c3dc2b57de12fa4c642d02f8b66fd1";
+    let runner = fx.runner("sleep 60").await;
+    let mut spec = fx.spec("own-image");
+    spec.tooling = Tooling::Image(ToolsImage::parse(image).unwrap());
+
+    let started = runner.start(spec).await;
+
+    assert!(started.is_err());
+    let run = RunId("own-image".into());
+    let manifest = fx.artifacts.manifest(&run).await.unwrap().unwrap();
+    assert!(
+        matches!(&manifest.end, Some(RunEnd::ToolsUnavailable { reason }) if reason.contains("git: command not found")),
+        "{:?}",
+        manifest.end
+    );
 }

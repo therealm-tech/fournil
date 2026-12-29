@@ -50,7 +50,7 @@ From a clone of the repository:
    for image in fournil-run fournil-tools fournil; do docker push "registry.example.com/$image:1.10.0"; done
    ```
 
-   The image of the runs may also be a [published one](#the-published-run-image).
+   The images may also be [published ones](#the-published-images).
 
 2. Copy the example to `instance`, which git ignores:
 

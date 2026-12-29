@@ -297,10 +297,17 @@ impl Pods {
             pod.is_none_or(|p| place::running(p) || place::failed(p).is_some())
         });
         let timeout = self.config.start_timeout;
-        let pod = tokio::time::timeout(timeout, settled)
-            .await
-            .map_err(|_| not_started(format!("still pending after {timeout:?}")))?
-            .map_err(|e| not_started(e.to_string()))?;
+        let Ok(settled) = tokio::time::timeout(timeout, settled).await else {
+            let reason = format!("still pending after {timeout:?}");
+            return Err(match self.api.get(name).await {
+                Ok(pod) if place::lacks_its_tools(&pod) => PodsError::ToolsNotStarted {
+                    image: self.config.tools_image.clone(),
+                    reason,
+                },
+                _ => not_started(reason),
+            });
+        };
+        let pod = settled.map_err(|e| not_started(e.to_string()))?;
         let pod = pod.ok_or_else(|| not_started("deleted".to_owned()))?;
         match place::failed(&pod) {
             Some(failure) if failure.tools => Err(PodsError::ToolsNotStarted {

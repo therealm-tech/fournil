@@ -31,6 +31,16 @@ pub fn running(pod: &Pod) -> bool {
     wanted > 0 && running.count() == wanted
 }
 
+/// Whether the pod waits for its tools container alone, whose image is slow to come.
+pub fn lacks_its_tools(pod: &Pod) -> bool {
+    let statuses = pod.status.iter();
+    let mut late = statuses
+        .flat_map(|s| s.container_statuses.iter().flatten())
+        .filter(|c| c.state.as_ref().is_none_or(|s| s.running.is_none()))
+        .peekable();
+    late.peek().is_some() && late.all(|c| c.name == crate::pod::TOOLS)
+}
+
 /// Why a pod will not start.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -184,6 +194,17 @@ mod tests {
 
         assert!(!running(&pod));
         assert_eq!(failed(&pod), None);
+    }
+
+    #[test]
+    fn lacks_its_tools_when_they_alone_are_late() {
+        let late = || waiting("ContainerCreating");
+
+        let lacking = [pod(up(), late()), pod(late(), late()), pod(up(), up())]
+            .each_ref()
+            .map(lacks_its_tools);
+
+        assert_eq!(lacking, [true, false, false]);
     }
 
     #[test]

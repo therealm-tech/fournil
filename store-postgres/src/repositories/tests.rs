@@ -243,6 +243,20 @@ async fn gives_back_the_tooling_of_a_repository(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn gives_no_tooling_for_an_image_it_would_not_take(pool: PgPool) {
+    let (acme, _) = workspace(&pool, "acme").await;
+    attach(&pool, acme, &shop(), Usage::Managed, at(1)).await;
+    sqlx::raw_sql("UPDATE workspace_repositories SET tooling = 'image', tools_image = 'debian'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let holdings = repositories(&pool).await.holdings().await.unwrap();
+
+    assert_eq!(holdings[0].settings.tooling, Tooling::None);
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
 async fn keeps_the_stay_and_the_settings_of_a_repository_attached_again(pool: PgPool) {
     let (acme, _) = workspace(&pool, "acme").await;
     attach(&pool, acme, &shop(), Usage::Managed, at(1)).await;

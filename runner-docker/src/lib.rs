@@ -410,8 +410,9 @@ async fn gateways(docker: &Docker, name: &str) -> Result<Vec<String>, Containers
     Ok(subnets.into_iter().filter_map(|s| s.gateway).collect())
 }
 
-/// How long pulling a repository's tools image may take.
-const PULL_LIMIT: Duration = Duration::from_mins(10);
+/// How long pulling a repository's tools image may take: well within what a run has to start, or it
+/// would be started over and over, with no attempt counted.
+const PULL_LIMIT: Duration = Duration::from_mins(5);
 
 /// The containers of the runs.
 #[derive(Clone)]

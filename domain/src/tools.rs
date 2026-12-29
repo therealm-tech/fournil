@@ -55,6 +55,7 @@ impl ToolsImage {
         let (path, tag) = path.split_once(':').unwrap_or((path, "latest"));
         let (host, port) = registry.split_once(':').unwrap_or((registry, "443"));
         let shaped = host.split('.').all(|label| is_part(label, b"-"))
+            && port.bytes().all(|b| b.is_ascii_digit())
             && port.parse::<u16>().is_ok_and(|port| port != 0)
             && path.split('/').all(|part| is_part(part, b"._-"))
             && is_tag(tag);
@@ -163,6 +164,7 @@ mod tests {
             pinned("https://ghcr.io/acme/tools"),
             pinned("user@ghcr.io/acme/tools"),
             pinned("ghcr.io:0/acme/tools"),
+            pinned("ghcr.io:+443/acme/tools"),
             pinned("ghcr.io/acme/tools\n"),
         ];
         for value in values {

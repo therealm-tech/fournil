@@ -59,7 +59,7 @@ An author runs the repository's commands, its build and its tests, with the tool
   [allows](/reference/configuration/#allowed_hosts), and
   [Run sandbox](/security/sandbox/#the-tools-image) says what the image needs.
 
-When the image does not start, or a tool does not install, the run ends as *tools unavailable*, at no cost.
+When the image does not come within five minutes or does not start, or a tool does not install, the run ends as *tools unavailable*, at no cost.
 It counts as an attempt.
 
 ## Projects

@@ -172,6 +172,9 @@ The Rust tests whose path matches a filter:
 task test:rust -- lifecycle
 ```
 
+[cargo-nextest](https://nexte.st) runs them, each in a process of its own: a test shares no static
+with another, only the database server.
+
 `task test` runs the web UI's tests too, with Vitest and Testing Library against the fake API. Those
 whose name matches a filter:
 

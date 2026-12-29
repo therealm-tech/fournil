@@ -76,7 +76,9 @@ tasks:
       FOURNIL_TEST_PI:
         sh: mise which pi
     cmds:
-      - cargo test --workspace --all-features --locked {{.CLI_ARGS}}
+      - cargo nextest run --workspace --all-features --locked {{.CLI_ARGS}}
+      # nextest runs no doctest.
+      - cargo test --workspace --all-features --locked --doc
 
   test:sites:
     desc: Run the test suites of the web UI and the documentation site
@@ -235,7 +237,7 @@ tasks:
       FOURNIL_TEST_PI:
         sh: mise which pi
     cmds:
-      - cargo llvm-cov --workspace --all-targets --all-features --locked {{.CLI_ARGS}}
+      - cargo llvm-cov nextest --workspace --all-targets --all-features --locked {{.CLI_ARGS}}
       - cargo llvm-cov report --html
       - task: web:coverage
 

@@ -6,7 +6,7 @@ use domain::ticket::{
     TicketState, profile_of_label,
 };
 use serde_json::json;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::model::{self, LabelEvent, LinkedIssue, MergeRequest, Note};
 use crate::transport::{Method, Transport};
@@ -14,6 +14,10 @@ use crate::{Accounts, GitlabForge};
 
 /// The only kind of GitLab issue link that orders work: the linked issue must land first.
 const BLOCKED_BY: &str = "is_blocked_by";
+
+/// The most notes read of an issue since its `ready`: anyone can have GitLab add some, and each
+/// hundred costs a request at every pass.
+const MAX_NOTES: usize = 1000;
 
 impl<T: Transport> GitlabForge<T> {
     fn issue_path(&self, ticket: &TicketId) -> PortResult<String> {
@@ -95,18 +99,35 @@ impl<T: Transport> GitlabForge<T> {
         ready_at: jiff::Timestamp,
         accounts: &mut Accounts<'_, T>,
     ) -> PortResult<Option<Edit>> {
-        let notes: Vec<Note> = self
+        // The most recent first: those before `ready` are not read.
+        let mut notes: Vec<Note> = self
             .api
-            .get_all(
+            .pages(
                 &format!("{path}/notes"),
-                &[("activity_filter", "only_activity")],
+                &[
+                    ("activity_filter", "only_activity"),
+                    ("order_by", "created_at"),
+                    ("sort", "desc"),
+                ],
+                |read: &[Note]| {
+                    read.len() < MAX_NOTES && read.last().is_some_and(|n| n.created_at >= ready_at)
+                },
             )
             .await?;
+        notes.retain(|note| note.created_at >= ready_at);
+        if notes.len() >= MAX_NOTES {
+            warn!(
+                path,
+                max = MAX_NOTES,
+                "too many notes since ready to tell the edits, taking the issue for edited"
+            );
+            return Ok(Some(Edit {
+                by: None,
+                at: ready_at,
+            }));
+        }
         let mut edits = Vec::new();
-        for note in notes
-            .iter()
-            .filter(|n| n.created_at >= ready_at && notes_an_edit(n))
-        {
+        for note in notes.iter().filter(|note| notes_an_edit(note)) {
             edits.push(Edit {
                 by: Some(accounts.get(&note.author).await?),
                 at: note.created_at,
@@ -162,7 +183,8 @@ impl<T: Transport> GitlabForge<T> {
 }
 
 /// Whether GitLab wrote the note for a change of the title or the description. One that also
-/// ticks a checkbox may be noted as the checkbox alone.
+/// ticks a checkbox may be noted as the checkbox alone. Since GitLab 17.11, a new title is noted
+/// in HTML, inside a `<div>` or a `<p>`.
 fn notes_an_edit(note: &Note) -> bool {
     const EDITS: [&str; 4] = [
         "changed title",
@@ -170,7 +192,11 @@ fn notes_an_edit(note: &Note) -> bool {
         "marked the checklist item",
         "marked the task",
     ];
-    note.system && EDITS.iter().any(|edit| note.body.starts_with(edit))
+    let mut text = note.body.trim_start();
+    while let Some((_, rest)) = text.strip_prefix('<').and_then(|t| t.split_once('>')) {
+        text = rest.trim_start();
+    }
+    note.system && EDITS.iter().any(|edit| text.starts_with(edit))
 }
 
 /// The issue's `fournil::*` state. Without scoped labels, which only some GitLab tiers offer,
@@ -381,7 +407,9 @@ mod tests {
 
     fn activity(notes: serde_json::Value) -> Route {
         route(
-            &format!("GET {PROJECT}/issues/4/notes?activity_filter=only_activity&per_page=100"),
+            &format!(
+                "GET {PROJECT}/issues/4/notes?activity_filter=only_activity&order_by=created_at&sort=desc&per_page=100"
+            ),
             notes,
         )
     }
@@ -537,6 +565,8 @@ mod tests {
     async fn reads_each_kind_of_edit_since_ready_by_someone_without_access() {
         for body in [
             "changed title from **{-A-}** to **{+B+}**",
+            "<div>changed title from <code class=\"idiff\">A</code> to <code class=\"idiff\">B</code></div>",
+            "<p>changed title from <code class=\"idiff\">A</code> to <code class=\"idiff\">B</code></p>",
             "changed the description",
             "marked the checklist item **Done** as completed",
         ] {
@@ -554,6 +584,65 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    /// Issue 4, set `ready` on December 2nd, with these pages of `alice`'s notes on it.
+    fn noted(pages: Vec<Route>) -> Vec<Route> {
+        let mut routes = vec![
+            route(
+                &format!("GET {PROJECT}/issues?state=opened&per_page=100"),
+                json!([issue(4, &["fournil::queued"], "")]),
+            ),
+            route(
+                &format!("GET {PROJECT}/issues/4/resource_label_events?per_page=100"),
+                json!([label_event(
+                    9,
+                    "bob",
+                    "fournil::ready",
+                    "add",
+                    "2026-12-02T10:00:00Z"
+                )]),
+            ),
+            member(9, Some(30)),
+            member(7, None),
+            route(
+                &format!("GET {PROJECT}/issues/4/links?per_page=100"),
+                json!([]),
+            ),
+        ];
+        routes.extend(pages);
+        routes
+    }
+
+    fn mentions(count: usize, at: &str) -> serde_json::Value {
+        let note = json!({
+            "id": 1,
+            "body": "mentioned in issue #5",
+            "author": user(7, "alice"),
+            "created_at": at,
+            "system": true,
+        });
+        json!(vec![note; count])
+    }
+
+    #[tokio::test]
+    async fn reads_no_page_of_notes_from_before_ready() {
+        let page = activity(mentions(100, "2026-12-01T10:00:00Z")).next_page("2");
+        let forge = forge(noted(vec![page]));
+
+        let issues = forge.tracked_issues(&shop()).await.unwrap();
+
+        assert_eq!(issues[0].edited, None);
+    }
+
+    #[tokio::test]
+    async fn takes_an_issue_flooded_with_notes_since_ready_for_edited() {
+        let page = activity(mentions(MAX_NOTES, "2026-12-03T10:00:00Z")).next_page("2");
+        let forge = forge(noted(vec![page]));
+
+        let issues = forge.tracked_issues(&shop()).await.unwrap();
+
+        assert!(issues[0].edited.is_some());
     }
 
     #[tokio::test]

@@ -82,7 +82,7 @@ The person stays in control through the labels:
   profile labels a maintainer applied, one naming no profile, a model whose credential cannot be
   opened, or a budget on a model that has no price.
 - **Editing the issue after `ready` sends the ticket to `needs-human` from any other state**, and
-  stops its run, when anyone below triage access changes the title or the body: agents read both
+  stops its run, when anyone below triage access, or a GitHub bot, changes the title or the body: agents read both
   again at each step, and a maintainer agreed to another text. A maintainer reads the issue again and
   sets `ready`. Their own edits stop nothing. Neither does an edit once the pull request is merged.
 

@@ -303,7 +303,10 @@ pages it concerns explain the design it follows from.
 - **An edit stops its ticket at the next read of the forge**, not at once. Until then a run that read
   the earlier text goes on with it; none starts on the new one.
 - **What an issue links to can change without the issue being edited**, an image or a page an agent opens.
-- **An issue's author can stop its ticket** by editing it, as they can by closing it.
+- **An issue's author can stop its ticket** by editing it, as they can by closing it. So can anyone who
+  has GitLab add a thousand notes to it after `ready`, such as mentions from other issues.
+- **On GitLab, an edit is told by the wording of the note it leaves**: a version that words it otherwise
+  hides the edits until Fournil knows the new wording.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a
   repository of the workspace starts tickets that only their attempts stop, and some runs are no
   attempt: the review each new head of an approved ticket asks for, and the run each maintainer's

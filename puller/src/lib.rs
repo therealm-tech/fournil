@@ -578,10 +578,17 @@ where
 
     async fn observe(
         &self,
-        issue: Issue,
+        mut issue: Issue,
         tracked: &BTreeSet<TicketId>,
         managed: &BTreeMap<RepoRef, Managed>,
     ) -> Result<TicketObservation, PortError> {
+        // The scheduler stops the ticket and reads none of this, which an edit could make
+        // unreadable: a ticket that waits for a next pass would keep its run.
+        if issue.edited.is_some() {
+            issue.body.clear();
+            issue.depends_on.clear();
+            issue.unresolved_depends_on.clear();
+        }
         let workspace_of = |repo: &RepoRef| managed.get(repo).map(|m| m.workspace);
         let workspace = workspace_of(&issue.ticket.repo);
         let mut dependencies = Vec::with_capacity(issue.depends_on.len());
@@ -809,7 +816,7 @@ mod tests {
         ChangeRequest, CiFailure, CiStatus, PullRequest, PullRequestDraft, PullRequestId,
     };
     use domain::run::{CommitId, GitRemote, RunId};
-    use domain::ticket::{Access, Account, Comment, IssueNumber, TicketDraft};
+    use domain::ticket::{Access, Account, Comment, Edit, IssueNumber, TicketDraft};
     use mockall::predicate::eq;
 
     use super::*;
@@ -1498,6 +1505,26 @@ mod tests {
         let repo = snapshot.repository(&shop()).unwrap();
         assert_eq!(repo.unreadable, [ticket(shop(), 1)]);
         assert!(snapshot.ticket(&ticket(shop(), 2)).is_some());
+    }
+
+    #[tokio::test]
+    async fn reports_an_edited_ticket_whatever_the_edit_put_in_it() {
+        let mut edited = issue(shop(), 1, TicketState::Ready);
+        edited.edited = Some(Edit {
+            by: None,
+            at: ready_at(),
+        });
+        edited.body = "a".repeat(MAX_TEXT);
+        edited.depends_on = vec![ticket(shop(), 999_999)];
+        let mut forge = forge_with(vec![edited]);
+        forge.expect_dependency().never();
+        let mut puller = Puller::new(forge, quiet_log(), forgetful(), holdings());
+
+        let snapshot = puller.pass().await.unwrap().snapshot;
+
+        let observed = snapshot.ticket(&ticket(shop(), 1)).unwrap();
+        assert!(observed.issue.edited.is_some());
+        assert_eq!(observed.issue.body, "");
     }
 
     #[tokio::test]

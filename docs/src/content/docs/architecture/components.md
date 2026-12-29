@@ -74,7 +74,8 @@ sequenceDiagram
 
 Lists, in the repositories the workspaces manage, the open issues carrying a `fournil::*` label, their dependencies, comments and pull requests,
 and turns them into observations. It uses conditional requests, so an unchanged forge costs next to
-nothing in API quota. It never decides anything. A repository it cannot read is reported
+nothing in API quota: on GitHub, one GraphQL point a pass for each fifty tickets under way in a
+repository, to [tell who edited them](/architecture/forges/). It never decides anything. A repository it cannot read is reported
 unreachable, and an issue it cannot read unreadable: the scheduler leaves their tickets as they are
 rather than taking them for untracked. It reads
 the forge connections side by side, and gives each thirty seconds a pass for its repositories, then

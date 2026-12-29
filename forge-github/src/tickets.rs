@@ -76,12 +76,12 @@ struct EditsData {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct EditedIssue {
-    user_content_edits: BodyEdits,
+    user_content_edits: Option<BodyEdits>,
 }
 
 #[derive(Deserialize)]
 struct BodyEdits {
-    nodes: Vec<BodyEdit>,
+    nodes: Option<Vec<Option<BodyEdit>>>,
 }
 
 #[derive(Deserialize)]
@@ -257,12 +257,13 @@ impl GithubForge {
     }
 
     /// Fills in who edited the bodies of `issues` since each was set `ready`, which only the
-    /// GraphQL API tells. Read after the bodies, so that no edit they already show is missed.
+    /// GraphQL API tells. Read after the bodies, so that no edit they already show is missed. An
+    /// issue deleted or transferred since they were listed leaves `issues`.
     async fn read_body_edits(
         &self,
         repo: &RepoRef,
         at: &Location,
-        issues: &mut [Issue],
+        issues: &mut Vec<Issue>,
         known: &mut HashMap<String, Access>,
     ) -> PortResult<()> {
         let (owner, name) = repo.path.split_once('/').unwrap_or_default();
@@ -276,6 +277,7 @@ impl GithubForge {
             .filter(|i| i.state != TicketState::NeedsHuman)
             .filter_map(|i| i.ready_at.map(|ready_at| (ready_at, i)))
             .collect();
+        let mut gone = Vec::new();
         for batch in started.chunks_mut(EDITS_BATCH) {
             let numbers: Vec<u64> = batch.iter().map(|(_, i)| i.ticket.issue.0).collect();
             let response = self
@@ -286,8 +288,12 @@ impl GithubForge {
                     json!({ "owner": owner, "name": name }),
                 )
                 .await?;
-            if !response.errors.is_empty() {
-                let messages: Vec<_> = response.errors.into_iter().map(|e| e.message).collect();
+            let (missing, failed): (Vec<_>, Vec<_>) = response
+                .errors
+                .into_iter()
+                .partition(|e| e.kind.as_deref() == Some("NOT_FOUND"));
+            if !failed.is_empty() {
+                let messages: Vec<_> = failed.into_iter().map(|e| e.message).collect();
                 return Err(other(GithubError::GraphQl(messages.join("; "))));
             }
             let mut read = response
@@ -295,12 +301,18 @@ impl GithubForge {
                 .and_then(|d| d.repository)
                 .ok_or_else(|| unanswered(repo))?;
             for (ready_at, issue) in batch {
-                let found = read
-                    .remove(&edits_alias(issue.ticket.issue.0))
-                    .flatten()
+                let found = read.remove(&edits_alias(issue.ticket.issue.0)).flatten();
+                if found.is_none() && !missing.is_empty() {
+                    info!(ticket = %issue.ticket, "the issue is gone since it was listed");
+                    gone.push(issue.ticket.clone());
+                    continue;
+                }
+                let nodes = found
+                    .and_then(|issue| issue.user_content_edits?.nodes)
+                    .and_then(|nodes| nodes.into_iter().collect::<Option<Vec<_>>>())
                     .ok_or_else(|| unanswered(&issue.ticket))?;
                 let mut edits: Vec<_> = issue.edited.take().into_iter().collect();
-                for edit in found.user_content_edits.nodes {
+                for edit in nodes {
                     if edit.edited_at < *ready_at {
                         continue;
                     }
@@ -316,6 +328,7 @@ impl GithubForge {
                 issue.edited = Edit::first_untrusted(edits, *ready_at);
             }
         }
+        issues.retain(|issue| !gone.contains(&issue.ticket));
         Ok(())
     }
 
@@ -938,17 +951,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn trusts_no_bot_named_as_a_maintainer() {
+        let (server, forge) = forge().await;
+        let edit = body_edit("Bot", "bob", "2026-12-03T10:00:00Z");
+        readied(&server, &[], json!([edit])).await;
+
+        let issues = forge.tracked_issues(&repo()).await.unwrap();
+
+        assert!(issues[0].edited.is_some());
+    }
+
+    async fn answers_the_edits_with(server: &MockServer, answer: Value) {
+        respond(server, "POST", "/graphql", 200, answer).await;
+        readied(server, &[], json!([])).await;
+    }
+
+    #[tokio::test]
+    async fn leaves_out_an_issue_deleted_since_it_was_listed() {
+        let (server, forge) = forge().await;
+        let answer = json!({
+            "data": { "repository": { "i1": null } },
+            "errors": [{ "type": "NOT_FOUND", "path": ["repository", "i1"], "message": "gone" }],
+        });
+        answers_the_edits_with(&server, answer).await;
+
+        let issues = forge.tracked_issues(&repo()).await.unwrap();
+
+        assert_eq!(issues, []);
+    }
+
+    #[tokio::test]
+    async fn says_when_the_graphql_quota_is_spent() {
+        let (server, forge) = forge().await;
+        let answer = json!({ "errors": [{ "type": "RATE_LIMITED", "message": "spent" }] });
+        answers_the_edits_with(&server, answer).await;
+
+        let result = forge.tracked_issues(&repo()).await;
+
+        assert!(
+            matches!(result, Err(PortError::RateLimited { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn reads_no_issue_whose_edits_github_does_not_tell() {
         let (server, forge) = forge().await;
-        respond(
-            &server,
-            "POST",
-            "/graphql",
-            200,
-            json!({ "data": { "repository": { "i1": null } } }),
-        )
-        .await;
-        readied(&server, &[], json!([])).await;
+        let answer = json!({ "data": { "repository": { "i1": { "userContentEdits": null } } } });
+        answers_the_edits_with(&server, answer).await;
 
         let result = forge.tracked_issues(&repo()).await;
 

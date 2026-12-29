@@ -294,7 +294,7 @@ task dind:down
 
 `task test:compose` starts the deployment of [deploy/docker-compose](deploy/docker-compose/) on another
 disposable Docker host, `fournil-test-compose`, set up as its guide says, and has a ticket go through
-two runs there, the spec check and the author's. The forge and the model are fake, served by
+two runs there, the spec check and the author's, whose agent runs a command in the tools container. The forge and the model are fake, served by
 [check.mjs](deploy/docker-compose/check/check.mjs), so it takes no account and costs nothing; pi and every
 component of Fournil are real. It builds the four images first, which takes several minutes the first
 time, and fails when a run does not finish or when a service stopped or restarted. Run it when a change

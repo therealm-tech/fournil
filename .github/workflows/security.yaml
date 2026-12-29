@@ -61,7 +61,6 @@ jobs:
           cache: true
 
   trivy-run-image:
-    name: trivy-run-image (${{ matrix.arch }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     strategy:
       fail-fast: false

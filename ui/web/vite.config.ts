@@ -22,6 +22,9 @@ export default defineConfig(({ mode }) => {
     test: {
       environment: "jsdom",
       setupFiles: ["test/setup.ts"],
+      // Well above the asyncUtilTimeout of test/setup.ts, so that an element that never appears
+      // fails with Testing Library's message, after earlier slow waits of the same test too.
+      testTimeout: 30_000,
       include: ["src/**/*.test.{ts,tsx}"],
       coverage: {
         provider: "v8",

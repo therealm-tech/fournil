@@ -190,9 +190,7 @@ describe("Board", () => {
 
     FakeEventSource.current().send("event", data.events[0]);
 
-    expect(
-      await screen.findByText("Dark mode for settings", {}, { timeout: 3000 }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Dark mode for settings")).toBeInTheDocument();
   });
 
   it("links an admin to the profiles when the defaults lack a model", async () => {

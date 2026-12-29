@@ -163,7 +163,7 @@ jobs:
           name: published-${{ matrix.arch }}
           path: ${{ runner.temp }}/published/
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 7
 
   manifest:
     name: manifest
@@ -206,11 +206,12 @@ jobs:
           }
 
           if docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > /dev/null 2> error; then
-            if [[ "$(images_of "$IMAGE:$VERSION")" != "$built" ]]; then
+            published="$(images_of "$IMAGE:$VERSION")"
+            if [[ "$published" != "$built" ]]; then
               echo "$IMAGE:$VERSION is published already: tag the next run-<version of pi>-<n>." >&2
               exit 1
             fi
-          elif grep --quiet 'not found' error; then
+          elif grep --quiet ': not found$' error; then
             docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$amd64" "$IMAGE@$arm64"
           else
             cat error >&2
@@ -218,7 +219,8 @@ jobs:
           fi
 
           digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq --raw-output .digest)"
-          if [[ "$(images_of "$IMAGE@$digest")" != "$built" ]]; then
+          tagged="$(images_of "$IMAGE@$digest")"
+          if [[ "$tagged" != "$built" ]]; then
             echo "$IMAGE:$VERSION moved while it was published." >&2
             exit 1
           fi

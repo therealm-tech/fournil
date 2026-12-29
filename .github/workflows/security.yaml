@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  # By event: a push to main would cancel the daily scan, and hide its failure.
+  # By event: a push to main would cancel the daily scan.
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 

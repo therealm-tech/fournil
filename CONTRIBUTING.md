@@ -391,4 +391,6 @@ git push origin run-<version of pi>
 To publish the same pi on newer packages, or after a change to the image, add a number:
 `run-<version of pi>-2`. [release-run-image](.github/workflows/release-run-image.yaml) refuses a tag
 that is not on `main` or that names another pi, then builds, scans, pushes and attests
-`ghcr.io/therealm-tech/fournil-run`, for amd64 and arm64.
+`ghcr.io/therealm-tech/fournil-run`, for amd64 and arm64. It never replaces a published version. GitHub
+creates the package private: after the first publication, an administrator makes it public in the
+package's settings.

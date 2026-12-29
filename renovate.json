@@ -34,6 +34,17 @@
         "repo: (?<depName>https://\\S+)\\s+revision: (?<currentDigest>[0-9a-f]{40})\\s+#\\s+(?<currentValue>\\S+)"
       ],
       "datasourceTemplate": "git-refs"
+    },
+    {
+      "description": "The BuildKit that builds the published run image, e.g. `driver-opts: image=moby/buildkit:<version>@<digest>`",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "driver-opts: image=(?<depName>[^:\\s]+):(?<currentValue>[^@\\s]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "datasourceTemplate": "docker"
     }
   ],
   "packageRules": [

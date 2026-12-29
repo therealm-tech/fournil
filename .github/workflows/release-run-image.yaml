@@ -69,10 +69,19 @@ jobs:
       contents: read
       packages: write
     steps:
+      # In a directory of its own, where no later step writes: a file more would change the build that
+      # is pushed.
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: source
+          persist-credentials: false
+
       - name: set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           cache-binary: false
+          driver-opts: image=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 
       - name: derive the labels
         id: metadata
@@ -84,13 +93,12 @@ jobs:
             org.opencontainers.image.title=fournil-run
             org.opencontainers.image.description=The image Fournil starts each run in, with pi
 
-      # From the commit, the action's default context: a file a later step writes in a checkout would
-      # change the build that is pushed.
       - name: build the image
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          file: runner-kubernetes/Dockerfile
+          context: source
+          file: source/runner-kubernetes/Dockerfile
           labels: ${{ steps.metadata.outputs.labels }}
           tags: fournil-run:scan
           load: true
@@ -127,7 +135,8 @@ jobs:
         id: push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          file: runner-kubernetes/Dockerfile
+          context: source
+          file: source/runner-kubernetes/Dockerfile
           labels: ${{ steps.metadata.outputs.labels }}
           provenance: false
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
@@ -183,15 +192,36 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      - name: tag the image of both architectures
+      - name: tag the image of both architectures, unless the version is another image's
         id: tag
+        shell: bash
         env:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           amd64="$(cat published/amd64.digest)"
           arm64="$(cat published/arm64.digest)"
-          docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$amd64" "$IMAGE@$arm64"
+          built="$(printf '%s\n' "$amd64" "$arm64" | sort)"
+          images_of() {
+            docker buildx imagetools inspect --raw "$1" | jq --raw-output '.manifests[].digest' | sort
+          }
+
+          if docker buildx imagetools inspect --raw "$IMAGE:$VERSION" > /dev/null 2> error; then
+            if [[ "$(images_of "$IMAGE:$VERSION")" != "$built" ]]; then
+              echo "$IMAGE:$VERSION is published already: tag the next run-<version of pi>-<n>." >&2
+              exit 1
+            fi
+          elif grep --quiet 'not found' error; then
+            docker buildx imagetools create --tag "$IMAGE:$VERSION" "$IMAGE@$amd64" "$IMAGE@$arm64"
+          else
+            cat error >&2
+            exit 1
+          fi
+
           digest="$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest}}' | jq --raw-output .digest)"
+          if [[ "$(images_of "$IMAGE@$digest")" != "$built" ]]; then
+            echo "$IMAGE:$VERSION moved while it was published." >&2
+            exit 1
+          fi
           {
             echo "amd64=$amd64"
             echo "arm64=$arm64"

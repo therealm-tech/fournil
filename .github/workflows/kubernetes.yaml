@@ -10,6 +10,7 @@ on:
       - runner-kubernetes/**
       - runner-container/**
       - runner-local/**
+      - Cargo.toml
       - Cargo.lock
       - mise.toml
       - mise.lock
@@ -21,6 +22,7 @@ on:
       - runner-kubernetes/**
       - runner-container/**
       - runner-local/**
+      - Cargo.toml
       - Cargo.lock
       - mise.toml
       - mise.lock

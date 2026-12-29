@@ -1,9 +1,10 @@
 # Fournil on one machine, to try it: `fournil standalone` and its PostgreSQL, each run a process of
-# the fournil container. For repositories you trust: a run reads everything that container holds.
+# the fournil container. For repositories and tickets you trust: a run reads everything that container
+# holds, and reaches what the machine does. No deployment: the Docker Compose mode is one.
 name: fournil-local
 
 x-fournil: &fournil
-  image: fournil:local
+  image: fournil-try:local
   build:
     context: ../..
     dockerfile: fournil/Dockerfile
@@ -16,17 +17,37 @@ x-fournil: &fournil
   volumes:
     - fournil:/var/lib/fournil
     - ./fournil.toml:/etc/fournil/fournil.toml:ro
+    # PostgreSQL's socket, read-only: one that could write beside it could listen in its place.
+    - postgres-socket:/run/postgresql:ro
 
 services:
   postgres:
     image: postgres:19.0-alpine3.23@sha256:40ad7e457013448b5522c6c5d30dccb8248959c41adc0e56c1785be4293bbd67
+    # No network: the fournil containers reach it through the socket they share, and nothing else can,
+    # which is what lets it go without a password.
+    network_mode: none
+    command:
+      - postgres
+      - -c
+      - listen_addresses=
     environment:
       POSTGRES_USER: fournil
       POSTGRES_DB: fournil
-      # No password: no port is published, and only the fournil containers share its network.
       POSTGRES_HOST_AUTH_METHOD: trust
     volumes:
       - postgres:/var/lib/postgresql
+      - postgres-socket:/var/run/postgresql
+    cap_drop:
+      - ALL
+    # What its entrypoint needs to own the data directory, then step down to the postgres user.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
     healthcheck:
       test:
         - CMD
@@ -55,6 +76,7 @@ services:
 
   migrate:
     <<: *fournil
+    network_mode: none
     command:
       - migrate
     depends_on:
@@ -83,4 +105,5 @@ services:
 
 volumes:
   postgres:
+  postgres-socket:
   fournil:

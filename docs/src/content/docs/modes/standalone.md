@@ -69,5 +69,7 @@ docker compose --file deploy/local/docker-compose.yaml exec fournil cat /var/lib
 
 The runs are processes of the `fournil` container, which holds git and pi but not mise: a
 repository's tools are not installed. The sandbox is no boundary there either: a run reaches the
-container's keys and its database. `docker compose --file deploy/local/docker-compose.yaml down --volumes`
-deletes everything.
+container's keys, the super admin's password and the database, as well as the internet, your network
+and, with Docker Desktop or OrbStack, what your machine serves on `localhost`. Try it on repositories
+and tickets you trust. It is no deployment: [Docker Compose](/modes/docker-compose/) is one.
+`docker compose --file deploy/local/docker-compose.yaml down --volumes` deletes everything.

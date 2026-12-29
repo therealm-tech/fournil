@@ -3,7 +3,7 @@
 state_dir = "/var/lib/fournil/state"
 
 [database]
-url = "postgres://fournil@postgres:5432/fournil"
+url = "postgres://fournil@localhost/fournil?host=/run/postgresql"
 
 [model_providers]
 public_key_file = "/var/lib/fournil/secrets/model-credentials.pub"

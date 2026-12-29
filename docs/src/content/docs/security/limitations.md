@@ -403,7 +403,10 @@ pages it concerns explain the design it follows from.
   which commit and workflow built it, not that the commit is a good one: whoever can push to Fournil's
   repository can publish an image.
 - **The scan of the runs' image sees its Debian and npm packages alone**: a vulnerability of Node.js
-  itself, of the OpenSSL it embeds or of mise does not stop its publication, nor fail the daily scan.
+  itself, of the OpenSSL it embeds or of the relay's crates does not stop its publication, nor fail the
+  daily scan of the image. The scan of the lockfiles covers the crates.
+- **The default tools image is scanned when it changes, not daily**: rebuild your own to get the fixes of its
+  Debian packages.
 - **pi applies nothing of `.claude/skills` nor of `.pi/`.** A repository's skills reach the author from
   `.agents/skills` alone, and the extensions, MCP servers, settings and prompts it declares for pi are
   not loaded; its `CLAUDE.md` is read only where it has no `AGENTS.md`, and an `AGENTS.override.md`

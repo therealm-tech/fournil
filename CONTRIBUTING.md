@@ -350,7 +350,8 @@ repository, change its configuration in the same pull request and say why.
 | [coverage](.github/workflows/coverage.yaml) | test coverage report, not required | `task coverage` |
 | [security](.github/workflows/security.yaml) | vulnerabilities and secrets in the code and the lockfiles, also daily, with the last published run image | `trivy fs .` |
 | [run-image](.github/workflows/run-image.yaml) | builds the run image and scans it, not required, on the pull requests that change it | `docker build --file runner-kubernetes/Dockerfile --tag fournil-run:dev .`, then `trivy image fournil-run:dev` |
-| [kubernetes](.github/workflows/kubernetes.yaml) | the Kubernetes runner's tests in a disposable cluster, not required, on the pull requests that change the runner, its manifests or its image | `task test:kubernetes` |
+| [tools-image](.github/workflows/tools-image.yaml) | builds the default tools image and scans it, not required, on the pull requests that change it | `docker build --tag fournil-tools:dev tools-image`, then `trivy image fournil-tools:dev` |
+| [kubernetes](.github/workflows/kubernetes.yaml) | the Kubernetes runner's tests in a disposable cluster, not required, on the pull requests that change the runner, its manifests or its images | `task test:kubernetes` |
 | [release-run-image](.github/workflows/release-run-image.yaml) | publishes the run image from a `run-*` tag ([Releasing](#releasing)) | — |
 | [codeql](.github/workflows/codeql.yaml) | static analysis of the web code and the workflows, not required, also weekly | — |
 | [codeql-rust](.github/workflows/codeql-rust.yaml) | static analysis of the Rust code, not required, on the pull requests that change some, also weekly | — |
@@ -359,8 +360,8 @@ repository, change its configuration in the same pull request and say why.
 | [renovate](.github/workflows/renovate.yaml) | opens the dependency update pull requests | — |
 
 Merging requires every job of `quality` and `security`. `docs` runs only when the site, the logo or
-its workflow changes, so it is never required, nor are `run-image` and `kubernetes`, which have a path
-filter too: read their result before merging. Neither covers [deploy/](deploy/), which
+its workflow changes, so it is never required, nor are `run-image`, `tools-image` and `kubernetes`,
+which have a path filter too: read their result before merging. None covers [deploy/](deploy/), which
 `task test:compose` tests in part. A red scheduled `security` run means a vulnerability
 was published against a dependency, with no change of anyone's. CodeQL runs from these workflows
 rather than the repository's default setup, which analyses the Rust code of every pull request,

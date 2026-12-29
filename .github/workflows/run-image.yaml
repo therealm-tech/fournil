@@ -1,4 +1,4 @@
-# The image each run starts in, built and scanned as release-run-image.yaml publishes it.
+# The image each run's engine starts in, built and scanned as release-run-image.yaml publishes it.
 name: run-image
 
 on:
@@ -8,6 +8,9 @@ on:
     paths:
       - runner-kubernetes/Dockerfile
       - runner-kubernetes/Dockerfile.dockerignore
+      - tools-exec/**
+      - Cargo.toml
+      - Cargo.lock
       - mise.toml
       - mise.lock
       - .mise/locks/**
@@ -16,6 +19,9 @@ on:
     paths:
       - runner-kubernetes/Dockerfile
       - runner-kubernetes/Dockerfile.dockerignore
+      - tools-exec/**
+      - Cargo.toml
+      - Cargo.lock
       - mise.toml
       - mise.lock
       - .mise/locks/**

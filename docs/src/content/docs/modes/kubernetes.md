@@ -126,8 +126,11 @@ follows.
 Each [tag `run-<version>`](https://github.com/therealm-tech/fournil/tags) of the repository publishes
 the image of the runs as `ghcr.io/therealm-tech/fournil-run:<version>`, for amd64 and arm64. The
 version is that of the pi it holds; a suffix, as in `1.12.0-2`, is another image with the same pi.
-Take a tag of the commit you deploy, or one with the same `runner-kubernetes/Dockerfile`, `mise.toml`
-and `mise.lock`.
+Take a tag of the commit you deploy, or one with the same `runner-kubernetes/Dockerfile`, `tools-exec/`,
+`Cargo.toml`, `Cargo.lock`, `mise.toml` and `mise.lock`.
+
+The [tools image](/security/sandbox/#the-tools-image) is not published: build it from the commit you
+deploy.
 
 GitHub attests which commit and which workflow built it. With the
 [GitHub CLI](https://cli.github.com/), check it before you deploy it:

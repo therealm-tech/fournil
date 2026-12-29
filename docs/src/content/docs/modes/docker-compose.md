@@ -19,12 +19,14 @@ comes from [deploy/docker-compose/](https://github.com/therealm-tech/fournil/tre
 in a clone of the repository.
 
 :::caution[The runner holds the engine's socket]
-`fournil runner` starts the runs through the engine's socket, and whoever holds a rootful Docker's
-socket is root on the host, the secrets of every other service included. No other service of Fournil
-mounts it, and nothing calls the runner: a flaw in the web UI, or a run that escapes its container,
-gets an unprivileged account without the socket; a flaw in the runner itself gets root. A sandboxing
-runtime, such as gVisor's `runsc` in [`runner.docker.runtime`](/reference/configuration/#runnerdocker),
-puts one more wall around each run.
+`fournil runner` starts the runs through the engine's socket. Whoever holds it reads the secrets of
+every container of the engine, and is root on the host when the engine is rootful. No other service of
+Fournil mounts it, and nothing calls the runner.
+
+A run that escapes its container gets no socket, but the account Fournil's services run as, which owns
+the files of `secrets/`: hence a directory root alone enters, below. A sandboxing runtime, such as
+gVisor's `runsc` in [`runner.docker.runtime`](/reference/configuration/#runnerdocker), puts one more
+wall around each run.
 :::
 
 ## Set it up
@@ -41,12 +43,12 @@ puts one more wall around each run.
    cp fournil.example.toml fournil.toml
    ```
 
-2. Put the secrets the configuration names in `secrets/`, readable by the account the images run
-   as, 65532: the session key, three key pairs, for the workspaces' credentials, the model gateway and
-   the runner, and passwords, all drawn at random:
+2. Put the secrets the configuration names in `secrets/`: the session key, three key pairs, for the
+   workspaces' credentials, the model gateway and the runner, and passwords, all drawn at random. The
+   files belong to the account the images run as, 65532, in a directory root alone enters:
 
    ```sh
-   mkdir secrets
+   mkdir -m 0700 secrets
    ```
 
    ```sh
@@ -62,7 +64,7 @@ puts one more wall around each run.
    ```
 
    ```sh
-   sudo chown -R 65532:65532 secrets && sudo chmod 0600 secrets/*
+   sudo sh -c 'chown 65532:65532 secrets/* && chmod 0600 secrets/* && chown root secrets && chmod 0700 secrets'
    ```
 
    Each service mounts only the files of `secrets/` it reads, which `docker-compose.yaml` lists
@@ -70,11 +72,22 @@ puts one more wall around each run.
    private key the one service that opens something with it. A secret the configuration adds goes there
    too, and in the service that reads it, such as a login provider's client secret in `ui`.
 
-3. Write the group that owns the engine's socket in `.env`, which Compose reads and git ignores:
+3. Write in `.env`, which Compose reads and git ignores, the group that owns the engine's socket, the
+   URL people reach the web UI at, and the header your reverse proxy writes the client's address in:
 
    ```sh
    echo "DOCKER_GID=$(stat -c %g /var/run/docker.sock)" > .env
    ```
+
+   ```sh
+   echo "FOURNIL_PUBLIC_URL=https://fournil.example.com" >> .env
+   ```
+
+   ```sh
+   echo "FOURNIL_UI_CLIENT_IP_HEADER=X-Forwarded-For" >> .env
+   ```
+
+   To try Fournil with no reverse proxy, leave the last two out.
 
 4. Start it:
 
@@ -82,12 +95,10 @@ puts one more wall around each run.
    docker compose up --detach --build
    ```
 
-The web UI listens on `http://127.0.0.1:8080`: put a reverse proxy in front, with its public URL in
-`FOURNIL_PUBLIC_URL` and the header it writes the client's address in in
-`FOURNIL_UI_CLIENT_IP_HEADER`, both in the environment Compose starts with
+The web UI listens on `http://127.0.0.1:8080`, where the reverse proxy sends its requests
 ([Serve the web UI](/operate/web-ui/)). Then
-sign in as the super admin, with the password in `secrets/super-admin-password`, and create a
-[workspace](/use/workspaces/).
+sign in as the super admin, with the password
+`sudo cat secrets/super-admin-password` prints, and create a [workspace](/use/workspaces/).
 
 Before the components start, Compose runs `fournil migrate` once, as the database's owner:
 it brings the schema to the one of the image, and gives each component its role, with the
@@ -127,3 +138,7 @@ docker compose up --detach --build
 `docker compose down` keeps the database and the state, which are in volumes. It waits up to eleven
 minutes for the publisher's commands under way. The runs it interrupts resume their sessions once
 the components are back.
+
+From a deployment that ran `fournil standalone`, first set up the configuration, the secrets and `.env`
+above again: the components apart need more of them. Keep the files of the owner's password and of the
+key pair of the workspaces' credentials, which the database already goes by.

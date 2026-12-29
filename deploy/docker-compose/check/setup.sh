@@ -39,8 +39,9 @@ for password in postgres-password postgres-scheduler-password postgres-runner-pa
   postgres-broker-password postgres-gateway-password postgres-ui-password super-admin-password; do
   openssl rand -base64 -out "secrets/$password" 24
 done
-chown -R 65532:65532 secrets
+chown 65532:65532 secrets/*
 chmod 0600 secrets/*
+chmod 0700 secrets
 
 openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=fournil-check \
   -keyout ca.key -out check/ca-certificates.crt 2>/dev/null

@@ -133,8 +133,8 @@ flowchart TB
   runner -->|"fetch"| forges
 ```
 
-Each component mounts a Secret of its own, `fournil-<component>`, with the same files as in
-[Docker Compose](#docker-compose): the puller, the scheduler and the publisher each hold their own role's
+Each component mounts a Secret of its own, `fournil-<component>`, with the same secrets as in
+[Docker Compose](#docker-compose), and reads the public keys in the ConfigMap of the configuration: the puller, the scheduler and the publisher each hold their own role's
 password and the private key of the workspaces' credentials.
 
 A run pod has no service account token and no Secret but its own, and reaches DNS, the model

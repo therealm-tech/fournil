@@ -31,14 +31,20 @@ pages it concerns explain the design it follows from.
   but neither the forge credentials, the engine, the runs' tokens nor the private key; run on
   another machine than the other components, it keeps whoever takes that machine away from them
   too. Everything a person reaches goes through a session or an API token.
-- **The runner of the Docker Compose mode is root on its host with a rootful Docker.** It holds the
-  engine's socket, so one taken over reads the secrets of every other service there, the private key
-  that opens the stored credentials and the owner's password included. What keeps the secrets apart
-  holds between the other services. A rootless engine leaves it what the engine's account reaches.
-- **The model gateway and the broker of the Docker Compose mode call whatever their host does.** They
-  share its network, so one taken over by a run reaches the host's loopback, the machines around it and
-  a cloud's metadata endpoint. The host's other containers also reach their two ports, where only a
-  run's token opens anything.
+- **The runner of the Docker Compose mode reaches every other service there.** Whoever holds the
+  engine's socket reads the secrets of every container of that engine, rootless or not, the private key
+  that opens the stored credentials and the owner's password included; with a rootful one, it is root on
+  the host too. What keeps the secrets apart holds between the other services.
+- **A run container has the account of Fournil's services**, with the Docker Compose mode, and no user
+  namespace of its own: a run that escapes its container acts on the host as that account, which owns
+  the files of the secrets. The directory that holds them, which root alone enters, is what keeps it
+  from them, and nothing keeps it from the services' processes. A sandboxing `runtime` is the wall
+  against the escape itself.
+- **Nothing limits what the services of the Docker Compose mode call.** The model gateway, the broker and
+  the runner share the host's network: one taken over reaches the host's loopback, the machines around it
+  and a cloud's metadata endpoint. The web UI and the controller reach all but the loopback. The host's
+  other containers also reach the ports of the model gateway and the broker, where only a run's token
+  opens anything.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
   ticket. The instance lock keeps a second scheduler on the same database waiting, on any
   machine. One on another database cannot share its state directory: on one machine, it waits for the first to

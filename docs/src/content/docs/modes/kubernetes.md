@@ -64,7 +64,7 @@ From a clone of the repository:
    and the runners, the session key, and the passwords, all drawn at random:
 
    ```sh
-   mkdir secrets
+   mkdir -m 0700 secrets
    ```
 
    ```sh
@@ -103,7 +103,8 @@ The failed-login limits count per address, which the web UI reads in the last en
 `X-Forwarded-For`. The ingress controller must write there the address it sees, and see the client's
 own: behind a load balancer that hides it, everyone shares one address, and a few wrong passwords
 refuse everyone's. The web UI takes connections from the ingress controller's namespace alone. One on
-the nodes' network takes another rule in the patch of `fournil-ui`, an `ipBlock` of the nodes.
+the nodes' network takes another rule in the patch of `fournil-ui`, an `ipBlock` of the nodes, or a
+policy of Cilium's own there, which applies no `ipBlock` to a node.
 :::
 
 :::note[What the runner checks]
@@ -170,5 +171,9 @@ kubectl wait pod --namespace fournil --selector app.kubernetes.io/name=fournil -
 kubectl apply --kustomize .
 ```
 
-A change of the configuration or of a secret takes no stop: delete the Job, then apply. Kustomize names
-each ConfigMap and Secret after its content, so the pods that read it are replaced.
+A change of the configuration or of a password takes no stop: delete the Job, then apply. Kustomize names
+each ConfigMap and Secret after its content, so the pods that read it are replaced; restart them
+yourself when the Secrets come from elsewhere. The former ones stay in the cluster: delete them, after
+a password leaked above all. A key pair is not replaced this way but
+[rotated](/operate/deploy/#rotating-the-credentials-key-pair): the credentials sealed to the former one
+would no longer open.

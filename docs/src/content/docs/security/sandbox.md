@@ -164,11 +164,11 @@ The runner reaches the API with its pod's service account, and needs no more tha
 directory grants in the run namespace.
 
 [deploy/kubernetes/base](https://github.com/therealm-tech/fournil/tree/main/deploy/kubernetes/base) holds
-the policies of Fournil's own pods. No connection reaches one unless a policy admits it, and each calls
-no more than its component needs: the broker and the model gateway, which the runs reach, call DNS and
-the database, and the gateway port 443 for the model providers; no component calls a cloud's metadata
-endpoint. In the Docker Compose mode, the runner, the model gateway and the broker share the host's
-network and call [whatever the host does](/security/limitations/).
+the policies of Fournil's own pods. No connection reaches one unless a policy admits it. The broker and
+the model gateway, which the runs reach, call DNS and the database's port of any address, and the
+gateway port 443 too, for the model providers; the other components call any address; none calls a
+cloud's metadata endpoint. In the Docker Compose mode, [nothing limits what the services
+call](/security/limitations/).
 
 [Docker Compose](/modes/docker-compose/) and
 [Kubernetes](/modes/kubernetes/) say how to set each one up.

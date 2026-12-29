@@ -288,7 +288,7 @@ Kubernetes modes run them all apart, each with its own secrets. In the standalon
 runner is no boundary, and more processes would guard nothing: `fournil standalone` runs everything.
 
 The Docker Compose mode groups the puller, the scheduler and the publisher in `fournil controller`: no run
-and no person reaches them, and all three open the same stored credentials. In the Kubernetes mode, they
+and no person reaches them, and all three hold the key to the stored credentials. In the Kubernetes mode, they
 are three, so that each has the database role of its component, and as many replicas as it needs.
 
 Under Compose, the model gateway, the broker and the runner share the host's network. The first two

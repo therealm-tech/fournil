@@ -595,13 +595,10 @@ impl Containers {
         let body = container::tools(run, &self.config, env);
         // The engine refuses to create or start a container for a fault of its image: the image is
         // missing, or cannot run the relay.
-        let started = self
-            .start(&name, body)
-            .await
-            .unwrap_or_else(|error| match error {
-                bollard::errors::Error::DockerResponseServerError { message, .. } => Err(message),
-                error => Err(error.to_string()),
-            });
+        let started = match self.start(&name, body).await {
+            Err(bollard::errors::Error::DockerResponseServerError { message, .. }) => Err(message),
+            started => started?,
+        };
         started.map_err(|reason| ContainersError::ToolsNotStarted {
             image: image.clone(),
             reason,

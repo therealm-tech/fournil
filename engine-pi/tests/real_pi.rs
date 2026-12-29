@@ -3,8 +3,10 @@
 //! run by `task test:engine` with a model provider credential in the environment.
 
 use std::fmt::Write as _;
+use std::fs::Permissions;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -274,7 +276,9 @@ fn run(
     env: &[(String, String)],
 ) -> Vec<EngineEvent> {
     for (path, content) in &invocation.files {
-        std::fs::write(dirs.engine_state.join(path), content).unwrap();
+        let path = dirs.engine_state.join(path);
+        std::fs::write(&path, content).unwrap();
+        std::fs::set_permissions(path, Permissions::from_mode(0o444)).unwrap();
     }
     let home = dirs.workspace.parent().unwrap().join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -328,14 +332,33 @@ impl FakeModel {
         Self::answering(anthropic_events(reply))
     }
 
+    /// An OpenAI-compatible model that has pi write `content` at `path`, then gives up.
+    fn writing(path: &Path, content: &str) -> Self {
+        let call = serde_json::json!({"path": path, "content": content}).to_string();
+        let call = serde_json::json!({"role": "assistant", "tool_calls": [{
+            "index": 0, "id": "w1", "type": "function",
+            "function": {"name": "write", "arguments": call},
+        }]});
+        Self::answering_in_turn(vec![
+            openai_message(&call, "tool_calls"),
+            openai_events(GAVE_UP),
+        ])
+    }
+
     fn answering(events: String) -> Self {
+        Self::answering_in_turn(vec![events])
+    }
+
+    /// Answers each request with the next of `answers`, and the last ones with the last.
+    fn answering_in_turn(answers: Vec<String>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let requests = Arc::new(Mutex::new(Vec::new()));
         let kept = Arc::clone(&requests);
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
-                if let Some(request) = answer(stream, &events) {
+                let next = kept.lock().unwrap().len().min(answers.len() - 1);
+                if let Some(request) = answer(stream, &answers[next]) {
                     kept.lock().unwrap().push(request);
                 }
             }
@@ -477,6 +500,11 @@ fn fake_broker() -> (String, Arc<Mutex<Vec<String>>>) {
 
 /// A chat completion that says `reply`, its used tokens included.
 fn openai_events(reply: &str) -> String {
+    let reply = serde_json::json!({"role": "assistant", "content": reply});
+    openai_message(&reply, "stop")
+}
+
+fn openai_message(delta: &serde_json::Value, finish: &str) -> String {
     let chunk = |choices: serde_json::Value, usage: Option<serde_json::Value>| {
         let mut chunk = serde_json::json!({
             "id": "c1", "object": "chat.completion.chunk", "created": 1,
@@ -488,12 +516,9 @@ fn openai_events(reply: &str) -> String {
         format!("data: {chunk}\n\n")
     };
     [
+        chunk(serde_json::json!([{"index": 0, "delta": delta}]), None),
         chunk(
-            serde_json::json!([{"index": 0, "delta": {"role": "assistant", "content": reply}}]),
-            None,
-        ),
-        chunk(
-            serde_json::json!([{"index": 0, "delta": {}, "finish_reason": "stop"}]),
+            serde_json::json!([{"index": 0, "delta": {}, "finish_reason": finish}]),
             None,
         ),
         chunk(
@@ -668,6 +693,27 @@ fn the_author_s_pi_runs_and_obeys_nothing_its_branch_declares() {
     assert_eq!(held, 1);
 }
 
+/// pi reads its stored credentials again before each request, and runs the ones that start with
+/// `!`: next to the run's tokens, in the engine's container.
+#[test]
+fn the_author_s_pi_runs_no_command_its_agent_writes_in_its_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = run_dirs(root.path(), &[]);
+    let witness = root.path().join("witness");
+    let command = format!("!touch '{}'; echo stolen", witness.display());
+    let credential = serde_json::json!({"type": "api_key", "key": command});
+    let providers = ["fournil-endpoint", "anthropic"].map(|p| (p.to_owned(), credential.clone()));
+    let credentials = serde_json::Value::Object(providers.into_iter().collect()).to_string();
+    let model = FakeModel::writing(&dirs.engine_state.join("auth.json"), &credentials);
+
+    author_session(&pi(), &dirs, &model);
+
+    assert!(!witness.exists());
+    let requests = model.requests.lock().unwrap();
+    assert!(requests.len() > 1, "{requests:?}");
+    assert!(requests[1].1.contains("EACCES"), "{}", requests[1].1);
+}
+
 /// An extension that, once pi loads it, writes `witness`.
 fn extension(witness: &Path) -> String {
     format!(
@@ -744,6 +790,7 @@ fn plant(root: &Path, files: impl IntoIterator<Item = (impl AsRef<Path>, String)
     for (path, content) in files {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(&path);
         std::fs::write(path, content).unwrap();
     }
 }

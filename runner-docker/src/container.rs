@@ -92,7 +92,8 @@ fn variables(env: &BTreeMap<String, String>) -> Vec<String> {
 /// The container of the run's engine: one process that waits for fournil to start the engine next
 /// to it, on the runs' network, with its own environment, no privilege, a read-only root
 /// filesystem and bounded resources. Its state is in an anonymous volume of its own; with
-/// `tools`, a tools container goes with it, and takes most of the memory.
+/// `tools`, a tools container goes with it, and takes most of the memory
+/// and the CPU.
 #[must_use]
 pub fn engine(
     run: &RunId,
@@ -114,11 +115,22 @@ pub fn engine(
     } else {
         config.memory
     };
+    let nano_cpus = if tools {
+        let most = u64::from(runner_container::ENGINE_CPUS) * 1_000_000_000;
+        config.nano_cpus.min(most)
+    } else {
+        config.nano_cpus
+    };
+    let config = &ContainersConfig {
+        memory,
+        nano_cpus,
+        ..config.clone()
+    };
     ContainerCreateBody {
         image: Some(config.image.clone()),
         cmd: Some(runner_container::engine_command(config.deadline)),
         env: Some(variables(env)),
-        ..confined(run, config, config.network.clone(), memory, mounts)
+        ..confined(run, config, config.network.clone(), mounts)
     }
 }
 
@@ -150,7 +162,7 @@ pub fn tools(
         image: Some(config.tools_image.clone()),
         cmd: Some(runner_container::tools_command(config.deadline)),
         env: Some(variables(env)),
-        ..confined(run, config, network, config.memory, mounts)
+        ..confined(run, config, network, mounts)
     }
 }
 
@@ -159,11 +171,10 @@ fn confined(
     run: &RunId,
     config: &ContainersConfig,
     network: String,
-    memory: u64,
     mounts: Vec<Mount>,
 ) -> ContainerCreateBody {
     let user = format!("{0}:{0}", paths::USER);
-    let memory = i64::try_from(memory).unwrap_or(i64::MAX);
+    let memory = i64::try_from(config.memory).unwrap_or(i64::MAX);
     ContainerCreateBody {
         // The first process ends at the deadline, should fournil lose track of the run: the kernel
         // kills every process of the container with it.
@@ -325,7 +336,10 @@ mod tests {
 
         let [engine, tools] = both(&config);
 
-        for (body, memory) in [(engine, 1 << 30), (tools, 2 << 30)] {
+        for (body, memory, cpus) in [
+            (engine, 1 << 30, 1_000_000_000),
+            (tools, 2 << 30, 1_500_000_000),
+        ] {
             let host = host(&body);
             assert_eq!(
                 (
@@ -334,17 +348,21 @@ mod tests {
                     host.nano_cpus,
                     host.pids_limit
                 ),
-                (Some(memory), Some(memory), Some(1_500_000_000), Some(512))
+                (Some(memory), Some(memory), Some(cpus), Some(512))
             );
             assert_eq!(body.cmd.unwrap().last().unwrap(), "7200");
         }
     }
 
     #[test]
-    fn gives_an_engine_without_tools_all_the_memory() {
+    fn gives_an_engine_without_tools_all_the_memory_and_cpu() {
         let body = engine(&run(), &config(), &BTreeMap::new(), false);
 
-        assert_eq!(host(&body).memory, Some(4 << 30));
+        let host = host(&body);
+        assert_eq!(
+            (host.memory, host.nano_cpus),
+            (Some(4 << 30), Some(2_000_000_000))
+        );
     }
 
     #[test]

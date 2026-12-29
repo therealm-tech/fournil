@@ -188,7 +188,7 @@ fn beside_tools(config: &PodsConfig) -> ResourceRequirements {
             ("memory".to_owned(), memory),
         ])
     };
-    let mut limits = of("1", memory);
+    let mut limits = of(&runner_container::ENGINE_CPUS.to_string(), memory);
     if let Some(storage) = &config.storage {
         limits.insert("ephemeral-storage".to_owned(), Quantity(storage.clone()));
     }

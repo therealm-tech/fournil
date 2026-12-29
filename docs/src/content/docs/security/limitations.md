@@ -210,11 +210,15 @@ pages it concerns explain the design it follows from.
 - **The commands of a run share pi's network**, the model gateway and the broker included, but not the
   tokens that make either answer.
 - **pi's own file tools act in pi's container.** `read`, `edit` and `write` reach what pi can: the
-  workspace, but also its session, its settings and, for writing, what pi reads there. The
-  environment that holds the run's tokens is not readable that way under the Kubernetes and Docker
-  runners.
+  workspace, but also its session. Under the Kubernetes and Docker runners, they neither read the
+  environment that holds the run's tokens nor change the files of Fournil's that pi obeys, its settings,
+  models and credentials. This rests on what the pinned pi reads: another place where it would take a
+  command from a file the agent can write would run it next to the tokens.
 - **A command can end or replace the server that runs its run's commands**, and make up what the next ones
   print. It fools the agent of its own run alone.
+- **Under the Kubernetes runner, a command out of memory ends the tools container**, on a cluster that kills a
+  container whole. The agent's next commands fail with status 125, and what it committed is lost: the run
+  ends as crashed, and counts as an attempt.
 - **A message reaches an agent when it reads.** The unread messages come with each start and
   resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
   with `done`; nothing interrupts it mid-run.

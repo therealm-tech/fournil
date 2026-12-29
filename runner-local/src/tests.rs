@@ -166,6 +166,10 @@ fn engine(script: &str, out: PathBuf) -> MockEngine {
             args: vec!["-c".into(), script.clone()],
             env: vec![
                 ("OUT".into(), out.display().to_string()),
+                (
+                    "TOOLS_SHELL".into(),
+                    dirs.shell.clone().unwrap_or_default().display().to_string(),
+                ),
                 ("STATE".into(), dirs.engine_state.display().to_string()),
                 ("MIRRORS".into(), dirs.mirrors.display().to_string()),
                 (
@@ -1401,7 +1405,7 @@ async fn gives_the_agent_s_commands_the_tools_of_the_ticket_repository(pool: PgP
     let config = with_mise(fx.config(), fx.dir.path(), "exit 0");
     let runner = fx.runner_with(
         config,
-        "bash -c 'echo \"$FROM_MISE\"' > \"$OUT/command\"; echo needs_input",
+        "\"$TOOLS_SHELL\" -c 'echo \"$FROM_MISE\"' > \"$OUT/command\"; echo needs_input",
     );
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
@@ -1428,7 +1432,9 @@ async fn gives_the_engine_no_variable_the_repository_declares(pool: PgPool) {
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    assert_eq!(of_mise(&fx.read_out("r1", "env")), [] as [&str; 0]);
+    let env = fx.read_out("r1", "env");
+    assert_eq!(of_mise(&env), [] as [&str; 0]);
+    assert!(!env.contains("BASH_ENV="), "{env}");
 }
 
 /// The variables of `env` that come from mise.

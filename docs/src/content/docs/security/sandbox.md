@@ -77,16 +77,19 @@ flowchart TB
   pi -->|"read, edit, write"| files
 ```
 
-They share the workspace, the mirrors and the network, and nothing else: not their processes, their
-variables, their homes nor their `/tmp`. pi's state, its session and its settings, is in a volume the
-commands do not see, and pi's tokens are in its own container's environment alone. pi's binary can be run
+They share a volume, with the workspace, the mirrors and the commands' home, and the network, and nothing
+else: not their processes, their variables nor their `/tmp`. pi's home and its state, its session and its settings, are in a volume the commands do not see, and pi's tokens are in its own container's environment alone. pi's binary can be run
 there but not read, which has the kernel keep the environment of its process from every other, pi's own
 file tools included. Both containers run under the same user, with the same confinement.
 
+pi reads some of its files again during a run, and runs a credential of its `auth.json` that starts with `!` as
+a command. Fournil writes that file, empty, with pi's settings and models, all read-only: the agent's `write`
+and `edit` cannot have pi run anything next to the tokens.
+
 pi takes `fournil-tools` for its shell. It passes the command and its directory, never pi's variables, to
 the server in the other container, prints what the command prints and ends with its status. When pi
-stops a command, the server kills what the command started. A server that stops is started again, and
-its commands end with it: the agent sees them fail with status 125.
+stops a command, the server kills what the command started. A server that stops is started again as long as its
+container lives, and its commands end with it: the agent sees them fail with status 125.
 
 The spec check and the reviewer run no command: their runs have pi's container alone, and nothing of the
 repository runs for them.

@@ -173,9 +173,15 @@ impl<E: Exec, C: Cleanup> ContainerPlace<E, C> {
             .await
             .map_err(|e| e.to_string())?;
         let into = self.ready.engine_state.clone();
+        // fournil's own, read-only there: the agent changed none.
+        let files = self.ready.invocation.files.iter();
+        let keep: Vec<PathBuf> = files
+            .map(|(path, _)| path.clone())
+            .chain([STDOUT_LOG.into(), STDERR_LOG.into()])
+            .collect();
         let files = tokio::task::spawn_blocking(move || {
             let file = std::fs::File::open(&archive).map_err(|e| e.to_string())?;
-            let unpacked = archive::unpack(file, &into, &[STDOUT_LOG, STDERR_LOG]);
+            let unpacked = archive::unpack(file, &into, &keep);
             let _ = std::fs::remove_file(&archive);
             unpacked.map_err(|e| e.to_string())
         })

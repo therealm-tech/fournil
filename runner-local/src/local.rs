@@ -1,12 +1,18 @@
 //! The host that runs each engine as a child process of fournil, in the run's directory on the
 //! operator side. It is not a sandbox: the agent runs as fournil's user.
 
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
 use domain::run::{CommitId, RunDirs, RunId};
-use tokio::process::Command;
+use nix::sys::signal::{Signal, killpg};
+use nix::unistd::Pid;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
+use tokio::process::{Child, Command};
 use tracing::debug;
 
 use crate::env::{self, BaseEnv, Env};
@@ -22,8 +28,12 @@ const HOME: &str = "home";
 /// Where the scripts that give the agent's commands the repository's tools are, in the run's
 /// directory: those of the default tools image.
 const TOOLS: &str = "tools";
+/// The shell of the agent's commands, among them.
+const SHELL: &str = "bash";
 const PREPARE: &str = include_str!("../../tools-image/fournil-prepare");
 const COMMANDS_ENV: &str = include_str!("../../tools-image/env.bash");
+/// How long the preparation may take.
+const PREPARE_LIMIT: Duration = Duration::from_mins(30);
 
 /// Child processes of fournil.
 #[derive(Debug, Clone, Default)]
@@ -36,17 +46,48 @@ impl Processes {
     }
 }
 
+/// The processes of a preparation, killed with it.
+struct Group(Option<Pid>);
+
+impl Group {
+    fn of(child: &Child) -> Self {
+        let id = child.id().and_then(|id| i32::try_from(id).ok());
+        Self(id.map(Pid::from_raw))
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0 {
+            // ESRCH: nothing is left of it.
+            let _ = killpg(group, Signal::SIGKILL);
+        }
+    }
+}
+
+/// The end of the file at `path`, however long it is.
+async fn end_of(path: &Path) -> std::io::Result<String> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let length = file.metadata().await?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(8 * 1024)))
+        .await?;
+    let mut end = Vec::new();
+    file.take(8 * 1024).read_to_end(&mut end).await?;
+    Ok(crate::tail(&String::from_utf8_lossy(&end)))
+}
+
 /// `value` as one word of a shell.
 fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 /// Prepares the repository's tools in the run's workspace, with no more than the agent may do:
-/// `env` and none of the engine's variables. Returns the file its commands' bash reads first.
+/// `env` and none of the engine's variables. Writes the shell of its commands, which alone has the
+/// repository's variables: an engine started by a bash script would get them from `BASH_ENV`.
 ///
 /// mise gets the directories of fournil's account, for the run's home is its own, and the
 /// workspace's trust, in the scripts alone: the engine runs with none of them.
-async fn tools(layout: &Layout, env: Env) -> Result<PathBuf, PrepareError> {
+async fn tools(layout: &Layout, env: Env) -> Result<(), PrepareError> {
     let dir = layout.run_dir.join(TOOLS);
     let mise: Env = env::mise_dirs()
         .into_iter()
@@ -60,49 +101,63 @@ async fn tools(layout: &Layout, env: Env) -> Result<PathBuf, PrepareError> {
         .collect();
     let exports: Vec<_> = mise
         .iter()
-        .map(|(name, value)| {
-            format!(
-                "export {name}={}
-",
-                quoted(value)
-            )
-        })
+        .map(|(name, value)| format!("export {name}={}\n", quoted(value)))
         .collect();
     let exports = exports.concat();
     let (prepare, commands) = (dir.join("fournil-prepare"), dir.join("env.bash"));
+    let shell = dir.join(SHELL);
+    let launcher = format!(
+        "#!/bin/sh\nBASH_ENV={} exec bash \"$@\"\n",
+        quoted(&commands.display().to_string())
+    );
     let written = async {
         tokio::fs::create_dir_all(&dir).await?;
         tokio::fs::write(&prepare, PREPARE).await?;
-        tokio::fs::write(&commands, format!("{exports}{COMMANDS_ENV}")).await
+        tokio::fs::write(&commands, format!("{exports}{COMMANDS_ENV}")).await?;
+        tokio::fs::write(&shell, launcher).await?;
+        tokio::fs::set_permissions(&shell, Permissions::from_mode(0o755)).await
     };
     written.await.map_err(|e| PortError::Other(e.into()))?;
-    let prepared = Command::new("bash")
+    let failed = |reason: String| PrepareError::ToolsUnavailable(reason);
+    let log = dir.join("prepare.log");
+    let output = std::fs::File::create(&log).map_err(|e| PortError::Other(e.into()))?;
+    let errors = output.try_clone().map_err(|e| PortError::Other(e.into()))?;
+    let mut child = Command::new("bash")
         .arg(&prepare)
         .env_clear()
         .envs(env)
         .envs(mise)
         .current_dir(&layout.workspace)
         .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output()
+        .stdout(output)
+        .stderr(errors)
+        .process_group(0)
+        .spawn()
+        .map_err(|error| failed(format!("cannot run bash: {error}")))?;
+    // Dropped on every way out, a run cancelled meanwhile included.
+    let _group = Group::of(&child);
+    let status = tokio::time::timeout(PREPARE_LIMIT, child.wait())
         .await
-        .map_err(|error| PrepareError::ToolsUnavailable(format!("cannot run bash: {error}")))?;
-    if !prepared.status.success() {
-        return Err(PrepareError::ToolsUnavailable(format!(
-            "fournil-prepare failed ({}): {}",
-            prepared.status,
-            crate::tail(&String::from_utf8_lossy(&prepared.stderr))
+        .map_err(|_| failed(format!("fournil-prepare took more than {PREPARE_LIMIT:?}")))?
+        .map_err(|error| failed(error.to_string()))?;
+    if !status.success() {
+        return Err(failed(format!(
+            "fournil-prepare failed ({status}): {}",
+            end_of(&log).await.unwrap_or_default()
         )));
     }
     debug!(run = %layout.run, "tools prepared");
-    Ok(commands)
+    Ok(())
 }
 
 impl Host for Processes {
     type Place = Directory;
 
     fn dirs(&self, layout: &Layout) -> RunDirs {
-        layout.dirs()
+        RunDirs {
+            shell: layout.tools.then(|| layout.run_dir.join(TOOLS).join(SHELL)),
+            ..layout.dirs()
+        }
     }
 
     /// The engine's environment, in a home of the run's own, `env` and then the invocation's own
@@ -127,8 +182,7 @@ impl Host for Processes {
         };
         let mut all = own(env.engine);
         if layout.tools {
-            let commands = tools(layout, own(env.commands)).await?;
-            all.push(("BASH_ENV".to_owned(), commands.display().to_string()));
+            tools(layout, own(env.commands)).await?;
         }
         all.extend(invocation.env.iter().cloned());
         Ok(Directory {

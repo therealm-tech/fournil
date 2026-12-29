@@ -11,6 +11,8 @@ mod session;
 mod tree;
 
 use std::collections::{BTreeSet, HashMap};
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -169,13 +171,18 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Writes the files an engine asks for into its state, over any the seed brought.
+/// Writes the engine's `files`, read-only: under a runner whose containers keep the agent's
+/// commands apart, its file tools could otherwise change what the engine reads of them.
 async fn write_files(engine_state: &Path, files: &[(PathBuf, String)]) -> PortResult<()> {
-    for (path, content) in files {
-        tokio::fs::write(engine_state.join(path), content)
-            .await
-            .map_err(|e| PortError::Other(e.into()))?;
-    }
-    Ok(())
+    let written = async {
+        for (path, content) in files {
+            let path = engine_state.join(path);
+            tokio::fs::write(&path, content).await?;
+            tokio::fs::set_permissions(&path, Permissions::from_mode(0o444)).await?;
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    written.await.map_err(|e| PortError::Other(e.into()))
 }
 
 async fn remove_dir(dir: PathBuf) {

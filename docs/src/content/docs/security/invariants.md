@@ -46,7 +46,9 @@ whatever the test suite says.
   instruction or code an agent leaves in its engine state reaches a later run of the ticket.
 - **Under the Kubernetes and Docker runners, nothing of a repository runs next to the run's tokens.** The
   agent's commands, and the preparation of the repository's tools, run in a container of their own,
-  which gets no token and sees neither pi's processes nor its files. No variable a repository sets reaches
+  which gets no token and sees neither pi's processes nor its files. pi itself is given nothing it would run a
+  command from: its settings, its models and its credentials, which it reads again during the run, are
+  read-only to its file tools. No variable a repository sets reaches
   pi, whatever the runner.
 - **Preparing a workspace runs with the privileges of the agent's commands, never more.** Trusting the
   repository's `mise.toml` is safe only because it grants nothing they do not already have: only the

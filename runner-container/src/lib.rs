@@ -97,6 +97,8 @@ pub fn engine_command(deadline: Duration) -> Vec<String> {
 /// The most memory the engine's container gets next to a tools container, in bytes: the commands
 /// take what the operator gives a run.
 pub const ENGINE_MEMORY: u64 = 1 << 30;
+/// The most CPU it gets there, in CPUs.
+pub const ENGINE_CPUS: u16 = 1;
 
 /// The containers of a run, where commands run as the agent.
 #[derive(Clone)]
@@ -162,7 +164,12 @@ where
     if let Some(tools) = &shells.tools {
         prepare_tools(&shells.engine, tools)
             .await
-            .map_err(|e| PrepareError::ToolsUnavailable(e.to_string()))?;
+            .map_err(|error| match error {
+                ExecError::Failed { .. }
+                | ExecError::TooLarge { .. }
+                | ExecError::TimedOut { .. } => PrepareError::ToolsUnavailable(error.to_string()),
+                ExecError::Connect(_) | ExecError::Io(_) => unprepared(error.into()),
+            })?;
     }
     info!(container = %name, tools = shells.tools.is_some(), "run containers ready");
     Ok(ContainerPlace::new(place::Ready {

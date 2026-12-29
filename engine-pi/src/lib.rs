@@ -34,6 +34,10 @@ const BROKER_TOKEN: &str = "FOURNIL_BROKER_TOKEN";
 const MODELS_CONFIG: &str = "models.json";
 /// pi's settings for the run, in its agent directory.
 const SETTINGS: &str = "settings.json";
+/// pi's stored credentials. Before each request it reads them again, prefers them to its
+/// environment and runs one that starts with `!` as a command: the agent would have pi run
+/// anything next to the run's tokens if it could write this file.
+const AUTH: &str = "auth.json";
 /// The provider pi knows a workspace's OpenAI-compatible endpoint by.
 const ENDPOINT_PROVIDER: &str = "fournil-endpoint";
 /// The run's gateway token for an endpoint, which `models.json` reads from the environment so
@@ -218,7 +222,7 @@ impl Pi {
             .cloned()
     }
 
-    /// The files of a run on `model`: its MCP servers, its models, and the shell of its commands
+    /// The files of a run on `model`: its MCP servers, its models, no credential, and the shell of its commands
     /// when it is not pi's own.
     fn files(
         model: &LeasedModel,
@@ -232,6 +236,7 @@ impl Pi {
         [
             (PathBuf::from(MCP_CONFIG), mcp_config(broker)),
             (PathBuf::from(MODELS_CONFIG), models_config(model)),
+            (PathBuf::from(AUTH), "{}".to_owned()),
         ]
         .into_iter()
         .chain(settings)

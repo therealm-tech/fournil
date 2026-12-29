@@ -221,6 +221,10 @@ fn answer(client: Arc<UnixStream>) -> io::Result<()> {
             .wait(state)
             .unwrap_or_else(PoisonError::into_inner);
     }
+    // The thread that watches the client takes an answered command for one to leave alone.
+    if state.closed {
+        let _ = killpg(group, Signal::SIGKILL);
+    }
     state.answered = true;
     drop(state);
     let ended = command.wait()?;

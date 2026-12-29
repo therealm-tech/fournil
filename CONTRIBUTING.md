@@ -119,7 +119,9 @@ task docs:build
 ### The database
 
 [docker-compose.yaml](docker-compose.yaml) runs the PostgreSQL the tests and a development
-`fournil standalone` use, on port 5435 of the loopback, with no password. It runs without `fsync`,
+`fournil standalone` use, on port 5435 of the loopback, with no password. Its `stack` profile adds
+every component of Fournil on the same database, each in a container of its own
+([On your machine, to try it](https://therealm-tech.github.io/fournil/modes/docker-compose/#on-your-machine-to-try-it)). It runs without `fsync`,
 which slows the tests down, so a crash of the machine can corrupt its data:
 `docker compose down --volumes` starts it afresh. `task test` starts it; to start it alone:
 

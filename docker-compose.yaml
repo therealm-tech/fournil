@@ -1,4 +1,35 @@
-# The PostgreSQL the tests and a development `fournil standalone` use, on the loopback only.
+# The PostgreSQL the tests and a development Fournil use, on the loopback only. With the `stack`
+# profile, every component of Fournil too, each in a container of its own and each run in a container
+# of its own, as in the Docker Compose mode, but with no password and keys drawn on the first start:
+# a development instance, no deployment.
+
+# What every container of Fournil's image shares.
+x-fournil: &fournil
+  profiles:
+    - stack
+  image: fournil-dev:local
+  build:
+    context: .
+    dockerfile: fournil/Dockerfile
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp
+  volumes:
+    # PostgreSQL's socket, read-only: one that could write beside it could listen in its place.
+    - postgres-socket:/run/postgresql:ro
+    - ./deploy/local/fournil.toml:/etc/fournil/fournil.toml:ro
+  restart: unless-stopped
+
+# A directory of the `keys` volume, which holds one half of a key pair.
+x-key: &key
+  type: volume
+  source: keys
+  read_only: true
+
 services:
   postgres:
     image: postgres:19.0-alpine3.23@sha256:40ad7e457013448b5522c6c5d30dccb8248959c41adc0e56c1785be4293bbd67
@@ -20,6 +51,9 @@ services:
       POSTGRES_HOST_AUTH_METHOD: trust
     ports:
       - 127.0.0.1:5435:5432
+    # The socket the components of the `stack` profile connect through, whatever their network.
+    volumes:
+      - postgres-socket:/var/run/postgresql
     healthcheck:
       test:
         - CMD
@@ -28,3 +62,268 @@ services:
       interval: 1s
       timeout: 5s
       retries: 30
+
+  # Draws the key pairs of the model credentials, the gateway and the runners, once.
+  keys:
+    <<: *fournil
+    read_only: false
+    network_mode: none
+    volumes:
+      - keys:/var/lib/fournil
+    entrypoint:
+      - sh
+      - -euc
+    command:
+      - |
+        cd /var/lib/fournil
+        umask 077
+        for pair in model-credentials gateway runner; do
+          [ -f "$$pair/key.pem" ] && continue
+          mkdir -p "$$pair" "$$pair-public"
+          fournil key-pair --private-key-file "$$pair/key.pem" --public-key-file "$$pair-public/key.pub"
+        done
+    restart: "no"
+
+  # Builds the image every run's engine starts from, and creates the runs' network, which no other
+  # service joins: Compose creates a network only for a container on it. It exits at once.
+  run-image:
+    profiles:
+      - stack
+    image: fournil-run:1.10.0
+    build:
+      context: .
+      dockerfile: runner-kubernetes/Dockerfile
+    command:
+      - "true"
+    networks:
+      - runs
+    restart: "no"
+
+  # Builds the image the agents' commands run in, then exits at once.
+  tools-image:
+    profiles:
+      - stack
+    image: fournil-tools:1.10.0
+    build:
+      context: tools-image
+    command:
+      - "true"
+    network_mode: none
+    restart: "no"
+
+  # Filters the runs' network in the engine's network namespace, a Linux VM's under Docker Desktop or
+  # OrbStack, then stays up so that a restart applies the rules again.
+  firewall:
+    profiles:
+      - stack
+    image: fournil-firewall:local
+    build:
+      context: runner-docker
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    # iptables changes the host's tables, which only root with NET_ADMIN can.
+    user: "0:0"
+    entrypoint:
+      - sh
+      - -c
+      - sh /usr/local/bin/fournil-firewall "$$@" && exec sleep infinity
+      - fournil-firewall
+    command:
+      - fournil-dev
+      - --gateway
+      - 172.30.1.1:7080
+      - --broker
+      - 172.30.1.1:7070
+    healthcheck:
+      test:
+        - CMD
+        - iptables
+        - --list
+        - FOURNIL-RUNS-IN
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      run-image:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  migrate:
+    <<: *fournil
+    command:
+      - migrate
+    network_mode: none
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keys:
+        condition: service_completed_successfully
+    restart: "no"
+
+  # The puller, the scheduler and the publisher: the only one that opens a stored credential.
+  controller:
+    <<: *fournil
+    command:
+      - controller
+    networks:
+      - controller
+    volumes:
+      - controller-state:/var/lib/fournil
+      - postgres-socket:/run/postgresql:ro
+      - ./deploy/local/fournil.toml:/etc/fournil/fournil.toml:ro
+      - <<: *key
+        target: /run/keys/model-credentials
+        volume:
+          subpath: model-credentials
+      - <<: *key
+        target: /run/keys/model-credentials-public
+        volume:
+          subpath: model-credentials-public
+      - <<: *key
+        target: /run/keys/gateway-public
+        volume:
+          subpath: gateway-public
+      - <<: *key
+        target: /run/keys/runner-public
+        volume:
+          subpath: runner-public
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # A command of the publisher may last ten minutes.
+    stop_grace_period: 11m
+
+  # Starts the runs, the only one with the engine's socket. In the engine's network namespace, whose
+  # addresses it checks that no run reaches.
+  runner:
+    <<: *fournil
+    command:
+      - runner
+    network_mode: host
+    # The group that owns the engine's socket: root's under Docker Desktop and OrbStack.
+    group_add:
+      - ${DOCKER_GID:-0}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner-state:/var/lib/fournil
+      - postgres-socket:/run/postgresql:ro
+      - ./deploy/local/fournil.toml:/etc/fournil/fournil.toml:ro
+      - <<: *key
+        target: /run/keys/runner
+        volume:
+          subpath: runner
+      - <<: *key
+        target: /run/keys/gateway-public
+        volume:
+          subpath: gateway-public
+    # It stops before the gateway and the broker its runs call.
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      tools-image:
+        condition: service_completed_successfully
+      firewall:
+        condition: service_healthy
+      gateway:
+        condition: service_started
+      broker:
+        condition: service_started
+    stop_grace_period: 1m
+
+  # In the engine's network namespace, to listen on the runs' network gateway.
+  gateway:
+    <<: *fournil
+    command:
+      - gateway
+      - --listen
+      - 172.30.1.1:7080
+      - --private-key-file
+      - /run/keys/gateway/key.pem
+    network_mode: host
+    volumes:
+      - postgres-socket:/run/postgresql:ro
+      - ./deploy/local/fournil.toml:/etc/fournil/fournil.toml:ro
+      - <<: *key
+        target: /run/keys/gateway
+        volume:
+          subpath: gateway
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      firewall:
+        condition: service_healthy
+    stop_grace_period: 90s
+
+  # In the engine's network namespace, to listen on the runs' network gateway.
+  broker:
+    <<: *fournil
+    command:
+      - broker
+      - --listen
+      - 172.30.1.1:7070
+    network_mode: host
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      firewall:
+        condition: service_healthy
+    stop_grace_period: 20s
+
+  ui:
+    <<: *fournil
+    # Compose copies a secret drawn from the environment into the container, which a read-only one
+    # refuses. Its user can write in /var/lib/fournil alone.
+    read_only: false
+    command:
+      - ui
+      - --listen
+      - 0.0.0.0:8080
+      - --public-url
+      - http://localhost:8080
+    networks:
+      - ui
+    ports:
+      - 127.0.0.1:8080:8080
+    volumes:
+      - postgres-socket:/run/postgresql:ro
+      - ./deploy/local/fournil.toml:/etc/fournil/fournil.toml:ro
+      - <<: *key
+        target: /run/keys/model-credentials-public
+        volume:
+          subpath: model-credentials-public
+    secrets:
+      - source: super-admin-password
+        uid: "65532"
+        mode: 0400
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+networks:
+  # One each, so that neither reaches the other.
+  controller:
+  ui:
+  runs:
+    name: fournil-dev-runs
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: fournil-dev
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: 172.30.1.0/24
+          gateway: 172.30.1.1
+
+volumes:
+  postgres-socket:
+  keys:
+  controller-state:
+  runner-state:
+
+# Compose refuses to start the UI without it, and the UI refuses it empty: put it in .env, which git
+# ignores, or export it.
+secrets:
+  super-admin-password:
+    environment: FOURNIL_SUPER_ADMIN_PASSWORD

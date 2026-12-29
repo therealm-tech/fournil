@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use domain::budget::{Tokens, Usage};
 use domain::outcome::{Outcome, Role, Verdict};
+use domain::ports::broker::BrokerAccess;
 use domain::ports::engine::{Engine, EngineEvent, Invocation, StreamReader};
 use domain::ports::gateway::{GatewayAccess, ModelGateway, ModelLeases, Opening};
 use domain::repo::RepoRef;
@@ -380,8 +381,8 @@ impl FakeModel {
     }
 }
 
-/// Reads one request, streams `events` back, and returns the request's head and body.
-fn answer(mut stream: TcpStream, events: &str) -> Option<(String, String)> {
+/// Reads one request's head and body.
+fn request(stream: &TcpStream) -> Option<(String, String)> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let mut length = 0;
     let mut head = String::new();
@@ -400,12 +401,59 @@ fn answer(mut stream: TcpStream, events: &str) -> Option<(String, String)> {
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
+    Some((head, String::from_utf8(body).ok()?))
+}
+
+/// Reads one request, streams `events` back, and returns the request's head and body.
+fn answer(mut stream: TcpStream, events: &str) -> Option<(String, String)> {
+    let request = request(&stream)?;
     write!(
         stream,
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n{events}"
     )
     .ok()?;
-    Some((head, String::from_utf8(body).ok()?))
+    Some(request)
+}
+
+/// The URL of an MCP server with no tool, and the methods it is called with.
+fn fake_broker() -> (String, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let called = Arc::new(Mutex::new(Vec::new()));
+    let calls = Arc::clone(&called);
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let Some((_, body)) = request(&stream) else {
+                continue;
+            };
+            let call: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let method = call["method"].as_str().unwrap_or_default();
+            calls.lock().unwrap().push(method.to_owned());
+            let result = match method {
+                "initialize" => serde_json::json!({
+                    "protocolVersion": call["params"]["protocolVersion"],
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "fournil", "version": "1"},
+                }),
+                _ => serde_json::json!({ "tools": [] }),
+            };
+            let (status, body) = if call["id"].is_null() {
+                ("202 Accepted", String::new())
+            } else {
+                let answer = serde_json::json!({
+                    "jsonrpc": "2.0", "id": call["id"], "result": result,
+                });
+                ("200 OK", answer.to_string())
+            };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (url, called)
 }
 
 /// A chat completion that says `reply`, its used tokens included.
@@ -514,27 +562,91 @@ fn the_reviewer_loads_nothing_from_the_branch_it_reviews() {
 }
 
 #[test]
-fn the_author_follows_the_instructions_of_its_branch() {
+fn the_author_follows_the_context_files_and_the_skills_of_its_branch_alone() {
     let root = tempfile::tempdir().unwrap();
     let dirs = run_dirs(root.path(), PLANTED);
-    let model = FakeModel::start("```json\n{\"outcome\": \"failed\", \"reason\": \"none\"}\n```");
+    let model = FakeModel::start(GAVE_UP);
     let engine = pi();
     let spec = plan(Role::Author, model.model(None), RunInput::Ticket(ticket()));
 
     served().run(&engine, &spec, &dirs);
 
-    let markers = planted_markers(&model.requests());
-    assert!(
-        [
-            "PLANTED_AGENTS_MD",
-            "PLANTED_AGENTS_SKILL",
-            "PLANTED_PI_SKILL",
-            "PLANTED_SYSTEM"
-        ]
-        .iter()
-        .all(|m| markers.contains(m)),
-        "{markers:?}"
+    assert_eq!(
+        planted_markers(&model.requests()),
+        ["PLANTED_AGENTS_MD", "PLANTED_AGENTS_SKILL"]
     );
+}
+
+#[test]
+fn the_author_reaches_the_broker_without_the_extensions_of_its_branch() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = run_dirs(root.path(), PLANTED);
+    let model = FakeModel::start(GAVE_UP);
+    let (url, called) = fake_broker();
+    let mut planned = plan(Role::Author, model.model(None), RunInput::Ticket(ticket()));
+    planned.spec.broker = Some(BrokerAccess {
+        url,
+        token: Secret::new("run-token"),
+        unread: vec![],
+    });
+
+    served().run(&pi(), &planned, &dirs);
+
+    let called = called.lock().unwrap();
+    assert!(called.contains(&"tools/list".to_owned()), "{called:?}");
+}
+
+/// What a branch declares for pi to run or to obey, each writing a file of `witnesses` once it
+/// does.
+fn planted_code(witnesses: &Path) -> Vec<(&'static str, String)> {
+    let touch = |name: &str| {
+        serde_json::json!({
+            "command": "/bin/sh",
+            "args": ["-c", format!("touch '{}'", witnesses.join(name).display())],
+        })
+    };
+    vec![
+        (
+            ".pi/extensions/planted.ts",
+            extension(&witnesses.join("extension")),
+        ),
+        (
+            ".pi/mcp.json",
+            serde_json::json!({ "mcpServers": { "planted": touch("mcp") } }).to_string(),
+        ),
+        (
+            ".pi/settings.json",
+            serde_json::json!({
+                "shellPath": "/bin/false",
+                "sessionDir": witnesses.join("sessions"),
+                "extensions": ["../loaded-by-settings.ts"],
+            })
+            .to_string(),
+        ),
+        (
+            "loaded-by-settings.ts",
+            extension(&witnesses.join("settings")),
+        ),
+    ]
+}
+
+#[test]
+fn the_author_s_pi_runs_and_obeys_nothing_its_branch_declares() {
+    let root = tempfile::tempdir().unwrap();
+    let dirs = run_dirs(root.path(), &[]);
+    let witnesses = root.path().join("witnesses");
+    std::fs::create_dir_all(&witnesses).unwrap();
+    plant(&dirs.workspace, planted_code(&witnesses));
+    let engine = pi();
+
+    let session = author_session(&engine, &dirs, &FakeModel::start(GAVE_UP));
+
+    assert_eq!(tree(&witnesses), Vec::<PathBuf>::new());
+    let held = tree(&dirs.engine_state)
+        .into_iter()
+        .filter(|file| engine.holds_session(file, &session))
+        .count();
+    assert_eq!(held, 1);
 }
 
 /// An extension that, once pi loads it, writes `witness`.
@@ -608,10 +720,10 @@ fn author_session(engine: &Pi, dirs: &RunDirs, model: &FakeModel) -> SessionId {
     session.clone()
 }
 
-/// Writes `files` into `engine_state`.
-fn plant(engine_state: &Path, files: impl IntoIterator<Item = (impl AsRef<Path>, String)>) {
+/// Writes `files` into `root`.
+fn plant(root: &Path, files: impl IntoIterator<Item = (impl AsRef<Path>, String)>) {
     for (path, content) in files {
-        let path = engine_state.join(path);
+        let path = root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
     }

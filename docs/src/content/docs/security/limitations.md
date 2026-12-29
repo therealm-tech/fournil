@@ -334,8 +334,13 @@ pages it concerns explain the design it follows from.
   connections a run pod opens, nor a deadline on the headers that open a request.
 - **The model gateway forwards what the pinned version of pi sends**: a version that sends a new
   field, beta or tool type has its calls refused until the gateway lets it through.
-- **pi does not read `.claude/skills`.** A repository's skills reach the author from
-  `.agents/skills` and `.pi/skills`; its `CLAUDE.md` is read only where it has no `AGENTS.md`.
+- **pi applies nothing of `.claude/skills` nor of `.pi/`.** A repository's skills reach the author from
+  `.agents/skills` alone, and the extensions, MCP servers, settings and prompts it declares for pi are
+  not loaded; its `CLAUDE.md` is read only where it has no `AGENTS.md`, and an `AGENTS.override.md`
+  replaces both.
+- **The author's pi follows the symbolic links of its branch.** An `AGENTS.md` that is one hands the
+  model any file pi can read, its own environment and the run's tokens there included, as the agent's
+  file tools can.
 - **The `[env]` of the branch's `mise.toml` reaches the author's pi.** The runner gives pi itself
   the environment mise computes in the checked-out branch, leaving out only the variables the run
   sets. A branch whose `mise.toml` sets `NODE_OPTIONS` or a proxy variable runs code inside pi,

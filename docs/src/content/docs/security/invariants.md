@@ -33,6 +33,9 @@ whatever the test suite says.
   no `CLAUDE.md`, nothing under `.pi/`, no extension and no MCP server from the pull request, and
   no environment from its `mise.toml`: the runner runs no mise for it. Nor does the spec check,
   from the ticket's repository.
+- **No role's pi obeys the `.pi/` of a branch.** The author's pi takes the context
+  files, `AGENTS.md` and the like, and the `.agents/skills` of its working branch as text, and runs or
+  applies nothing under `.pi/`: no extension, no MCP server, no setting.
 - **A run inherits nothing from an earlier run but the session it resumes.** No configuration,
   instruction or code an agent leaves in its engine state reaches a later run of the ticket.
 - **Preparing a workspace runs with the agent's privileges, never more.** Trusting the repository's

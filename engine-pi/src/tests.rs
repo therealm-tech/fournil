@@ -133,6 +133,10 @@ fn keeps_the_run_s_settings_and_sessions_in_its_engine_state() {
         option(&invocation, "--agent-dir"),
         Some("/artifacts/runs/r1/engine")
     );
+    assert_eq!(
+        option(&invocation, "--session-dir"),
+        Some("/artifacts/runs/r1/engine/sessions/run")
+    );
 }
 
 #[test]
@@ -196,9 +200,18 @@ fn keeps_pi_from_calling_home() {
 fn lets_the_author_follow_the_repository_s_instructions() {
     let invocation = author();
 
-    assert!(has(&invocation, "--approve"));
-    assert!(!has(&invocation, "--no-approve"));
+    let skills = dirs().workspace.join(".agents/skills");
+    assert_eq!(option(&invocation, "--skill"), skills.to_str());
     assert!(!has(&invocation, "--no-context-files"));
+    assert!(!has(&invocation, "--no-skills"));
+}
+
+#[test]
+fn keeps_the_branch_s_code_out_of_the_author_s_pi() {
+    let invocation = author();
+
+    assert!(NO_BRANCH_CODE.iter().all(|flag| has(&invocation, flag)));
+    assert!(!has(&invocation, "--approve"));
 }
 
 #[test]
@@ -518,7 +531,7 @@ fn reads_a_suffix_that_is_no_thinking_level_as_part_of_the_name() {
     assert_eq!(prices, None);
 }
 
-const SESSION_FILE: &str = "sessions/--runs-r1-workspace--/2026-12-13T10-00-00-000Z_r1.jsonl";
+const SESSION_FILE: &str = "sessions/run/2026-12-13T10-00-00-000Z_r1.jsonl";
 
 #[test]
 fn hands_a_resumed_run_the_file_of_its_session() {
@@ -546,7 +559,8 @@ fn hands_a_resumed_run_nothing_pi_loads_as_configuration_or_code() {
         "tools/planted",
         "bin/rg",
         "sessions/settings.json",
-        "sessions/--runs-r1-workspace--/extensions/x_r1.jsonl",
+        "sessions/run/extensions/x_r1.jsonl",
+        "sessions/elsewhere/x_r1.jsonl",
     ];
 
     let held: Vec<_> = loaded
@@ -571,7 +585,7 @@ fn holds_nothing_for_a_session_id_that_names_a_path() {
     let held: Vec<_> = sessions
         .into_iter()
         .filter(|id| {
-            let path = format!("sessions/--runs-r1-workspace--/t_{id}.jsonl");
+            let path = format!("sessions/run/t_{id}.jsonl");
             engine().holds_session(Path::new(&path), &SessionId((*id).into()))
         })
         .collect();

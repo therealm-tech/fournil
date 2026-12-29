@@ -92,18 +92,19 @@ private_key_file = "/run/secrets/fournil-model-credentials.pem"
 
 Where a URL a workspace gives may point: the base URL of an OpenAI-compatible
 [model provider](/workflow/models-and-budgets/), the instance of a GitLab
-[forge connection](/workflow/forge-connections/). A workspace admin can then never point Fournil at
+[forge connection](/workflow/forge-connections/), the registry of a repository's
+[tools image](/security/sandbox/#the-tools-image). A workspace admin can then never point Fournil at
 an internal service the operator did not list.
 
-:::caution[A host serves both purposes]
-A host listed for a GitLab instance can also be a model provider's base URL, and the reverse. A
+:::caution[A host serves every purpose]
+A host listed for a GitLab instance can also be a model provider's base URL or a registry, and the reverse. A
 `*.` entry trusts every name under its domain as DNS resolves it, so it belongs on a domain whose
 records only the operator's own people create.
 :::
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `allowed_hosts` | list of strings | none | `standalone`, `puller`, `scheduler`, `publisher`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. |
+| `allowed_hosts` | list of strings | none | `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `runner` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection, nor name a [tools image](/security/sandbox/#the-tools-image) of its own, whose registry is written as in the image's name: `docker.io`, `ghcr.io`. |
 
 ```toml
 allowed_hosts = ["gitlab.com", "*.git.internal.example", "llm.internal.example", "gpu.internal.example:8443"]
@@ -259,7 +260,7 @@ process of Fournil's host. See
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
 | `runner.kubernetes.image` | string | required | Kubernetes runner | The image pi runs in, with Node.js and git, from `runner-kubernetes/Dockerfile`. |
-| `runner.kubernetes.tools_image` | string | required | Kubernetes runner | The [tools image](/security/sandbox/#the-tools-image) the author's commands run in: Fournil's, from `tools-image/`, or one of your own. |
+| `runner.kubernetes.tools_image` | string | required | Kubernetes runner | The [tools image](/security/sandbox/#the-tools-image) the author's commands run in: Fournil's, from `tools-image/`, or one of your own. A workspace may name another for a [repository](/use/workspaces/#the-tools-of-a-repository). |
 | `runner.kubernetes.namespace` | string | `fournil-runs` | Kubernetes runner | The namespace of the run pods, which holds nothing else and serves one instance. |
 | `runner.kubernetes.runtime_class` | string | none | Kubernetes runner | The `RuntimeClass` the run pods run with, a sandboxing runtime such as gVisor's. |
 | `runner.kubernetes.requests` | table of strings | none | Kubernetes runner | The resources each run requests, as Kubernetes quantities: those of the container the agent's commands run in, or of pi's alone in a run without one. Next to a tools container, pi requests 100m of CPU and 256Mi of memory more. |
@@ -298,7 +299,7 @@ Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
 | `runner.docker.image` | string | required | Docker runner | The image pi runs in, with Node.js and git: the Kubernetes runner's. |
-| `runner.docker.tools_image` | string | required | Docker runner | The [tools image](/security/sandbox/#the-tools-image) the author's commands run in: Fournil's, from `tools-image/`, or one of your own. The host holds both: the runner pulls none. |
+| `runner.docker.tools_image` | string | required | Docker runner | The [tools image](/security/sandbox/#the-tools-image) the author's commands run in: Fournil's, from `tools-image/`, or one of your own. The host holds both: the runner pulls only the image a workspace names for a [repository](/use/workspaces/#the-tools-of-a-repository). |
 | `runner.docker.socket` | path | `/var/run/docker.sock` | Docker runner | The Unix socket of the engine's API, preferably a rootless Docker's or Podman's: whoever holds a rootful Docker's socket is root on the host. |
 | `runner.docker.network` | string | `fournil-runs` | Docker runner | The network of the run containers, which the operator creates, IPv4 only, and filters. |
 | `runner.docker.instance` | string | `fournil` | Docker runner | The name of this instance on the host, which labels its containers: its runners share it, and remove the containers of the same name whose run nobody follows any more, and no other's. Lowercase letters, digits and dashes, from a letter or a digit. |

@@ -96,6 +96,13 @@ repository runs for them.
 
 ### The tools image
 
+An owner or an admin of the workspace chooses, for each repository it manages, what the commands of its
+agents run in ([Workspaces](/use/workspaces/#the-tools-of-a-repository)): the operator's tools image, by default;
+the same image with nothing the repository declares installed; or an image of the workspace's own. The
+choice is in the database, where nothing a branch holds changes it. An image of the workspace's own is
+pinned by its digest, and comes from a registry
+[`allowed_hosts`](/reference/configuration/#allowed_hosts) names, which the runner checks again at each run.
+
 The tools image is any Linux image that has:
 
 - `bash`, which runs each command as `bash -c`, with the variables the image sets (`ENV`) and

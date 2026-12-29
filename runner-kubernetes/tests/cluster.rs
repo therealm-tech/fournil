@@ -18,6 +18,7 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
+use domain::tools::Tooling;
 use k8s_openapi::api::core::v1::{Node, Pod, Secret as KubeSecret};
 use kube::api::{AttachParams, ListParams};
 use kube::{Api, Client};
@@ -221,6 +222,7 @@ impl Fixture {
             }),
             broker_projects: vec![],
             broker: None,
+            tooling: Tooling::Default,
         }
     }
 

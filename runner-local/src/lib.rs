@@ -27,6 +27,7 @@ use domain::ports::{PortError, PortResult};
 use domain::repo::RepoRef;
 use domain::run::{Bundle, Manifest, MirrorHead, RunEnd, RunId, RunInput, RunSpec, SessionId};
 use domain::ticket::TicketId;
+use domain::tools::Tooling;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 use tokio::time::MissedTickBehavior;
@@ -129,11 +130,11 @@ impl Shared {
         RunEnv { engine, commands }
     }
 
-    /// The run of `role` as laid out in `run_dir`.
+    /// The run, its agent's commands run with `tools`, as laid out in `run_dir`.
     fn layout(
         &self,
         run: &RunId,
-        role: Role,
+        tools: Option<Tooling>,
         run_dir: &Path,
         workspace: PathBuf,
         mirrors: Option<PathBuf>,
@@ -147,7 +148,7 @@ impl Shared {
             mirrors,
             engine_state,
             home: self.config.home.clone(),
-            tools: gets_tools(role),
+            tools,
         }
     }
 }
@@ -527,7 +528,7 @@ where
             .await?;
         let layout = shared.layout(
             &spec.run,
-            spec.role,
+            gets_tools(spec.role).then(|| spec.tooling.clone()),
             run_dir,
             workspace,
             Some(mirrors),

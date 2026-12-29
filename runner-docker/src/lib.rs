@@ -13,12 +13,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bollard::Docker;
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{
-    CreateContainerOptionsBuilder, ListContainersOptionsBuilder, ListVolumesOptionsBuilder,
-    RemoveContainerOptionsBuilder, RemoveVolumeOptions,
+    CreateContainerOptionsBuilder, CreateImageOptionsBuilder, ListContainersOptionsBuilder,
+    ListVolumesOptionsBuilder, RemoveContainerOptionsBuilder, RemoveVolumeOptions,
 };
+use domain::config::AllowedHosts;
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
 use domain::run::{RunDirs, RunId};
+use futures_util::TryStreamExt;
 use jiff::Timestamp;
 use runner_container::exec::{ExecError, LONG, Shell};
 use runner_container::place::{NO_INPUT, strings};
@@ -48,8 +50,10 @@ pub struct ContainersConfig {
     pub network: String,
     /// The image with the engine.
     pub image: String,
-    /// The image the agents' commands run in.
+    /// The image the agents' commands run in, unless their repository has its own.
     pub tools_image: String,
+    /// The registries a repository's own image may come from.
+    pub registries: AllowedHosts,
     /// The OCI runtime of the run containers, a sandboxing one such as gVisor's `runsc`.
     pub runtime: Option<String>,
     /// The most memory a run container may use, its `/tmp` included, in bytes.
@@ -78,6 +82,7 @@ impl ContainersConfig {
             network: network.into(),
             image: image.into(),
             tools_image: tools_image.into(),
+            registries: AllowedHosts::default(),
             runtime: None,
             memory: 4 << 30,
             nano_cpus: 2_000_000_000,
@@ -404,6 +409,9 @@ async fn gateways(docker: &Docker, name: &str) -> Result<Vec<String>, Containers
     Ok(subnets.into_iter().filter_map(|s| s.gateway).collect())
 }
 
+/// How long pulling a repository's tools image may take.
+const PULL_LIMIT: Duration = Duration::from_mins(10);
+
 /// The containers of the runs.
 #[derive(Clone)]
 pub struct Containers {
@@ -585,6 +593,27 @@ impl Containers {
         Ok((Shells { engine, tools }, removal))
     }
 
+    /// Pulls `image`, a repository's own, unless the host has it. The operator's is never
+    /// missing: it is checked at start-up.
+    async fn pull_missing(&self, image: &str) -> Result<(), String> {
+        match check_image(&self.docker, image).await {
+            Err(ContainersError::MissingImage(_)) => {}
+            found => return found.map_err(|error| error.to_string()),
+        }
+        info!(image, "pulling a tools image");
+        let options = CreateImageOptionsBuilder::default()
+            .from_image(image)
+            .build();
+        let pulled = self
+            .docker
+            .create_image(Some(options), None, None)
+            .try_for_each(|_| std::future::ready(Ok(())));
+        match tokio::time::timeout(PULL_LIMIT, pulled).await {
+            Ok(pulled) => pulled.map_err(|error| format!("cannot pull it: {error}")),
+            Err(_) => Err(format!("not pulled within {PULL_LIMIT:?}")),
+        }
+    }
+
     async fn start_tools(
         &self,
         run: &RunId,
@@ -592,6 +621,12 @@ impl Containers {
     ) -> Result<Shell<DockerExec>, ContainersError> {
         let name = container::tools_name(&container::name(&self.config.instance, run));
         let image = &self.config.tools_image;
+        self.pull_missing(image)
+            .await
+            .map_err(|reason| ContainersError::ToolsNotStarted {
+                image: image.clone(),
+                reason,
+            })?;
         let body = container::tools(run, &self.config, env);
         // The engine refuses to create or start a container for a fault of its image: the image is
         // missing, or cannot run the relay.
@@ -622,8 +657,12 @@ impl Host for Containers {
         invocation: Invocation,
         env: RunEnv,
     ) -> Result<DockerPlace, PrepareError> {
-        let name = container::name(&self.config.instance, &layout.run);
-        let start = |variables| Box::pin(self.start_isolated(&layout.run, variables));
+        let config = &self.config;
+        let name = container::name(&config.instance, &layout.run);
+        let mut containers = self.clone();
+        containers.config.tools_image =
+            runner_container::tools_image(layout, &config.tools_image, &config.registries)?;
+        let start = |variables| Box::pin(containers.start_isolated(&layout.run, variables));
         runner_container::prepare(&name, git, layout, invocation, env, start).await
     }
 

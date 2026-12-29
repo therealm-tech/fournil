@@ -16,5 +16,6 @@ pub mod run;
 pub mod secret;
 pub mod ticket;
 pub mod ticket_request;
+pub mod tools;
 pub mod webhook;
 pub mod workspace;

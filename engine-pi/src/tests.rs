@@ -9,6 +9,7 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
+use domain::tools::Tooling;
 
 use super::*;
 
@@ -63,6 +64,7 @@ fn spec(role: Role, input: RunInput) -> RunSpec {
         input,
         broker_projects: vec![],
         broker: None,
+        tooling: Tooling::Default,
     }
 }
 

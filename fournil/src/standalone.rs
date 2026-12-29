@@ -112,14 +112,14 @@ pub async fn standalone(
     let outcome;
     let meter = RunMeter::new(&database.leases());
     if let Some(kubernetes) = &config.runner.kubernetes {
-        let pods = runner::pods(kubernetes).await?;
+        let pods = runner::pods(kubernetes, &config.allowed_hosts).await?;
         let service = &kubernetes.gateway;
         let leases = leases_apart(&config, &database, &service.url, &service.public_key_file)?;
         let engine = engine.launched_as(runner_container::paths::PI);
         let runner = HostRunner::with_host(settings, pods, engine, artifacts, meter);
         outcome = Box::pin(started.run(runner, leases)).await;
     } else if let Some(docker) = &config.runner.docker {
-        let containers = runner::containers(docker, &database).await?;
+        let containers = runner::containers(docker, &config.allowed_hosts, &database).await?;
         let (leases, server) = match &docker.gateway.public_key_file {
             Some(key) => {
                 let url = &docker.gateway.url;

@@ -205,6 +205,11 @@ pages it concerns explain the design it follows from.
 - **A run pod or container installs its repository's tools on every author run**: nothing of a run
   outlives its pod or container, so a repository with a heavy `mise.toml` pays its download each
   time. A [tools image](/security/sandbox/#the-tools-image) that holds them already spares it.
+- **The local runner has no container for a tools image**: a repository that names one has its commands run
+  with the tools of the host.
+- **A tools image is pulled with the credentials of the engine or of the cluster's nodes**, or none: a
+  workspace holds no registry credential, and a private image those reach, in a registry `allowed_hosts`
+  names, is one any workspace may name. The Docker runner removes none it pulled.
 - **An author's run takes two containers**: pi's own uses up to one CPU and 1 GiB of memory over what the
   operator gives a run.
 - **The commands of a run share pi's network**, the model gateway and the broker included, but not the

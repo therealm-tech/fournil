@@ -7,8 +7,10 @@ use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
+use domain::config::AllowedHosts;
 use domain::repo::{ForgeKind, RepoRef};
 use domain::repository::{RepositorySettings, Usage, is_glob};
+use domain::tools::{Tooling, ToolsImage};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use store_postgres::projects::ProjectError;
@@ -88,6 +90,39 @@ pub struct RepositoryResponse {
     pub settings: Option<RepositorySettingsBody>,
 }
 
+/// What the commands of the repository's agents run in, under the Docker and Kubernetes runners.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ToolingBody {
+    /// The operator's tools image, which prepares the tools the repository declares.
+    Default,
+    /// The operator's tools image, with none of the tools the repository declares.
+    None,
+    /// An image of your own.
+    Image {
+        /// Its full name and digest, `registry/name@sha256:…`, from a registry the operator
+        /// allows.
+        image: String,
+    },
+}
+
+impl From<&Tooling> for ToolingBody {
+    fn from(tooling: &Tooling) -> Self {
+        match tooling {
+            Tooling::Default => Self::Default,
+            Tooling::None => Self::None,
+            Tooling::Image(image) => Self::Image {
+                image: image.to_string(),
+            },
+        }
+    }
+}
+
 /// The settings of a managed repository.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Validate)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -112,6 +147,7 @@ pub struct RepositorySettingsBody {
     /// Globs of the files the workspace's sensitive paths leave alone in this repository.
     #[validate(length(max = 100), custom(function = globs))]
     pub allowed_paths: Vec<String>,
+    pub tooling: ToolingBody,
 }
 
 fn entries(values: &[String]) -> Result<(), ValidationError> {
@@ -157,20 +193,42 @@ impl From<&RepositorySettings> for RepositorySettingsBody {
             sensitive_paths: settings.sensitive_paths.clone(),
             priority_labels: settings.priority_labels.clone(),
             allowed_paths: settings.allowed_paths.clone(),
+            tooling: (&settings.tooling).into(),
         }
     }
 }
 
-impl From<RepositorySettingsBody> for RepositorySettings {
-    fn from(settings: RepositorySettingsBody) -> Self {
-        Self {
+fn tooling(body: ToolingBody, registries: &AllowedHosts) -> Result<Tooling, ApiError> {
+    let image = match body {
+        ToolingBody::Default => return Ok(Tooling::Default),
+        ToolingBody::None => return Ok(Tooling::None),
+        ToolingBody::Image { image } => image,
+    };
+    let refused = |reason: String| ApiError::field("tooling.image", reason);
+    let image = ToolsImage::parse(&image).map_err(|error| refused(error.to_string()))?;
+    if image.is_from(registries) {
+        Ok(Tooling::Image(image))
+    } else {
+        Err(refused(format!(
+            "the operator does not allow the registry {}",
+            image.registry()
+        )))
+    }
+}
+
+impl RepositorySettingsBody {
+    /// The settings, with a tools image of one of `registries` alone.
+    fn settings(self, registries: &AllowedHosts) -> Result<RepositorySettings, ApiError> {
+        let settings = self;
+        Ok(RepositorySettings {
             concurrency: NonZeroU32::new(settings.concurrency).unwrap_or(NonZeroU32::MIN),
             auto_merge: settings.auto_merge,
             allowed_authors: settings.allowed_authors,
             sensitive_paths: settings.sensitive_paths,
             priority_labels: settings.priority_labels,
             allowed_paths: settings.allowed_paths,
-        }
+            tooling: tooling(settings.tooling, registries)?,
+        })
     }
 }
 
@@ -330,7 +388,7 @@ async fn update_settings(
     seat.may_change(WorkspaceRole::Admin)?;
     let auth = from_ui(&state, &headers)?;
     let repo = named(&path)?;
-    let settings = RepositorySettings::from(body(request)?);
+    let settings = body(request)?.settings(&state.config().allowed_hosts)?;
     let managed = auth
         .accounts()
         .repositories()
@@ -532,5 +590,38 @@ mod tests {
 
         assert!(settings("**/".repeat(15) + "a").validate().is_ok());
         assert!(settings("**/".repeat(16) + "a").validate().is_err());
+    }
+
+    fn settings_with(image: &str) -> Result<RepositorySettings, ApiError> {
+        let settings = RepositorySettingsBody {
+            tooling: ToolingBody::Image {
+                image: image.to_owned(),
+            },
+            ..RepositorySettingsBody::from(&RepositorySettings::default())
+        };
+        settings.settings(&AllowedHosts(vec!["ghcr.io".into()]))
+    }
+
+    fn pinned(name: &str) -> String {
+        format!("{name}@sha256:{}", "0a".repeat(32))
+    }
+
+    #[test]
+    fn takes_a_pinned_tools_image_from_an_allowed_registry() {
+        let settings = settings_with(&pinned("ghcr.io/acme/tools")).unwrap();
+
+        assert!(matches!(settings.tooling, Tooling::Image(_)));
+    }
+
+    #[test]
+    fn refuses_a_tools_image_unpinned_or_from_another_registry() {
+        for image in [
+            "ghcr.io/acme/tools:latest".to_owned(),
+            pinned("registry.internal/acme/tools"),
+        ] {
+            let settings = settings_with(&image);
+
+            assert!(settings.is_err(), "{image}");
+        }
     }
 }

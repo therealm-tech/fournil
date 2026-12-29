@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU32;
 
+use crate::tools::Tooling;
+
 /// What a workspace attaches a repository for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Usage {
@@ -29,6 +31,7 @@ pub struct RepositorySettings {
     pub priority_labels: Vec<String>,
     /// Globs of the files the workspace's sensitive paths leave alone in this repository.
     pub allowed_paths: Vec<String>,
+    pub tooling: Tooling,
 }
 
 impl Default for RepositorySettings {
@@ -40,6 +43,7 @@ impl Default for RepositorySettings {
             sensitive_paths: Vec::new(),
             priority_labels: Vec::new(),
             allowed_paths: Vec::new(),
+            tooling: Tooling::Default,
         }
     }
 }

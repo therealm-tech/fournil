@@ -8,6 +8,8 @@ SELECT
     r.sensitive_paths,
     r.priority_labels,
     r.allowed_paths,
+    r.tooling,
+    r.tools_image,
     w.sensitive_paths AS workspace_paths
 FROM workspace_repositories AS r
 INNER JOIN workspaces AS w ON r.workspace_id = w.id

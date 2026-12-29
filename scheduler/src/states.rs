@@ -73,8 +73,15 @@ impl Request {
                 input: RunInput::FollowUp(feedback),
             };
         }
-        match history.out_of_reach(role) {
-            // Why an attempt failed is the word of an agent, which the forge never showed.
+        // Why an attempt failed is the word of an agent, which the forge never showed.
+        let feedback = match feedback {
+            Feedback::ChangesRequested { comments, .. } => Feedback::ChangesRequested {
+                comments,
+                stopped: None,
+            },
+            feedback => feedback,
+        };
+        match history.without_session(role) {
             Some(before) if !matches!(feedback, Feedback::Retry { .. }) => Self {
                 role,
                 resume: None,
@@ -636,10 +643,8 @@ where
         };
         // The run they were for did not start, or the author's last run would be a later one: its
         // outcome is of the change reviewed, and following it would pay for the same review again.
-        if let Some(comments) = history.unanswered_review() {
-            return self
-                .answer_review(tick, ticket, history, run, comments)
-                .await;
+        if let Some(comments) = history.unstarted_review() {
+            return self.answer_review(tick, ticket, history, comments).await;
         }
         match history.status(run) {
             RunStatus::Active => Ok(()),
@@ -652,8 +657,12 @@ where
                 RunEnd::Cancelled | RunEnd::ConnectionUnusable | RunEnd::BudgetSpent,
             ) => {
                 info!(ticket = %ticket.issue.ticket, run = %run.run, "resuming a run stopped before its end");
-                let feedback = Feedback::Retry {
-                    reason: "the previous run was interrupted".into(),
+                let repo = &ticket.issue.ticket.repo;
+                let reason = "the previous run was interrupted".into();
+                let feedback = match self.allot(tick, repo, history, Role::Author).await? {
+                    Ok(_) => self.after_a_stop(tick, ticket, history, reason).await?,
+                    Err(NoRun::Wait) => return Ok(()),
+                    Err(NoRun::Model(..) | NoRun::Ticket) => Feedback::Retry { reason },
                 };
                 let request = Request::resume(Role::Author, ticket, history, feedback);
                 self.start_author(tick, ticket, history, request).await
@@ -671,14 +680,58 @@ where
         }
     }
 
-    /// Asks again for the author run a review sent the ticket back for, `last` being the author's
-    /// run it reviewed.
+    /// What to give the author after a run that `reason` stopped: the changes requested that no
+    /// run answered, which that one may never have read.
+    async fn after_a_stop(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        reason: String,
+    ) -> Result<Feedback, Error> {
+        let review = history.unanswered_review();
+        let people = self.requested_by_people(tick, ticket, history).await?;
+        if review.is_none() && people.is_none() {
+            return Ok(Feedback::Retry { reason });
+        }
+        let mut comments = review.unwrap_or_default().to_vec();
+        comments.extend(people.unwrap_or_default());
+        Ok(Feedback::ChangesRequested {
+            comments,
+            stopped: Some(reason),
+        })
+    }
+
+    /// What people requested that no author run answered. The puller reads no pull request in
+    /// `running`, and once the next run answers, what a person requested before it counts as seen.
+    async fn requested_by_people(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+    ) -> Result<Option<Vec<ReviewComment>>, Error> {
+        let id = &ticket.issue.ticket;
+        if history.published().is_none() {
+            return Ok(None);
+        }
+        // Kept for the tick, unlike the pull request, which each tick would read again as long as
+        // the run cannot start without the context.
+        self.workspace(tick, &id.repo).await?;
+        let Some(mut pull_request) = self.ports.forge.pull_request(id).await? else {
+            return Ok(None);
+        };
+        if pull_request.cap_change_requests() {
+            warn!(ticket = %id, "the requested changes hold too much text, cutting it short");
+        }
+        Ok(pull_request.requested_since(history.answered().map(|m| m.started_at)))
+    }
+
+    /// Asks again for the author run a review sent the ticket back for.
     async fn answer_review(
         &mut self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
         history: &History<'_>,
-        last: &Manifest,
         comments: &[ReviewComment],
     ) -> Result<(), Error> {
         let id = &ticket.issue.ticket;
@@ -713,19 +766,12 @@ where
             return Ok(());
         }
         let mut comments = comments.to_vec();
-        // The puller reads no pull request in `running`, and once the run starts, what a person
-        // requested before it counts as seen.
-        if let Some(mut pull_request) = self.ports.forge.pull_request(id).await? {
-            if pull_request.cap_change_requests() {
-                warn!(ticket = %id, "the requested changes hold too much text, cutting it short");
-            }
-            comments.extend(
-                pull_request
-                    .requested_since(Some(last.started_at))
-                    .unwrap_or_default(),
-            );
-        }
-        let feedback = Feedback::ChangesRequested { comments };
+        let people = self.requested_by_people(tick, ticket, history).await?;
+        comments.extend(people.unwrap_or_default());
+        let feedback = Feedback::ChangesRequested {
+            comments,
+            stopped: None,
+        };
         let request = Request::resume(Role::Author, ticket, history, feedback);
         self.start_author(tick, ticket, history, request).await
     }
@@ -793,10 +839,23 @@ where
         history: &History<'_>,
         reason: String,
     ) -> Result<(), Error> {
+        // The forge is read only for a run that can start: one that does not answer must not keep
+        // the ticket from a person.
+        let feedback = match history.allowance(tick.plan().per_ticket(), tick.plan().attempts) {
+            Allowance::Left => {
+                let repo = &ticket.issue.ticket.repo;
+                match self.allot(tick, repo, history, Role::Author).await? {
+                    Ok(_) => self.after_a_stop(tick, ticket, history, reason).await?,
+                    Err(NoRun::Wait) => return Ok(()),
+                    Err(NoRun::Model(..) | NoRun::Ticket) => Feedback::Retry { reason },
+                }
+            }
+            Allowance::AttemptsSpent | Allowance::BudgetSpent => Feedback::Retry { reason },
+        };
         let back = Loop {
             from: TicketState::Running,
             trigger: |allowance| Trigger::AuthorFailed { allowance },
-            feedback: Feedback::Retry { reason },
+            feedback,
             what: "the author failed",
         };
         self.back_to_author(tick, ticket, history, back).await
@@ -1087,6 +1146,7 @@ where
                     },
                     feedback: Feedback::ChangesRequested {
                         comments: comments.clone(),
+                        stopped: None,
                     },
                     what: "the reviewer requested changes",
                 };
@@ -1319,7 +1379,10 @@ where
                     by: Requester::Person,
                     allowance,
                 },
-                feedback: Feedback::ChangesRequested { comments },
+                feedback: Feedback::ChangesRequested {
+                    comments,
+                    stopped: None,
+                },
                 what: "a person requested changes",
             };
             self.back_to_author(tick, ticket, history, back).await?;

@@ -241,6 +241,19 @@ person's change request on the pull request. Each one counts as an attempt, and 
 spends from the same ticket budget. A clean rebase is mechanical: it reruns CI and consumes no
 attempt, and the reviewer then reviews the rebased change again.
 
+The changes a review or a person requested stay due until an author's run answers them: until one
+that started after the request ends with `done` or `nothing_to_do`. A run that crashes, that is interrupted
+or cancelled, or that its budget stops may never have read them, so when an author's run stops this way or
+ends with `failed`, the next one is given them again, with why the last one stopped if it goes on in
+its session. An author stopped halfway thus reads again what it already did, which costs less than
+another review asking for the same changes. Two runs are not given them:
+
+- the first of the author after the ticket's repository
+  [moved to another workspace](/workflow/workspaces/#the-workspace-a-ticket-runs-for), which starts
+  from the issue alone;
+- one that starts over with the replies to an author's questions, when the session that asked cannot
+  go on.
+
 To the scheduler, an approval holds for one commit, the head the review read, which its manifest
 records. An approval of another head than the pull request's sends the ticket back to `ci`, from
 `review` as from `merging`, whether a rebase or a person's push moved the head. The check compares

@@ -173,8 +173,9 @@ The runner then records there that the run started, that it ended, or why it nev
   ticket stays in `running`: the commit is not reviewed twice. One that was to go
   on from a person's replies first puts its ticket back in `waiting-user`, without asking the
   questions again, so that every reply counts, those posted since included. One whose engine alone did
-  not start has a manifest: it is a crashed attempt, and the next one is given neither the replies
-  nor the requested changes.
+  not start has a manifest: it is a crashed attempt, and the next one is not given the replies,
+  nor the logs of a red CI or the files of a conflict.
+  The changes requested of an author are [given again](/architecture/runs/#every-loop-resumes-the-author).
 - **The scheduler logs `run.started` once the engine runs, and deletes the row once it reported the
   run's end.** What a run used is counted before that.
 - **A run is its runner's for as long as the runner shows it.** The row holds the id of the runner that

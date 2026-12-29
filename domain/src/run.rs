@@ -318,6 +318,9 @@ pub enum Feedback {
     /// From the reviewer or from a person on the pull request.
     ChangesRequested {
         comments: Vec<ReviewComment>,
+        /// Why the last run asked for these changes ended without an answer to them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stopped: Option<String>,
     },
     RebaseConflict {
         files: Vec<String>,

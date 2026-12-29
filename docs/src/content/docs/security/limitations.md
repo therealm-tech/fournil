@@ -334,7 +334,8 @@ pages it concerns explain the design it follows from.
 - **A forge that refuses a working token stops the runs it serves**, when the workspace has no other
   connection for the repository: they start again from the last pushed work once a check passes. A run
   stopped this way uses up no attempt, so with a connection that comes and goes only the budgets bound
-  what such runs cost.
+  what such runs cost. Each one is given the changes requested of the author again, which its session
+  adds to those it already holds.
 - **An unusable connection holds back whole projects.** No run starts on a repository while one that
   shares a project with it, a context included, has no connection that serves it.
 - **A switch changes who Fournil is on the forge.** The pull requests it opens and the comments it

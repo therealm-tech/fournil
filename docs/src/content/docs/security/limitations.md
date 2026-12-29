@@ -243,16 +243,25 @@ pages it concerns explain the design it follows from.
   accounts, or whose teammates each create a workspace, has the [quota](/operate/accounts/#quotas) of
   each. Together, the accounts can fill the host or the cluster the runs go to, whose own quotas are what
   it meets.
-- **A quota is shared without turns.** A busy workspace can keep the others of the same creator
-  waiting, and its members use up the quota of someone who may have left it.
+- **Workspaces that share a quota have no guaranteed turn.** A busy one can keep the others of the same
+  creator waiting, and its members use up the quota of someone who may have left it. That person cannot
+  see which workspace does: an instance admin can only raise their quota.
+- **The quota on time is for a run, not for a ticket.** A ticket whose runs all go past it starts again
+  as many times as its workspace gives it [attempts](/use/models-and-budgets/), up to 100, and as many
+  again each time a maintainer sets `ready`.
+- **Two schedulers can start a few runs past a quota** when the database cuts the connection that holds the
+  [instance lock](/architecture/components/#the-instance-lock): for a few seconds the first one goes on
+  with its count while the second makes its own.
 - **A ticket held back by a quota does not say so.** It waits in its state, and only the scheduler's
   debug logs tell why.
 - **A run can last a little longer than its quota**: it is stopped at the scheduler's next pass, up to
   [`timing.poll_interval`](/reference/configuration/#timing) later or more when passes are slow, and none
   is while no scheduler runs. The `deadline` of its pod or container still ends it. The time a run takes to
   prepare, before its engine starts, does not count.
-- **A runner taken over escapes the quotas**: its database role writes when its runs started and
-  ended.
+- **A runner or a broker taken over escapes the quotas**: the database role of the first writes when
+  its runs started and ended, and that of the second can hold the row of a run, which is not stopped
+  meanwhile. A runner cut off from the database as it stops a run can also have it recorded as
+  `interrupted`, which uses up no attempt.
 - **A slow forge delays the others.** A pass lasts as long as its slowest connection, a minute or so,
   and a tick up to a minute and a half longer when contexts are slow to read. The workspaces take turns, so each one's
   runs start in the end, later the more slow workspaces there are. In the same way, a connection's

@@ -470,3 +470,20 @@ async fn lets_no_runner_change_whose_quota_a_run_counts_in(pool: PgPool) {
 
     assert!(changed.is_err());
 }
+
+#[sqlx::test]
+async fn stops_the_other_overlong_runs_while_the_row_of_one_is_held(pool: PgPool) {
+    let (_, asked, _) = queue(&pool).await;
+    ask(&asked, &run_spec("r1", 7)).await.unwrap();
+    ask(&asked, &run_spec("r2", 8)).await.unwrap();
+    started(&pool, 2 * HOUR).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM runs WHERE run_id = 'r1' FOR NO KEY UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let stopped = asked.time_out(HOUR).await.unwrap();
+
+    assert_eq!(stopped, [RunId("r2".into())]);
+}

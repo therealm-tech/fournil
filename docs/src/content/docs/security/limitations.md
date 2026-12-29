@@ -304,6 +304,13 @@ pages it concerns explain the design it follows from.
   the paths of CI definitions or agents' instructions, or a repository allows them, and auto-merge
   is on, a change to them merges once the agent reviewer approves it. The runs that follow read
   those instructions.
+- **A sensitive path guards a file's name, not what it brings in**: where an `AGENTS.md` or a
+  skill is a symbolic link, or tells the agent to read another file, a change to that other file
+  merges unless a sensitive path holds it too.
+- **Sensitive paths count case, a file system may not.** Where the runs happen on one that ignores
+  it, such as macOS's by default, a file added as `agents.md`, `Mise.toml` or under `.Agents/`
+  answers to the name pi or mise asks for, and can take the place of the one the repository holds.
+  No default path holds such a name.
 - **A sensitive path added while a pull request waits to merge may come too late**: Fournil
   measures the change and turns auto-merge off over the passes that follow, and the forge merges in
   between if its checks end. Turn auto-merge off on the forge to be sure.

@@ -256,11 +256,14 @@ pub fn default_sensitive_paths() -> Vec<String> {
         "**/.claude",
         "**/.claude/**",
         "**/CLAUDE.md",
+        "**/CLAUDE.MD",
         "**/.agents",
         "**/.agents/**",
         "**/.pi",
         "**/.pi/**",
         "**/AGENTS.md",
+        "**/AGENTS.MD",
+        "**/AGENTS.override.md",
         "mise.toml",
         "mise.*.toml",
         ".mise.toml",
@@ -1043,6 +1046,9 @@ mod tests {
                     ".pi/settings.json",
                     "CLAUDE.md",
                     "web/AGENTS.md",
+                    "AGENTS.override.md",
+                    "AGENTS.MD",
+                    "web/CLAUDE.MD",
                     "mise.toml",
                     "mise.lock",
                     ".mise.toml",
@@ -1056,7 +1062,7 @@ mod tests {
             )
             .len();
 
-        assert_eq!(sensitive, 16);
+        assert_eq!(sensitive, 19);
         assert_eq!(config.validate(), Ok(()));
     }
 

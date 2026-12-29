@@ -277,6 +277,11 @@ mod tests {
             ".pi/extensions/gate.ts",
             "AGENTS.md",
             "web/AGENTS.md",
+            "AGENTS.override.md",
+            "web/AGENTS.override.md",
+            "AGENTS.MD",
+            "CLAUDE.md",
+            "CLAUDE.MD",
         ]
         .map(String::from)
         .to_vec();

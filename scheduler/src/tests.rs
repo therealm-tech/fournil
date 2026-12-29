@@ -3044,6 +3044,25 @@ mod review {
     }
 
     #[tokio::test]
+    async fn leaves_an_approved_change_to_a_context_file_for_a_person_to_merge() {
+        for file in [
+            "AGENTS.override.md",
+            "web/AGENTS.md",
+            "AGENTS.MD",
+            "CLAUDE.md",
+            "docs/CLAUDE.MD",
+        ] {
+            let mut world = in_review().runs([reviewed("r1", 10, Verdict::Approve)]);
+            world.changes.files.push(file.into());
+
+            let calls = world.tick().await;
+
+            assert_eq!(calls.auto_merged, [], "{file}");
+            assert_eq!(calls.label(), Some(TicketState::AwaitingMerge), "{file}");
+        }
+    }
+
+    #[tokio::test]
     async fn merges_any_change_in_a_workspace_that_emptied_its_sensitive_paths() {
         let mut world = in_review().runs([reviewed("r1", 10, Verdict::Approve)]);
         world.changes.files.push(".github/workflows/ci.yaml".into());

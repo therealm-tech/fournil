@@ -1,0 +1,10 @@
+# No pod of Fournil takes a connection, but those another policy lets in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fournil-default
+  namespace: fournil
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress

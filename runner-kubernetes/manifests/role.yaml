@@ -1,4 +1,4 @@
-# What fournil may do in the run namespace: start, follow and delete run pods and their Secrets,
+# What `fournil runner` may do in the run namespace: start, follow and delete run pods and their Secrets,
 # and check that a network policy isolates them.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role

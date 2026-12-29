@@ -262,7 +262,7 @@ and that its commits come back. They need Docker, and download the k3s image, ab
 the first run. `task test:kubernetes` creates the cluster when it is missing, builds the run image
 and imports it, applies [runner-kubernetes/manifests](runner-kubernetes/manifests/) and the
 fixtures of [runner-kubernetes/tests/cluster](runner-kubernetes/tests/cluster/), then runs the
-tests as fournil's service account, on the database `task db` starts. The cluster's kubeconfig is
+tests as the runner's service account, on the database `task db` starts. The cluster's kubeconfig is
 `target/k3d-fournil-test.kubeconfig`, never merged into `~/.kube/config`, and the tests refuse any
 other context:
 
@@ -286,6 +286,19 @@ The tests refuse a Docker host without that unfiltered network:
 ```sh
 task test:docker
 task dind:down
+```
+
+`task test:compose` starts the deployment of [deploy/docker-compose](deploy/docker-compose/) on another
+disposable Docker host, `fournil-test-compose`, set up as its guide says, and has a ticket go through
+two runs there, the spec check and the author's. The forge and the model are fake, served by
+[check.mjs](deploy/docker-compose/check/check.mjs), so it takes no account and costs nothing; pi and every
+component of Fournil are real. It builds the three images first, which takes several minutes the first
+time, and fails when a run does not finish or when a service stopped or restarted. Run it when a change
+touches the deployment or how the components talk:
+
+```sh
+task test:compose
+task compose:down
 ```
 
 A new behaviour comes with its tests, a fix with the test that would have caught it. A test reads

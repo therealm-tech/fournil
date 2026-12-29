@@ -1,5 +1,4 @@
-# The pod of `fournil standalone` and those of `fournil broker` take connections from run pods alone,
-# on the broker's port alone: they serve them nothing else.
+# The pods of `fournil broker` take the run pods' calls on their port: nothing else reaches them.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -9,12 +8,7 @@ spec:
   podSelector:
     matchLabels:
       app.kubernetes.io/name: fournil
-    matchExpressions:
-      - key: app.kubernetes.io/component
-        operator: In
-        values:
-          - reconciler
-          - broker
+      app.kubernetes.io/component: broker
   policyTypes:
     - Ingress
   ingress:

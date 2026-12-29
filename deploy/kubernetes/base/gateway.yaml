@@ -1,0 +1,40 @@
+# Takes the runs' model calls: any replica serves any run.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fournil-gateway
+  namespace: fournil
+  labels: &labels
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      terminationGracePeriodSeconds: 90
+      containers:
+        - name: fournil
+          image: fournil
+          args:
+            - gateway
+            - --private-key-file
+            - /run/secrets/fournil/gateway.pem
+          ports:
+            - name: http
+              containerPort: 7080
+          readinessProbe:
+            tcpSocket:
+              port: http
+          volumeMounts:
+            - name: secrets
+              mountPath: /run/secrets/fournil
+              readOnly: true
+      volumes:
+        - name: secrets
+          secret:
+            secretName: fournil-gateway
+            defaultMode: 0440

@@ -1,0 +1,30 @@
+# What the runs reach reaches little in turn: the broker calls DNS, and port 5432 of any address,
+# for the database. An instance narrows it to its database's address, or to its port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fournil-broker-egress
+  namespace: fournil
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fournil
+      app.kubernetes.io/component: broker
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - ports:
+        - protocol: TCP
+          port: 5432

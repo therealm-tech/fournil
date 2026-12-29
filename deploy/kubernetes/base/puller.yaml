@@ -1,0 +1,32 @@
+# Reads the forges: the replicas share the workspaces.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fournil-puller
+  namespace: fournil
+  labels: &labels
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: puller
+spec:
+  replicas: 2
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      terminationGracePeriodSeconds: 180
+      containers:
+        - name: fournil
+          image: fournil
+          args:
+            - puller
+          volumeMounts:
+            - name: secrets
+              mountPath: /run/secrets/fournil
+              readOnly: true
+      volumes:
+        - name: secrets
+          secret:
+            secretName: fournil-puller
+            defaultMode: 0440

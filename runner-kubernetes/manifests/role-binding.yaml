@@ -1,4 +1,4 @@
-# Gives the role to the service account `fournil standalone` runs as, in its own namespace.
+# Gives the role to the service account of `fournil runner`, in its own namespace.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
@@ -10,5 +10,5 @@ roleRef:
   name: fournil-runner
 subjects:
   - kind: ServiceAccount
-    name: fournil
+    name: fournil-runner
     namespace: fournil

@@ -1,0 +1,14 @@
+# The address the run pods reach the broker at, `runner.kubernetes.broker.url`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: fournil-broker
+  namespace: fournil
+spec:
+  selector:
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: broker
+  ports:
+    - name: http
+      port: 7070
+      targetPort: http

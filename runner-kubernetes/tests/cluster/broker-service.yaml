@@ -7,7 +7,7 @@ metadata:
 spec:
   selector:
     app.kubernetes.io/name: fournil
-    app.kubernetes.io/component: reconciler
+    app.kubernetes.io/component: broker
   ports:
     - name: broker
       port: 7070

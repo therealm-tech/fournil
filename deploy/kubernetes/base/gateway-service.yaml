@@ -1,0 +1,14 @@
+# The address the run pods reach the model gateway at, `runner.kubernetes.gateway.url`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: fournil-gateway
+  namespace: fournil
+spec:
+  selector:
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: gateway
+  ports:
+    - name: http
+      port: 7080
+      targetPort: http

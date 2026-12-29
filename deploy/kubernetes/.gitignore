@@ -1,0 +1,3 @@
+# The operator's own configuration and secrets.
+/instance/
+/example/secrets/

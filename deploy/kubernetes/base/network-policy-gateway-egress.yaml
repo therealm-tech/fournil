@@ -1,0 +1,48 @@
+# What the runs reach reaches little in turn: the model gateway calls DNS, and ports 5432 and 443 of
+# any address but those a cloud serves its nodes' credentials at, for the database and the model
+# providers. An instance whose database or model endpoint has another port changes it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fournil-gateway-egress
+  namespace: fournil
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fournil
+      app.kubernetes.io/component: gateway
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        # Cilium applies an `ipBlock` to no pod.
+        - namespaceSelector: {}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 100.100.100.200/32
+              - 168.63.129.16/32
+              - 169.254.0.0/16
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fd00:ec2::254/128
+              - fd20:ce::254/128
+              - fe80::/10
+      ports:
+        - protocol: TCP
+          port: 5432
+        - protocol: TCP
+          port: 443

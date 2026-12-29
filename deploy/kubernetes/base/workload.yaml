@@ -1,0 +1,43 @@
+# What every pod of Fournil shares, which kustomization.yaml adds to each: the configuration, no
+# privilege, and no token of the API server, which kustomization.yaml gives the runner back.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fournil
+spec:
+  template:
+    spec:
+      automountServiceAccountToken: false
+      # Kubernetes would otherwise add a variable per Service, named as Fournil's own are.
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fournil
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+          volumeMounts:
+            - name: configuration
+              mountPath: /etc/fournil
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: configuration
+          configMap:
+            name: fournil
+        - name: tmp
+          emptyDir: {}

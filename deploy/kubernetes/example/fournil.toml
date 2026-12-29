@@ -1,0 +1,47 @@
+# The configuration of the Kubernetes mode, which the reference lists key by key:
+# https://therealm-tech.github.io/fournil/reference/configuration/
+# Every component reads this file, and mounts the secrets of its own alone.
+state_dir = "/var/lib/fournil"
+
+# The owner, which only `fournil migrate` connects as, then the role of each component.
+[database]
+url = "postgres://fournil@postgres.example.com:5432/fournil?sslmode=verify-full"
+password_file = "/run/secrets/fournil/postgres-password"
+
+[database.roles.puller]
+password_file = "/run/secrets/fournil/postgres-puller-password"
+
+[database.roles.scheduler]
+password_file = "/run/secrets/fournil/postgres-scheduler-password"
+
+[database.roles.publisher]
+password_file = "/run/secrets/fournil/postgres-publisher-password"
+
+[database.roles.runner]
+password_file = "/run/secrets/fournil/postgres-runner-password"
+
+[database.roles.broker]
+password_file = "/run/secrets/fournil/postgres-broker-password"
+
+[database.roles.gateway]
+password_file = "/run/secrets/fournil/postgres-gateway-password"
+
+[database.roles.ui]
+password_file = "/run/secrets/fournil/postgres-ui-password"
+
+[model_providers]
+public_key_file = "/etc/fournil/model-credentials.pub"
+private_key_file = "/run/secrets/fournil/model-credentials.pem"
+
+# The scheduler seals each run to the runner's public key, and its model's credential to the gateway's.
+[runner]
+public_key_file = "/etc/fournil/runner.pub"
+private_key_file = "/run/secrets/fournil/runner.pem"
+
+[runner.kubernetes]
+image = "registry.example.com/fournil-run:1.10.0"
+gateway = { url = "http://fournil-gateway.fournil.svc:7080", public_key_file = "/etc/fournil/gateway.pub" }
+broker = { url = "http://fournil-broker.fournil.svc:7070" }
+
+[auth]
+super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil/super-admin-password" }

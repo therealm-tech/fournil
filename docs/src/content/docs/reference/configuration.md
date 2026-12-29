@@ -67,8 +67,8 @@ password_file = "/run/secrets/postgres-gateway-password"
 
 `fournil standalone` connects as the scheduler, as the UI and, unless its runs are pods, as the
 gateway; `fournil controller` and `fournil scheduler` connect as the scheduler, `fournil puller` as
-the puller, `fournil publisher` as the publisher, `fournil ui` as the UI, and `fournil gateway` as the
-gateway.
+the puller, `fournil publisher` as the publisher, `fournil runner` as the runner, `fournil ui` as the UI,
+`fournil gateway` as the gateway, and `fournil broker` as the broker.
 
 ## `[model_providers]`
 
@@ -264,7 +264,7 @@ process of Fournil's host. See
 | `runner.kubernetes.storage` | string | none | Kubernetes runner | The most disk a run's files may take, as a Kubernetes quantity: the size of the pod's two empty directories. |
 | `runner.kubernetes.start_timeout` | duration | `5m` | Kubernetes runner | How long a run pod may take to start, its image pulled. |
 | `runner.kubernetes.deadline` | duration | `24h` | Kubernetes runner | How long a run pod may live: the cluster kills it past that, whatever becomes of Fournil. |
-| `runner.kubernetes.broker.listen` | address | none | Kubernetes runner | Where `fournil standalone` serves the [broker](/architecture/broker/) for the run pods, such as `0.0.0.0:7070`. Without it, [`fournil broker`](/reference/command-line/#fournil-broker) serves it. |
+| `runner.kubernetes.broker.listen` | address | none | Kubernetes runner | Where `fournil standalone` serves the [broker](/architecture/broker/) for the run pods, such as `0.0.0.0:7070`, behind a policy of your own: those of `runner-kubernetes/manifests` open `fournil broker` alone. Without it, [`fournil broker`](/reference/command-line/#fournil-broker) serves it. |
 | `runner.kubernetes.broker.url` | URL | required | Kubernetes runner | The URL the run pods reach the broker at, such as a Service's. |
 | `runner.kubernetes.gateway.url` | URL | required | Kubernetes runner | The URL the run pods reach [`fournil gateway`](/reference/command-line/#fournil-gateway) at, which they call their model through, such as a Service's: `http://fournil-gateway.fournil.svc:7080`. |
 | `runner.kubernetes.gateway.public_key_file` | path | required | Kubernetes runner | The gateway's X25519 public key, in PEM, which Fournil seals the credentials of the runs in flight to. `fournil gateway` holds its private key. The key of `model_providers` is refused. |

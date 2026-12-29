@@ -1,0 +1,36 @@
+# What `task test:compose` adds to the deployment: a forge and a model, both fake and served by
+# check.mjs as `forge.test`, whose certificate Fournil's services trust.
+services:
+  controller:
+    extra_hosts: &hosts
+      - forge.test:host-gateway
+    volumes: &trust
+      - ./check/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro
+
+  runner:
+    extra_hosts: *hosts
+    volumes: *trust
+
+  gateway:
+    extra_hosts: *hosts
+    volumes: *trust
+
+  ui:
+    extra_hosts: *hosts
+    volumes: *trust
+
+  check:
+    image: fournil-run:1.10.0
+    # The disposable host's network: `forge.test` is that host, and the web UI is on its loopback.
+    network_mode: host
+    user: "0:0"
+    command:
+      - /opt/fournil/node/bin/node
+      - /check/check.mjs
+    volumes:
+      - ./check:/check:ro
+    secrets:
+      - super-admin-password
+    depends_on:
+      run-image:
+        condition: service_completed_successfully

@@ -6,17 +6,23 @@ sidebar:
 ---
 
 Fournil is one binary with several commands. `fournil standalone` runs every component in one
-process, the web UI included; `fournil controller`, `fournil
-puller`, `fournil scheduler`, `fournil runner` and `fournil publisher` run [some of its roles](#the-roles-apart); `fournil ui` serves the
-web UI alone, `fournil gateway` serves the model gateway to the run pods, `fournil messages` prints
-the broker's messages from the event log, `fournil events` exports that log, `fournil migrate`
-prepares the database, and `fournil key-pair` writes the key pair that seals the workspaces'
-credentials, of which `fournil ui` reads only the public key. `fournil ui` shares nothing with
-`fournil standalone` but the database, so they may run on different machines. `fournil messages` and
-`fournil events` need the database alone.
+process; the others run [some of its roles](#the-roles-apart) each, and talk through PostgreSQL alone,
+so they may run on different machines. The [execution mode](/operate/deploy/#pick-an-execution-mode)
+decides which commands run, where each run goes, and what stands between it and the rest:
 
-What differs between the [execution modes](/operate/deploy/#pick-an-execution-mode) is where
-each run goes, and what stands between it and the rest.
+| | [Standalone](#standalone) | [Docker Compose](#docker-compose) | [Kubernetes](#kubernetes) |
+| --- | --- | --- | --- |
+| Puller, scheduler, publisher | `fournil standalone` | `fournil controller` | `fournil puller`, `fournil scheduler`, `fournil publisher` |
+| Runner | `fournil standalone` | `fournil runner` | `fournil runner` |
+| Model gateway | `fournil standalone` | `fournil gateway` | `fournil gateway` |
+| Broker | `fournil standalone` | `fournil broker` | `fournil broker` |
+| Web UI | `fournil standalone` | `fournil ui` | `fournil ui` |
+| Replicas | one at work | one of each | as many of each as the operator chooses |
+| Each run | a process | a container | a pod |
+
+In every mode, `fournil migrate` prepares the database before the rest starts. `fournil key-pair` writes
+a key pair, `fournil messages` prints the broker's messages from the event log, and `fournil events`
+exports that log: the last two need the database alone.
 
 ## Standalone
 
@@ -43,19 +49,23 @@ Nothing stands between a run and the host: it reads what Fournil's account reads
 
 ## Docker Compose
 
-Compose runs Fournil and its database in containers of one host, and Fournil starts each run in
-a container of its own, on a network the host's firewall filters. `fournil standalone` shares the
-host's network, so that the model gateway and the broker listen on that network's gateway,
-`172.30.0.1`, and the web UI on the host's loopback; PostgreSQL has no network and answers on a
-Unix socket it shares with Fournil.
-`fournil migrate` runs once before it, as the database's owner, and `fournil standalone` connects
-as the scheduler's role and the UI's ([Database roles](/architecture/components/#database-roles)).
+Compose runs each component in a container of one host, with their database, and `fournil runner`
+starts each run in a container of its own, on a network the host's firewall filters. The model gateway
+and the broker share the host's network, to listen on the gateway of the runs', `172.30.0.1`; so does
+the runner, to check that no run reaches the host. `fournil controller` and `fournil ui` have a network
+each, and the web UI is published on the host's loopback. PostgreSQL has no network: it answers on a
+Unix socket Fournil's services share, each connecting as
+[its component's role](/architecture/components/#database-roles). `fournil migrate` runs once before
+them, as the database's owner.
 
 ```mermaid
 flowchart TB
   subgraph host["the host"]
-    run["fournil standalone<br/>model gateway, broker, web UI"]
-    migrate["fournil migrate<br/>once, then exits"]
+    ui["fournil ui"]
+    controller["fournil controller<br/>puller, scheduler, publisher"]
+    runner["fournil runner"]
+    gateway["fournil gateway<br/>172.30.0.1:7080"]
+    broker["fournil broker<br/>172.30.0.1:7070"]
     db[("PostgreSQL<br/>no network")]
     engine["Docker Engine"]
     firewall["firewall<br/>iptables rules"]
@@ -63,46 +73,69 @@ flowchart TB
       containers["run containers, one per run"]
     end
   end
-  run -->|"create, exec, engine socket"| engine
+  runner -->|"create, exec, engine socket"| engine
   engine -->|"start, stop"| containers
-  containers -->|"model API, broker, 172.30.0.1"| run
+  containers -->|"model API"| gateway
+  containers -->|"MCP"| broker
   firewall -.->|"filters"| runs
-  migrate -->|"Unix socket, owner"| db
-  run -->|"Unix socket, scheduler's and UI's roles"| db
-  run -->|"model API"| providers["model providers"]
-  run -->|"poll, push, merge"| forges["forges"]
+  ui & controller & runner & gateway & broker -->|"Unix socket, a role each"| db
+  gateway -->|"model API"| providers["model providers"]
+  controller -->|"poll, push, merge"| forges["forges"]
+  runner -->|"fetch"| forges
 ```
 
 A run container reaches DNS, the model gateway, the broker and the internet; neither the host,
 nor another run.
 
+Each service mounts the secrets it reads and no other:
+
+| Service | Secrets | Also holds |
+| --- | --- | --- |
+| `controller` | the scheduler's password, the private key of the workspaces' credentials | its state |
+| `runner` | the runner's password and private key | the engine's socket, its state |
+| `gateway` | the gateway's password and private key | |
+| `broker` | the broker's password | |
+| `ui` | the UI's password, the session key, the super admin's password | |
+| `migrate` | the owner's password, and those of the roles it creates | |
+| `postgres` | the owner's password | the database |
+
 ## Kubernetes
 
-Fournil starts each run in a pod of its own, in a namespace whose NetworkPolicies limit what the
-pods reach. `fournil standalone` runs in the cluster; the model gateway
-is `fournil gateway`, one replica or several in pods of their own, which share the runs' leases
-with `fournil standalone` through PostgreSQL. The broker is `fournil standalone`'s, or
-[`fournil broker`](/reference/command-line/#fournil-broker)'s, one replica or several in pods of their own,
-which find the runs' accesses and messages there too.
+Each component runs in pods of its own, one replica or several, in the namespace `fournil`, and
+`fournil runner` starts each run in a pod of another namespace, whose NetworkPolicies limit what the
+pods reach. The puller, the scheduler and the publisher are a process each, so that each has the
+database role of its own component.
 
 ```mermaid
 flowchart TB
+  ingress["ingress"]
   subgraph cluster["Kubernetes cluster"]
-    run["fournil standalone<br/>broker, web UI<br/>namespace fournil"]
+    subgraph fns["namespace fournil, replicas of each"]
+      ui["fournil ui"]
+      deciders["fournil puller<br/>fournil scheduler<br/>fournil publisher"]
+      runner["fournil runner<br/>the only service account token"]
+      gateway["fournil gateway"]
+      broker["fournil broker"]
+    end
     api["API server"]
-    gateway["fournil gateway, one replica or more<br/>namespace fournil"]
     subgraph runs["namespace fournil-runs"]
       pods["run pods, one per run<br/>a Secret of their own"]
     end
   end
-  run -->|"create, exec, Kubernetes API"| api
+  ingress --> ui
+  runner -->|"create, exec"| api
   api -->|"schedule"| pods
-  pods -->|"model API, run token"| gateway
-  pods -->|"broker, through a Service"| run
+  pods -->|"model API, through a Service"| gateway
+  pods -->|"MCP, through a Service"| broker
+  ui & deciders & runner & gateway & broker -->|"SQL, a role each"| db[("PostgreSQL")]
   gateway -->|"model API"| providers["model providers"]
-  run -->|"SQL"| db[("PostgreSQL")]
-  gateway -->|"SQL: the runs' leases"| db
+  deciders -->|"poll, push, merge"| forges["forges"]
+  runner -->|"fetch"| forges
 ```
+
+Each component mounts a Secret of its own, `fournil-<component>`, with the same secrets as in
+[Docker Compose](#docker-compose), and reads the public keys in the ConfigMap of the configuration: the puller, the scheduler and the publisher each hold their own role's
+password and the private key of the workspaces' credentials.
 
 A run pod has no service account token and no Secret but its own, and reaches DNS, the model
 gateway, the broker and the internet. [Run sandbox](/security/sandbox/) details what each

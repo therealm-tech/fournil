@@ -87,7 +87,8 @@ connects as the scheduler's role, the UI's and the model gateway's, and `fournil
 each role with its own password file. The [configuration reference](/reference/configuration/) lists every other key:
 the runners, the timings, the login providers and the
 [hosts](/reference/configuration/#allowed_hosts) a workspace may connect to, such as a GitLab
-instance. A key pair seals the workspaces' model and forge credentials and their webhooks' URLs: the web UI is given only its
+instance, and those its [webhooks](/reference/configuration/#webhook_hosts) may point to beside Slack, Discord
+and Teams. A key pair seals the workspaces' model and forge credentials and their webhooks' URLs: the web UI is given only its
 public key, which seals, and the puller, the scheduler and the publisher its private key, which alone
 opens them.
 

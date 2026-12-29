@@ -103,10 +103,28 @@ records only the operator's own people create.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `allowed_hosts` | list of strings | none | `standalone`, `puller`, `scheduler`, `publisher`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. A [webhook](/use/workspaces/#webhooks) needs no entry on the hosts of Slack, Discord and Teams themselves. |
+| `allowed_hosts` | list of strings | none | `standalone`, `puller`, `scheduler`, `publisher`, `ui` | Over `https` only: `host` for port 443, `host:port` for another, an IPv6 address in brackets, and `*.` before a domain for every host under it at any depth, the domain itself excluded. Empty, no workspace can add an OpenAI-compatible provider or a GitLab connection. |
 
 ```toml
 allowed_hosts = ["gitlab.com", "*.git.internal.example", "llm.internal.example", "gpu.internal.example:8443"]
+```
+
+## `webhook_hosts`
+
+The hosts a workspace's [webhook](/use/workspaces/#webhooks) may point to beside those of Slack, Discord
+and Teams, which need no entry: a self-hosted chat that takes the same messages.
+
+:::caution[A webhook reaches any path of its host]
+A workspace admin picks the whole URL, and Fournil posts to it. List a host that serves a chat and
+nothing else; `allowed_hosts` opens none to webhooks.
+:::
+
+| Key | Type | Default | Applies to | Description |
+| --- | --- | --- | --- | --- |
+| `webhook_hosts` | list of strings | none | `standalone`, `scheduler`, `ui` | Written as the entries of [`allowed_hosts`](#allowed_hosts). |
+
+```toml
+webhook_hosts = ["chat.internal.example"]
 ```
 
 ## `sensitive_paths`

@@ -9,6 +9,7 @@ use notifier_webhook::MockChat;
 use sqlx::PgPool;
 use store_postgres::testing::{as_component, attach};
 use store_postgres::webhooks::NewWebhook;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use super::*;
 use crate::testing::{OPENING, TestWorkspace, escalated, keyring, workspace};
@@ -72,6 +73,42 @@ fn ticket_event() -> Event {
     escalated(42).stored(EventId::generate())
 }
 
+/// Once what `event` queued is posted.
+async fn notified(notifier: &WorkspaceNotifier<MockChat>, event: &Event) -> PortResult<()> {
+    let result = notifier.notify(event).await;
+    notifier.finish().await;
+    result
+}
+
+/// A chat that never answers `slow`, and hands over the other URLs it is given.
+fn stuck_on(slow: String) -> (MockChat, UnboundedReceiver<String>) {
+    let (sent, received) = unbounded_channel();
+    let mut chat = MockChat::new();
+    chat.expect_post().returning(move |_, url, _| {
+        if url.expose() == slow {
+            return Box::pin(std::future::pending());
+        }
+        sent.send(url.expose().to_owned()).unwrap();
+        Box::pin(async { Ok(()) })
+    });
+    (chat, received)
+}
+
+fn spent_budget(workspace: TestWorkspace) -> Event {
+    let exceeded = DailyBudgetExceeded {
+        day: "2026-12-13".parse().unwrap(),
+        workspace_id: workspace.id,
+        budget_id: Uuid::nil(),
+        budget_name: "small".into(),
+        spending: Spending {
+            spent_usd: Usd(10.0),
+            limit_usd: Usd(10.0),
+        },
+    };
+    let at = "2026-12-13T10:00:00Z".parse().unwrap();
+    NewEvent::new(Source::Scheduler, at, &Cause::start(), exceeded).stored(EventId::generate())
+}
+
 async fn failure_of(pool: &PgPool, workspace: TestWorkspace) -> Option<String> {
     let webhooks = Database::from_pool(pool.clone()).webhooks();
     webhooks.list(workspace.id).await.unwrap().remove(0).failure
@@ -84,7 +121,7 @@ async fn tells_of_a_ticket_only_the_workspace_that_manages_its_repository(pool: 
     manage_shop(&pool, acme).await;
     let notifier = notifier(&pool, Some(keyring()), taking_at(url("acme"))).await;
 
-    let result = notifier.notify(&ticket_event()).await;
+    let result = notified(&notifier, &ticket_event()).await;
 
     assert!(result.is_ok(), "{result:?}");
 }
@@ -94,7 +131,7 @@ async fn tells_nobody_of_a_ticket_no_workspace_managed_then(pool: PgPool) {
     with_webhook(&pool, "acme", &url("acme")).await;
     let notifier = notifier(&pool, Some(keyring()), untouched()).await;
 
-    let result = notifier.notify(&ticket_event()).await;
+    let result = notified(&notifier, &ticket_event()).await;
 
     assert!(result.is_ok(), "{result:?}");
 }
@@ -103,25 +140,9 @@ async fn tells_nobody_of_a_ticket_no_workspace_managed_then(pool: PgPool) {
 async fn tells_of_a_spent_budget_the_workspace_it_names(pool: PgPool) {
     with_webhook(&pool, "acme", &url("acme")).await;
     let globex = with_webhook(&pool, "globex", &url("globex")).await;
-    let exceeded = DailyBudgetExceeded {
-        day: "2026-12-13".parse().unwrap(),
-        workspace_id: globex.id,
-        budget_id: Uuid::nil(),
-        budget_name: "small".into(),
-        spending: Spending {
-            spent_usd: Usd(10.0),
-            limit_usd: Usd(10.0),
-        },
-    };
-    let event = NewEvent::new(
-        Source::Scheduler,
-        "2026-12-13T10:00:00Z".parse().unwrap(),
-        &Cause::start(),
-        exceeded,
-    );
     let notifier = notifier(&pool, Some(keyring()), taking_at(url("globex"))).await;
 
-    let result = notifier.notify(&event.stored(EventId::generate())).await;
+    let result = notified(&notifier, &spent_budget(globex)).await;
 
     assert!(result.is_ok(), "{result:?}");
 }
@@ -135,7 +156,7 @@ async fn shows_the_admins_why_a_message_did_not_go_through(pool: PgPool) {
         .returning(|_, _, _| Box::pin(async { Err(PortError::Denied("answered 404".into())) }));
     let notifier = notifier(&pool, Some(keyring()), chat).await;
 
-    notifier.notify(&ticket_event()).await.unwrap();
+    notified(&notifier, &ticket_event()).await.unwrap();
 
     assert_eq!(
         failure_of(&pool, acme).await.as_deref(),
@@ -149,7 +170,7 @@ async fn posts_nothing_to_a_host_no_longer_allowed(pool: PgPool) {
     manage_shop(&pool, acme).await;
     let notifier = notifier(&pool, Some(keyring()), untouched()).await;
 
-    notifier.notify(&ticket_event()).await.unwrap();
+    notified(&notifier, &ticket_event()).await.unwrap();
 
     let failure = failure_of(&pool, acme).await.unwrap();
     assert!(failure.contains("does not allow"), "{failure}");
@@ -161,8 +182,54 @@ async fn posts_nothing_without_the_key_that_opens_the_url(pool: PgPool) {
     manage_shop(&pool, acme).await;
     let notifier = notifier(&pool, None, untouched()).await;
 
-    notifier.notify(&ticket_event()).await.unwrap();
+    notified(&notifier, &ticket_event()).await.unwrap();
 
     let failure = failure_of(&pool, acme).await.unwrap();
     assert!(failure.contains("does not open"), "{failure}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn holds_back_no_workspace_for_the_slow_webhook_of_another(pool: PgPool) {
+    let acme = with_webhook(&pool, "acme", &url("acme")).await;
+    let globex = with_webhook(&pool, "globex", &url("globex")).await;
+    let (chat, mut posted) = stuck_on(url("acme"));
+    let notifier = notifier(&pool, Some(keyring()), chat).await;
+    for _ in 0..3 {
+        notifier.notify(&spent_budget(acme)).await.unwrap();
+    }
+
+    notifier.notify(&spent_budget(globex)).await.unwrap();
+
+    let told = tokio::time::timeout(Duration::from_secs(20), posted.recv()).await;
+    assert_eq!(told, Ok(Some(url("globex"))));
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn queues_a_bounded_number_of_messages_for_slow_webhooks(pool: PgPool) {
+    let acme = with_webhook(&pool, "acme", &url("acme")).await;
+    let (chat, _posted) = stuck_on(url("acme"));
+    let notifier = notifier(&pool, Some(keyring()), chat).await;
+
+    for _ in 0..QUEUE + 5 {
+        notifier.notify(&spent_budget(acme)).await.unwrap();
+    }
+
+    assert_eq!(notifier.queues()[&acme.id].len(), QUEUE);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn posts_the_messages_queued_behind_another(pool: PgPool) {
+    let acme = with_webhook(&pool, "acme", &url("acme")).await;
+    let mut chat = MockChat::new();
+    chat.expect_post()
+        .times(3)
+        .returning(|_, _, _| Box::pin(async { Ok(()) }));
+    let notifier = notifier(&pool, Some(keyring()), chat).await;
+    for _ in 0..3 {
+        notifier.notify(&spent_budget(acme)).await.unwrap();
+    }
+
+    notifier.finish().await;
+
+    assert!(notifier.queues().is_empty());
 }

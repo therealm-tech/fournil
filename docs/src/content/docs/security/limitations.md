@@ -319,8 +319,8 @@ pages it concerns explain the design it follows from.
   host listed for one purpose serves the other, a GitLab instance as a model endpoint included.
 - **A webhook shows the workspace's work to everyone in its chat**: titles, agents' questions and
   costs, to people who may have no account on Fournil. Removing a webhook takes back nothing it posted.
-- **One workspace's slow webhooks delay the messages of the others**, by up to 10 seconds per event:
-  the notifier takes the events one at a time.
+- **A host in `webhook_hosts` takes posts on any path**: a workspace admin picks the whole URL, and
+  learns from the reason shown whether the host took the message, refused it or did not answer.
 - **A GitHub App is managed on GitHub by whoever owns it.** Removing a person from the
   workspace leaves them the owner of an app they created on their own account: they can still
   generate its keys, change its permissions or add a webhook there.

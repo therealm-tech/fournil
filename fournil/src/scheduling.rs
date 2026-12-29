@@ -240,10 +240,10 @@ impl Scheduling {
         let notifier = WorkspaceNotifier::new(
             database.clone(),
             self.keyring.clone(),
-            config.allowed_hosts.clone(),
+            config.webhook_hosts.clone(),
             self.chat,
         );
-        let notifications = Notifications::new(events.clone(), notifier)
+        let notifications = Notifications::new(events.clone(), notifier.clone())
             .await
             .map_err(SchedulingError::EventLog)?;
         let (listing, watch) = connection_loops(
@@ -322,6 +322,7 @@ impl Scheduling {
         if let Err(error) = notifying.await {
             warn!(%error, "the notifier's task failed");
         }
+        notifier.finish().await;
         Ok(())
     }
 }

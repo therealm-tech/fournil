@@ -289,20 +289,22 @@ managed its repository when it happened, as in the UI's history, and to nobody w
 
 A webhook URL is a credential, sealed in the database as a forge connection's is, never logged. Before
 each post, the notifier checks again that it is `https` to the chat's own hosts or to one of
-[`allowed_hosts`](/reference/configuration/#allowed_hosts), and it follows no redirect. Questions and reasons come from
+[`webhook_hosts`](/reference/configuration/#webhook_hosts), and it follows no redirect. Questions and reasons come from
 agents, so they are escaped for each platform, and Discord messages allow no mention. An event of a
 type it does not know is skipped.
 
 It reads the [event log](/architecture/state-and-events/#appending-and-reading) in a task of its
-own, beside the scheduler, so neither a slow webhook nor a failing one holds back or fails an append. It takes one event at a time and
-posts it to every webhook of the workspace at once, giving up after 10 seconds. Its cursor is in the
+own, beside the scheduler, so neither a slow webhook nor a failing one holds back or fails an append. Each
+workspace has a queue of its own, 50 messages long, so its slow webhooks hold back its own messages alone:
+one message goes to all its webhooks at once, each given 10 seconds, before the next. Its cursor is in the
 database: a restarted Fournil goes on after the last event the notifier took, what was appended
 while it was stopped included, and the first start begins at the end of the log.
 
 The notifier is best-effort. Every webhook gets the message even when another fails, and a failed
 post is not retried: its reason shows beside the webhook, to the workspace's owners and admins, until
 a message goes through. Chat webhooks take no idempotency key, so the notifier moves its cursor past an
-event before it posts it: an event is never posted twice, and a crash in between loses its post. The
+event before it posts it: an event is never posted twice, and a crash loses the posts still queued, as a
+stop does after 10 seconds. The
 event stays in the log and the state on the issue.
 
 ## Database

@@ -241,8 +241,8 @@ mod tests {
                     "type": "AdaptiveCard",
                     "version": "1.4",
                     "body": [
-                        {"type": "TextBlock", "text": "acme/shop#42 needs a human", "weight": "Bolder", "wrap": true},
-                        {"type": "TextBlock", "text": "attempts spent", "wrap": true},
+                        {"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": "acme/shop#42 needs a human", "weight": "Bolder"}]},
+                        {"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": "attempts spent", "weight": "Default"}]},
                     ],
                     "actions": [{
                         "type": "Action.OpenUrl",

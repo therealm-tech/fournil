@@ -170,7 +170,7 @@ async fn proven(
     kind: ChatKind,
     value: &str,
 ) -> Result<Secret, ApiError> {
-    let url = chat_url(kind, value, &state.config().allowed_hosts)
+    let url = chat_url(kind, value, &state.config().webhook_hosts)
         .map_err(|error| ApiError::field("url", error.to_string()))?;
     let (user, workspace) = (seat.caller.user.id, seat.workspace.id);
     state

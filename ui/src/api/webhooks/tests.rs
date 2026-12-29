@@ -7,7 +7,7 @@ use store_postgres::credentials::OpeningKey;
 
 use crate::api::workspaces::tests::{team, workspace};
 use crate::auth::limiter::CHECKS_PER_ACCOUNT;
-use crate::auth::tests::{Answer, Browser, Instance, MODEL_HOST};
+use crate::auth::tests::{Answer, Browser, CHAT_HOST, Instance, MODEL_HOST};
 use crate::models::{MockProviderCheck, Models};
 
 const WEBHOOKS: &str = "/api/v1/workspaces/acme/webhooks";
@@ -93,12 +93,25 @@ async fn refuses_an_address_of_the_network_without_calling_it(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn refuses_a_host_allowed_for_models_and_forges_alone(pool: PgPool) {
+    let ui = instance(pool, untouched()).await;
+    let mut owner = ui.root().await;
+    workspace(&ui, &mut owner, "acme").await;
+    let mut body = slack("team");
+    body["url"] = json!(format!("https://{MODEL_HOST}/admin/flush"));
+
+    let answer = create(&ui, &mut owner, body).await;
+
+    assert_eq!(answer.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 async fn accepts_a_host_the_operator_allows(pool: PgPool) {
     let ui = instance(pool, taking()).await;
     let mut owner = ui.root().await;
     workspace(&ui, &mut owner, "acme").await;
     let mut body = slack("team");
-    body["url"] = json!(format!("https://{MODEL_HOST}/hooks/x"));
+    body["url"] = json!(format!("https://{CHAT_HOST}/hooks/x"));
 
     let answer = create(&ui, &mut owner, body).await;
 

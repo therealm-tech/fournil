@@ -507,7 +507,9 @@ operator's, they would show one team's work to everyone in that chat. Each works
 webhooks, and an event goes to those of the workspace it concerns alone.
 
 A URL typed by a workspace admin is one Fournil's server calls, so it is held to the hosts of the chat it
-names, which nobody inside the operator's network can serve, or to those the operator lists.
+names, which nobody inside the operator's network can serve, or to those the operator lists for webhooks.
+That list is apart from the one of model providers and forges: Fournil picks the paths it calls
+there, while a webhook's admin picks the whole URL.
 Fournil posts a first message before it saves a URL, which catches a wrong one while the person who has
 the right one is there.
 

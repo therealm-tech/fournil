@@ -97,7 +97,7 @@ connection expires or fails. Owners and admins add up to 10 webhooks under *Sett
 Discord or Teams, where the URL is a Teams Workflows webhook's.
 
 The URL is one the chat itself gives, or one on a host the operator's
-[`allowed_hosts`](/reference/configuration/#allowed_hosts) names, for a compatible chat hosted
+[`webhook_hosts`](/reference/configuration/#webhook_hosts) names, for a compatible chat hosted
 elsewhere. Fournil posts a first message there before saving it, and never shows it again: *Edit*
 renames the webhook or takes a new URL. When a message does not go through, the page says why until one
 does. Messages are [not retried](/architecture/components/#notifier): the ticket and the

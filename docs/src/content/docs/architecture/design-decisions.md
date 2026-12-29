@@ -269,13 +269,13 @@ agent's last message.
 
 ## What a run used is counted on the way to its model, not from what it says
 
-The agent's commands run as the engine's user and can write to the engine's output: whatever the engine reports, on its output or through any channel
-the run's processes reach, the agent can forge. The provider's own reports are counted per key,
-after the fact, and cannot stop a run halfway through its budget. The [model
-gateway](/architecture/model-gateway/) sits on the only path from a run to its model and holds the
-credential the run never gets, so the usage it reads in the provider's answers is the provider's,
-and it refuses the next call once the budget is spent. It costs a hop on every call and a component
-to deploy for the run pods.
+The agent's commands run as the engine's user and can write to the engine's output: whatever the
+engine reports, on its output or through any channel the run's processes reach, the agent can forge.
+The provider's own reports are counted per key, after the fact, and cannot stop a run halfway
+through its budget. The [model gateway](/architecture/model-gateway/) sits on the only path from a
+run to its model and holds the credential the run never gets, so the usage it reads in the
+provider's answers is the provider's, and it refuses the next call once the budget is spent. It
+costs a hop on every call and a component to deploy for the run pods.
 
 ## Each component is a process of its own where the runs are isolated
 

@@ -98,7 +98,8 @@ events and one structured outcome, and says which models have a price:
 An engine builds the command the runner starts and reads the lines it prints; it runs nothing
 itself. It reads a run's lines with a reader of that run's own, which keeps what earlier lines said:
 the agent's last message. It reports no usage: the agent's commands run as the engine's user and can
-write to its output, so nothing a run prints says what it used. The [model gateway](/architecture/model-gateway/) counts that instead.
+write to its output, so nothing a run prints says what it used. The
+[model gateway](/architecture/model-gateway/) counts that instead.
 
 ## pi
 

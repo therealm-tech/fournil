@@ -1,5 +1,6 @@
 import type {
   BudgetResponse,
+  DefaultQuotasResponse,
   DefaultsResponse,
   EventResponse,
   ForgeConnectionResponse,
@@ -11,6 +12,7 @@ import type {
   ModelResponse,
   ProfileResponse,
   ProjectResponse,
+  QuotaExceptionResponse,
   RepositoryResponse,
   RunResponse,
   SensitivePathsResponse,
@@ -49,6 +51,8 @@ export interface FakeData {
   /** The ids of the workspaces reading each repository as context, by repository id. */
   contexts: Record<string, string[]>;
   users: UserResponse[];
+  defaultQuotas: DefaultQuotasResponse;
+  quotaExceptions: QuotaExceptionResponse[];
   tokens: TokenResponse[];
   invitations: InvitationResponse[];
   projects: ProjectResponse[];
@@ -757,6 +761,10 @@ export function sampleData(): FakeData {
         hasPassword: true,
         identities: [],
       },
+    ],
+    defaultQuotas: { concurrentRuns: 10, runMinutes: 240 },
+    quotaExceptions: [
+      { userId: "0193c4e2-0000-7000-8000-000000000003", concurrentRuns: 2, runMinutes: null },
     ],
     tokens: [
       {

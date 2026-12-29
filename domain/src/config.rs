@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -19,6 +20,8 @@ pub struct OperatorConfig {
     pub runner: RunnerConfig,
     #[serde(default)]
     pub timing: Timing,
+    #[serde(default)]
+    pub quotas: Quotas,
     #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
@@ -199,6 +202,12 @@ pub enum ConfigError {
          letter or `_`, 63 at most"
     )]
     RoleName(String),
+    #[error(
+        "`quotas.run_duration` is `{}`: whole minutes, from 1m to {}",
+        humantime_serde::re::humantime::format_duration(*.0),
+        humantime_serde::re::humantime::format_duration(MAX_RUN_DURATION)
+    )]
+    RunDuration(Duration),
     #[error("two components of `database.roles` connect as `{0}`: give each a role of its own")]
     SharedRole(String),
 }
@@ -217,6 +226,7 @@ impl OperatorConfig {
             docker.validate()?;
         }
         self.database.validate()?;
+        self.quotas.validate()?;
         self.allowed_hosts.validate("allowed_hosts")?;
         self.webhook_hosts.validate("webhook_hosts")?;
         if self.sensitive_paths.len() > MAX_GLOBS {
@@ -753,6 +763,53 @@ fn stuck_after() -> Duration {
     Duration::from_hours(7 * 24)
 }
 
+/// The longest a quota lets a run last.
+pub const MAX_RUN_DURATION: Duration = Duration::from_hours(365 * 24);
+
+/// What each user may use, over all the workspaces they created. An instance admin sets the
+/// exceptions, which the database holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct Quotas {
+    /// How many runs may go at once.
+    #[serde(default = "concurrent_runs")]
+    pub concurrent_runs: NonZeroU32,
+    /// How long a run may last before it is stopped, in whole minutes.
+    #[serde(default = "run_duration", with = "humantime_serde")]
+    #[cfg_attr(test, schemars(with = "String"))]
+    pub run_duration: Duration,
+}
+
+impl Quotas {
+    fn validate(&self) -> Result<(), ConfigError> {
+        let duration = self.run_duration;
+        let whole = duration.subsec_nanos() == 0 && duration.as_secs().is_multiple_of(60);
+        if whole && !duration.is_zero() && duration <= MAX_RUN_DURATION {
+            Ok(())
+        } else {
+            Err(ConfigError::RunDuration(duration))
+        }
+    }
+}
+
+impl Default for Quotas {
+    fn default() -> Self {
+        Self {
+            concurrent_runs: concurrent_runs(),
+            run_duration: run_duration(),
+        }
+    }
+}
+
+fn concurrent_runs() -> NonZeroU32 {
+    const { NonZeroU32::new(10).unwrap() }
+}
+
+fn run_duration() -> Duration {
+    Duration::from_hours(4)
+}
+
 /// The workspaces' model providers, forge connections and webhooks: the keys their credentials are
 /// sealed with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1025,6 +1082,43 @@ mod tests {
             },
         });
         json
+    }
+
+    fn with_quotas(quotas: serde_json::Value) -> Result<OperatorConfig, serde_json::Error> {
+        let mut json = minimal();
+        json["quotas"] = quotas;
+        serde_json::from_value(json)
+    }
+
+    #[test]
+    fn limits_every_user_when_the_configuration_sets_no_quota() {
+        let config: OperatorConfig = serde_json::from_value(minimal()).unwrap();
+
+        let quotas = config.quotas;
+
+        assert_eq!(quotas.concurrent_runs.get(), 10);
+        assert_eq!(quotas.run_duration, Duration::from_hours(4));
+    }
+
+    #[test]
+    fn refuses_a_run_duration_no_run_could_keep_to_or_that_no_clock_holds() {
+        for duration in ["0s", "30s", "90s", "366days"] {
+            let config = with_quotas(serde_json::json!({"run_duration": duration})).unwrap();
+
+            let checked = config.validate();
+
+            assert!(
+                matches!(checked, Err(ConfigError::RunDuration(_))),
+                "{duration}: {checked:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_a_quota_of_no_run_at_all() {
+        let config = with_quotas(serde_json::json!({"concurrent_runs": 0}));
+
+        assert!(config.is_err());
     }
 
     #[test]

@@ -24,6 +24,7 @@ pub mod projects;
 pub mod providers;
 pub mod pullers;
 pub mod purges;
+pub mod quotas;
 pub mod repositories;
 pub mod resealing;
 pub mod roles;
@@ -192,6 +193,11 @@ impl Database {
     #[must_use]
     pub fn budgets(&self) -> budgets::Budgets {
         budgets::Budgets::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn quotas(&self) -> quotas::Quotas {
+        quotas::Quotas::new(self.pool.clone())
     }
 
     #[must_use]

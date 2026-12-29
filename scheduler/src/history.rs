@@ -198,7 +198,7 @@ impl<'a> History<'a> {
     }
 
     /// How many of the latest runs, all of `role`, ended with no outcome: crashed, or stopped by
-    /// their budget. A run that died with an earlier fournil, or that lost its connection, neither
+    /// their budget or their time. A run that died with an earlier fournil, or that lost its connection, neither
     /// counts nor ends the row.
     #[must_use]
     pub fn failures_in_a_row(&self, role: Role) -> u32 {
@@ -212,7 +212,10 @@ impl<'a> History<'a> {
             .take_while(|end| {
                 matches!(
                     end,
-                    RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent
+                    RunEnd::Crashed { .. }
+                        | RunEnd::Cancelled
+                        | RunEnd::TimedOut
+                        | RunEnd::BudgetSpent
                 )
             })
             .count();
@@ -226,7 +229,7 @@ impl<'a> History<'a> {
     }
 
     /// An author run is a new attempt when it follows nothing, or follows an author run that
-    /// ended with commits or a failure. Resuming after answers or after a crash of fournil is
+    /// ended with commits, a failure or out of time. Resuming after answers or after a crash of fournil is
     /// the same attempt.
     #[must_use]
     pub fn attempts(&self) -> u32 {
@@ -286,7 +289,8 @@ fn ends_an_attempt(end: Option<&RunEnd>) -> bool {
                         | AuthorOutcome::Failed { .. }
                         | AuthorOutcome::Flaky { .. },
                 ),
-            } | RunEnd::Crashed { .. },
+            } | RunEnd::Crashed { .. }
+                | RunEnd::TimedOut,
         )
     )
 }
@@ -413,6 +417,20 @@ mod tests {
 
         assert_eq!(history.attempts(), 1);
         assert_eq!(history.failures_in_a_row(Role::Author), 0);
+    }
+
+    #[test]
+    fn counts_an_attempt_for_each_run_stopped_past_its_time() {
+        let manifests = [
+            run("a1", Role::Author, 9, Some(RunEnd::TimedOut), 0.0),
+            run("a2", Role::Author, 10, Some(RunEnd::TimedOut), 0.0),
+        ];
+        let active = BTreeSet::new();
+
+        let history = History::new(&manifests, None, ever(), &active, Reach::default());
+
+        assert_eq!(history.attempts(), 2);
+        assert_eq!(history.failures_in_a_row(Role::Author), 2);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 ---
 title: Accounts and sign-in
-description: "The super admin, invitations, login providers and the email allowlist."
+description: "The super admin, invitations, quotas, login providers and the email allowlist."
 sidebar:
   order: 3
 ---
@@ -26,6 +26,19 @@ out everywhere and voids its API tokens, and creates a link to reset its passwor
 recovers the account: it logs it out everywhere, revokes its API tokens and unlinks its login
 providers. Make sure no account has the super admin's email before you set it: that account
 becomes the super admin, stripped of its tokens and linked providers.
+
+## Quotas
+
+Each account has two quotas over all the workspaces it created together: the most runs at once, and
+the longest a run may last. The [configuration](/reference/configuration/#quotas) sets them for
+everyone. Under *Admin*, *Quotas* sets an exception for one account, above or below: a field left
+empty follows the configuration, and emptying both deletes the exception. An admin may set their own.
+
+An exception applies from the scheduler's next pass, to the runs going too: a shorter duration
+stops those already past it. Fewer runs at once stop none, and hold the next ones back.
+
+A workspace counts for the account that created it, even once that person left it or was disabled,
+and a run goes on counting there when its workspace is deleted under it.
 
 ## Login providers
 

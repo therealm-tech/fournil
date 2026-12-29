@@ -247,7 +247,7 @@ attempt, and the reviewer then reviews the rebased change again.
 
 The changes a review or a maintainer requested stay due until an author's run answers them: until one
 that started after the request ends with `done` or `nothing_to_do`. A run that crashes, that is interrupted
-or cancelled, or that its budget stops may never have read them, so when an author's run stops this way or
+or cancelled, or that its budget or its time stops may never have read them, so when an author's run stops this way or
 ends with `failed`, the next one is given them again, with why the last one stopped if it goes on in
 its session. An author stopped halfway thus reads again what it already did, which costs less than
 another review asking for the same changes. Two runs are not given them:

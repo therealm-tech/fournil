@@ -119,6 +119,9 @@ whatever the test suite says.
   none other.
 - **No run is asked for without the instance lock**: the start is refused while the lock is lost, even
   in the middle of a tick.
+- **No run starts past the quota of the workspace's creator**: the scheduler counts every run asked for
+  and not ended, over all the workspaces that account created and those deleted since, and creating
+  another workspace adds no room. Only an instance admin, signed in, changes a quota.
 - **A run has one runner at a time.** No runner changes the row of a run another claimed, and one the
   database has not answered for 15 seconds starts to stop its runs, before the scheduler, at 30, has their
   sessions resumed elsewhere.

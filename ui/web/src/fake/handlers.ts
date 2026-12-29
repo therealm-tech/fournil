@@ -11,6 +11,7 @@ import type {
   CreateProjectRequest,
   CreateTokenRequest,
   CreateWebhookRequest,
+  DefaultQuotasResponse,
   DefaultsResponse,
   EventResponse,
   ForgeConnectionResponse,
@@ -28,7 +29,9 @@ import type {
   ProblemResponse,
   ProfileResponse,
   ProjectResponse,
+  QuotaExceptionResponse,
   ReachableRepositoryResponse,
+  ReplaceQuotaExceptionRequest,
   RepositoryResponse,
   RepositorySettings,
   RunResponse,
@@ -1166,6 +1169,35 @@ export function createHandlers(data: FakeData) {
     http.post("/api/v1/password-changes", () => new HttpResponse(null, { status: 204 })),
 
     http.delete("/api/v1/identities/:identityId", () => new HttpResponse(null, { status: 204 })),
+
+    http.get("/api/v1/default-quotas", () =>
+      HttpResponse.json<DefaultQuotasResponse>(data.defaultQuotas),
+    ),
+
+    http.get("/api/v1/quota-exceptions", ({ request }) =>
+      HttpResponse.json<Page<QuotaExceptionResponse>>(
+        paginate(data.quotaExceptions, new URL(request.url)),
+      ),
+    ),
+
+    http.put("/api/v1/quota-exceptions/:userId", async ({ params, request }) => {
+      const body = (await request.json()) as ReplaceQuotaExceptionRequest;
+      const exception: QuotaExceptionResponse = {
+        userId: String(params.userId),
+        concurrentRuns: body.concurrentRuns ?? null,
+        runMinutes: body.runMinutes ?? null,
+      };
+      data.quotaExceptions = [
+        ...data.quotaExceptions.filter((other) => other.userId !== exception.userId),
+        exception,
+      ];
+      return HttpResponse.json(exception);
+    }),
+
+    http.delete("/api/v1/quota-exceptions/:userId", ({ params }) => {
+      data.quotaExceptions = data.quotaExceptions.filter((e) => e.userId !== params.userId);
+      return noContent();
+    }),
 
     http.get("/api/v1/invitations", ({ request }) =>
       HttpResponse.json<Page<InvitationResponse>>(paginate(data.invitations, new URL(request.url))),

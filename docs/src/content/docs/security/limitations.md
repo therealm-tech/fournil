@@ -239,9 +239,20 @@ pages it concerns explain the design it follows from.
   that refuses the calls of an account it no longer lets in.
 - **A renamed repository can be managed twice.** Fournil knows a repository by its path: one workspace
   may keep the former path, which the forge redirects, while another attaches the new one.
-- **Nothing caps the runs of a workspace or of the instance.** Each repository runs up to 100 tickets
-  at once, a workspace holds up to 200, and any account may create workspaces: together they can fill
-  the host or the cluster the runs go to, whose own quotas are what it meets.
+- **Quotas count accounts, not people, and nothing limits the instance as a whole.** Someone with several
+  accounts, or whose teammates each create a workspace, has the [quota](/operate/accounts/#quotas) of
+  each. Together, the accounts can fill the host or the cluster the runs go to, whose own quotas are what
+  it meets.
+- **A quota is shared without turns.** A busy workspace can keep the others of the same creator
+  waiting, and its members use up the quota of someone who may have left it.
+- **A ticket held back by a quota does not say so.** It waits in its state, and only the scheduler's
+  debug logs tell why.
+- **A run can last a little longer than its quota**: it is stopped at the scheduler's next pass, up to
+  [`timing.poll_interval`](/reference/configuration/#timing) later or more when passes are slow, and none
+  is while no scheduler runs. The `deadline` of its pod or container still ends it. The time a run takes to
+  prepare, before its engine starts, does not count.
+- **A runner taken over escapes the quotas**: its database role writes when its runs started and
+  ended.
 - **A slow forge delays the others.** A pass lasts as long as its slowest connection, a minute or so,
   and a tick up to a minute and a half longer when contexts are slow to read. The workspaces take turns, so each one's
   runs start in the end, later the more slow workspaces there are. In the same way, a connection's

@@ -36,7 +36,9 @@ use domain::ticket::{
     Access, Account, Comment, DependencyStatus, Edit, Issue, IssueNumber, ProfileLabel,
     TicketDraft, TicketId, TicketState,
 };
-use domain::workspace::{Defaults, Directory, Managed, ModelChoice, Profile, Stay, Workspace};
+use domain::workspace::{
+    Defaults, Directory, Managed, ModelChoice, Profile, Quota, Stay, Workspace,
+};
 use uuid::Uuid;
 
 use crate::ports::{MockPublisher, MockStuckAlerts, MockWorkspaces, Unavailable};
@@ -223,6 +225,11 @@ fn workspace_id() -> Uuid {
     Uuid::from_u128(0x5e)
 }
 
+/// Who created the workspace.
+fn creator() -> Uuid {
+    Uuid::from_u128(0xc1)
+}
+
 fn provider() -> Uuid {
     Uuid::from_u128(0xa1)
 }
@@ -293,6 +300,10 @@ fn directory() -> Directory {
     };
     let workspace = Workspace {
         id: workspace_id(),
+        quota: Quota {
+            holder: creator(),
+            concurrent_runs: None,
+        },
         projects: [(project_id(), [shop(), auth()].into())].into(),
         defaults: Some(defaults),
         profiles: BTreeMap::new(),
@@ -505,6 +516,7 @@ fn going(run: &RunId, manifests: &[Manifest]) -> FiledRun {
     FiledRun {
         run: run.clone(),
         workspace: workspace_id(),
+        quota_holder: creator(),
         announcement: Some((
             RunStarted {
                 ticket: (&of).into(),
@@ -4689,7 +4701,7 @@ mod run_queue {
     }
 
     /// Every way an author run ends without an answer to what it was asked.
-    fn stops() -> [Option<RunEnd>; 6] {
+    fn stops() -> [Option<RunEnd>; 7] {
         let failed = AuthorOutcome::Failed {
             reason: "tests fail".into(),
         };
@@ -4700,6 +4712,7 @@ mod run_queue {
             }),
             Some(RunEnd::Cancelled),
             Some(RunEnd::ConnectionUnusable),
+            Some(RunEnd::TimedOut),
             Some(RunEnd::BudgetSpent),
             Some(authored(failed)),
         ]
@@ -4927,5 +4940,205 @@ mod run_queue {
         let calls = world.tick().await;
 
         assert_eq!(calls.started_one().ticket, ticket(1));
+    }
+}
+
+mod quotas {
+    use std::num::NonZeroU32;
+
+    use super::*;
+
+    /// A run going in another workspace, which counts in the quota of `holder`.
+    fn elsewhere(run: &str, holder: Uuid) -> FiledRun {
+        FiledRun {
+            workspace: Uuid::from_u128(0x5f),
+            quota_holder: holder,
+            ticket: TicketId {
+                repo: RepoRef::new("github.com", "acme/elsewhere"),
+                issue: IssueNumber(1),
+            },
+            ..going(&RunId(run.into()), &[])
+        }
+    }
+
+    /// A ticket ready to be checked, under an instance that lets each user have `limit` runs.
+    fn ready_under(limit: u32) -> World {
+        let mut world = World::new().with(observed(1, TicketState::Ready));
+        world.config.quotas.concurrent_runs = limit.try_into().unwrap();
+        world
+    }
+
+    #[tokio::test]
+    async fn waits_while_another_workspace_of_the_same_creator_uses_the_quota_up() {
+        let mut world = ready_under(1);
+        world.asked = vec![elsewhere("b1", creator())];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started, []);
+        assert_eq!(calls.needs_human(), None);
+    }
+
+    #[tokio::test]
+    async fn starts_a_run_whatever_the_workspaces_of_another_user_run() {
+        let mut world = ready_under(1);
+        world.asked = vec![elsewhere("b1", Uuid::from_u128(0xc2))];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn counts_no_run_that_ended() {
+        let mut world = ready_under(1);
+        world.asked = vec![over(elsewhere("b1", creator()), None)];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn counts_a_run_no_runner_has_claimed() {
+        let mut world = ready_under(1);
+        world.asked = vec![FiledRun {
+            started_at: None,
+            ..elsewhere("b1", creator())
+        }];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started, []);
+    }
+
+    #[tokio::test]
+    async fn lets_the_creators_exception_win_over_the_instance() {
+        for (instance, exception, started) in [(1, 2, 1), (10, 1, 0)] {
+            let mut world = ready_under(instance);
+            world.workspace().quota.concurrent_runs = NonZeroU32::new(exception);
+            world.asked = vec![elsewhere("b1", creator())];
+
+            let calls = world.tick().await;
+
+            assert_eq!(calls.started.len(), started, "{exception} over {instance}");
+        }
+    }
+
+    #[tokio::test]
+    async fn counts_the_runs_started_in_the_same_pass() {
+        let world = ready_under(2)
+            .with(observed(2, TicketState::Ready))
+            .with(observed(3, TicketState::Ready));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn counts_the_reviews_started_in_the_same_pass() {
+        let review = |issue| {
+            with_pull_request(
+                observed(issue, TicketState::Review),
+                pull_request(CiStatus::Green),
+            )
+        };
+        let mut world = World::new().with(review(1)).with(review(2));
+        world.config.quotas.concurrent_runs = NonZeroU32::MIN;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().role, Role::Reviewer);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_queued_ticket_in_the_queue_over_the_quota() {
+        let mut world = World::new().with(observed(1, TicketState::Queued));
+        world.config.quotas.concurrent_runs = NonZeroU32::MIN;
+        world.asked = vec![elsewhere("b1", creator())];
+
+        let calls = world.tick().await;
+
+        assert_eq!((calls.labels, calls.started), (vec![], vec![]));
+    }
+
+    /// Run `a1` of a ticket in `running`, over after it was asked to stop for its time.
+    fn stopped_past_its_time(end: Option<RunEnd>) -> World {
+        let mut world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs([run("a1", Role::Author, 1, end)]);
+        let ended = over(going(&RunId("a1".into()), &world.manifests), None);
+        world.asked = vec![FiledRun {
+            stopping: Some(Stopping::TimedOut),
+            ..ended
+        }];
+        world
+    }
+
+    #[tokio::test]
+    async fn records_that_a_run_it_stopped_went_past_its_time() {
+        for end in [Some(RunEnd::Cancelled), None] {
+            let world = stopped_past_its_time(end.clone());
+
+            let calls = world.tick().await;
+
+            let ends: Vec<_> = calls.ended().iter().map(|e| e.end.as_str()).collect();
+            assert_eq!(ends, ["timed_out"], "{end:?}");
+            assert!(calls.saved[0].ended_at.is_some(), "{end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_the_outcome_of_a_run_that_finished_as_it_was_stopped() {
+        let world = stopped_past_its_time(Some(authored(AuthorOutcome::NothingToDo {
+            reason: "already there".into(),
+        })));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.saved, []);
+        assert_eq!(calls.ended()[0].end, "finished");
+    }
+
+    #[tokio::test]
+    async fn leaves_the_ticket_while_the_time_out_cannot_be_recorded() {
+        let mut world = stopped_past_its_time(Some(RunEnd::Cancelled));
+        world.manifests_unwritable = true;
+
+        let calls = world.tick().await;
+
+        assert_eq!((calls.started, calls.forgotten), (vec![], vec![]));
+    }
+
+    #[tokio::test]
+    async fn tells_the_author_why_its_last_run_was_stopped() {
+        let world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs([run("a1", Role::Author, 1, RunEnd::TimedOut)]);
+
+        let calls = world.tick().await;
+
+        let input = format!("{:?}", calls.started_one().input);
+        assert!(input.contains("longest a run may last"), "{input}");
+    }
+
+    #[tokio::test]
+    async fn hands_over_a_ticket_whose_runs_keep_going_past_their_time() {
+        for (state, role) in [
+            (TicketState::SpecCheck, Role::SpecCheck),
+            (TicketState::Running, Role::Author),
+            (TicketState::Review, Role::Reviewer),
+        ] {
+            let ids = ["t1", "t2", "t3"];
+            let runs = ids.map(|id| run(id, role, 30, RunEnd::TimedOut));
+            let ticket = with_pull_request(observed(1, state), pull_request(CiStatus::Green));
+            let world = World::new().with(ticket).runs(runs);
+
+            let calls = world.tick().await;
+
+            assert_eq!(calls.label(), Some(TicketState::NeedsHuman), "{state}");
+            assert_eq!(calls.started, [], "{state}");
+        }
     }
 }

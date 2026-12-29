@@ -130,6 +130,18 @@ passes that start before a tick on a snapshot ends, or less than two seconds aft
 unless a tick or those two seconds outlast `timing.poll_interval`. A tick on no snapshot moves no
 ticket, so it leaves no pass out.
 
+## Quotas count for whoever created the workspace
+
+Any account may create workspaces, so a quota for each workspace would be no limit: another
+workspace would bring another quota. The one who created it is the one fact about a workspace its
+members cannot change. The price is that a workspace's owners may be held back by another workspace
+they do not see, when both have the same creator.
+
+The runs are counted from the database's rows rather than in the scheduler's memory, so that neither
+a restart nor another scheduler taking over forgets one. The runner does not time its runs: a run's time
+would then be fixed when it starts, and a runner cut off from the database could not be told of an
+exception.
+
 ## Pullers share the workspaces, schedulers take turns
 
 A second puller is worth having for the time a pass takes and for the day the first one dies, so

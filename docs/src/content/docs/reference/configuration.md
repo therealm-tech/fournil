@@ -341,6 +341,25 @@ close_unanswered_after = "14d"
 stuck_after = "7d"
 ```
 
+## `[quotas]`
+
+What each user may use, over all the workspaces they created together. An instance admin sets
+[exceptions](/operate/accounts/#quotas) in the web UI.
+
+| Key | Type | Default | Applies to | Description |
+| --- | --- | --- | --- | --- |
+| `quotas.concurrent_runs` | integer | `10` | `standalone`, `scheduler`, `ui` | The most runs at once, whatever their role, 1 or more. A ticket past it waits. |
+| `quotas.run_duration` | duration | `4h` | `standalone`, `scheduler`, `ui` | The longest a run may last, in whole minutes, from `1m` to `365d`. A run past it is stopped, and ends as `timed_out`. |
+
+```toml
+[quotas]
+concurrent_runs = 10
+run_duration = "4h"
+```
+
+`fournil ui` only shows them: give it the scheduler's values. A run also ends at the
+[`deadline`](#runnerkubernetes) of its pod or container, when that is shorter.
+
 ## `[auth]`
 
 Who signs in to the web UI, and how. See [Accounts and sign-in](/operate/accounts/) and

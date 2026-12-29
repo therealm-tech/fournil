@@ -309,7 +309,10 @@ where
                     .await
             }
             RunStatus::Ended(
-                end @ (RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent),
+                end @ (RunEnd::Crashed { .. }
+                | RunEnd::Cancelled
+                | RunEnd::TimedOut
+                | RunEnd::BudgetSpent),
             ) if history.failures_in_a_row(Role::SpecCheck) >= tick.plan().attempts.get() => {
                 warn!(ticket = %ticket.issue.ticket, run = %run.run, ?end, "the spec check keeps ending without an outcome");
                 self.needs_human(
@@ -327,6 +330,7 @@ where
                 RunEnd::Crashed { .. }
                 | RunEnd::Cancelled
                 | RunEnd::ConnectionUnusable
+                | RunEnd::TimedOut
                 | RunEnd::BudgetSpent,
             ) => {
                 let request = Request::fresh(Role::SpecCheck, ticket);
@@ -688,6 +692,10 @@ where
             RunStatus::Ended(RunEnd::Crashed { reason }) => {
                 self.retry(tick, ticket, history, reason.clone()).await
             }
+            RunStatus::Ended(RunEnd::TimedOut) => {
+                let reason = "the previous run went past the longest a run may last".into();
+                self.retry(tick, ticket, history, reason).await
+            }
             RunStatus::Ended(RunEnd::Finished {
                 outcome: Outcome::Author(outcome),
             }) => self.authored(tick, ticket, history, run, outcome).await,
@@ -1009,7 +1017,10 @@ where
                 .await
             }
             RunStatus::Ended(
-                end @ (RunEnd::Crashed { .. } | RunEnd::Cancelled | RunEnd::BudgetSpent),
+                end @ (RunEnd::Crashed { .. }
+                | RunEnd::Cancelled
+                | RunEnd::TimedOut
+                | RunEnd::BudgetSpent),
             ) if history.failures_in_a_row(Role::Reviewer) >= tick.plan().attempts.get() => {
                 warn!(ticket = %ticket.issue.ticket, run = %run.run, ?end, "the review keeps ending without a verdict");
                 self.needs_human(
@@ -1027,6 +1038,7 @@ where
                 RunEnd::Crashed { .. }
                 | RunEnd::Cancelled
                 | RunEnd::ConnectionUnusable
+                | RunEnd::TimedOut
                 | RunEnd::BudgetSpent,
             ) => self.start_review(tick, ticket, history, pull_request).await,
             RunStatus::Ended(RunEnd::Finished {
@@ -1114,6 +1126,7 @@ where
             budget_id: charge.budget,
             title: Some(ticket.issue.title.clone()),
         };
+        tick.count_run();
         self.ports
             .runs
             .start(&spec, &started, &tick.snapshot.cause)
@@ -1721,6 +1734,7 @@ where
             budget_id: charge.budget,
             title: Some(ticket.issue.title.clone()),
         };
+        tick.count_run();
         self.ports
             .runs
             .start(&spec, &started, &tick.snapshot.cause)

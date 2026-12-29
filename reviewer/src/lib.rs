@@ -79,6 +79,9 @@ pub fn review(manifest: &Manifest) -> Review {
         Some(RunEnd::ConnectionUnusable) => Review::NoVerdict {
             reason: "the workspace no longer reached the repository".into(),
         },
+        Some(RunEnd::TimedOut) => Review::NoVerdict {
+            reason: "the run went past the longest a run may last".into(),
+        },
         Some(RunEnd::Crashed { reason }) => Review::NoVerdict {
             reason: reason.clone(),
         },

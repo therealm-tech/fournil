@@ -150,6 +150,8 @@ struct Tick<'s> {
     models: BTreeMap<(Uuid, Uuid, String), Result<RunModel, Unavailable>>,
     /// The tickets of each repository in `running`, which the concurrency limit counts.
     running: BTreeMap<RepoRef, u32>,
+    /// The runs going or asked for in the quota of each holder, whichever workspace and role.
+    counted: BTreeMap<Uuid, u32>,
     /// The repositories the agents of each workspace read, `None` for one that could not be.
     mirrors: BTreeMap<(Uuid, RepoRef), Option<MirrorSpec>>,
     /// What the step of the ticket being advanced asked of the publisher.
@@ -161,6 +163,10 @@ struct Tick<'s> {
 impl<'s> Tick<'s> {
     fn new(snapshot: &'s Snapshot, directory: &'s Directory, filed: &[FiledRun]) -> Self {
         let going = || filed.iter().filter(|filed| !filed.ended);
+        let mut counted = BTreeMap::new();
+        for filed in going() {
+            *counted.entry(filed.quota_holder).or_default() += 1;
+        }
         Self {
             snapshot,
             directory,
@@ -178,6 +184,7 @@ impl<'s> Tick<'s> {
             today: None,
             models: BTreeMap::new(),
             running: BTreeMap::new(),
+            counted,
             mirrors: BTreeMap::new(),
             asked: Vec::new(),
             waited: Duration::ZERO,
@@ -186,6 +193,13 @@ impl<'s> Tick<'s> {
 
     fn plan(&self) -> Plan<'s> {
         self.plan.expect("a ticket is advanced under its plan")
+    }
+
+    /// Counts the run about to be asked for in its workspace's quota: before the call, whose
+    /// failure may come after the run was filed.
+    fn count_run(&mut self) {
+        let holder = self.plan().workspace.quota.holder;
+        *self.counted.entry(holder).or_default() += 1;
     }
 
     fn managed(&self, repo: &RepoRef) -> &'s Managed {
@@ -227,14 +241,25 @@ fn running(tickets: &[&TicketObservation], filed: &[FiledRun]) -> BTreeMap<RepoR
     running
 }
 
+/// Whether the run of `manifest`, asked to stop, ended as `end` rather than on its own. One past
+/// its time whose runner died meanwhile leaves no end, and would be resumed for free without one.
+fn stopped_as(manifest: &Manifest, end: &RunEnd) -> bool {
+    match &manifest.end {
+        Some(RunEnd::Cancelled) => true,
+        None => *end == RunEnd::TimedOut,
+        Some(_) => false,
+    }
+}
+
 /// Why a run cannot start now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NoRun {
     /// The budget's amount per ticket is spent, or a run of the ticket has no price to count in
     /// it: the ticket needs a human.
     Ticket,
-    /// Another run of the ticket is going, no runner takes any, the budget's day is spent, or no
-    /// connection reaches the repository: the ticket waits.
+    /// Another run of the ticket is going, no runner takes any, the quota of the workspace's
+    /// creator is used up, the budget's day is spent, or no connection reaches the repository: the
+    /// ticket waits.
     Wait,
     /// The workspace cannot give the run its model: the ticket needs a human, told why.
     Model(Trigger, String),
@@ -504,8 +529,8 @@ where
 
     /// Reports how each run that is over ended, even one whose ticket is no longer tracked, then
     /// forgets it. One whose start is not logged, or whose usage or manifest cannot be read, waits for the next tick.
-    /// Returns the `unsettled` tickets, with those whose run lost its connection and could not be
-    /// recorded so: it would count as an attempt.
+    /// Returns the `unsettled` tickets, with those whose run lost its connection or went past its
+    /// time and could not be recorded so: the first would count as an attempt, the second as none.
     async fn close_runs(
         &mut self,
         tick: &Tick<'_>,
@@ -515,12 +540,16 @@ where
     ) -> BTreeSet<TicketId> {
         for filed in filed.iter().filter(|filed| filed.ended) {
             let run = &filed.run;
-            let lost = filed.stopping == Some(Stopping::ConnectionLost);
+            let stopped = match filed.stopping {
+                Some(Stopping::ConnectionLost) => Some(RunEnd::ConnectionUnusable),
+                Some(Stopping::TimedOut) => Some(RunEnd::TimedOut),
+                Some(Stopping::Cancelled) | None => None,
+            };
             if unsettled.contains(&filed.ticket) {
                 continue;
             }
             if unlogged.contains(run) {
-                if lost {
+                if stopped.is_some() {
                     unsettled.insert(filed.ticket.clone());
                 }
                 continue;
@@ -530,10 +559,11 @@ where
             }
             match self.ports.artifacts.manifest(run).await {
                 Ok(Some(mut manifest)) => {
-                    if lost && manifest.end == Some(RunEnd::Cancelled) {
-                        manifest.end = Some(RunEnd::ConnectionUnusable);
+                    if let Some(end) = stopped.as_ref().filter(|end| stopped_as(&manifest, end)) {
+                        manifest.end = Some(end.clone());
+                        manifest.ended_at = manifest.ended_at.or(Some(tick.now));
                         if let Err(error) = self.ports.artifacts.save_manifest(&manifest).await {
-                            warn!(%run, %error, "cannot record that the run lost its connection");
+                            warn!(%run, ?end, %error, "cannot record why the run was stopped");
                             unsettled.insert(filed.ticket.clone());
                             continue;
                         }
@@ -547,7 +577,7 @@ where
                 Ok(None) => {}
                 Err(error) => {
                     warn!(%run, %error, "cannot read the run's manifest");
-                    if lost {
+                    if stopped.is_some() {
                         unsettled.insert(filed.ticket.clone());
                     }
                     continue;
@@ -785,6 +815,16 @@ where
             return Ok(Err(NoRun::Wait));
         }
         let plan = tick.plan();
+        let quota = plan.workspace.quota;
+        let limit = quota
+            .concurrent_runs
+            .unwrap_or(self.config.quotas.concurrent_runs)
+            .get();
+        let counted = tick.counted.get(&quota.holder).copied().unwrap_or_default();
+        if counted >= limit {
+            debug!(workspace = %plan.workspace.id, holder = %quota.holder, counted, limit, ?role, "the quota's runs are all going, the ticket waits");
+            return Ok(Err(NoRun::Wait));
+        }
         let mut left = None;
         let mut shared = None;
         if let Some(per_ticket) = plan.per_ticket() {

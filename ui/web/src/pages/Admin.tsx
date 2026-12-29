@@ -9,6 +9,7 @@ import {
 } from "../api/accounts";
 import { useSession } from "../api/queries";
 import type { SessionResponse, UserResponse } from "../api/types";
+import { Quotas } from "../components/Quotas";
 import { Shown } from "../components/Shown";
 import { Empty, Failure, Loaded } from "../components/states";
 import { date } from "../format";
@@ -187,6 +188,7 @@ export function Admin() {
           data.user?.instanceRole ? (
             <>
               <Accounts session={data} me={data.user} />
+              <Quotas />
               <Invitations />
             </>
           ) : (

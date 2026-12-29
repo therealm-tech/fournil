@@ -411,6 +411,8 @@ pub enum RunEnd {
     Cancelled,
     /// It was stopped because its workspace no longer reached the ticket's repository.
     ConnectionUnusable,
+    /// It was stopped for going past the longest its quota lets a run last.
+    TimedOut,
     /// The engine stopped with no outcome.
     Crashed {
         reason: String,

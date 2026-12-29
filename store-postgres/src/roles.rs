@@ -43,6 +43,7 @@ const UI: &[Grant] = &[
         "counted_attempts",
         "SELECT, INSERT, DELETE, UPDATE (expires_at)",
     ),
+    grant("quota_exceptions", READ_WRITE),
     grant("workspaces", READ_WRITE),
     grant("workspace_slugs", "SELECT, INSERT, UPDATE"),
     grant("workspace_members", READ_WRITE),
@@ -95,6 +96,7 @@ const UI: &[Grant] = &[
 /// its publisher keep there what each run left.
 const SCHEDULER: &[Grant] = &[
     SCHEMA_VERSION,
+    grant("quota_exceptions", "SELECT"),
     grant("workspaces", "SELECT"),
     grant("projects", "SELECT"),
     grant("project_repositories", "SELECT"),
@@ -138,7 +140,8 @@ const SCHEDULER: &[Grant] = &[
     grant(
         "runs",
         "SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, \
-         renewed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure)",
+         renewed_at, started_at, announced_at, cancel_asked_at, connection_lost, timed_out, ended_at, \
+         failure)",
     ),
     // Neither `seq` nor `id`: a writer can neither choose its place nor rewrite the past.
     grant("event_log", "SELECT, INSERT (cloudevent)"),

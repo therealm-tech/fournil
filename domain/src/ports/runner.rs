@@ -64,6 +64,8 @@ pub enum Stopping {
     Cancelled,
     /// With [`Runs::disconnect`].
     ConnectionLost,
+    /// For going past the longest its quota lets a run last.
+    TimedOut,
 }
 
 /// A run the scheduler asked for, until it forgets it.
@@ -71,6 +73,8 @@ pub enum Stopping {
 pub struct FiledRun {
     pub run: RunId,
     pub workspace: Uuid,
+    /// Whose quota it counts in, whatever became of its workspace since.
+    pub quota_holder: Uuid,
     pub ticket: TicketId,
     pub filed_at: jiff::Timestamp,
     /// What the event log is to hold once the run has started, in the chain it was asked in. None

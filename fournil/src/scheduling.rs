@@ -6,6 +6,7 @@
 mod tests;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use broker::RunAccesses;
 use domain::config::{Component, OperatorConfig};
@@ -299,6 +300,7 @@ impl Scheduling {
             shutdown,
             lock.lease(),
             async || {
+                time_out(&asked, config.quotas.run_duration).await;
                 end_abandoned(&asked).await;
                 purger.purge(jiff::Timestamp::now()).await;
                 watch.watch(jiff::Timestamp::now()).await;
@@ -324,6 +326,18 @@ impl Scheduling {
         }
         notifier.finish().await;
         Ok(())
+    }
+}
+
+/// Stops the runs past the longest their quota lets them last, `default` without an exception.
+async fn time_out(asked: &SealedRuns, default: Duration) {
+    match asked.time_out(default).await {
+        Ok(stopped) => {
+            for run in stopped {
+                info!(%run, "the run went past the longest it may last, stopping it");
+            }
+        }
+        Err(error) => warn!(%error, "cannot stop the runs past their time"),
     }
 }
 

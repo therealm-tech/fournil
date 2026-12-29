@@ -299,6 +299,7 @@ fn hands_back_the_requested_changes_with_their_location() {
             line: Some(3),
             body: "Name the flag `--format`.".into(),
         }],
+        stopped: None,
     });
 
     let invocation = engine().invocation(&spec(Role::Author, input), &dirs());
@@ -309,6 +310,24 @@ fn hands_back_the_requested_changes_with_their_location() {
             .unwrap()
             .contains("- `src/cli.rs:3`: Name the flag `--format`.")
     );
+}
+
+#[test]
+fn says_why_the_run_asked_for_the_changes_before_stopped() {
+    let input = RunInput::FollowUp(Feedback::ChangesRequested {
+        comments: vec![ReviewComment {
+            path: None,
+            line: None,
+            body: "Round the total.".into(),
+        }],
+        stopped: Some("the engine crashed".into()),
+    });
+
+    let invocation = engine().invocation(&spec(Role::Author, input), &dirs());
+
+    let stdin = invocation.stdin.unwrap();
+    assert!(stdin.contains("Your previous attempt stopped: the engine crashed"));
+    assert!(stdin.contains("- Round the total."));
 }
 
 #[test]
@@ -325,6 +344,7 @@ fn starts_over_with_the_ticket_the_questions_and_what_sends_it_back() {
                 line: None,
                 body: "Round the total.".into(),
             }],
+            stopped: None,
         },
     };
 

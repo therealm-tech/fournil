@@ -2748,7 +2748,8 @@ mod ci {
         assert_eq!(
             calls.started_one().input,
             RunInput::FollowUp(Feedback::ChangesRequested {
-                comments: vec![remark]
+                comments: vec![remark],
+                stopped: None,
             })
         );
     }
@@ -2953,7 +2954,10 @@ mod review {
         assert_eq!(calls.label(), Some(TicketState::Running));
         assert_eq!(
             calls.started_one().input,
-            RunInput::FollowUp(Feedback::ChangesRequested { comments })
+            RunInput::FollowUp(Feedback::ChangesRequested {
+                comments,
+                stopped: None,
+            })
         );
     }
 
@@ -4406,7 +4410,8 @@ mod run_queue {
         assert_eq!(
             spec.input,
             RunInput::FollowUp(Feedback::ChangesRequested {
-                comments: vec![remark("Missing tests.")]
+                comments: vec![remark("Missing tests.")],
+                stopped: None,
             })
         );
     }
@@ -4451,7 +4456,8 @@ mod run_queue {
         assert_eq!(
             calls.started_one().input,
             RunInput::FollowUp(Feedback::ChangesRequested {
-                comments: vec![remark("Missing tests."), remark("Use a decimal.")]
+                comments: vec![remark("Missing tests."), remark("Use a decimal.")],
+                stopped: None,
             })
         );
     }
@@ -4494,6 +4500,142 @@ mod run_queue {
         let world = sent_back_for_nothing(done_run("a1", 1));
 
         let calls = world.tick_under(dollars(1.0)).await;
+
+        assert_eq!(calls.started.len(), 0);
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
+    /// Every way an author run ends without an answer to what it was asked.
+    fn stops() -> [Option<RunEnd>; 6] {
+        let failed = AuthorOutcome::Failed {
+            reason: "tests fail".into(),
+        };
+        [
+            None,
+            Some(RunEnd::Crashed {
+                reason: "cannot start the engine".into(),
+            }),
+            Some(RunEnd::Cancelled),
+            Some(RunEnd::ConnectionUnusable),
+            Some(RunEnd::BudgetSpent),
+            Some(authored(failed)),
+        ]
+    }
+
+    fn requested_of(calls: &Calls) -> (Vec<&str>, Option<&str>) {
+        match &calls.started_one().input {
+            RunInput::FollowUp(Feedback::ChangesRequested { comments, stopped })
+            | RunInput::Restart {
+                feedback: Feedback::ChangesRequested { comments, stopped },
+                ..
+            } => (
+                comments.iter().map(|c| c.body.as_str()).collect(),
+                stopped.as_deref(),
+            ),
+            other => panic!("no changes requested: {other:?}"),
+        }
+    }
+
+    /// A ticket with an open pull request on which a person requested changes at minute 12.
+    fn requested_by_a_person(runs: impl IntoIterator<Item = Manifest>) -> World {
+        let mut pr = pull_request(CiStatus::Green);
+        pr.change_requests = vec![change_request(12, vec![remark("Use a decimal.")])];
+        let mut world = World::new()
+            .with(observed(1, TicketState::Running))
+            .runs(runs);
+        world.open_pull_request = Some(pr);
+        world
+    }
+
+    #[tokio::test]
+    async fn gives_the_changes_of_a_review_again_however_the_author_stopped() {
+        for end in stops() {
+            let world = sent_back_for_nothing(done_run("a1", 1)).runs([run(
+                "a2",
+                Role::Author,
+                20,
+                end.clone(),
+            )]);
+
+            let calls = world.tick().await;
+
+            let (comments, stopped) = requested_of(&calls);
+            assert_eq!(comments, ["Missing tests."], "{end:?}");
+            assert!(stopped.is_some(), "{end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gives_the_changes_a_person_requested_again_however_the_author_stopped() {
+        for end in stops() {
+            let world = requested_by_a_person([
+                done_run("a1", 1),
+                run("a2", Role::Author, 20, end.clone()),
+            ]);
+
+            let calls = world.tick().await;
+
+            assert_eq!(requested_of(&calls).0, ["Use a decimal."], "{end:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn gives_the_changes_of_a_review_again_after_several_stops() {
+        let crashed = || RunEnd::Crashed {
+            reason: "cannot start the engine".into(),
+        };
+        let world = sent_back_for_nothing(done_run("a1", 1)).runs([
+            run("a2", Role::Author, 20, crashed()),
+            run("a3", Role::Author, 30, RunEnd::Cancelled),
+        ]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(requested_of(&calls).0, ["Missing tests."]);
+    }
+
+    #[tokio::test]
+    async fn gives_no_change_again_that_an_author_answered() {
+        let world = requested_by_a_person([
+            done_run("a1", 1),
+            done_run("a2", 20),
+            run("a3", Role::Author, 30, RunEnd::Cancelled),
+        ]);
+
+        let calls = world.tick().await;
+
+        assert!(matches!(
+            calls.started_one().input,
+            RunInput::FollowUp(Feedback::Retry { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn starts_over_with_the_changes_of_a_review_when_the_stopped_run_left_no_session() {
+        let mut stopped = run("a2", Role::Author, 20, RunEnd::Cancelled);
+        stopped.session = None;
+        let world = sent_back_for_nothing(done_run("a1", 1)).runs([stopped]);
+
+        let calls = world.tick().await;
+
+        assert!(matches!(
+            calls.started_one().input,
+            RunInput::Restart { .. }
+        ));
+        assert_eq!(requested_of(&calls), (vec!["Missing tests."], None));
+    }
+
+    #[tokio::test]
+    async fn needs_a_human_once_the_stopped_authors_of_a_review_spent_the_attempts() {
+        let crashed = || RunEnd::Crashed {
+            reason: "cannot start the engine".into(),
+        };
+        let world = sent_back_for_nothing(done_run("a1", 1)).runs([
+            run("a2", Role::Author, 20, crashed()),
+            run("a3", Role::Author, 30, crashed()),
+        ]);
+
+        let calls = world.tick().await;
 
         assert_eq!(calls.started.len(), 0);
         assert_eq!(calls.label(), Some(TicketState::NeedsHuman));

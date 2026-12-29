@@ -101,13 +101,13 @@ impl<'a> History<'a> {
             .and_then(|m| m.session.as_ref())
     }
 
-    /// The latest run of `role`, when the workspace made it and its session may not be continued
-    /// because it could read what the next one may not.
+    /// The latest run of `role`, when the workspace made it and it leaves no session to continue:
+    /// it recorded none, or it could read what the next one may not.
     #[must_use]
-    pub fn out_of_reach(&self, role: Role) -> Option<&'a Manifest> {
+    pub fn without_session(&self, role: Role) -> Option<&'a Manifest> {
         self.last_of(role)
             .filter(|m| self.own.iter().any(|own| own.run == m.run))
-            .filter(|m| !self.reach.covers(m))
+            .filter(|m| m.session.is_none() || !self.reach.covers(m))
     }
 
     #[must_use]
@@ -150,14 +150,33 @@ impl<'a> History<'a> {
         }
     }
 
-    /// What the latest review asked of the author, when no author run started since.
+    /// The latest author run that ended with an answer to what it was asked: neither stopped
+    /// before its end, nor `failed`.
+    #[must_use]
+    pub fn answered(&self) -> Option<&'a Manifest> {
+        self.runs
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::Author && answers(m.end.as_ref()))
+            .copied()
+    }
+
+    /// What the latest review asked of the author, when no author run answered it since.
     #[must_use]
     pub fn unanswered_review(&self) -> Option<&'a [ReviewComment]> {
+        self.requests_since(self.answered())
+    }
+
+    /// What the latest review asked of the author, when no author run started since.
+    #[must_use]
+    pub fn unstarted_review(&self) -> Option<&'a [ReviewComment]> {
+        self.requests_since(self.last_of(Role::Author))
+    }
+
+    /// What the latest review asked of the author, unless `author` started after it.
+    fn requests_since(&self, author: Option<&Manifest>) -> Option<&'a [ReviewComment]> {
         let review = self.last_of(Role::Reviewer)?;
-        if self
-            .last_of(Role::Author)
-            .is_some_and(|author| author.started_at > review.started_at)
-        {
+        if author.is_some_and(|author| author.started_at > review.started_at) {
             return None;
         }
         match &review.end {
@@ -243,6 +262,15 @@ fn made_in(run: &Manifest, stay: Stay) -> bool {
         Some(charge) => charge.workspace == stay.workspace,
         None => run.started_at >= stay.since,
     }
+}
+
+fn answers(end: Option<&RunEnd>) -> bool {
+    matches!(
+        end,
+        Some(RunEnd::Finished {
+            outcome: Outcome::Author(outcome),
+        }) if !matches!(outcome, AuthorOutcome::Failed { .. })
+    )
 }
 
 fn ends_an_attempt(end: Option<&RunEnd>) -> bool {

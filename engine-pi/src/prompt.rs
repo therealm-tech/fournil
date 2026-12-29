@@ -230,8 +230,15 @@ fn feedback_text(feedback: &Feedback, spec: &RunSpec) -> String {
             }
             text
         }
-        Feedback::ChangesRequested { comments } => {
-            let mut text = String::from("Changes were requested on your change. Make them.\n\n");
+        Feedback::ChangesRequested { comments, stopped } => {
+            let mut text = String::new();
+            if let Some(reason) = stopped {
+                let _ = write!(
+                    text,
+                    "Your previous attempt stopped: {reason}\n\nThe changes below may be made in part.\n\n"
+                );
+            }
+            text.push_str("Changes were requested on your change. Make them.\n\n");
             for comment in comments {
                 let _ = writeln!(text, "- {}{}", location(comment), comment.body);
             }

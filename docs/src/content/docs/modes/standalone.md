@@ -55,9 +55,11 @@ every key of `[runner.local]`.
 `fournil standalone` and its PostgreSQL with Docker Compose, on any machine Docker runs on, macOS
 included. It draws the key pair itself. The super admin's password, 12 characters or more, comes from
 `FOURNIL_SUPER_ADMIN_PASSWORD`, exported or written in `deploy/local/.env`, which git ignores; the
-stack does not start without it. From a clone of the repository:
+stack does not start without it. A run can read it, so draw one used nowhere else. From a clone of the
+repository:
 
 ```sh
+echo "FOURNIL_SUPER_ADMIN_PASSWORD=$(openssl rand -base64 18)" > deploy/local/.env
 docker compose --file deploy/local/docker-compose.yaml up --build --detach
 ```
 

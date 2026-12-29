@@ -71,6 +71,7 @@ services:
         mkdir -p /var/lib/fournil/secrets
         cd /var/lib/fournil/secrets
         [ -f model-credentials.pem ] || fournil key-pair --private-key-file model-credentials.pem --public-key-file model-credentials.pub
+        rm -f super-admin-password
     restart: "no"
 
   migrate:
@@ -106,7 +107,7 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-# Compose refuses to start without it: put it in deploy/local/.env, or export it.
+# Put it in deploy/local/.env, or export it: Compose refuses to start without it, and fournil with it empty.
 secrets:
   super-admin-password:
     environment: FOURNIL_SUPER_ADMIN_PASSWORD

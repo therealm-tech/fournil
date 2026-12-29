@@ -24,6 +24,7 @@ function withTwinOnGitLab(): FakeData {
       sensitivePaths: [],
       priorityLabels: [],
       allowedPaths: [],
+      tooling: { kind: "default" },
     },
   });
   data.holders["gitlab.acme.example:acme/web"] = ACME;

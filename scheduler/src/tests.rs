@@ -36,6 +36,7 @@ use domain::ticket::{
     Access, Account, Comment, DependencyStatus, Edit, Issue, IssueNumber, ProfileLabel,
     TicketDraft, TicketId, TicketState,
 };
+use domain::tools::Tooling;
 use domain::workspace::{
     Defaults, Directory, Managed, ModelChoice, Profile, Quota, Stay, Workspace,
 };
@@ -2113,6 +2114,16 @@ mod blocked {
 
 mod queued {
     use super::*;
+
+    #[tokio::test]
+    async fn starts_the_author_with_the_tooling_of_its_repository() {
+        let mut world = World::new().with(observed(1, TicketState::Queued));
+        world.settings(&shop()).tooling = Tooling::None;
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().tooling, Tooling::None);
+    }
 
     #[tokio::test]
     async fn lets_the_author_reach_the_channel_of_its_project() {

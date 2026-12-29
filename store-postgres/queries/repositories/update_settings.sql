@@ -5,7 +5,9 @@ SET
     allowed_authors = $6,
     sensitive_paths = $7,
     priority_labels = $8,
-    allowed_paths = $9
+    allowed_paths = $9,
+    tooling = $10,
+    tools_image = $11
 WHERE
     workspace_id = $1
     AND forge = $2

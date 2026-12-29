@@ -16,6 +16,7 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::IssueNumber;
+use domain::tools::Tooling;
 use sqlx::PgPool;
 use store_postgres::artifacts::PgArtifactStore;
 use store_postgres::testing::as_component;
@@ -292,6 +293,7 @@ impl Fixture {
             }),
             broker_projects: vec![],
             broker: None,
+            tooling: Tooling::Default,
         }
     }
 
@@ -1435,6 +1437,23 @@ async fn gives_the_engine_no_variable_the_repository_declares(pool: PgPool) {
     let env = fx.read_out("r1", "env");
     assert_eq!(of_mise(&env), [] as [&str; 0]);
     assert!(!env.contains("BASH_ENV="), "{env}");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn prepares_nothing_for_a_repository_without_tooling(pool: PgPool) {
+    let fx = Fixture::with_files(&pool, &[MISE_ENV]).await;
+    let config = with_mise(fx.config(), fx.dir.path(), "exit 0");
+    let runner = fx.runner_with(
+        config,
+        "echo \"$TOOLS_SHELL\" > \"$OUT/shell\"; echo needs_input",
+    );
+    let mut spec = fx.spec("r1");
+    spec.tooling = Tooling::None;
+
+    run_to_end(&runner, &fx.artifacts, spec).await;
+
+    assert!(!fx.dir.path().join("mise.log").exists());
+    assert_eq!(fx.read_out("r1", "shell"), "");
 }
 
 /// The variables of `env` that come from mise.

@@ -158,6 +158,7 @@ function repository(name: string, concurrency: number, activeRuns: number): Repo
       sensitivePaths: [],
       priorityLabels: [],
       allowedPaths: [],
+      tooling: { kind: "default" },
     },
   };
 }

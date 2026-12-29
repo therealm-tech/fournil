@@ -13,9 +13,11 @@ use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
+use domain::config::AllowedHosts;
 use domain::ports::PortError;
 use domain::ports::engine::Invocation;
 use domain::run::RunDirs;
+use domain::tools::Tooling;
 use runner_local::Git;
 use runner_local::host::{Layout, PrepareError, RunEnv};
 use tracing::{debug, info};
@@ -35,7 +37,7 @@ pub fn dirs(layout: &Layout) -> RunDirs {
             .mirrors
             .as_ref()
             .map_or_else(Default::default, |_| paths::MIRRORS.into()),
-        shell: layout.tools.then(|| paths::RELAY.into()),
+        shell: layout.tools.as_ref().map(|_| paths::RELAY.into()),
     }
 }
 
@@ -50,17 +52,20 @@ pub struct Variables {
 
 /// The variables of the run's containers: in each, its home, then the runner's own; in the
 /// engine's, then the invocation's, then its credentials.
-fn variables(env: RunEnv, invocation: &Invocation, tools: bool) -> Variables {
+fn variables(env: RunEnv, invocation: &Invocation, tools: Option<&Tooling>) -> Variables {
     let set = |name: &str, value: &str| (name.to_owned(), value.to_owned());
     let secrets = invocation.secret_env.iter();
     let engine = std::iter::once(set("HOME", paths::ENGINE_HOME))
         .chain(env.engine)
         .chain(invocation.env.iter().cloned())
-        .chain(tools.then(|| set(SOCKET, paths::SOCKET)))
+        .chain(tools.map(|_| set(SOCKET, paths::SOCKET)))
         .chain(secrets.map(|(name, value)| (name.clone(), value.expose().to_owned())))
         .collect();
-    let tools = tools.then(|| {
+    let tools = tools.map(|tooling| {
+        // What the image has bash read first is what gives the commands the repository's tools.
+        let unprepared = (*tooling == Tooling::None).then(|| set("BASH_ENV", ""));
         std::iter::once(set("HOME", paths::HOME))
+            .chain(unprepared)
             .chain(env.commands)
             .collect()
     });
@@ -155,14 +160,15 @@ where
     let size = pack(layout, stdin, &archive)
         .await
         .map_err(|e| unprepared(e.into()))?;
-    let variables = variables(env, &invocation, layout.tools);
+    let variables = variables(env, &invocation, layout.tools.as_ref());
     let (shells, cleanup) = start(variables).await.map_err(Into::into)?;
     upload(&shells.engine, &archive, size)
         .await
         .map_err(|e| unprepared(e.into()))?;
     let _ = tokio::fs::remove_file(&archive).await;
     if let Some(tools) = &shells.tools {
-        prepare_tools(&shells.engine, tools)
+        let prepared = layout.tools != Some(Tooling::None);
+        prepare_tools(&shells.engine, tools, prepared)
             .await
             .map_err(|error| match error {
                 ExecError::Failed { .. }
@@ -182,14 +188,37 @@ where
     }))
 }
 
-/// Runs the preparation of the tools image in the workspace, then a first command the way the
+/// The image the run's commands run in: the repository's own, or `default`.
+///
+/// # Errors
+///
+/// The operator does not allow the registry of the repository's image.
+pub fn tools_image(
+    layout: &Layout,
+    default: &str,
+    hosts: &AllowedHosts,
+) -> Result<String, PrepareError> {
+    match &layout.tools {
+        Some(Tooling::Image(image)) if image.is_from(hosts) => Ok(image.to_string()),
+        Some(Tooling::Image(image)) => Err(PrepareError::ToolsUnavailable(format!(
+            "the operator does not allow the registry {} of the tools image",
+            image.registry()
+        ))),
+        _ => Ok(default.to_owned()),
+    }
+}
+
+/// Runs the preparation of the tools image in the workspace, when `prepared`, then a first command the way the
 /// engine will: an image that cannot run one would fail each of the agent's.
 async fn prepare_tools(
     engine: &Shell<impl Exec>,
     tools: &Shell<impl Exec>,
+    prepared: bool,
 ) -> Result<(), ExecError> {
-    let prepare = strings(&[paths::TOOLS_RELAY, "prepare", paths::WORKSPACE]);
-    tools.run(prepare, NO_INPUT, None, LONG).await?;
+    if prepared {
+        let prepare = strings(&[paths::TOOLS_RELAY, "prepare", paths::WORKSPACE]);
+        tools.run(prepare, NO_INPUT, None, LONG).await?;
+    }
     let first = strings(&[paths::RELAY, "-c", "git --version"]);
     engine.run(first, NO_INPUT, None, QUICK).await?;
     debug!(container = tools.container(), "tools prepared");
@@ -302,7 +331,7 @@ mod tests {
             engine: env.clone(),
             commands: env,
         };
-        variables(env, invocation, true)
+        variables(env, invocation, Some(&Tooling::Default))
     }
 
     fn invocation(
@@ -382,12 +411,42 @@ mod tests {
     }
 
     #[test]
+    fn has_bash_read_nothing_first_without_tooling() {
+        let invocation = invocation(Vec::new(), Vec::new());
+
+        let tools = variables(RunEnv::default(), &invocation, Some(&Tooling::None)).tools;
+
+        assert_eq!(tools.unwrap()["BASH_ENV"], "");
+    }
+
+    #[test]
+    fn runs_the_commands_in_the_repository_s_image_from_an_allowed_registry_alone() {
+        let image = format!("ghcr.io/acme/tools@sha256:{}", "0a".repeat(32));
+        let tooling = Tooling::Image(domain::tools::ToolsImage::parse(&image).unwrap());
+        let layout = |tooling| Layout {
+            run: domain::run::RunId("r1".into()),
+            run_dir: "/r1".into(),
+            origin: "/r1/origin.git".into(),
+            workspace: "/r1/workspace".into(),
+            mirrors: None,
+            engine_state: "/r1/engine".into(),
+            home: None,
+            tools: Some(tooling),
+        };
+        let hosts = AllowedHosts(vec!["ghcr.io".into()]);
+
+        let own = tools_image(&layout(tooling.clone()), "default", &hosts);
+        let refused = tools_image(&layout(tooling), "default", &AllowedHosts::default());
+        let default = tools_image(&layout(Tooling::None), "default", &hosts);
+
+        assert_eq!(own.unwrap(), image);
+        assert!(matches!(refused, Err(PrepareError::ToolsUnavailable(_))));
+        assert_eq!(default.unwrap(), "default");
+    }
+
+    #[test]
     fn gives_a_run_without_commands_no_tools_container() {
-        let variables = variables(
-            RunEnv::default(),
-            &invocation(Vec::new(), Vec::new()),
-            false,
-        );
+        let variables = variables(RunEnv::default(), &invocation(Vec::new(), Vec::new()), None);
 
         assert_eq!(variables.tools, None);
         assert!(!variables.engine.contains_key("FOURNIL_TOOLS_SOCKET"));

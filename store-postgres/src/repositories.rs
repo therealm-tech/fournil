@@ -11,6 +11,7 @@ use std::num::NonZeroU32;
 use domain::connection::ReachableRepository;
 use domain::repo::{ForgeId, RepoRef};
 use domain::repository::{RepositorySettings, Usage};
+use domain::tools::{Tooling, ToolsImage};
 use jiff::{SignedDuration, Timestamp};
 use sqlx::types::time::OffsetDateTime;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -104,6 +105,24 @@ fn parse_usage(value: &str) -> Usage {
     }
 }
 
+fn tooling_columns(tooling: &Tooling) -> (&'static str, Option<&str>) {
+    match tooling {
+        Tooling::Default => ("default", None),
+        Tooling::None => ("none", None),
+        Tooling::Image(image) => ("image", Some(image.as_str())),
+    }
+}
+
+/// An image no longer taken for one gives no tooling, rather than a run in another image.
+fn parse_tooling(tooling: &str, image: Option<&str>) -> Tooling {
+    match tooling {
+        "default" => Tooling::Default,
+        _ => image
+            .and_then(|image| ToolsImage::parse(image).ok())
+            .map_or(Tooling::None, Tooling::Image),
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct SettingsRow {
     concurrency: i32,
@@ -112,6 +131,8 @@ struct SettingsRow {
     sensitive_paths: Vec<String>,
     priority_labels: Vec<String>,
     allowed_paths: Vec<String>,
+    tooling: String,
+    tools_image: Option<String>,
 }
 
 impl From<SettingsRow> for RepositorySettings {
@@ -126,6 +147,7 @@ impl From<SettingsRow> for RepositorySettings {
             sensitive_paths: row.sensitive_paths,
             priority_labels: row.priority_labels,
             allowed_paths: row.allowed_paths,
+            tooling: parse_tooling(&row.tooling, row.tools_image.as_deref()),
         }
     }
 }
@@ -333,6 +355,7 @@ impl Repositories {
         repo: &RepoRef,
         settings: &RepositorySettings,
     ) -> StoreResult<bool> {
+        let (tooling, image) = tooling_columns(&settings.tooling);
         let done = sqlx::query(include_str!("../queries/repositories/update_settings.sql"))
             .bind(workspace)
             .bind(&repo.forge.0)
@@ -343,6 +366,8 @@ impl Repositories {
             .bind(&settings.sensitive_paths)
             .bind(&settings.priority_labels)
             .bind(&settings.allowed_paths)
+            .bind(tooling)
+            .bind(image)
             .execute(&self.pool)
             .await?;
         Ok(done.rows_affected() > 0)

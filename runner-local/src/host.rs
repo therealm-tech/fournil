@@ -9,6 +9,7 @@ use std::time::Duration;
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
 use domain::run::{CommitId, RunDirs, RunId};
+use domain::tools::Tooling;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tracing::debug;
 
@@ -34,9 +35,9 @@ pub struct Layout {
     pub engine_state: PathBuf,
     /// The operator's template of the run's home.
     pub home: Option<PathBuf>,
-    /// Whether the run's agent runs commands, with the repository's tools. When unset, nothing
-    /// of the repository runs for the run.
-    pub tools: bool,
+    /// The tooling of the commands the run's agent runs. When unset, it runs none, and nothing of
+    /// the repository runs for the run.
+    pub tools: Option<Tooling>,
 }
 
 /// The variables of a run, over what the host sets itself.

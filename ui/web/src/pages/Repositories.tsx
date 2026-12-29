@@ -24,6 +24,8 @@ import { lines } from "../lines";
 import { managesWorkspace } from "../roles";
 import { useWorkspace } from "../workspace";
 
+type ToolingKind = RepositorySettings["tooling"]["kind"];
+
 function words(text: string): string[] {
   return text.split(/[\s,]+/).filter(Boolean);
 }
@@ -45,6 +47,10 @@ function SettingsForm({
   const [paths, setPaths] = useState(settings.sensitivePaths.join("\n"));
   const [priorities, setPriorities] = useState(settings.priorityLabels.join("\n"));
   const [allowed, setAllowed] = useState(settings.allowedPaths.join("\n"));
+  const [tools, setTools] = useState(settings.tooling.kind);
+  const [image, setImage] = useState(
+    settings.tooling.kind === "image" ? settings.tooling.image : "",
+  );
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -57,6 +63,7 @@ function SettingsForm({
         sensitivePaths: lines(paths),
         priorityLabels: lines(priorities),
         allowedPaths: lines(allowed),
+        tooling: tools === "image" ? { kind: tools, image: image.trim() } : { kind: tools },
       },
       { onSuccess: onDone },
     );
@@ -77,6 +84,37 @@ function SettingsForm({
           onChange={(event) => setConcurrency(event.target.value)}
         />
       </div>
+      <div className="field fit">
+        <label htmlFor={`${id}-tools`}>Tools</label>
+        <select
+          id={`${id}-tools`}
+          value={tools}
+          onChange={(event) => setTools(event.target.value as ToolingKind)}
+        >
+          <option value="default">From the repository</option>
+          <option value="none">None installed</option>
+          <option value="image">Own image</option>
+        </select>
+      </div>
+      {tools === "image" ? (
+        <div className="field">
+          <label htmlFor={`${id}-image`}>Tools image</label>
+          <input
+            id={`${id}-image`}
+            className="mono"
+            autoComplete="off"
+            spellCheck={false}
+            required
+            placeholder="ghcr.io/acme/tools@sha256:…"
+            aria-describedby={`${id}-image-hint`}
+            value={image}
+            onChange={(event) => setImage(event.target.value)}
+          />
+          <span id={`${id}-image-hint`} className="meta">
+            Its full name and digest. It needs bash and git.
+          </span>
+        </div>
+      ) : null}
       <div className="field">
         <label htmlFor={`${id}-priorities`}>Priority labels</label>
         <textarea

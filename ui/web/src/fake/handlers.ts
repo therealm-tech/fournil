@@ -119,6 +119,7 @@ const DEFAULT_SETTINGS: RepositorySettings = {
   sensitivePaths: [],
   priorityLabels: [],
   allowedPaths: [],
+  tooling: { kind: "default" },
 };
 
 /** The repositories attached to the workspace `id`. */

@@ -25,7 +25,7 @@ pub const ENGINE: &str = "pi";
 /// The container of its agent's commands.
 pub const TOOLS: &str = "tools";
 /// The init container that gives the tools container the relay.
-const RELAY: &str = "relay";
+pub const RELAY: &str = "relay";
 
 /// The labels of every run pod, which the network policies select it by.
 pub const NAME_LABEL: (&str, &str) = ("app.kubernetes.io/name", "fournil");

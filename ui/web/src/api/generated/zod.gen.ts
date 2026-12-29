@@ -486,18 +486,6 @@ export const zRepositoryPath = z.object({
     repositoryId: z.string()
 });
 
-/**
- * The settings of a managed repository.
- */
-export const zRepositorySettingsBody = z.object({
-    allowedAuthors: z.array(z.string()).min(1).max(100).nullish(),
-    allowedPaths: z.array(z.string()).max(100),
-    autoMerge: z.boolean(),
-    concurrency: z.int().gte(1).lte(100),
-    priorityLabels: z.array(z.string()).max(100),
-    sensitivePaths: z.array(z.string()).max(100)
-});
-
 export const zRoleResponse = z.enum([
     'spec_check',
     'author',
@@ -959,6 +947,35 @@ export const zPage4 = z.object({
     page: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     perPage: z.int().gte(0).max(4294967295, { error: 'Invalid value: Expected uint32 to be <= 4294967295' }),
     total: z.int().gte(0)
+});
+
+/**
+ * What the commands of the repository's agents run in, under the Docker and Kubernetes runners.
+ */
+export const zToolingBody = z.union([
+    z.object({
+        kind: z.literal('default')
+    }),
+    z.object({
+        kind: z.literal('none')
+    }),
+    z.object({
+        image: z.string(),
+        kind: z.literal('image')
+    })
+]);
+
+/**
+ * The settings of a managed repository.
+ */
+export const zRepositorySettingsBody = z.object({
+    allowedAuthors: z.array(z.string()).min(1).max(100).nullish(),
+    allowedPaths: z.array(z.string()).max(100),
+    autoMerge: z.boolean(),
+    concurrency: z.int().gte(1).lte(100),
+    priorityLabels: z.array(z.string()).max(100),
+    sensitivePaths: z.array(z.string()).max(100),
+    tooling: zToolingBody
 });
 
 export const zTranscriptEntryKind = z.union([

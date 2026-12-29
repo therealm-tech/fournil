@@ -9,11 +9,12 @@ use std::time::Duration;
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
 use domain::run::{CommitId, RunDirs, RunId};
+use domain::tools::Tooling;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::process::{Child, Command};
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::env::{self, BaseEnv, Env};
 use crate::git::Git;
@@ -74,6 +75,11 @@ async fn end_of(path: &Path) -> std::io::Result<String> {
     let mut end = Vec::new();
     file.take(8 * 1024).read_to_end(&mut end).await?;
     Ok(crate::tail(&String::from_utf8_lossy(&end)))
+}
+
+/// Whether the run's commands get the tools its repository declares.
+fn prepares(layout: &Layout) -> bool {
+    matches!(&layout.tools, Some(Tooling::Default | Tooling::Image(_)))
 }
 
 /// `value` as one word of a shell.
@@ -155,7 +161,7 @@ impl Host for Processes {
 
     fn dirs(&self, layout: &Layout) -> RunDirs {
         RunDirs {
-            shell: layout.tools.then(|| layout.run_dir.join(TOOLS).join(SHELL)),
+            shell: prepares(layout).then(|| layout.run_dir.join(TOOLS).join(SHELL)),
             ..layout.dirs()
         }
     }
@@ -181,7 +187,11 @@ impl Host for Processes {
             all
         };
         let mut all = own(env.engine);
-        if layout.tools {
+        if let Some(Tooling::Image(image)) = &layout.tools {
+            warn!(run = %layout.run, %image, "no container to run the repository's tools image in: \
+                  its commands run with the tools of the host");
+        }
+        if prepares(layout) {
             tools(layout, own(env.commands)).await?;
         }
         all.extend(invocation.env.iter().cloned());

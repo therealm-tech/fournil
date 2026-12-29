@@ -39,10 +39,28 @@ empty or the forge does not answer. A workspace holds up to 200 repositories, bo
 | Merge pull requests that pass their checks and review | off | Enables the forge's native auto-merge once every gate passes. Needs a required CI check on the repository. |
 | Sensitive paths | none | Globs of files whose change a person merges, on top of the [workspace's](#sensitive-paths). Up to 100, each at most 16 names deep. |
 | Allowed paths | none | Globs of files the workspace's sensitive paths leave alone in this repository, with the same limits. A file on one of the repository's own sensitive paths stays sensitive. |
+| Tools | from the repository | What [the commands of its agents run in](#the-tools-of-a-repository). |
 | Only issues opened by | anyone | The forge accounts whose issues become tickets. |
 
 *Detach* cancels the runs going on the repository, once confirmed. Its labels, branches and pull
 requests stay on the forge, and its history and costs stay in the workspace.
+
+### The tools of a repository
+
+An author runs the repository's commands, its build and its tests, with the tools this setting gives them:
+
+- **From the repository**: Fournil installs what the repository's `mise.toml` declares, in the operator's
+  image.
+- **None installed**: the same image, with git and a C toolchain, and nothing the repository declares. For a
+  repository whose tools do not install, or whose agents only write text.
+- **Own image**: an image of yours that holds the tools, which starts faster than installing them at each run.
+  Give its full name and its digest, `ghcr.io/acme/tools@sha256:…`: the runs keep the image you chose until
+  you change it here. Its registry is one the operator
+  [allows](/reference/configuration/#allowed_hosts), and
+  [Run sandbox](/security/sandbox/#the-tools-image) says what the image needs.
+
+When the image does not come within five minutes or does not start, or a tool does not install, the run ends as *tools unavailable*, at no cost.
+It counts as an attempt.
 
 ## Projects
 

@@ -24,6 +24,7 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
+use domain::tools::Tooling;
 use jiff::Timestamp;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{AssertSqlSafe, PgPool};
@@ -243,6 +244,7 @@ pub fn run_spec(run: &str, issue: u64) -> RunSpec {
         }),
         broker_projects: vec![],
         broker: None,
+        tooling: Tooling::Default,
     }
 }
 

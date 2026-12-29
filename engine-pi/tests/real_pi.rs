@@ -24,6 +24,7 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
+use domain::tools::Tooling;
 use engine_pi::{Pi, PiReader};
 use gateway::{Gateway, RunLeases, RunMeter, Upkeep};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -235,6 +236,7 @@ fn plan(role: Role, model: RunModel, input: RunInput) -> Planned {
         input,
         broker_projects: vec![],
         broker: None,
+        tooling: Tooling::Default,
     };
     Planned { spec, model }
 }

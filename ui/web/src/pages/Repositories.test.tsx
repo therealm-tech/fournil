@@ -158,7 +158,28 @@ describe("Repositories", () => {
       sensitivePaths: ["deploy/**", "keys/**"],
       priorityLabels: ["priority: high", "P1"],
       allowedPaths: ["docs/**"],
+      tooling: { kind: "default" },
     });
+  });
+
+  it("runs the commands of a repository in an image of its own", async () => {
+    const data = sampleData();
+    const user = userEvent.setup();
+    renderAt(REPOSITORIES, data);
+    const web = await row("acme/web");
+    await user.click(web.getByRole("button", { name: "Edit acme/web" }));
+    const image = `ghcr.io/acme/tools@sha256:${"0a".repeat(32)}`;
+    await user.selectOptions(screen.getByRole("combobox", { name: "Tools" }), "Own image");
+    await user.type(screen.getByRole("textbox", { name: "Tools image" }), image);
+
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(data.repositories.find((r) => r.path === "acme/web")?.settings?.tooling).toEqual({
+        kind: "image",
+        image,
+      }),
+    );
   });
 
   it("says how many runs detaching a repository cancels", async () => {

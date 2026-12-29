@@ -11,6 +11,7 @@ use crate::ports::gateway::GatewayAccess;
 use crate::repo::RepoRef;
 use crate::secret::Secret;
 use crate::ticket::{Comment, TicketId};
+use crate::tools::Tooling;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -377,6 +378,9 @@ pub struct RunSpec {
     /// How it reaches the broker, when it has such projects.
     #[serde(default)]
     pub broker: Option<BrokerAccess>,
+    /// What its agent's commands run in, for a role that runs some.
+    #[serde(default)]
+    pub tooling: Tooling,
 }
 
 impl RunSpec {

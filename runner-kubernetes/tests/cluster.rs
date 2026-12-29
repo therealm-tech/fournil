@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use domain::config::AllowedHosts;
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
@@ -18,6 +19,7 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
+use domain::tools::{Tooling, ToolsImage};
 use k8s_openapi::api::core::v1::{Node, Pod, Secret as KubeSecret};
 use kube::api::{AttachParams, ListParams};
 use kube::{Api, Client};
@@ -150,12 +152,21 @@ impl Fixture {
     }
 
     async fn runner(&self, script: &str) -> TestRunner {
+        self.runner_starting_within(script, Duration::from_mins(5))
+            .await
+    }
+
+    async fn runner_starting_within(&self, script: &str, start_timeout: Duration) -> TestRunner {
         let mut config = LocalRunnerConfig::new(self.dir.path().join("runner"));
         config.stop_grace = Duration::from_secs(2);
         config.pass_env = vec![CREDENTIAL.to_owned()];
         let pods = Pods::connect(
             cluster(true).await,
-            PodsConfig::new(RUNS, "fournil-run:dev", "fournil-tools:dev"),
+            PodsConfig {
+                registries: AllowedHosts(vec!["docker.io".into(), "192.0.2.1".into()]),
+                start_timeout,
+                ..PodsConfig::new(RUNS, "fournil-run:dev", "fournil-tools:dev")
+            },
         )
         .await
         .unwrap();
@@ -221,6 +232,7 @@ impl Fixture {
             }),
             broker_projects: vec![],
             broker: None,
+            tooling: Tooling::Default,
         }
     }
 
@@ -673,9 +685,13 @@ async fn ends_a_run_whose_tools_cannot_be_prepared(pool: PgPool) {
         "{:?}",
         manifest.end
     );
-    // What is left is removed in the background.
+    all_removed("unprepared").await;
+}
+
+/// Waits for what is left of `run`, which did not start: it is removed in the background.
+async fn all_removed(run: &str) {
     let since = Instant::now();
-    while left_of("unprepared").await != (Vec::new(), Vec::new()) {
+    while left_of(run).await != (Vec::new(), Vec::new()) {
         assert!(since.elapsed() < Duration::from_secs(60), "still there");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -694,4 +710,66 @@ async fn starts_no_tools_for_a_reviewer(pool: PgPool) {
     let started = containers_of("reviewer").await;
     runner.cancel(&RunId("reviewer".into())).await.unwrap();
     assert_eq!(started, 1);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn prepares_nothing_of_a_repository_without_tooling(pool: PgPool) {
+    let fx = Fixture::with_files(pool, &[("mise.toml", "[tools]\nnosuchtool = \"1\"\n")]);
+    let runner = fx.runner("sleep 60").await;
+    let mut spec = fx.spec("no-tooling");
+    spec.tooling = Tooling::None;
+
+    let started = runner.start(spec).await;
+
+    assert!(started.is_ok(), "{started:?}");
+    runner.cancel(&RunId("no-tooling".into())).await.unwrap();
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn runs_the_commands_in_the_image_of_the_repository(pool: PgPool) {
+    let fx = Fixture::new(pool);
+    // It has bash and no git, which the runner tries first.
+    let image = "docker.io/library/bash:5.3.20-alpine3.25@sha256:86e6fc84d9b6aee1501da6eeaf3b5c89b7c3dc2b57de12fa4c642d02f8b66fd1";
+    let runner = fx.runner("sleep 60").await;
+    let mut spec = fx.spec("own-image");
+    spec.tooling = Tooling::Image(ToolsImage::parse(image).unwrap());
+
+    let started = runner.start(spec).await;
+
+    assert!(started.is_err());
+    let run = RunId("own-image".into());
+    let manifest = fx.artifacts.manifest(&run).await.unwrap().unwrap();
+    assert!(
+        matches!(&manifest.end, Some(RunEnd::ToolsUnavailable { reason }) if reason.contains("git: command not found")),
+        "{:?}",
+        manifest.end
+    );
+    all_removed("own-image").await;
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn blames_the_tools_for_an_image_that_does_not_come(pool: PgPool) {
+    let fx = Fixture::new(pool);
+    // Nothing answers at this address, which is reserved for documentation: the pull hangs.
+    let image = format!("192.0.2.1/acme/tools@sha256:{}", "0a".repeat(32));
+    let runner = fx
+        .runner_starting_within("sleep 60", Duration::from_secs(15))
+        .await;
+    let mut spec = fx.spec("slow-image");
+    spec.tooling = Tooling::Image(ToolsImage::parse(&image).unwrap());
+
+    let started = runner.start(spec).await;
+
+    assert!(started.is_err());
+    let run = RunId("slow-image".into());
+    let manifest = fx.artifacts.manifest(&run).await.unwrap().unwrap();
+    assert!(
+        matches!(&manifest.end, Some(RunEnd::ToolsUnavailable { reason }) if reason.contains("still pending")),
+        "{:?}",
+        manifest.end
+    );
+    all_removed("slow-image").await;
 }

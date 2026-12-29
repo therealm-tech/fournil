@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bollard::models::{
-    ContainerCreateBody, HostConfig, HostConfigLogConfig, Mount, MountType, MountVolumeOptions,
-    VolumeCreateRequest,
+    ContainerCreateBody, HealthConfig, HostConfig, HostConfigLogConfig, Mount, MountType,
+    MountVolumeOptions, VolumeCreateRequest,
 };
 use domain::run::RunId;
 use runner_container::paths::{self, ENGINE_ROOT, ROOT, TOOLS};
@@ -183,6 +183,11 @@ fn confined(
         working_dir: Some(ROOT.to_owned()),
         labels: Some(labels(&config.instance, run)),
         network_disabled: Some(false),
+        // The engine would run the image's own again and again.
+        healthcheck: Some(HealthConfig {
+            test: Some(vec!["NONE".to_owned()]),
+            ..HealthConfig::default()
+        }),
         host_config: Some(HostConfig {
             network_mode: Some(network),
             privileged: Some(false),
@@ -322,6 +327,13 @@ mod tests {
             (engine.networking_config, tools.networking_config),
             (None, None)
         );
+    }
+
+    #[test]
+    fn runs_no_health_check_of_an_image() {
+        for body in both(&config()) {
+            assert_eq!(body.healthcheck.unwrap().test.unwrap(), ["NONE"]);
+        }
     }
 
     #[test]

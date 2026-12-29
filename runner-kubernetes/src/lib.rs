@@ -8,6 +8,7 @@ pub mod pod;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use domain::config::AllowedHosts;
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
 use domain::run::{RunDirs, RunId};
@@ -42,8 +43,10 @@ pub struct PodsConfig {
     pub namespace: String,
     /// The image with the engine and the tools every run needs.
     pub image: String,
-    /// The image the agents' commands run in.
+    /// The image the agents' commands run in, unless their repository has its own.
     pub tools_image: String,
+    /// The registries a repository's own image may come from.
+    pub registries: AllowedHosts,
     /// The `RuntimeClass` of the run pods, a sandboxing runtime such as gVisor's.
     pub runtime_class: Option<String>,
     /// The resources each run pod requests, and its limits, as Kubernetes quantities.
@@ -68,6 +71,7 @@ impl PodsConfig {
             namespace: namespace.into(),
             image: image.into(),
             tools_image: tools_image.into(),
+            registries: AllowedHosts::default(),
             runtime_class: None,
             requests: BTreeMap::new(),
             limits: BTreeMap::new(),
@@ -293,10 +297,17 @@ impl Pods {
             pod.is_none_or(|p| place::running(p) || place::failed(p).is_some())
         });
         let timeout = self.config.start_timeout;
-        let pod = tokio::time::timeout(timeout, settled)
-            .await
-            .map_err(|_| not_started(format!("still pending after {timeout:?}")))?
-            .map_err(|e| not_started(e.to_string()))?;
+        let Ok(settled) = tokio::time::timeout(timeout, settled).await else {
+            let reason = format!("still pending after {timeout:?}");
+            return Err(match self.api.get(name).await {
+                Ok(pod) if place::lacks_its_tools(&pod) => PodsError::ToolsNotStarted {
+                    image: self.config.tools_image.clone(),
+                    reason,
+                },
+                _ => not_started(reason),
+            });
+        };
+        let pod = settled.map_err(|e| not_started(e.to_string()))?;
         let pod = pod.ok_or_else(|| not_started("deleted".to_owned()))?;
         match place::failed(&pod) {
             Some(failure) if failure.tools => Err(PodsError::ToolsNotStarted {
@@ -324,8 +335,14 @@ impl Host for Pods {
         env: RunEnv,
     ) -> Result<PodPlace, PrepareError> {
         let name = pod::name(&layout.run);
+        let mut pods = self.clone();
+        pods.config.tools_image = runner_container::tools_image(
+            layout,
+            &self.config.tools_image,
+            &self.config.registries,
+        )?;
         let start = async |variables: Variables| {
-            let (shells, cleanup, _) = Box::pin(self.start(&layout.run, &variables)).await?;
+            let (shells, cleanup, _) = Box::pin(pods.start(&layout.run, &variables)).await?;
             Ok::<_, PodsError>((shells, cleanup))
         };
         runner_container::prepare(&name, git, layout, invocation, env, start).await

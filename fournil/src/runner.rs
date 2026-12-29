@@ -6,7 +6,7 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use domain::config::{Component, DockerConfig, KubernetesConfig, OperatorConfig};
+use domain::config::{AllowedHosts, Component, DockerConfig, KubernetesConfig, OperatorConfig};
 use engine_pi::Pi;
 use gateway::RunMeter;
 use runner_docker::{Containers, ContainersConfig, ContainersError};
@@ -67,10 +67,10 @@ pub async fn runner(
         return Ok(());
     };
     if let Some(kubernetes) = &config.runner.kubernetes {
-        let pods = pods(kubernetes).await?;
+        let pods = pods(kubernetes, &config.allowed_hosts).await?;
         Box::pin(serve(&database, key, settings, pods, &shutdown)).await
     } else if let Some(docker) = &config.runner.docker {
-        let containers = containers(docker, &database).await?;
+        let containers = containers(docker, &config.allowed_hosts, &database).await?;
         Box::pin(serve(&database, key, settings, containers, &shutdown)).await
     } else {
         Err(RunnerError::NoHost)
@@ -103,9 +103,12 @@ async fn serve(
 /// # Errors
 ///
 /// A cluster that cannot be reached, or pods that are not isolated.
-pub async fn pods(kubernetes: &KubernetesConfig) -> Result<Pods, RunnerError> {
+pub async fn pods(
+    kubernetes: &KubernetesConfig,
+    registries: &AllowedHosts,
+) -> Result<Pods, RunnerError> {
     let client = runner_kubernetes::client()?;
-    let pods = Pods::connect(client, pods_config(kubernetes)).await?;
+    let pods = Pods::connect(client, pods_config(kubernetes, registries)).await?;
     info!(namespace = %kubernetes.namespace, "starting the runs in pods of their own");
     Ok(pods)
 }
@@ -117,10 +120,11 @@ pub async fn pods(kubernetes: &KubernetesConfig) -> Result<Pods, RunnerError> {
 /// A Docker host that cannot be reached, or containers that are not isolated.
 pub async fn containers(
     docker: &DockerConfig,
+    registries: &AllowedHosts,
     database: &Database,
 ) -> Result<Containers, RunnerError> {
     let client = runner_docker::client(&docker.socket)?;
-    let containers = containers_config(docker, database.address());
+    let containers = containers_config(docker, registries, database.address());
     let containers = Containers::connect(client, containers).await?;
     info!(network = %docker.network, "starting the runs in containers of their own");
     Ok(containers)
@@ -166,8 +170,9 @@ pub async fn own_runs(
 }
 
 /// Where and how the run pods start: the operator's `[runner.kubernetes]` section.
-fn pods_config(kubernetes: &KubernetesConfig) -> PodsConfig {
+fn pods_config(kubernetes: &KubernetesConfig, registries: &AllowedHosts) -> PodsConfig {
     PodsConfig {
+        registries: registries.clone(),
         runtime_class: kubernetes.runtime_class.clone(),
         requests: kubernetes.requests.clone(),
         limits: kubernetes.limits.clone(),
@@ -184,8 +189,13 @@ fn pods_config(kubernetes: &KubernetesConfig) -> PodsConfig {
 
 /// Where and how the run containers start: the operator's `[runner.docker]` section; a run
 /// must not reach the database at `database`.
-fn containers_config(docker: &DockerConfig, database: Option<(String, u16)>) -> ContainersConfig {
+fn containers_config(
+    docker: &DockerConfig,
+    registries: &AllowedHosts,
+    database: Option<(String, u16)>,
+) -> ContainersConfig {
     ContainersConfig {
+        registries: registries.clone(),
         runtime: docker.runtime.clone(),
         memory: docker.memory,
         nano_cpus: docker.cpus,

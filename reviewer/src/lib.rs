@@ -8,6 +8,7 @@ use domain::run::{
     TicketText, WorkspaceSpec,
 };
 use domain::ticket::Issue;
+use domain::tools::Tooling;
 
 /// Where a review run stands, read from its manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +57,7 @@ pub fn spec(
         // The reviewer loads nothing but its base branch: no message reaches it.
         broker_projects: vec![],
         broker: None,
+        tooling: Tooling::Default,
     }
 }
 

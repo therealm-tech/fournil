@@ -1729,6 +1729,7 @@ where
             input: request.input,
             broker_projects,
             broker,
+            tooling: tick.settings(&id.repo).tooling.clone(),
         };
         let started = RunStarted {
             ticket: id.into(),

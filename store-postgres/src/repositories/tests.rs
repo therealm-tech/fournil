@@ -215,6 +215,47 @@ async fn lets_several_workspaces_read_one_repository(pool: PgPool) {
     );
 }
 
+fn tools_image() -> ToolsImage {
+    ToolsImage::parse(&format!("ghcr.io/acme/tools@sha256:{}", "0a".repeat(32))).unwrap()
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn gives_back_the_tooling_of_a_repository(pool: PgPool) {
+    let (acme, _) = workspace(&pool, "acme").await;
+    attach(&pool, acme, &shop(), Usage::Managed, at(1)).await;
+    let repositories = repositories(&pool).await;
+    for tooling in [
+        Tooling::Image(tools_image()),
+        Tooling::None,
+        Tooling::Default,
+    ] {
+        let settings = RepositorySettings {
+            tooling: tooling.clone(),
+            ..RepositorySettings::default()
+        };
+
+        let updated = repositories.update_settings(acme, &shop(), &settings).await;
+
+        assert!(updated.unwrap());
+        let holdings = repositories.holdings().await.unwrap();
+        assert_eq!(holdings[0].settings.tooling, tooling);
+    }
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn gives_no_tooling_for_an_image_it_would_not_take(pool: PgPool) {
+    let (acme, _) = workspace(&pool, "acme").await;
+    attach(&pool, acme, &shop(), Usage::Managed, at(1)).await;
+    sqlx::raw_sql("UPDATE workspace_repositories SET tooling = 'image', tools_image = 'debian'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let holdings = repositories(&pool).await.holdings().await.unwrap();
+
+    assert_eq!(holdings[0].settings.tooling, Tooling::None);
+}
+
 #[sqlx::test(migrator = "crate::MIGRATOR")]
 async fn keeps_the_stay_and_the_settings_of_a_repository_attached_again(pool: PgPool) {
     let (acme, _) = workspace(&pool, "acme").await;
@@ -227,6 +268,7 @@ async fn keeps_the_stay_and_the_settings_of_a_repository_attached_again(pool: Pg
         sensitive_paths: vec!["infra/**".into()],
         priority_labels: vec!["P0".into(), "P1".into()],
         allowed_paths: vec!["docs/**".into()],
+        tooling: Tooling::Image(tools_image()),
     };
     let updated = repositories.update_settings(acme, &shop(), &settings).await;
 

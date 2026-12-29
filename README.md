@@ -32,6 +32,9 @@ Fournil runs that loop. The human work is deciding what to build.
 
 ## Getting started
 
+To try Fournil on your machine with Docker alone, see
+[In containers, to try it](https://therealm-tech.github.io/fournil/modes/standalone/#in-containers-to-try-it).
+
 ### Prerequisites
 
 - Git, and the [pi](https://github.com/earendil-works/pi) coding agent, on Node.js ≥ 22.19:

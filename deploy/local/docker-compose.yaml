@@ -1,0 +1,109 @@
+# Fournil on one machine, to try it: `fournil standalone` and its PostgreSQL, each run a process of
+# the fournil container. For repositories and tickets you trust: a run reads everything that container
+# holds, and reaches what the machine does. No deployment: the Docker Compose mode is one.
+name: fournil-local
+
+x-fournil: &fournil
+  image: fournil-try:local
+  build:
+    context: ../..
+    dockerfile: fournil/Dockerfile
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  # The state, the key pair and the super admin's password, kept from one start to the next. The
+  # image's /var/lib/fournil belongs to its user, and so does the volume it fills.
+  volumes:
+    - fournil:/var/lib/fournil
+    - ./fournil.toml:/etc/fournil/fournil.toml:ro
+    # PostgreSQL's socket, read-only: one that could write beside it could listen in its place.
+    - postgres-socket:/run/postgresql:ro
+
+services:
+  postgres:
+    image: postgres:19.0-alpine3.23@sha256:40ad7e457013448b5522c6c5d30dccb8248959c41adc0e56c1785be4293bbd67
+    # No network: the fournil containers reach it through the socket they share, and nothing else can,
+    # which is what lets it go without a password.
+    network_mode: none
+    command:
+      - postgres
+      - -c
+      - listen_addresses=
+    environment:
+      POSTGRES_USER: fournil
+      POSTGRES_DB: fournil
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - postgres:/var/lib/postgresql
+      - postgres-socket:/var/run/postgresql
+    cap_drop:
+      - ALL
+    # What its entrypoint needs to own the data directory, then step down to the postgres user.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - pg_isready
+        - --username=fournil
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Draws the key pair that seals the workspaces' credentials and the super admin's password, once.
+  secrets:
+    <<: *fournil
+    network_mode: none
+    entrypoint:
+      - sh
+      - -euc
+    command:
+      - |
+        umask 077
+        mkdir -p /var/lib/fournil/secrets
+        cd /var/lib/fournil/secrets
+        [ -f model-credentials.pem ] || fournil key-pair --private-key-file model-credentials.pem --public-key-file model-credentials.pub
+        [ -f super-admin-password ] || head -c 18 /dev/urandom | base64 > super-admin-password
+    restart: "no"
+
+  migrate:
+    <<: *fournil
+    network_mode: none
+    command:
+      - migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+      secrets:
+        condition: service_completed_successfully
+    restart: "no"
+
+  fournil:
+    <<: *fournil
+    command:
+      - standalone
+      - --listen
+      - 0.0.0.0:8080
+      - --public-url
+      - http://localhost:8080
+    ports:
+      - 127.0.0.1:8080:8080
+    tmpfs:
+      - /tmp
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  postgres:
+  postgres-socket:
+  fournil:

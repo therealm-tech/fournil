@@ -62,6 +62,8 @@ async fn as_ui(pool: &PgPool) -> PgPool {
 
 /// The one host an OpenAI-compatible provider may point at in an [`Instance`].
 pub(crate) const MODEL_HOST: &str = "llm.internal.example";
+/// The one its webhooks may point at beside those of the chats.
+pub(crate) const CHAT_HOST: &str = "chat.internal.example";
 
 impl Instance {
     pub(crate) async fn new(pool: PgPool) -> Self {
@@ -95,6 +97,7 @@ impl Instance {
             email_allowlist: setup.allowlist,
         };
         config.allowed_hosts = AllowedHosts(vec![MODEL_HOST.to_owned()]);
+        config.webhook_hosts = AllowedHosts(vec![CHAT_HOST.to_owned()]);
         let session_key_file = setup.session_key.map(|key| {
             let path = dir.path().join("session.key");
             std::fs::write(&path, key).unwrap();

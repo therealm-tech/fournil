@@ -90,6 +90,19 @@ the CI that checks it, or to the instructions of the agents that write and revie
 then merges on the agent reviewer's approval alone.
 :::
 
+## Webhooks
+
+Fournil tells a workspace's chats when a ticket needs a person, when a budget is spent and when a forge
+connection expires or fails. Owners and admins add up to 10 webhooks under *Settings*, for Slack,
+Discord or Teams, where the URL is a Teams Workflows webhook's.
+
+The URL is one the chat itself gives, or one on a host the operator's
+[`webhook_hosts`](/reference/configuration/#webhook_hosts) names, for a compatible chat hosted
+elsewhere. Fournil posts a first message there before saving it, and never shows it again: *Edit*
+renames the webhook or takes a new URL. When a message does not go through, the page says why until one
+does. Messages are [not retried](/architecture/components/#notifier): the ticket and the
+history stay the reference.
+
 ## Members
 
 Anyone signed in creates a workspace and owns it. Its owners and admins invite people under
@@ -108,8 +121,8 @@ A role says what each member does:
 | viewer | the board, tickets, costs and history, without what agents wrote | nothing |
 
 The last owner can neither leave nor be demoted. An instance admin reads no workspace it is not
-a member of. Deleting a workspace removes its members' access, its model credentials and its forge
-connections at once; Fournil then stops its runs and erases their mirrors, clones,
+a member of. Deleting a workspace removes its members' access, its model credentials, its forge
+connections and its webhooks at once; Fournil then stops its runs and erases their mirrors, clones,
 artifacts and transcripts. The mirrors on a machine whose `fournil standalone` was not the one at
 work [stay there](/security/limitations/).
 

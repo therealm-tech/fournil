@@ -19,6 +19,7 @@ import type {
   TokenResponse,
   TranscriptEntryResponse,
   UserResponse,
+  WebhookResponse,
   WorkspaceResponse,
   WorkspaceRole,
 } from "../api/types";
@@ -52,6 +53,7 @@ export interface FakeData {
   invitations: InvitationResponse[];
   projects: ProjectResponse[];
   sensitivePaths: SensitivePathsResponse;
+  webhooks: WebhookResponse[];
   repositories: RepositoryResponse[];
   tickets: TicketResponse[];
   runs: RunResponse[];
@@ -784,6 +786,26 @@ export function sampleData(): FakeData {
         "mise.lock",
       ],
     },
+    webhooks: [
+      {
+        id: "0193c4e2-0000-7000-8000-0000000000d1",
+        name: "team",
+        kind: "slack",
+        failure: null,
+        creatorId: MARA.id,
+        createdAt: minutesAgo(30 * 24 * 60),
+        updatedAt: minutesAgo(30 * 24 * 60),
+      },
+      {
+        id: "0193c4e2-0000-7000-8000-0000000000d2",
+        name: "on call",
+        kind: "teams",
+        failure: "the chat no longer knows this webhook: it was revoked or deleted",
+        creatorId: MARA.id,
+        createdAt: minutesAgo(20 * 24 * 60),
+        updatedAt: minutesAgo(20 * 24 * 60),
+      },
+    ],
     projects: [
       {
         id: PROJECT,

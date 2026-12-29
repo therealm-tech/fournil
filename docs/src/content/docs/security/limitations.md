@@ -88,7 +88,7 @@ pages it concerns explain the design it follows from.
 - **A database role reaches its tables whole.** The UI's role reads and writes the rows of every
   workspace, and reads the titles of all their tickets, the transcripts of all their runs and the
   event log, their agents' messages and questions included; the scheduler's reads every workspace's
-  sealed model credentials; it, the puller's and the publisher's read every workspace's sealed forge
+  sealed model credentials and sealed webhook URLs; it, the puller's and the publisher's read every workspace's sealed forge
   credentials; it and the puller's read the bodies and comments of the tracked issues. What keeps one workspace from another's rows is the code of the component, not the database.
 - **The scheduler's role can start a run of its own.** It files the runs, so whoever holds it can seal
   one to the runner's public key, with tokens it already has, and a run costs what its lease allows.
@@ -119,7 +119,7 @@ pages it concerns explain the design it follows from.
   Fournil work on an issue nobody approved, and spend its workspace's budget. The role can also stop the
   other pullers and hide a repository, and appends any event. It neither files a run or a command nor
   reads a model credential. A branch protection on the forge is what a merge still meets.
-- **One private key opens forge and model credentials alike.** `fournil puller` and `fournil publisher`
+- **One private key opens forge credentials, model credentials and webhook URLs alike.** `fournil puller` and `fournil publisher`
   hold it to reach the forges, for the workspaces of the others too. What keeps the model credentials
   from either is its database role, which does not read them: one taken over acts on the forges with the
   credentials of every workspace, and opens the model credentials as well once its key meets a copy of the
@@ -317,6 +317,10 @@ pages it concerns explain the design it follows from.
 - **`allowed_hosts` matches names, not addresses.** A name an allowed domain resolves to an
   internal address, by a record someone else could create under a `*.` entry, is reached; and a
   host listed for one purpose serves the other, a GitLab instance as a model endpoint included.
+- **A webhook shows the workspace's work to everyone in its chat**: titles, agents' questions and
+  costs, to people who may have no account on Fournil. Removing a webhook takes back nothing it posted.
+- **A host in `webhook_hosts` takes posts on any path**: a workspace admin picks the whole URL, and
+  learns from the reason shown whether the host took the message, refused it or did not answer.
 - **A GitHub App is managed on GitHub by whoever owns it.** Removing a person from the
   workspace leaves them the owner of an app they created on their own account: they can still
   generate its keys, change its permissions or add a webhook there.

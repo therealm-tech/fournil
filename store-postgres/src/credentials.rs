@@ -1,8 +1,8 @@
-//! The model providers' and the forge connections' credentials, sealed with HPKE (RFC 9180) to
+//! The model providers', the forge connections' and the webhooks' credentials, sealed with HPKE (RFC 9180) to
 //! the operator's public key, in its base mode with DHKEM(X25519, HKDF-SHA256), HKDF-SHA256 and
 //! AES-256-GCM: whoever holds the public key seals, only the private key opens. Each ciphertext
 //! is bound to its row and to where it goes: the table, its workspace, its row, and the
-//! provider's kind and base URL or the forge's URL are the associated data, so that one copied
+//! provider's kind and base URL, the forge's URL or the chat's kind are the associated data, so that one copied
 //! to another row or another table, or left on a row whose kind or URL changed, does not open.
 //! A run's lease holds its provider's credential sealed the same way to the gateway's own
 //! public key, bound to the run and to its token. What a runner needs to start a run is sealed
@@ -39,6 +39,7 @@ const AAD_PREFIX: &[u8] = b"fournil-provider";
 const LEASE_AAD_PREFIX: &[u8] = b"fournil-gateway-lease";
 const RUN_AAD_PREFIX: &[u8] = b"fournil-run-spec";
 const CONNECTION_AAD_PREFIX: &[u8] = b"fournil-forge-connection";
+const WEBHOOK_AAD_PREFIX: &[u8] = b"fournil-webhook";
 
 const PRIVATE_KEY_TAG: &str = "PRIVATE KEY";
 const PUBLIC_KEY_TAG: &str = "PUBLIC KEY";
@@ -103,6 +104,16 @@ pub struct ConnectionBinding<'a> {
     /// The kind as the database names it.
     pub kind: &'a str,
     pub url: &'a str,
+}
+
+/// The webhook a URL belongs to and the kind of chat it posts to, which its associated data
+/// names: the kind decides which hosts it may be on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebhookBinding<'a> {
+    pub workspace: Uuid,
+    pub webhook: Uuid,
+    /// The kind as the database names it.
+    pub kind: &'a str,
 }
 
 /// The lease a credential belongs to and where it goes, which its associated data names: a
@@ -209,6 +220,23 @@ impl SealingKey {
         credential: &Secret,
     ) -> Result<Sealed, CredentialError> {
         self.seal_for(&connection_associated_data(binding), credential)
+    }
+
+    /// Seals a webhook's `url` for `binding`, under a fresh ephemeral key.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::Seal`] when HPKE fails, which it does not with a valid public key.
+    ///
+    /// # Panics
+    ///
+    /// The system's random generator failed.
+    pub fn seal_webhook(
+        &self,
+        binding: WebhookBinding<'_>,
+        url: &Secret,
+    ) -> Result<Sealed, CredentialError> {
+        self.seal_for(&webhook_associated_data(binding), url)
     }
 
     /// Seals the `credential` of a run's lease for `binding`, under a fresh ephemeral key.
@@ -451,11 +479,7 @@ impl Keyring {
     /// [`CredentialError::Open`] when that key does not open it for `binding`.
     pub fn open(&self, binding: Binding<'_>, stored: &Stored) -> Result<Secret, CredentialError> {
         match stored {
-            Stored::Sealed(sealed) => std::iter::once(&self.current)
-                .chain(&self.previous)
-                .find(|key| key.public.to_bytes() == sealed.recipient)
-                .ok_or(CredentialError::NoKey)?
-                .open(binding, sealed),
+            Stored::Sealed(sealed) => self.key_of(sealed)?.open(binding, sealed),
             Stored::Legacy(sealed) => self
                 .legacy
                 .as_ref()
@@ -476,11 +500,30 @@ impl Keyring {
         binding: ConnectionBinding<'_>,
         sealed: &Sealed,
     ) -> Result<Secret, CredentialError> {
+        self.key_of(sealed)?
+            .open_for(&connection_associated_data(binding), sealed)
+    }
+
+    /// Opens a webhook's URL with the private key of the public key it is sealed to.
+    ///
+    /// # Errors
+    ///
+    /// [`CredentialError::NoKey`] when the keyring lacks the key it is sealed to,
+    /// [`CredentialError::Open`] when that key does not open it for `binding`.
+    pub fn open_webhook(
+        &self,
+        binding: WebhookBinding<'_>,
+        sealed: &Sealed,
+    ) -> Result<Secret, CredentialError> {
+        self.key_of(sealed)?
+            .open_for(&webhook_associated_data(binding), sealed)
+    }
+
+    fn key_of(&self, sealed: &Sealed) -> Result<&OpeningKey, CredentialError> {
         std::iter::once(&self.current)
             .chain(&self.previous)
             .find(|key| key.public.to_bytes() == sealed.recipient)
-            .ok_or(CredentialError::NoKey)?
-            .open_for(&connection_associated_data(binding), sealed)
+            .ok_or(CredentialError::NoKey)
     }
 }
 
@@ -556,6 +599,17 @@ fn connection_associated_data(binding: ConnectionBinding<'_>) -> Vec<u8> {
         &[kind_len],
         kind,
         binding.url.as_bytes(),
+    ]
+    .concat()
+}
+
+/// The ids have a fixed length and the kind comes last.
+fn webhook_associated_data(binding: WebhookBinding<'_>) -> Vec<u8> {
+    [
+        WEBHOOK_AAD_PREFIX,
+        binding.workspace.as_bytes(),
+        binding.webhook.as_bytes(),
+        binding.kind.as_bytes(),
     ]
     .concat()
 }

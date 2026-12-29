@@ -3,6 +3,7 @@ import { useNavigate } from "react-router";
 import { useDeleteWorkspace, useUpdateWorkspace } from "../api/workspaces";
 import { SensitivePaths } from "../components/SensitivePaths";
 import { Failure } from "../components/states";
+import { Webhooks } from "../components/Webhooks";
 import { WorkspaceForm } from "../components/WorkspaceForm";
 import { forgetWorkspace, inWorkspace, useWorkspace, WorkspaceLink } from "../workspace";
 
@@ -97,7 +98,7 @@ function Delete() {
   );
 }
 
-/** The workspace's name and slug, its sensitive paths and its deletion, for its owners and admins. */
+/** The workspace's name and slug, its sensitive paths, its webhooks and its deletion, for its owners and admins. */
 export function Settings() {
   const { role } = useWorkspace();
   return (
@@ -110,6 +111,7 @@ export function Settings() {
       <Rename />
       <Projects />
       <SensitivePaths />
+      <Webhooks />
       {role === "owner" ? <Delete /> : null}
     </main>
   );

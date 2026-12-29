@@ -20,8 +20,6 @@ pub struct OperatorConfig {
     #[serde(default)]
     pub timing: Timing,
     #[serde(default)]
-    pub webhooks: Vec<Webhook>,
-    #[serde(default)]
     pub auth: AuthConfig,
     #[serde(default)]
     pub model_providers: ModelProvidersConfig,
@@ -29,6 +27,10 @@ pub struct OperatorConfig {
     /// instance. Empty, none.
     #[serde(default)]
     pub allowed_hosts: AllowedHosts,
+    /// The hosts a workspace's webhook may point at beside those of its chat. Apart from
+    /// `allowed_hosts`: a webhook's URL picks any path of its host.
+    #[serde(default)]
+    pub webhook_hosts: AllowedHosts,
     /// The globs a new workspace starts with as its sensitive paths, which its admins then edit.
     #[serde(default = "default_sensitive_paths")]
     pub sensitive_paths: Vec<String>,
@@ -170,8 +172,8 @@ pub enum ConfigError {
     LoginProvider { id: String, reason: &'static str },
     #[error("`{0}` in `auth.email_allowlist` is neither an email address nor `@` and a domain")]
     EmailPattern(String),
-    #[error("`{0}` in `allowed_hosts` is not `host` or `host:port`, with at most a leading `*.`")]
-    AllowedHost(String),
+    #[error("`{entry}` in `{list}` is not `host` or `host:port`, with at most a leading `*.`")]
+    AllowedHost { list: &'static str, entry: String },
     #[error(
         "`{0}` in `sensitive_paths` is no glob Fournil takes: 1 to 255 bytes on one line, at most \
          16 names deep, no `/` at either end or doubled, no `.` or `..`, and `**` alone between \
@@ -215,7 +217,8 @@ impl OperatorConfig {
             docker.validate()?;
         }
         self.database.validate()?;
-        self.allowed_hosts.validate()?;
+        self.allowed_hosts.validate("allowed_hosts")?;
+        self.webhook_hosts.validate("webhook_hosts")?;
         if self.sensitive_paths.len() > MAX_GLOBS {
             return Err(ConfigError::TooManySensitivePaths);
         }
@@ -750,26 +753,8 @@ fn stuck_after() -> Duration {
     Duration::from_hours(7 * 24)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum ChatKind {
-    Slack,
-    Discord,
-    Teams,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub struct Webhook {
-    pub kind: ChatKind,
-    /// A webhook URL grants posting: it is read from a file like any credential.
-    pub url_file: PathBuf,
-}
-
-/// The workspaces' model providers and forge connections: the keys their credentials are sealed
-/// with.
+/// The workspaces' model providers, forge connections and webhooks: the keys their credentials are
+/// sealed with.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -802,10 +787,11 @@ pub struct ModelProvidersConfig {
 pub struct AllowedHosts(pub Vec<String>);
 
 impl AllowedHosts {
-    fn validate(&self) -> Result<(), ConfigError> {
+    fn validate(&self, list: &'static str) -> Result<(), ConfigError> {
         for entry in &self.0 {
             if host_and_port(entry).is_none() {
-                return Err(ConfigError::AllowedHost(entry.clone()));
+                let entry = entry.clone();
+                return Err(ConfigError::AllowedHost { list, entry });
             }
         }
         Ok(())
@@ -831,7 +817,7 @@ impl AllowedHosts {
     }
 }
 
-/// The host and the port of an entry of `allowed_hosts`, 443 when it names none.
+/// The host and the port of an entry of [`AllowedHosts`], 443 when it names none.
 fn host_and_port(entry: &str) -> Option<(&str, u16)> {
     const HTTPS: u16 = 443;
     let (host, port) = if let Some(rest) = entry.strip_prefix('[') {
@@ -1461,11 +1447,14 @@ mod tests {
             "*example",
             "*.[fd00::1]",
         ] {
-            let checked = hosts(&[entry]).validate();
+            let checked = hosts(&[entry]).validate("allowed_hosts");
 
             assert_eq!(
                 checked,
-                Err(ConfigError::AllowedHost(entry.into())),
+                Err(ConfigError::AllowedHost {
+                    list: "allowed_hosts",
+                    entry: entry.into()
+                }),
                 "{entry}"
             );
         }

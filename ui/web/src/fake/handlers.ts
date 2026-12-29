@@ -10,6 +10,7 @@ import type {
   CreateProfileRequest,
   CreateProjectRequest,
   CreateTokenRequest,
+  CreateWebhookRequest,
   DefaultsResponse,
   EventResponse,
   ForgeConnectionResponse,
@@ -46,7 +47,9 @@ import type {
   UpdateProjectRequest,
   UpdateSensitivePathsRequest,
   UpdateUserRequest,
+  UpdateWebhookRequest,
   UserResponse,
+  WebhookResponse,
   WorkspaceResponse,
   WorkspaceRole,
 } from "../api/types";
@@ -849,6 +852,44 @@ export function createHandlers(data: FakeData) {
       if (!managesWorkspace(found.role)) return forbidden();
       const { paths } = (await request.json()) as UpdateSensitivePathsRequest;
       data.sensitivePaths = { ...data.sensitivePaths, paths };
+      return noContent();
+    }),
+
+    http.get(`${W}/webhooks`, ({ request }) =>
+      HttpResponse.json<Page<WebhookResponse>>(paginate(data.webhooks, new URL(request.url))),
+    ),
+
+    http.post(`${W}/webhooks`, async ({ request }) => {
+      const body = (await request.json()) as CreateWebhookRequest;
+      if (data.webhooks.some((webhook) => webhook.name === body.name)) {
+        return problem(409, "name-taken");
+      }
+      if (!body.url.startsWith("https://")) return problem(422, "invalid", "url: not a URL");
+      const now = new Date().toISOString();
+      const created: WebhookResponse = {
+        id: crypto.randomUUID(),
+        name: body.name,
+        kind: body.kind,
+        failure: null,
+        creatorId: me(),
+        createdAt: now,
+        updatedAt: now,
+      };
+      data.webhooks = [...data.webhooks, created];
+      return HttpResponse.json(created, { status: 201 });
+    }),
+
+    http.patch(`${W}/webhooks/:webhookId`, async ({ params, request }) => {
+      const webhook = data.webhooks.find((candidate) => candidate.id === params.webhookId);
+      if (webhook === undefined) return notFound("webhook");
+      const body = (await request.json()) as UpdateWebhookRequest;
+      if (body.name) webhook.name = body.name;
+      if (body.url) webhook.failure = null;
+      return HttpResponse.json(webhook);
+    }),
+
+    http.delete(`${W}/webhooks/:webhookId`, ({ params }) => {
+      data.webhooks = data.webhooks.filter((webhook) => webhook.id !== params.webhookId);
       return noContent();
     }),
 

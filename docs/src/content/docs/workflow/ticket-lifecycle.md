@@ -140,7 +140,7 @@ flowchart TD
 
 A ticket that stays `blocked` for [`timing.stuck_after`](/reference/configuration/#timing) makes
 Fournil send one `tech.therealm.fournil.ticket.stuck` event, which the
-[notifier](/architecture/components/#notifier) posts to the chat webhooks:
+[notifier](/architecture/components/#notifier) posts to the workspace's [webhooks](/use/workspaces/#webhooks):
 
 > **acme/shop#42 has been blocked since 2026-12-06 09:30 UTC**
 > - Waiting for platform/auth#3 to be merged

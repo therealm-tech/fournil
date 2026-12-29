@@ -36,7 +36,6 @@ pub fn operator(
             ci_timeout: Duration::from_mins(30),
             ..Timing::default()
         },
-        webhooks: Vec::new(),
         sensitive_paths: domain::config::default_sensitive_paths(),
         auth: AuthConfig::default(),
         model_providers: ModelProvidersConfig {
@@ -45,6 +44,7 @@ pub fn operator(
             ..ModelProvidersConfig::default()
         },
         allowed_hosts: AllowedHosts(gitlab.into_iter().collect()),
+        webhook_hosts: AllowedHosts::default(),
         state_dir,
         database: DatabaseConfig {
             url: std::env::var("DATABASE_URL").expect("DATABASE_URL names the e2e database"),

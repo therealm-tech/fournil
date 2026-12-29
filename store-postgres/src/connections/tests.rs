@@ -5,6 +5,7 @@ use sqlx::PgPool;
 use super::*;
 use crate::credentials::OpeningKey;
 use crate::providers::tests::workspace;
+use crate::resealing::Unopened;
 
 const WINDOW: Window = Window {
     limit: 50,
@@ -425,7 +426,7 @@ async fn reports_a_credential_no_key_of_the_keyring_opens(pool: PgPool) {
         done.unopened,
         [Unopened {
             workspace,
-            connection: connection.id,
+            id: connection.id,
             error: CredentialError::NoKey,
         }]
     );

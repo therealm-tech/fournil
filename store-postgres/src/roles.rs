@@ -65,6 +65,11 @@ const UI: &[Grant] = &[
          ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, \
          listed_at, list_due_at)",
     ),
+    grant(
+        "webhooks",
+        "SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, \
+         ciphertext, failure)",
+    ),
     grant("repository_purges", "INSERT"),
     grant("ticket_observations", "SELECT"),
     grant("observation_passes", "SELECT"),
@@ -102,6 +107,10 @@ const SCHEDULER: &[Grant] = &[
         "forge_connections",
         "SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, \
          expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at)",
+    ),
+    grant(
+        "webhooks",
+        "SELECT, UPDATE (recipient, encapsulated_key, ciphertext, failure)",
     ),
     grant("repository_purges", "SELECT, UPDATE (done_at)"),
     grant("stuck_alerts", "SELECT, INSERT, UPDATE (blocked_since)"),

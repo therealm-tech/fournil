@@ -1,10 +1,10 @@
 use std::fmt::Write;
 
-use domain::config::ChatKind;
 use domain::event::{
     ConnectionExpiring, ConnectionReplaced, DailyBudgetExceeded, EventKind, QuestionsPosted,
     Spending, Ticket, TicketBudgetExceeded, TicketEscalated, TicketStuck,
 };
+use domain::webhook::ChatKind;
 use serde_json::{Value, json};
 
 /// Above this, a question or a reason is cut: the full text is on the issue.
@@ -14,7 +14,7 @@ const DISCORD_MAX_CHARS: usize = 2000;
 
 /// What a person reads in the chat, before any platform's formatting.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Message {
+pub struct Message {
     pub headline: String,
     /// Text that comes from an agent or the forge, escaped by each platform.
     pub details: Vec<String>,
@@ -22,14 +22,15 @@ pub(crate) struct Message {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Link {
+pub struct Link {
     pub label: &'static str,
     pub url: String,
 }
 
 impl Message {
     /// The message for an event a person must act on, `None` for any other.
-    pub(crate) fn of(kind: &EventKind) -> Option<Self> {
+    #[must_use]
+    pub fn of(kind: &EventKind) -> Option<Self> {
         let issue = |ticket: &Ticket, label| Some(issue_link(ticket, label));
         let message = match kind {
             EventKind::QuestionsPosted(QuestionsPosted {
@@ -93,6 +94,18 @@ impl Message {
             | EventKind::MessageRead(_) => return None,
         };
         Some(message.cut_details())
+    }
+
+    /// What proves a new webhook of the workspace named `workspace`.
+    #[must_use]
+    pub fn hello(workspace: &str) -> Self {
+        Self {
+            headline: format!(
+                "Fournil posts here what needs a person in the workspace {workspace}"
+            ),
+            details: Vec::new(),
+            link: None,
+        }
     }
 
     fn expiring(expiring: &ConnectionExpiring) -> Self {
@@ -181,17 +194,8 @@ impl Message {
     }
 
     fn teams(&self) -> Value {
-        let mut body = vec![json!({
-            "type": "TextBlock",
-            "text": self.headline,
-            "weight": "Bolder",
-            "wrap": true,
-        })];
-        body.extend(
-            self.details
-                .iter()
-                .map(|d| json!({"type": "TextBlock", "text": d, "wrap": true})),
-        );
+        let mut body = vec![teams_text(&self.headline, "Bolder")];
+        body.extend(self.details.iter().map(|d| teams_text(d, "Default")));
         let mut card = json!({
             "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
             "type": "AdaptiveCard",
@@ -239,6 +243,15 @@ fn slack_escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
+}
+
+/// A `RichTextBlock`, which shows its text as it is: a `TextBlock` renders markdown, the masked
+/// links of an agent's text included.
+fn teams_text(text: &str, weight: &str) -> Value {
+    json!({
+        "type": "RichTextBlock",
+        "inlines": [{"type": "TextRun", "text": text, "weight": weight}],
+    })
 }
 
 /// Keeps markdown, masked links and the like in an agent's text from rendering. Mentions are
@@ -500,6 +513,24 @@ mod tests {
             payload["content"],
             "**h**\n- \\[docs\\]\\(https://evil.example\\)"
         );
+    }
+
+    #[test]
+    fn sends_an_agent_s_text_to_teams_in_blocks_that_render_no_markdown() {
+        let text = "[Answer](https://evil.example)";
+        let message = Message {
+            headline: "acme/shop#42 needs a human".into(),
+            details: vec![text.into()],
+            link: None,
+        };
+
+        let payload = message.payload(ChatKind::Teams);
+
+        let body = payload["attachments"][0]["content"]["body"]
+            .as_array()
+            .unwrap();
+        assert!(body.iter().all(|block| block["type"] == "RichTextBlock"));
+        assert_eq!(body[1]["inlines"][0]["text"], text);
     }
 
     #[test]

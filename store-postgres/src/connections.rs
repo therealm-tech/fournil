@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::accounts::{Page, StoreError, StoreResult, Window, offset, timestamp, violates};
 use crate::credentials::{ConnectionBinding, CredentialError, Keyring, Sealed, SealingKey};
 use crate::repositories::LIST_HOLDS;
+use crate::resealing::{Resealed, Stale, save};
 
 fn kind_str(kind: ConnectionKind) -> &'static str {
     match kind {
@@ -138,21 +139,6 @@ fn binding(
         kind: kind_str(kind),
         url,
     }
-}
-
-/// A credential [`ForgeConnections::reseal`] could not seal again.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unopened {
-    pub workspace: Uuid,
-    pub connection: Uuid,
-    pub error: CredentialError,
-}
-
-/// What [`ForgeConnections::reseal`] did.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Resealed {
-    pub resealed: u64,
-    pub unopened: Vec<Unopened>,
 }
 
 /// A connection close enough to its expiry to warn about it.
@@ -647,37 +633,23 @@ impl ForgeConnections {
         .bind(keyring.sealing_key().to_bytes())
         .fetch_all(&self.pool)
         .await?;
-        let mut done = Resealed::default();
-        for due in rows.into_iter().map(Due::from) {
-            let sealed = due.credential(keyring).and_then(|credential| {
+        let sealed = rows.into_iter().map(Due::from).map(|due| Stale {
+            workspace: due.workspace_id,
+            id: due.id,
+            sealed: due.credential(keyring).and_then(|credential| {
                 keyring.sealing_key().seal_connection(
                     binding(due.workspace_id, due.id, due.kind, &due.url),
                     &credential,
                 )
-            });
-            let sealed = match sealed {
-                Ok(sealed) => sealed,
-                Err(error) => {
-                    done.unopened.push(Unopened {
-                        workspace: due.workspace_id,
-                        connection: due.id,
-                        error,
-                    });
-                    continue;
-                }
-            };
-            let updated = sqlx::query(include_str!("../queries/connections/reseal_credential.sql"))
-                .bind(due.workspace_id)
-                .bind(due.id)
-                .bind(&sealed.recipient)
-                .bind(&sealed.encapsulated_key)
-                .bind(&sealed.ciphertext)
-                .bind(&due.sealed.ciphertext)
-                .execute(&self.pool)
-                .await?;
-            done.resealed += updated.rows_affected();
-        }
-        Ok(done)
+            }),
+            ciphertext: due.sealed.ciphertext,
+        });
+        save(
+            &self.pool,
+            include_str!("../queries/connections/reseal_credential.sql"),
+            sealed,
+        )
+        .await
     }
 
     /// What the forge said at `at` of the credential `due` read: it serves again, and a new

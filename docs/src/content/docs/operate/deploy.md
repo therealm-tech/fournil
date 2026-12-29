@@ -85,9 +85,10 @@ super_admin = { email = "ops@example.com", password_file = "/run/secrets/fournil
 `database.url` names the owner, which only `fournil migrate` connects as; `fournil standalone`
 connects as the scheduler's role, the UI's and the model gateway's, and `fournil ui` as the UI's,
 each role with its own password file. The [configuration reference](/reference/configuration/) lists every other key:
-the runners, the timings, the chat webhooks, the login providers and the
+the runners, the timings, the login providers and the
 [hosts](/reference/configuration/#allowed_hosts) a workspace may connect to, such as a GitLab
-instance. A key pair seals the workspaces' model and forge credentials: the web UI is given only its
+instance, and those its [webhooks](/reference/configuration/#webhook_hosts) may point to beside Slack, Discord
+and Teams. A key pair seals the workspaces' model and forge credentials and their webhooks' URLs: the web UI is given only its
 public key, which seals, and the puller, the scheduler and the publisher its private key, which alone
 opens them.
 
@@ -124,11 +125,12 @@ for role in scheduler ui gateway; do openssl rand -base64 -out "/run/secrets/pos
    seal a credential again, remove the former key from `previous_private_key_files`, restart
    them all, and destroy the former private key.
 
-Forge connection tokens are sealed again the same way. A credential no configured key opens
-stays as it is: the scheduler logs it once, a run on its provider goes to a person, and its
-forge connection is marked unusable at its next check. A rotation keeps a leaked private key from
+Forge connection tokens and webhook URLs are sealed again the same way. A credential no configured
+key opens stays as it is: the scheduler logs it once, a run on its provider goes to a person, its
+forge connection is marked unusable at its next check, and its webhook gets no message until its URL is
+entered again. A rotation keeps a leaked private key from
 opening what is sealed afterwards, not what a copy of the database already holds: the remedy for a
-leak is a rotation and a new credential for every provider and forge connection.
+leak is a rotation and a new credential for every provider, forge connection and webhook.
 
 ### Rotating the runners' key pair
 

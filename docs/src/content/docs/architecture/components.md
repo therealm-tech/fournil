@@ -281,21 +281,30 @@ manifest, and the publisher posts it.
 ## Notifier
 
 Subscribes to the events a person must act on (an agent's questions, a ticket handed to a human, a
-ticket blocked for too long, a spent budget, a forge connection about to expire or replaced by another) and posts them to chat webhooks: a text message to
+ticket blocked for too long, a spent budget, a forge connection about to expire or replaced by another) and posts them to the
+[webhooks](/use/workspaces/#webhooks) of the workspace concerned: a text message to
 Slack and Discord, an Adaptive Card to a Teams Workflows webhook, each with a link to the issue. It
-only sends: answers come back through the issue. A webhook URL is a credential, read from a file,
-`https` only, never logged; the notifier follows no redirect. Questions and reasons come from
+only sends: answers come back through the issue. An event about a ticket goes to the workspace that
+managed its repository when it happened, as in the UI's history, and to nobody when none did.
+
+A webhook URL is a credential, sealed in the database as a forge connection's is, never logged. Before
+each post, the notifier checks again that it is `https` to the chat's own hosts or to one of
+[`webhook_hosts`](/reference/configuration/#webhook_hosts), and it follows no redirect. Questions and reasons come from
 agents, so they are escaped for each platform, and Discord messages allow no mention. An event of a
 type it does not know is skipped.
 
 It reads the [event log](/architecture/state-and-events/#appending-and-reading) in a task of its
-own, beside the scheduler, so neither a slow webhook nor a failing one holds back or fails an append. Its cursor is in the
+own, beside the scheduler, so neither a slow webhook nor a failing one holds back or fails an append. Each
+workspace has a queue of its own, 50 messages long, so its slow webhooks hold back its own messages alone:
+one message goes to all its webhooks at once, each given 10 seconds, before the next. Its cursor is in the
 database: a restarted Fournil goes on after the last event the notifier took, what was appended
 while it was stopped included, and the first start begins at the end of the log.
 
 The notifier is best-effort. Every webhook gets the message even when another fails, and a failed
-post is not retried. Chat webhooks take no idempotency key, so the notifier moves its cursor past an
-event before it posts it: an event is never posted twice, and a crash in between loses its post. The
+post is not retried: its reason shows beside the webhook, to the workspace's owners and admins, until
+a message goes through. Chat webhooks take no idempotency key, so the notifier moves its cursor past an
+event before it posts it: an event is never posted twice, and a crash loses the posts still queued, as a
+stop does after 10 seconds. The
 event stays in the log and the state on the issue.
 
 ## Database
@@ -354,7 +363,7 @@ the UI, `fournil gateway` as the gateway, `fournil broker` as the broker, `fourn
 runner` as the runner, and `fournil publisher` as the publisher. The UI writes the accounts, what its replicas count and the sessions logged out of, the workspaces, their providers, forge
 connections and profiles, and requests the purges of a deleted workspace; the scheduler reads the
 workspaces, their models and budgets, seals a credential again to the current public key, records
-what a forge says of a connection's credential, the repositories it reaches and the alerts it sent
+what a forge says of a connection's credential, why a webhook failed, the repositories it reaches and the alerts it sent
 for stuck tickets, marks a purge done, files and deletes the publisher's commands and the runs asked
 for, whose progress the runner beside it records as the same role, keeps what the puller, which runs beside
 it, read of each ticket, for the UI to show,
@@ -398,6 +407,7 @@ and append what these runs post and read:
 | `profiles` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | | |
 | `profile_models` | SELECT, INSERT, DELETE | SELECT | | | | | |
 | `forge_connections` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, account_name, scopes, expires_at, checked_at, unusable_reason, warned_days, listed_at, list_due_at) | | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext, unusable_reason) | SELECT (id, workspace_id, connection_kind, web_url, app_id, recipient, encapsulated_key, ciphertext, unusable_reason) | | |
+| `webhooks` | SELECT, INSERT, DELETE, UPDATE (display_name, updated_at, recipient, encapsulated_key, ciphertext, failure) | SELECT, UPDATE (recipient, encapsulated_key, ciphertext, failure) | | | | | |
 | `repository_purges` | INSERT | SELECT, UPDATE (done_at) | | | | | |
 | `stuck_alerts` | | SELECT, INSERT, UPDATE (blocked_since) | | | | | |
 | `ticket_observations` | SELECT | SELECT, INSERT, UPDATE, DELETE | | | SELECT, INSERT, UPDATE, DELETE | | |

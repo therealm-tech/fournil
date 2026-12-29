@@ -128,6 +128,8 @@ whatever the test suite says.
 - **A run's lease holds a credential only the gateway opens, for that run alone.** It is sealed with
   the run, its token's digest, the provider's kind and its base URL, and deleted when the run
   closes.
+- **A webhook's URL never leaves the API it entered**, sealed as a forge connection's token is, and the
+  notifier posts only to the hosts of its chat or to those the operator allows.
 - **A forge connection's token never leaves the API it entered.** It is sealed in the database;
   no answer, log, error or event carries it; `connection.replaced` names two connections and their
   repositories, and `connection.expiring` names the connection and

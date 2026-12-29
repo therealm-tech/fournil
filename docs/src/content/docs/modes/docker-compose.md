@@ -66,7 +66,7 @@ around each run.
 
    Each service mounts only the files of `secrets/` it reads, which `docker-compose.yaml` lists
    under `secrets`: the owner's password reaches `fournil migrate` and PostgreSQL alone. A
-   secret the configuration adds, such as a chat webhook's URL, goes there too, and in the services that read it.
+   secret the configuration adds, such as a login provider's client secret, goes there too, and in the services that read it.
 
 3. Start it, with the group that owns the engine's socket:
 

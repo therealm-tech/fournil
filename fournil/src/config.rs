@@ -5,11 +5,12 @@ use std::path::{Path, PathBuf};
 use domain::config::{ConfigError, OperatorConfig};
 
 /// The sections that moved to a page of each workspace.
-const MOVED: [(&str, &str); 4] = [
+const MOVED: [(&str, &str); 5] = [
     ("roles", "Profiles"),
     ("budgets", "Budgets"),
     ("forges", "Forge connections"),
     ("projects", "Repositories"),
+    ("webhooks", "Settings"),
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -125,10 +126,6 @@ program = "/opt/pi/bin/pi"
 
 [timing]
 poll_interval = "30s"
-
-[[webhooks]]
-kind = "slack"
-url_file = "/run/secrets/slack-webhook"
 "#;
 
     #[test]
@@ -199,6 +196,7 @@ url_file = "/run/secrets/slack-webhook"
                 "Forge connections page",
             ),
             ("[[projects]]\nname = \"shop\"\n", "Repositories page"),
+            ("[[webhooks]]\nkind = \"slack\"\n", "Settings page"),
         ];
 
         for (section, page) in sections {

@@ -4522,6 +4522,26 @@ mod run_queue {
         ]
     }
 
+    #[tokio::test]
+    async fn gives_the_changes_of_a_review_again_when_the_author_that_read_them_only_asked() {
+        let asked = AuthorOutcome::NeedsInput {
+            questions: vec!["Which currency?".into()],
+        };
+        let flaky = AuthorOutcome::Flaky {
+            reason: "the registry timed out".into(),
+        };
+        for outcome in [asked, flaky] {
+            let world = sent_back_for_nothing(done_run("a1", 1)).runs([
+                run("a2", Role::Author, 20, authored(outcome.clone())),
+                run("a3", Role::Author, 30, RunEnd::Cancelled),
+            ]);
+
+            let calls = world.tick().await;
+
+            assert_eq!(requested_of(&calls).0, ["Missing tests."], "{outcome:?}");
+        }
+    }
+
     fn requested_of(calls: &Calls) -> (Vec<&str>, Option<&str>) {
         match &calls.started_one().input {
             RunInput::FollowUp(Feedback::ChangesRequested { comments, stopped })

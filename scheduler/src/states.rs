@@ -662,7 +662,7 @@ where
                     return Ok(());
                 }
                 let reason = "the previous run was interrupted".into();
-                let feedback = self.after_a_stop(ticket, history, reason).await?;
+                let feedback = self.after_a_stop(tick, ticket, history, reason).await?;
                 let request = Request::resume(Role::Author, ticket, history, feedback);
                 self.start_author(tick, ticket, history, request).await
             }
@@ -682,13 +682,14 @@ where
     /// What to give the author after a run that `reason` stopped: the changes requested that no
     /// run answered, which that one may never have read.
     async fn after_a_stop(
-        &self,
+        &mut self,
+        tick: &mut Tick<'_>,
         ticket: &TicketObservation,
         history: &History<'_>,
         reason: String,
     ) -> Result<Feedback, Error> {
         let review = history.unanswered_review();
-        let people = self.requested_by_people(ticket, history).await?;
+        let people = self.requested_by_people(tick, ticket, history).await?;
         if review.is_none() && people.is_none() {
             return Ok(Feedback::Retry { reason });
         }
@@ -703,7 +704,8 @@ where
     /// What people requested that no author run answered. The puller reads no pull request in
     /// `running`, and once the next run answers, what a person requested before it counts as seen.
     async fn requested_by_people(
-        &self,
+        &mut self,
+        tick: &mut Tick<'_>,
         ticket: &TicketObservation,
         history: &History<'_>,
     ) -> Result<Option<Vec<ReviewComment>>, Error> {
@@ -711,6 +713,9 @@ where
         if history.published().is_none() {
             return Ok(None);
         }
+        // Kept for the tick, unlike the pull request, which each tick would read again as long as
+        // the run cannot start without the context.
+        self.workspace(tick, &id.repo).await?;
         let Some(mut pull_request) = self.ports.forge.pull_request(id).await? else {
             return Ok(None);
         };
@@ -760,7 +765,7 @@ where
             return Ok(());
         }
         let mut comments = comments.to_vec();
-        let people = self.requested_by_people(ticket, history).await?;
+        let people = self.requested_by_people(tick, ticket, history).await?;
         comments.extend(people.unwrap_or_default());
         let feedback = Feedback::ChangesRequested {
             comments,
@@ -833,14 +838,14 @@ where
         history: &History<'_>,
         reason: String,
     ) -> Result<(), Error> {
-        // The forge is read only for a run that can start.
+        // The forge is read neither for a ticket that waits nor for one out of attempts.
         let feedback = match history.allowance(tick.plan().per_ticket(), tick.plan().attempts) {
             Allowance::Left => {
                 let repo = &ticket.issue.ticket.repo;
                 if let Err(NoRun::Wait) = self.allot(tick, repo, history, Role::Author).await? {
                     return Ok(());
                 }
-                self.after_a_stop(ticket, history, reason).await?
+                self.after_a_stop(tick, ticket, history, reason).await?
             }
             Allowance::AttemptsSpent | Allowance::BudgetSpent => Feedback::Retry { reason },
         };

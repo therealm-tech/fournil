@@ -150,8 +150,8 @@ impl<'a> History<'a> {
         }
     }
 
-    /// The latest author run that ended with an answer to what it was asked: neither stopped
-    /// before its end, nor `failed`.
+    /// The latest author run that ended with an answer to what it was asked: its work, or word
+    /// that there is none to do. One that asks a question or blames the CI has yet to do it.
     #[must_use]
     pub fn answered(&self) -> Option<&'a Manifest> {
         self.runs
@@ -269,7 +269,10 @@ fn answers(end: Option<&RunEnd>) -> bool {
         end,
         Some(RunEnd::Finished {
             outcome: Outcome::Author(outcome),
-        }) if !matches!(outcome, AuthorOutcome::Failed { .. })
+        }) if matches!(
+            outcome,
+            AuthorOutcome::Done { .. } | AuthorOutcome::NothingToDo { .. }
+        )
     )
 }
 

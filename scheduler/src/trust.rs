@@ -44,18 +44,14 @@ pub fn eligibility(issue: &Issue, repository: &RepositorySettings) -> Result<(),
     Ok(())
 }
 
-/// The replies posted after `after` by the issue's author or a maintainer, fournil's own
-/// comments left out.
+/// The replies maintainers posted after `after`, fournil's own comments left out. The issue's
+/// author counts only as one of them: an agent follows the replies, and anyone can open an issue.
 #[must_use]
-pub fn trusted_replies(
-    issue: &Issue,
-    comments: &[Comment],
-    after: jiff::Timestamp,
-) -> Vec<Comment> {
+pub fn trusted_replies(comments: &[Comment], after: jiff::Timestamp) -> Vec<Comment> {
     comments
         .iter()
         .filter(|c| c.created_at > after)
-        .filter(|c| issue.takes_answers_of(&c.author))
+        .filter(|c| c.author.access.is_maintainer())
         .filter(|c| !comments::is_fournils(c))
         .cloned()
         .collect()
@@ -165,18 +161,18 @@ mod tests {
     }
 
     #[test]
-    fn trusts_replies_after_the_question_from_the_author_or_a_maintainer_only() {
+    fn trusts_replies_after_the_question_from_maintainers_only() {
         let comments = [
-            comment("reporter", Access::Read, 9, "too early"),
+            comment("maintainer", Access::Write, 9, "too early"),
             comment("reporter", Access::Read, 11, "from the author"),
             comment("maintainer", Access::Write, 12, "from a maintainer"),
             comment("passer-by", Access::Read, 13, "from a stranger"),
             comment("bot", Access::Write, 14, &comments::reminder("reporter")),
         ];
 
-        let replies = trusted_replies(&issue(), &comments, at(10));
+        let replies = trusted_replies(&comments, at(10));
 
         let bodies: Vec<_> = replies.iter().map(|c| c.body.as_str()).collect();
-        assert_eq!(bodies, ["from the author", "from a maintainer"]);
+        assert_eq!(bodies, ["from a maintainer"]);
     }
 }

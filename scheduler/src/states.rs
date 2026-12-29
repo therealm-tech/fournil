@@ -387,7 +387,7 @@ where
         let Some(question) = comments::find_question(&ticket.comments, &asker.run) else {
             return self.post_questions(tick, ticket, asker, questions).await;
         };
-        let replies = trust::trusted_replies(&ticket.issue, &ticket.comments, question.created_at);
+        let replies = trust::trusted_replies(&ticket.comments, question.created_at);
         if !replies.is_empty() {
             return self.answer(tick, ticket, history, asker, to, replies).await;
         }
@@ -415,8 +415,8 @@ where
             comments::last_recall(&ticket.comments, question),
             self.config.timing.reminder_interval,
         ) {
-            debug!(ticket = %ticket.issue.ticket, "reminding the author of the questions");
-            let body = comments::reminder(&ticket.issue.author.login);
+            debug!(ticket = %ticket.issue.ticket, "reminding a maintainer of the questions");
+            let body = comments::reminder(&ticket.issue.contact().login);
             self.ports
                 .forge
                 .comment(&ticket.issue.ticket, &body)
@@ -690,7 +690,7 @@ where
         reason: String,
     ) -> Result<Feedback, Error> {
         let review = history.unanswered_review();
-        let people = self.requested_by_people(tick, ticket, history).await?;
+        let people = self.requested_by_maintainers(tick, ticket, history).await?;
         if review.is_none() && people.is_none() {
             return Ok(Feedback::Retry { reason });
         }
@@ -702,9 +702,9 @@ where
         })
     }
 
-    /// What people requested that no author run answered. The puller reads no pull request in
+    /// What maintainers requested that no author run answered. The puller reads no pull request in
     /// `running`, and once the next run answers, what a person requested before it counts as seen.
-    async fn requested_by_people(
+    async fn requested_by_maintainers(
         &mut self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
@@ -766,7 +766,7 @@ where
             return Ok(());
         }
         let mut comments = comments.to_vec();
-        let people = self.requested_by_people(tick, ticket, history).await?;
+        let people = self.requested_by_maintainers(tick, ticket, history).await?;
         comments.extend(people.unwrap_or_default());
         let feedback = Feedback::ChangesRequested {
             comments,
@@ -1491,7 +1491,7 @@ where
         run: &Manifest,
         questions: &[String],
     ) -> Result<(), Error> {
-        let body = comments::question(&ticket.issue.author.login, questions, &run.run);
+        let body = comments::question(&ticket.issue.contact().login, questions, &run.run);
         self.ports
             .forge
             .comment(&ticket.issue.ticket, &body)

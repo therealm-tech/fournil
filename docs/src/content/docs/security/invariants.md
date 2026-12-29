@@ -12,6 +12,9 @@ whatever the test suite says.
   write access**, as the forge's issue timeline reports it. Issue templates can apply labels for
   anyone, so the label alone is not enough. A repository's settings can also restrict tickets to an
   allowlist of authors.
+- **Past `ready`, only accounts with triage or write access direct an agent**: a reply to its questions
+  or a change request on its pull request reaches it from them alone, never from the issue's author
+  without that access.
 - **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
   and merges. The mirrors are fetched outside it and reach the agent read-only.
 - **The web UI calls no forge about a ticket.** The puller reads the forges and keeps what

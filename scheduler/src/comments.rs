@@ -11,20 +11,20 @@ fn question_marker(run: &RunId) -> String {
 }
 
 #[must_use]
-pub fn question(author: &str, questions: &[String], run: &RunId) -> String {
-    let mut body = format!("@{author} before going on, fournil needs your answers:\n\n");
+pub fn question(contact: &str, questions: &[String], run: &RunId) -> String {
+    let mut body = format!("@{contact} before going on, fournil needs your answers:\n\n");
     for (n, question) in (1..).zip(questions) {
         let _ = writeln!(body, "{n}. {question}");
     }
-    body.push_str("\nReply in a comment on this issue.\n");
+    body.push_str("\nReply in a comment on this issue. Only a maintainer's reply counts.\n");
     body.push_str(&question_marker(run));
     body
 }
 
 #[must_use]
-pub fn reminder(author: &str) -> String {
+pub fn reminder(contact: &str) -> String {
     format!(
-        "@{author} the questions above are still waiting for your answers.\n{MARKER}reminder -->"
+        "@{contact} the questions above are still waiting for your answers.\n{MARKER}reminder -->"
     )
 }
 
@@ -92,7 +92,7 @@ mod tests {
     }
 
     #[test]
-    fn asks_the_questions_as_a_numbered_list_mentioning_the_author() {
+    fn asks_the_questions_as_a_numbered_list_mentioning_whom_it_asks() {
         let questions = ["Which currency?".to_owned(), "Rounded how?".to_owned()];
 
         let body = question("ada", &questions, &RunId("r1".into()));

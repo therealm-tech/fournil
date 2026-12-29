@@ -104,7 +104,7 @@ pages it concerns explain the design it follows from.
 - **A closed ticket's title stays in the database** while a workspace holds its repository, with
   the rest of what the forge last said of it, unless the forge no longer has the issue.
 - **A ticket or a repository that holds too much text waits**, with a warning in the logs alone: a
-  ticket over 4 MiB, of its body and of the answers of its author and the maintainers, and a
+  ticket over 4 MiB, of its body and of the maintainers' answers, and a
   repository over 200 MiB in all. The comments of anyone else do not count.
 - **What a run left is kept until its workspace is deleted.** Its manifest, its bundle, up to
   512 MiB, and its transcript, up to 256 MiB, stay in the database, which grows with each run, and
@@ -288,10 +288,12 @@ pages it concerns explain the design it follows from.
   of files against full lists of globs, a person merges it.
 - **Fournil never takes a pull request out of GitHub's merge queue**: turning auto-merge off acts on
   one still waiting to enter it.
+- **Anyone who can request changes on a pull request keeps it from merging on its own**, until the
+  request is dismissed on the forge or a person merges.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a
   repository of the workspace starts tickets that only their attempts stop, and some runs are no
-  attempt: the review each new head of an approved ticket asks for, and the run each trusted
-  reply to an agent's questions starts, the issue's author being trusted whatever their access. The
+  attempt: the review each new head of an approved ticket asks for, and the run each maintainer's
+  reply to an agent's questions starts. The
   gateway token of a run without a budget, once leaked, spends until the run is closed.
 - **The model gateway limits each run's calls, not its connections**: it sets no cap on the
   connections a run pod opens, nor a deadline on the headers that open a request.

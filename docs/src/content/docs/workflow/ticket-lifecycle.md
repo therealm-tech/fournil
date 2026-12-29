@@ -80,11 +80,15 @@ The person stays in control through the labels:
   profile labels a maintainer applied, one naming no profile, a model whose credential cannot be
   opened, or a budget on a model that has no price.
 
-A person's change request on the pull request sends the ticket back to `running` from `ci`,
+A maintainer's change request on the pull request sends the ticket back to `running` from `ci`,
 `review`, `merging` or `awaiting-merge`, like the reviewer's. It stops a review under way,
 since a ticket has one run at a time, and the author starts at the next pass. Every return to `running` after a
 `failed`, a red CI, a change request or a conflict is a new attempt: with no attempt or budget
 left, the ticket goes to `needs-human` instead.
+
+Anyone else's change request, a bot's included, starts no run and its text reaches no agent: anyone
+can request changes on a public repository. It still keeps auto-merge off, so a person merges. A
+maintainer who agrees with it requests the changes in their own name.
 
 A run resumed with the user's answers, or after Fournil stopped under it, continues the same
 attempt.
@@ -154,9 +158,11 @@ its new label, and can be reported again.
 ## Asking the user
 
 An agent that lacks information ends its run with `needs_input`. Fournil posts the questions as an
-issue comment mentioning the author, sets `waiting-user`, and keeps the transcript. A reply counts
-when it comes after the question from the issue's author or a maintainer; Fournil then resumes the
-same session with it. Reminders go out at a set interval, counted from the question or the last
+issue comment mentioning whoever set the ticket `ready`, sets `waiting-user`, and keeps the
+transcript. A reply counts when it comes after the question from a maintainer; Fournil then resumes the
+same session with it. The issue's author counts only with triage access or more, since anyone can open
+an issue on a public repository: a maintainer who agrees with their reply says so in a comment of
+their own, with the answer, which is all the agent reads. Reminders go out at a set interval, counted from the question or the last
 reminder, and closing the issue after a set number of days is an option, off by default. Each
 comment Fournil posts carries a hidden marker, so its own comments never count as a reply, and a
 question a crash left unposted is posted on the next tick. The interval is
@@ -168,10 +174,10 @@ sequenceDiagram
   participant A as agent
   participant S as scheduler
   participant F as issue
-  actor P as issue author or maintainer
+  actor P as maintainer
 
   A-->>S: needs_input, with questions
-  S->>F: comment the questions, mentioning the author
+  S->>F: comment the questions, mentioning who set ready
   S->>F: label waiting-user
   loop every reminder_interval with no reply
     S->>F: comment a reminder

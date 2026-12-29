@@ -135,14 +135,14 @@ pub struct AttentionResponse {
     /// The code of what moved the ticket to its state, as `ticket.moved` events write it.
     pub trigger: Option<String>,
     pub since: Time,
-    /// When fournil reminds the issue's author, for `questions`.
+    /// When fournil recalls the questions on the issue, for `questions`.
     pub reminder_at: Option<Time>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AttentionReason {
-    /// `waiting-user`: an agent asked; the issue's author answers on the issue.
+    /// `waiting-user`: an agent asked; a maintainer answers on the issue.
     Questions,
     /// `needs-human`: fournil gave up; a person sets `ready` again.
     Stopped,

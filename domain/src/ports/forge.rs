@@ -70,10 +70,17 @@ pub struct PullRequest {
 pub const MAX_REQUESTED_TEXT: usize = 1024 * 1024;
 
 impl PullRequest {
-    /// Cuts the requested changes to `MAX_REQUESTED_TEXT`, those of the accounts with the least
-    /// access first. Says whether it cut anything.
+    /// Drops the text of the changes no maintainer requested, which no agent is given, and cuts
+    /// the rest to `MAX_REQUESTED_TEXT`, those of the accounts with the least access first. Says
+    /// whether it cut anything of a maintainer's.
     pub fn cap_change_requests(&mut self) -> bool {
-        let mut requests: Vec<_> = self.change_requests.iter_mut().collect();
+        let (mut requests, others): (Vec<_>, Vec<_>) = self
+            .change_requests
+            .iter_mut()
+            .partition(|request| request.author.access.is_maintainer());
+        for request in others {
+            request.comments.clear();
+        }
         requests.sort_by_key(|request| Reverse(request.author.access));
         let mut left = MAX_REQUESTED_TEXT;
         let mut cut = false;
@@ -86,13 +93,15 @@ impl PullRequest {
         cut
     }
 
-    /// What people requested after `since`, or at any time without one. `None` when nobody did: a
-    /// change request may hold no comment.
+    /// What maintainers requested after `since`, or at any time without one. `None` when none
+    /// did: a change request may hold no comment. On a public repository anyone can request
+    /// changes, and an author run follows what it is given.
     #[must_use]
     pub fn requested_since(&self, since: Option<jiff::Timestamp>) -> Option<Vec<ReviewComment>> {
         let mut requests = self
             .change_requests
             .iter()
+            .filter(|c| c.author.access.is_maintainer())
             .filter(|c| since.is_none_or(|since| c.submitted_at > since))
             .peekable();
         requests.peek()?;

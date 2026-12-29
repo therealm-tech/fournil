@@ -1,5 +1,5 @@
--- The other context files pi reads, for the workspaces that guard AGENTS.md or CLAUDE.md. One
--- that removed both has chosen not to guard its agents' instructions.
+-- The other context files pi reads, for the workspaces whose list holds the default glob of
+-- AGENTS.md or CLAUDE.md. Any other list stays as its admin wrote it.
 UPDATE workspaces
 SET
     sensitive_paths = sensitive_paths || ARRAY(

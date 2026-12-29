@@ -2,7 +2,8 @@
 # Change the super admin's email if you like: it signs in with the password FOURNIL_SUPER_ADMIN_PASSWORD holds.
 state_dir = "/var/lib/fournil"
 
-# Every component connects as its own role, through the socket, with no password.
+# Every component connects as its own role, through the socket, with no password: the roles are no
+# boundary here, any of them could connect as the owner.
 [database]
 url = "postgres://fournil@localhost/fournil?host=/run/postgresql"
 
@@ -15,8 +16,8 @@ public_key_file = "/run/keys/runner-public/key.pub"
 private_key_file = "/run/keys/runner/key.pem"
 
 [runner.docker]
-image = "fournil-run:1.10.0"
-tools_image = "fournil-tools:1.10.0"
+image = "fournil-dev-run:local"
+tools_image = "fournil-dev-tools:local"
 network = "fournil-dev-runs"
 instance = "fournil-dev"
 gateway = { url = "http://172.30.1.1:7080", public_key_file = "/run/keys/gateway-public/key.pub" }

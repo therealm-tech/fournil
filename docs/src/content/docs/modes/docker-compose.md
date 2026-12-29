@@ -39,12 +39,15 @@ the same components, firewall and run containers on any machine Docker runs on, 
 OrbStack on macOS included, whose Linux VM the firewall filters. What makes it start in one command
 also makes it fit for trying Fournil alone:
 
-- its PostgreSQL is the one of the tests, with no password and no `fsync`, published on port 5435
-  of the loopback;
+- its PostgreSQL has no password, and no network: the components reach it through a socket they
+  share, and any of them as its owner;
 - every component reads [deploy/local/fournil.toml](https://github.com/therealm-tech/fournil/blob/main/deploy/local/fournil.toml),
   and the key pairs a service draws on the first start;
 - the runner holds the engine's socket, as here, and a rootful engine's socket is root on the
-  machine.
+  machine, or under Docker Desktop and OrbStack on their Linux VM and the folders of the Mac it
+  shares;
+- its runs' firewall uses the same chains as this mode's: an engine that runs an instance of this
+  mode cannot run the profile beside it.
 
 The super admin's password, 12 characters or more, comes from `FOURNIL_SUPER_ADMIN_PASSWORD`,
 exported or written in `.env` at the root of the clone, which git ignores. From a clone of the
@@ -65,7 +68,7 @@ docker compose --profile stack up --detach --force-recreate --no-deps ui
 ```
 
 `docker compose --profile stack down` stops it, and `--volumes` deletes everything, the tests'
-database included.
+database too.
 
 ## Set it up
 

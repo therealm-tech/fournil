@@ -1,7 +1,9 @@
-# The PostgreSQL the tests and a development Fournil use, on the loopback only. With the `stack`
-# profile, every component of Fournil too, each in a container of its own and each run in a container
-# of its own, as in the Docker Compose mode, but with no password and keys drawn on the first start:
-# a development instance, no deployment.
+# The PostgreSQL the tests and a development `fournil standalone` use, on the loopback only. With the
+# `stack` profile, every component of Fournil too, each in a container of its own and each run in a
+# container of its own, as in the Docker Compose mode, on a database of their own, with no password
+# and keys drawn on the first start: an instance to try, no deployment. Its runs' firewall shares its
+# chains with that mode's: never start it on an engine that runs an instance of that mode.
+name: fournil-dev
 
 # What every container of Fournil's image shares.
 x-fournil: &fournil
@@ -51,9 +53,6 @@ services:
       POSTGRES_HOST_AUTH_METHOD: trust
     ports:
       - 127.0.0.1:5435:5432
-    # The socket the components of the `stack` profile connect through, whatever their network.
-    volumes:
-      - postgres-socket:/var/run/postgresql
     healthcheck:
       test:
         - CMD
@@ -62,6 +61,46 @@ services:
       interval: 1s
       timeout: 5s
       retries: 30
+
+  # The database of the `stack` profile, apart from the tests'. No network: the components reach it
+  # through the socket they share, whatever their network, and nothing else can, which is what lets
+  # it go without a password. Every component can still connect as its owner.
+  database:
+    profiles:
+      - stack
+    image: postgres:19.0-alpine3.23@sha256:40ad7e457013448b5522c6c5d30dccb8248959c41adc0e56c1785be4293bbd67
+    network_mode: none
+    command:
+      - postgres
+      - -c
+      - listen_addresses=
+    environment:
+      POSTGRES_USER: fournil
+      POSTGRES_DB: fournil
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - database:/var/lib/postgresql
+      - postgres-socket:/var/run/postgresql
+    cap_drop:
+      - ALL
+    # What its entrypoint needs to own the data directory, then step down to the postgres user.
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - pg_isready
+        - --username=fournil
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
 
   # Draws the key pairs of the model credentials, the gateway and the runners, once.
   keys:
@@ -89,7 +128,7 @@ services:
   run-image:
     profiles:
       - stack
-    image: fournil-run:1.10.0
+    image: fournil-dev-run:local
     build:
       context: .
       dockerfile: runner-kubernetes/Dockerfile
@@ -103,7 +142,7 @@ services:
   tools-image:
     profiles:
       - stack
-    image: fournil-tools:1.10.0
+    image: fournil-dev-tools:local
     build:
       context: tools-image
     command:
@@ -116,7 +155,7 @@ services:
   firewall:
     profiles:
       - stack
-    image: fournil-firewall:local
+    image: fournil-dev-firewall:local
     build:
       context: runner-docker
     network_mode: host
@@ -156,7 +195,7 @@ services:
       - migrate
     network_mode: none
     depends_on:
-      postgres:
+      database:
         condition: service_healthy
       keys:
         condition: service_completed_successfully
@@ -317,6 +356,7 @@ networks:
           gateway: 172.30.1.1
 
 volumes:
+  database:
   postgres-socket:
   keys:
   controller-state:

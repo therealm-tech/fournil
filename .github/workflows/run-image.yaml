@@ -1,0 +1,84 @@
+# The image each run starts in, built and scanned as release-run-image.yaml publishes it.
+name: run-image
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - runner-kubernetes/Dockerfile
+      - runner-kubernetes/Dockerfile.dockerignore
+      - mise.toml
+      - mise.lock
+      - .mise/locks/**
+      - .github/workflows/run-image.yaml
+  pull_request:
+    paths:
+      - runner-kubernetes/Dockerfile
+      - runner-kubernetes/Dockerfile.dockerignore
+      - mise.toml
+      - mise.lock
+      - .mise/locks/**
+      - .github/workflows/run-image.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  run-image:
+    name: run-image (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: build the image
+        run: docker build --file runner-kubernetes/Dockerfile --tag fournil-run:ci .
+
+      - name: report every finding
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: fournil-run:ci
+          scanners: vuln,secret
+          format: sarif
+          output: trivy-image.sarif
+          cache: true
+
+      - name: upload the findings to code scanning
+        if: >-
+          github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-run-image-${{ matrix.arch }}
+
+      - name: fail on a fixable high or critical vulnerability
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: fournil-run:ci
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          cache: true

@@ -19,10 +19,13 @@ ENV MISE_DATA_DIR=/opt/mise \
     MISE_TRUSTED_CONFIG_PATHS=/usr/local/src/fournil \
     MISE_YES=1
 SHELL ["/bin/sh", "-eu", "-c"]
+# Node alone, without the npm it ships with: nothing runs it, and its dependencies have vulnerabilities
+# of their own.
 RUN mise install node \
  && mise install npm:@earendil-works/pi-coding-agent \
  && mkdir -p /opt/fournil \
- && cp -a "$(mise where node)" /opt/fournil/node \
+ && install -D "$(mise where node)/bin/node" /opt/fournil/node/bin/node \
+ && install -D --mode 0644 "$(mise where node)/LICENSE" /opt/fournil/node/LICENSE \
  && cp -a "$(mise where npm:@earendil-works/pi-coding-agent)" /opt/fournil/pi \
  && printf '#!/bin/sh\nexec /opt/fournil/node/bin/node /opt/fournil/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js "$@"\n' > /opt/fournil/pi-launcher \
  && chmod 0755 /opt/fournil/pi-launcher

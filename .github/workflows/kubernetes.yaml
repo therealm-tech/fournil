@@ -1,0 +1,72 @@
+# The isolation of the run pods, in a disposable k3d cluster. Apart from quality.yaml for its path
+# filter: only what the runner, its manifests or its image are made of can break it.
+name: kubernetes
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - runner-kubernetes/**
+      - runner-container/**
+      - runner-local/**
+      - Cargo.toml
+      - Cargo.lock
+      - mise.toml
+      - mise.lock
+      - .mise/locks/**
+      - Taskfile.yml
+      - .github/workflows/kubernetes.yaml
+  pull_request:
+    paths:
+      - runner-kubernetes/**
+      - runner-container/**
+      - runner-local/**
+      - Cargo.toml
+      - Cargo.lock
+      - mise.toml
+      - mise.lock
+      - .mise/locks/**
+      - Taskfile.yml
+      - .github/workflows/kubernetes.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  test-kubernetes:
+    name: test-kubernetes
+    runs-on: ubuntu-26.04
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install the tools
+        uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          cache: false
+          install_args: rust k3d kubectl task
+
+      - name: cache the Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: run the Kubernetes runner's tests in a disposable cluster
+        run: task test:kubernetes
+
+      - name: show the state of the cluster
+        if: failure()
+        run: |
+          kubectl --kubeconfig target/k3d-fournil-test.kubeconfig get pods --all-namespaces --output wide
+          kubectl --kubeconfig target/k3d-fournil-test.kubeconfig get events --all-namespaces --sort-by .lastTimestamp

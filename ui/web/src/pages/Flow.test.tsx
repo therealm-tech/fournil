@@ -95,11 +95,7 @@ describe("Flow", () => {
     FakeEventSource.current().send("event", data.events[0]);
 
     expect(
-      await screen.findByRole(
-        "region",
-        { name: "web github.com 1 of 2 slots in use" },
-        { timeout: 3000 },
-      ),
+      await screen.findByRole("region", { name: "web github.com 1 of 2 slots in use" }),
     ).toHaveTextContent("#146 Refund button on the order page");
   });
 });

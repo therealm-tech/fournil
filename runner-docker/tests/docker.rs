@@ -668,7 +668,11 @@ async fn ends_a_run_whose_tools_cannot_be_prepared(pool: PgPool) {
         "{:?}",
         manifest.end
     );
-    // What is left is removed in the background.
+    all_removed().await;
+}
+
+/// Waits for the containers of a run that did not start, which are removed in the background.
+async fn all_removed() {
     let since = Instant::now();
     while !(run_containers().await.is_empty()) {
         assert!(since.elapsed() < Duration::from_secs(60), "still there");
@@ -766,4 +770,5 @@ async fn pulls_the_image_of_the_repository_the_host_lacks(pool: PgPool) {
         "{:?}",
         manifest.end
     );
+    all_removed().await;
 }

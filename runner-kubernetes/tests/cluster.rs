@@ -679,9 +679,13 @@ async fn ends_a_run_whose_tools_cannot_be_prepared(pool: PgPool) {
         "{:?}",
         manifest.end
     );
-    // What is left is removed in the background.
+    all_removed("unprepared").await;
+}
+
+/// Waits for what is left of `run`, which did not start: it is removed in the background.
+async fn all_removed(run: &str) {
     let since = Instant::now();
-    while left_of("unprepared").await != (Vec::new(), Vec::new()) {
+    while left_of(run).await != (Vec::new(), Vec::new()) {
         assert!(since.elapsed() < Duration::from_secs(60), "still there");
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -736,4 +740,5 @@ async fn runs_the_commands_in_the_image_of_the_repository(pool: PgPool) {
         "{:?}",
         manifest.end
     );
+    all_removed("own-image").await;
 }

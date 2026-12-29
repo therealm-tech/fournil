@@ -45,6 +45,8 @@ From a clone of the repository:
    docker push registry.example.com/fournil-run:1.10.0 && docker push registry.example.com/fournil:1.10.0
    ```
 
+   The image of the runs may also be a [published one](#the-published-run-image).
+
 2. Copy the example to `instance`, which git ignores:
 
    ```sh
@@ -113,6 +115,25 @@ when a run pod it starts there reaches the API server, its node or a cloud's met
 A run namespace serves one Fournil instance: its runners delete the run pods there that none of them
 follows.
 :::
+
+## The published run image
+
+Each [tag `run-<version>`](https://github.com/therealm-tech/fournil/tags) of the repository publishes
+the image of the runs as `ghcr.io/therealm-tech/fournil-run:<version>`, for amd64 and arm64. The
+version is that of the pi it holds; a suffix, as in `1.12.0-2`, is the same pi on newer packages.
+Take a tag of the commit you deploy, or one with the same `runner-kubernetes/Dockerfile`, `mise.toml`
+and `mise.lock`.
+
+GitHub attests which commit and which workflow built it. With the
+[GitHub CLI](https://cli.github.com/), check it before you deploy it:
+
+```sh
+gh attestation verify oci://ghcr.io/therealm-tech/fournil-run:<version> --repo therealm-tech/fournil
+```
+
+Then name it by its digest in `fournil.toml`, `ghcr.io/therealm-tech/fournil-run@sha256:…`, so that the
+runs start from the image you checked. An image with a known vulnerability of high or critical
+severity that has a fix is not published. One found later is fixed by a new tag, never under the same one.
 
 ## Choose the replicas
 

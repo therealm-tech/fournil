@@ -58,3 +58,38 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
           cache: true
+
+  trivy-run-image:
+    name: trivy-run-image
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: check out the repository with its tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: find the last published run image
+        id: published
+        run: |
+          tag="$(git tag --list 'run-*' --sort=version:refname | tail -n 1)"
+          echo "version=${tag#run-}" >> "$GITHUB_OUTPUT"
+
+      - name: fail on a fixable high or critical vulnerability
+        if: steps.published.outputs.version != ''
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ github.token }}
+        with:
+          scan-type: image
+          image-ref: ghcr.io/therealm-tech/fournil-run:${{ steps.published.outputs.version }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          cache: true

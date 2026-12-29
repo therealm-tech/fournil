@@ -12,8 +12,8 @@ x-fournil: &fournil
     - ALL
   security_opt:
     - no-new-privileges:true
-  # The state, the key pair and the super admin's password, kept from one start to the next. The
-  # image's /var/lib/fournil belongs to its user, and so does the volume it fills.
+  # The state and the key pair, kept from one start to the next. The image's /var/lib/fournil belongs
+  # to its user, and so does the volume it fills.
   volumes:
     - fournil:/var/lib/fournil
     - ./fournil.toml:/etc/fournil/fournil.toml:ro
@@ -58,8 +58,8 @@ services:
       retries: 30
     restart: unless-stopped
 
-  # Draws the key pair that seals the workspaces' credentials and the super admin's password, once.
-  secrets:
+  # Draws the key pair that seals the workspaces' credentials, once.
+  key-pair:
     <<: *fournil
     network_mode: none
     entrypoint:
@@ -71,7 +71,7 @@ services:
         mkdir -p /var/lib/fournil/secrets
         cd /var/lib/fournil/secrets
         [ -f model-credentials.pem ] || fournil key-pair --private-key-file model-credentials.pem --public-key-file model-credentials.pub
-        [ -f super-admin-password ] || head -c 18 /dev/urandom | base64 > super-admin-password
+        rm -f super-admin-password
     restart: "no"
 
   migrate:
@@ -82,7 +82,7 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      secrets:
+      key-pair:
         condition: service_completed_successfully
     restart: "no"
 
@@ -98,10 +98,19 @@ services:
       - 127.0.0.1:8080:8080
     tmpfs:
       - /tmp
+    secrets:
+      - source: super-admin-password
+        uid: "65532"
+        mode: 0400
     depends_on:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+
+# Put it in deploy/local/.env, or export it: Compose refuses to start without it, and fournil with it empty.
+secrets:
+  super-admin-password:
+    environment: FOURNIL_SUPER_ADMIN_PASSWORD
 
 volumes:
   postgres:

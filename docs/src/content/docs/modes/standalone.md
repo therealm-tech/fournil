@@ -53,18 +53,22 @@ every key of `[runner.local]`.
 
 [deploy/local/](https://github.com/therealm-tech/fournil/tree/main/deploy/local) runs
 `fournil standalone` and its PostgreSQL with Docker Compose, on any machine Docker runs on, macOS
-included. It draws the key pair and the super admin's password itself. From a clone of the
+included. It draws the key pair itself. The super admin's password, 12 characters or more, comes from
+`FOURNIL_SUPER_ADMIN_PASSWORD`, exported or written in `deploy/local/.env`, which git ignores; the
+stack does not start without it. A run can read it, so draw one used nowhere else. From a clone of the
 repository:
 
 ```sh
+echo "FOURNIL_SUPER_ADMIN_PASSWORD=$(openssl rand -base64 18)" > deploy/local/.env
 docker compose --file deploy/local/docker-compose.yaml up --build --detach
 ```
 
 The web UI listens on `http://localhost:8080`. Sign in as `admin@example.com`, the email
-`deploy/local/fournil.toml` names, with the password this prints:
+`deploy/local/fournil.toml` names, with that password. Another value takes over once the container
+is recreated, and signs out every session of the super admin:
 
 ```sh
-docker compose --file deploy/local/docker-compose.yaml exec fournil cat /var/lib/fournil/secrets/super-admin-password
+docker compose --file deploy/local/docker-compose.yaml up --detach --force-recreate --no-deps fournil
 ```
 
 The runs are processes of the `fournil` container, which holds git and pi but not mise: a

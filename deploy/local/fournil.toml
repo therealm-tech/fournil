@@ -1,0 +1,13 @@
+# The configuration of deploy/local/docker-compose.yaml. Change the super admin's email if you like:
+# it signs in with the password `docker compose exec fournil cat /var/lib/fournil/secrets/super-admin-password` prints.
+state_dir = "/var/lib/fournil/state"
+
+[database]
+url = "postgres://fournil@postgres:5432/fournil"
+
+[model_providers]
+public_key_file = "/var/lib/fournil/secrets/model-credentials.pub"
+private_key_file = "/var/lib/fournil/secrets/model-credentials.pem"
+
+[auth]
+super_admin = { email = "admin@example.com", password_file = "/var/lib/fournil/secrets/super-admin-password" }

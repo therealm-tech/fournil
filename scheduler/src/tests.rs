@@ -4600,6 +4600,34 @@ mod run_queue {
     }
 
     #[tokio::test]
+    async fn gives_the_changes_a_person_requested_again_when_the_author_that_read_them_asked() {
+        let asked = AuthorOutcome::NeedsInput {
+            questions: vec!["Which currency?".into()],
+        };
+        let world = requested_by_a_person([
+            done_run("a1", 1),
+            run("a2", Role::Author, 20, authored(asked)),
+            run("a3", Role::Author, 30, RunEnd::Cancelled),
+        ]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(requested_of(&calls).0, ["Use a decimal."]);
+    }
+
+    #[tokio::test]
+    async fn hands_a_stopped_author_with_no_price_to_a_person_without_reading_its_context() {
+        let mut world =
+            requested_by_a_person([done_run("a1", 1), run("a2", Role::Author, 20, None)]);
+        world.unpriced.push("opus".into());
+        world.unreadable = vec![shop()];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
+    #[tokio::test]
     async fn gives_the_changes_of_a_review_again_after_several_stops() {
         let crashed = || RunEnd::Crashed {
             reason: "cannot start the engine".into(),

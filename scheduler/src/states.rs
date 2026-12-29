@@ -658,11 +658,12 @@ where
             ) => {
                 info!(ticket = %ticket.issue.ticket, run = %run.run, "resuming a run stopped before its end");
                 let repo = &ticket.issue.ticket.repo;
-                if let Err(NoRun::Wait) = self.allot(tick, repo, history, Role::Author).await? {
-                    return Ok(());
-                }
                 let reason = "the previous run was interrupted".into();
-                let feedback = self.after_a_stop(tick, ticket, history, reason).await?;
+                let feedback = match self.allot(tick, repo, history, Role::Author).await? {
+                    Ok(_) => self.after_a_stop(tick, ticket, history, reason).await?,
+                    Err(NoRun::Wait) => return Ok(()),
+                    Err(NoRun::Model(..) | NoRun::Ticket) => Feedback::Retry { reason },
+                };
                 let request = Request::resume(Role::Author, ticket, history, feedback);
                 self.start_author(tick, ticket, history, request).await
             }
@@ -838,14 +839,16 @@ where
         history: &History<'_>,
         reason: String,
     ) -> Result<(), Error> {
-        // The forge is read neither for a ticket that waits nor for one out of attempts.
+        // The forge is read only for a run that can start: one that does not answer must not keep
+        // the ticket from a person.
         let feedback = match history.allowance(tick.plan().per_ticket(), tick.plan().attempts) {
             Allowance::Left => {
                 let repo = &ticket.issue.ticket.repo;
-                if let Err(NoRun::Wait) = self.allot(tick, repo, history, Role::Author).await? {
-                    return Ok(());
+                match self.allot(tick, repo, history, Role::Author).await? {
+                    Ok(_) => self.after_a_stop(tick, ticket, history, reason).await?,
+                    Err(NoRun::Wait) => return Ok(()),
+                    Err(NoRun::Model(..) | NoRun::Ticket) => Feedback::Retry { reason },
                 }
-                self.after_a_stop(tick, ticket, history, reason).await?
             }
             Allowance::AttemptsSpent | Allowance::BudgetSpent => Feedback::Retry { reason },
         };

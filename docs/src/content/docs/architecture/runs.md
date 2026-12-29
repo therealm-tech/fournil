@@ -246,9 +246,13 @@ that started after the request ends with `done` or `nothing_to_do`. A run that c
 or cancelled, or that its budget stops may never have read them, so when an author's run stops this way or
 ends with `failed`, the next one is given them again, with why the last one stopped if it goes on in
 its session. An author stopped halfway thus reads again what it already did, which costs less than
-another review asking for the same changes. A ticket whose repository
-[moved to another workspace](/workflow/workspaces/#the-workspace-a-ticket-runs-for) since its last run
-starts from the issue alone.
+another review asking for the same changes. Two runs are not given them:
+
+- the first of the author after the ticket's repository
+  [moved to another workspace](/workflow/workspaces/#the-workspace-a-ticket-runs-for), which starts
+  from the issue alone;
+- one that starts over with the replies to an author's questions, when the session that asked cannot
+  go on.
 
 To the scheduler, an approval holds for one commit, the head the review read, which its manifest
 records. An approval of another head than the pull request's sends the ticket back to `ci`, from

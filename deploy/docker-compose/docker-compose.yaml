@@ -4,7 +4,8 @@
 # runner share the host's network, where a single process listens on 172.30.0.1:7080.
 name: fournil
 
-# What every container of Fournil's image shares.
+# What every container of Fournil's image shares. Each mounts PostgreSQL's socket read-only: one that
+# could write beside it could listen there in PostgreSQL's place, and be sent the others' passwords.
 x-fournil: &fournil
   image: fournil:local
   read_only: true
@@ -107,7 +108,7 @@ services:
       - migrate
     network_mode: none
     volumes:
-      - postgres-socket:/run/postgresql
+      - postgres-socket:/run/postgresql:ro
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
     # The owner's password, and the roles' it sets: no other service of Fournil gets the first.
     secrets:
@@ -131,7 +132,7 @@ services:
       - controller
     volumes:
       - controller-state:/var/lib/fournil
-      - postgres-socket:/run/postgresql
+      - postgres-socket:/run/postgresql:ro
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
     secrets:
       - postgres-scheduler-password
@@ -158,7 +159,7 @@ services:
     volumes:
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
       - runner-state:/var/lib/fournil
-      - postgres-socket:/run/postgresql
+      - postgres-socket:/run/postgresql:ro
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
     secrets:
       - postgres-runner-password
@@ -187,7 +188,7 @@ services:
       - /run/secrets/gateway.pem
     network_mode: host
     volumes:
-      - postgres-socket:/run/postgresql
+      - postgres-socket:/run/postgresql:ro
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
     secrets:
       - postgres-gateway-password
@@ -209,7 +210,7 @@ services:
       - 172.30.0.1:7070
     network_mode: host
     volumes:
-      - postgres-socket:/run/postgresql
+      - postgres-socket:/run/postgresql:ro
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
     secrets:
       - postgres-broker-password
@@ -238,7 +239,7 @@ services:
     ports:
       - 127.0.0.1:8080:8080
     volumes:
-      - postgres-socket:/run/postgresql
+      - postgres-socket:/run/postgresql:ro
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
     secrets:
       - postgres-ui-password

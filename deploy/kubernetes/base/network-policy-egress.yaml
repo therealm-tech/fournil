@@ -1,0 +1,45 @@
+# The components no run reaches call the forges, the model and login providers and the database,
+# wherever these are, but not the addresses a cloud serves its nodes' credentials at.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fournil-egress
+  namespace: fournil
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/component
+        operator: NotIn
+        values:
+          - broker
+          - gateway
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        # Cilium applies an `ipBlock` to no pod.
+        - namespaceSelector: {}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 100.100.100.200/32
+              - 168.63.129.16/32
+              - 169.254.0.0/16
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fd00:ec2::254/128
+              - fd20:ce::254/128
+              - fe80::/10
+    # The runner's API server, on a node Cilium applies no `ipBlock` to either.
+    - ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 6443
+    # A node's DNS cache answers on a link-local address.
+    - ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53

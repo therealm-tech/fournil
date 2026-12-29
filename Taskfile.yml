@@ -161,13 +161,21 @@ tasks:
   test:compose:
     desc: Start the Docker Compose deployment on a disposable Docker host, where a ticket goes through two runs with a fake forge and a fake model
     vars:
-      IMAGES: fournil:local fournil-run:1.10.0 fournil-firewall:local
-    env:
-      DOCKER_GID: '0'
+      # Not the deployment's own tags, which an instance on this machine would start next.
+      IMAGES: fournil:compose-check fournil-run:compose-check fournil-firewall:compose-check
     cmds:
-      - docker compose --file deploy/docker-compose/docker-compose.yaml build
+      - docker build --file fournil/Dockerfile --tag fournil:compose-check .
+      - docker build --file runner-kubernetes/Dockerfile --tag fournil-run:compose-check .
+      - docker build --tag fournil-firewall:compose-check runner-docker
       - task: compose:host
       - docker save {{.IMAGES}} | docker exec --interactive {{.COMPOSE_HOST}} docker load --quiet
+      # Not the whole directory, which holds the secrets of an instance run from this clone.
+      - docker exec {{.COMPOSE_HOST}} sh -c 'rm -rf /fournil-deploy && mkdir /fournil-deploy'
+      - for:
+          - docker-compose.yaml
+          - fournil.example.toml
+          - check
+        cmd: docker cp --quiet deploy/docker-compose/{{.ITEM}} {{.COMPOSE_HOST}}:/fournil-deploy/
       - docker exec {{.COMPOSE_HOST}} sh /fournil-deploy/check/setup.sh
 
   compose:host:
@@ -175,7 +183,8 @@ tasks:
     status:
       - docker container inspect {{.COMPOSE_HOST}}
     cmds:
-      - docker run --detach --privileged --name {{.COMPOSE_HOST}} --env DOCKER_TLS_CERTDIR= --volume {{.ROOT_DIR}}/deploy/docker-compose:/fournil-deploy:ro {{.DIND_IMAGE}}
+      # Its engine listens on its socket alone.
+      - docker run --detach --privileged --name {{.COMPOSE_HOST}} {{.DIND_IMAGE}} dockerd --host=unix:///var/run/docker.sock
       - docker exec {{.COMPOSE_HOST}} sh -c 'for _ in $(seq 60); do docker info >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
 
   compose:down:

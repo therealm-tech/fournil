@@ -7,6 +7,16 @@ set -eu
 from=/fournil-deploy
 to=/srv/fournil
 
+# It deletes the deployment it finds, which must be its own.
+if ! [ -d "$from" ] || ! [ -f /.dockerenv ]; then
+  echo "$0: runs in the disposable Docker host of \`task test:compose\` alone" >&2
+  exit 1
+fi
+
+docker tag fournil:compose-check fournil:local
+docker tag fournil-run:compose-check fournil-run:1.10.0
+docker tag fournil-firewall:compose-check fournil-firewall:local
+
 if [ -d "$to" ]; then
   cd "$to"
   DOCKER_GID=0 docker compose --file docker-compose.yaml --file check/docker-compose.yaml down --volumes

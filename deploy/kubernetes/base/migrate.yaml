@@ -9,6 +9,8 @@ metadata:
     app.kubernetes.io/name: fournil
     app.kubernetes.io/component: migrate
 spec:
+  # A database that takes a while to answer costs a try each time.
+  backoffLimit: 20
   template:
     metadata:
       labels: *labels

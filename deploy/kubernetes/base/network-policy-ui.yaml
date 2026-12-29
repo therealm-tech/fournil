@@ -1,5 +1,5 @@
-# The web UI takes connections on its port, from anywhere in the cluster but the run pods, whose
-# own policy keeps them from it: add a `from` to leave it to the ingress controller alone.
+# The web UI takes connections on its port, from anywhere but the run pods, whose own policy keeps
+# them from it. An instance leaves it to its ingress controller alone, as ../example does.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

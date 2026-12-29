@@ -12,6 +12,7 @@ resources:
   - namespace.yaml
   - network-policy-broker-egress.yaml
   - network-policy-default.yaml
+  - network-policy-egress.yaml
   - network-policy-gateway-egress.yaml
   - network-policy-ui.yaml
   - publisher.yaml

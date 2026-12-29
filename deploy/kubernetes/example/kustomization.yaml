@@ -21,6 +21,8 @@ configMapGenerator:
     namespace: fournil
     literals:
       - FOURNIL_UI_PUBLIC_URL=https://fournil.example.com
+      # Without it, everyone has the ingress's address, and a few failed logins lock everyone out.
+      - FOURNIL_UI_CLIENT_IP_HEADER=X-Forwarded-For
 # One Secret per component, with the files it reads and no other.
 secretGenerator:
   - name: fournil-migrate
@@ -69,3 +71,16 @@ secretGenerator:
       - secrets/postgres-ui-password
       - secrets/ui-session.key
       - secrets/super-admin-password
+patches:
+  # The namespace of the ingress controller, the only one to reach the web UI: any other pod could
+  # write the client's address in the header above.
+  - target:
+      kind: NetworkPolicy
+      name: fournil-ui
+    patch: |-
+      - op: add
+        path: /spec/ingress/0/from
+        value:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: ingress

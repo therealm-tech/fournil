@@ -67,7 +67,8 @@ ticket, project or day. `run.started` opens the story of a ticket's run, naming 
 and the profile and the budget it counts against, `profile` being `null` for the defaults and
 `budgetId` for no budget, and `run.ended` closes the story of
 every agent run, with the ticket, the role, how the run ended (`finished` with the outcome's name,
-`budget_spent`, `cancelled`, `connection_unusable`, `timed_out`, `crashed`, or `interrupted` for a run that died with Fournil), its
+`budget_spent`, `cancelled`, `connection_unusable`, `timed_out`, `crashed`,
+`tools_unavailable` when its repository's tools could not be prepared, or `interrupted` for a run that died with Fournil), its
 `tokens` and its `costUsd`, null when its model has no price, and when it started and ended. A spent
 budget is reported with `spentUsd` and `limitUsd`, and a spent day with the workspace, the id and
 the name of its budget too. A run's cost is what

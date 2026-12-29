@@ -4720,7 +4720,7 @@ mod run_queue {
     }
 
     /// Every way an author run ends without an answer to what it was asked.
-    fn stops() -> [Option<RunEnd>; 7] {
+    fn stops() -> [Option<RunEnd>; 8] {
         let failed = AuthorOutcome::Failed {
             reason: "tests fail".into(),
         };

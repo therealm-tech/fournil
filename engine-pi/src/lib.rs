@@ -6,7 +6,7 @@ mod prompt;
 mod stream;
 
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use domain::outcome::Role;
@@ -52,11 +52,16 @@ const ISOLATED: [&str; 5] = [
     "--no-mcp",
     "--no-approve",
 ];
-/// The author follows the repository's own instructions, those it gates behind project trust included.
-const TRUSTED: &str = "--approve";
-/// Where pi keeps its sessions in the agent directory, one directory per working directory:
-/// `sessions/<workspace>/<time>_<session>.jsonl`.
-const SESSIONS: &str = "sessions";
+/// What keeps the branch an author works on from running code in its pi: `.pi/` holds extensions,
+/// MCP servers pi starts, and settings that go over fournil's, the shell of its commands
+/// included. The broker's MCP server needs pi's built-in extension, and the repository's context
+/// files load without its trust.
+const NO_BRANCH_CODE: [&str; 4] = ["--no-approve", "--no-extensions", "-e", "builtin:mcp"];
+/// The repository's skills, which pi loads without its trust only when it is given their path.
+const SKILLS: &str = ".agents/skills";
+/// Where pi keeps the run's session in the agent directory, as `<time>_<session>.jsonl`. It is
+/// always given to pi, which reads a branch's `sessionDir` even when told not to trust it.
+const SESSION_DIR: &str = "sessions/run";
 /// The thinking levels pi reads after a model's name, as in `anthropic/claude-opus-5-5:high`.
 const THINKING: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 /// pi's thinking level for a model whose name sets none, as a run that starts a session gets it.
@@ -224,7 +229,7 @@ impl Pi {
     fn common_args(
         role: Role,
         model: &LeasedModel,
-        engine_state: &Path,
+        dirs: &RunDirs,
         run: &RunId,
         system: String,
     ) -> Vec<String> {
@@ -234,9 +239,11 @@ impl Pi {
             "--model".to_owned(),
             pi_model(model).0,
             "--agent-dir".to_owned(),
-            engine_state.display().to_string(),
+            dirs.engine_state.display().to_string(),
             "--session-id".to_owned(),
             run.0.clone(),
+            "--session-dir".to_owned(),
+            dirs.engine_state.join(SESSION_DIR).display().to_string(),
             "--tools".to_owned(),
             prompt::tools(role).to_owned(),
             "--append-system-prompt".to_owned(),
@@ -244,7 +251,11 @@ impl Pi {
         ];
         match role {
             Role::SpecCheck | Role::Reviewer => args.extend(ISOLATED.map(str::to_owned)),
-            Role::Author => args.push(TRUSTED.to_owned()),
+            Role::Author => {
+                args.extend(NO_BRANCH_CODE.map(str::to_owned));
+                let skills = dirs.workspace.join(SKILLS).display().to_string();
+                args.extend(["--skill".to_owned(), skills]);
+            }
         }
         args
     }
@@ -258,7 +269,7 @@ impl Engine for Pi {
         let mut args = Self::common_args(
             spec.role,
             &spec.model,
-            &dirs.engine_state,
+            dirs,
             &spec.run,
             prompt::system(spec.role, broker.is_some()),
         );
@@ -294,14 +305,12 @@ impl Engine for Pi {
             && id
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
-        let components: Vec<_> = path.components().collect();
         plain
-            && matches!(
-                components.as_slice(),
-                [Component::Normal(sessions), Component::Normal(_), Component::Normal(file)]
-                    if *sessions == SESSIONS
-                        && file.to_str().is_some_and(|f| f.ends_with(&format!("_{id}.jsonl")))
-            )
+            && path.parent() == Some(Path::new(SESSION_DIR))
+            && path
+                .file_name()
+                .and_then(|f| f.to_str())
+                .is_some_and(|f| f.ends_with(&format!("_{id}.jsonl")))
     }
 
     fn reader(&self, role: Role) -> PiReader {

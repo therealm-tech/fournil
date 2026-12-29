@@ -269,8 +269,7 @@ agent's last message.
 
 ## What a run used is counted on the way to its model, not from what it says
 
-The agent's commands run as the engine's user and can write to the engine's output, and the author's
-extensions run inside the engine: whatever the engine reports, on its output or through any channel
+The agent's commands run as the engine's user and can write to the engine's output: whatever the engine reports, on its output or through any channel
 the run's processes reach, the agent can forge. The provider's own reports are counted per key,
 after the fact, and cannot stop a run halfway through its budget. The [model
 gateway](/architecture/model-gateway/) sits on the only path from a run to its model and holds the

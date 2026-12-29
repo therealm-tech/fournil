@@ -1,5 +1,5 @@
 //! A run's session as pi writes it in its engine's state, which the artifact store keeps:
-//! `sessions/<workspace>/<time>_<session>.jsonl`, one JSON entry per line. Everything in it was
+//! `sessions/run/<time>_<session>.jsonl`, one JSON entry per line. Everything in it was
 //! written or read by an agent: it is mapped to text, never followed or interpreted.
 
 use std::path::PathBuf;

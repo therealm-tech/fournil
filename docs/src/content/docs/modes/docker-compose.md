@@ -24,7 +24,8 @@ every container of the engine, and is root on the host when the engine is rootfu
 Fournil mounts it, and nothing calls the runner.
 
 A run that escapes its container gets no socket, but the account Fournil's services run as, which owns
-the files of `secrets/`: hence a directory root alone enters, below. A sandboxing runtime, such as
+the files of `secrets/`. A directory root alone enters, below, keeps it from reading them there, but not
+from [the services' processes](/security/limitations/). A sandboxing runtime, such as
 gVisor's `runsc` in [`runner.docker.runtime`](/reference/configuration/#runnerdocker), puts one more
 wall around each run.
 :::
@@ -138,7 +139,3 @@ docker compose up --detach --build
 `docker compose down` keeps the database and the state, which are in volumes. It waits up to eleven
 minutes for the publisher's commands under way. The runs it interrupts resume their sessions once
 the components are back.
-
-From a deployment that ran `fournil standalone`, first set up the configuration, the secrets and `.env`
-above again: the components apart need more of them. Keep the files of the owner's password and of the
-key pair of the workspaces' credentials, which the database already goes by.

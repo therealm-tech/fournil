@@ -37,8 +37,9 @@ pages it concerns explain the design it follows from.
   the host too. What keeps the secrets apart holds between the other services.
 - **A run container has the account of Fournil's services**, with the Docker Compose mode, and no user
   namespace of its own: a run that escapes its container acts on the host as that account, which owns
-  the files of the secrets. The directory that holds them, which root alone enters, is what keeps it
-  from them, and nothing keeps it from the services' processes. A sandboxing `runtime` is the wall
+  the files of the secrets. The directory that holds them, which root alone enters, keeps it from reading
+  them there, but not from the services' processes, through which it may still read the secrets they
+  mount. A sandboxing `runtime` is the wall
   against the escape itself.
 - **Nothing limits what the services of the Docker Compose mode call.** The model gateway, the broker and
   the runner share the host's network: one taken over reaches the host's loopback, the machines around it

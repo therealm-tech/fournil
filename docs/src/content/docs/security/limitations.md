@@ -147,7 +147,7 @@ pages it concerns explain the design it follows from.
   sign of life. The ticket's next commands wait for the second alone, so a request the first had
   already sent may reach the forge after them. A push then fails, the branch having moved; auto-merge
   can come back on, for the approved commit alone, after it was turned off. Fournil turns it off again
-  when it sees it in `ci` or `review`, but not while the author works on a change a person requested:
+  when it sees it in `ci` or `review`, but not while the author works on a change a maintainer requested:
   the forge may then merge the commit the reviewer approved.
 - **Two repositories whose remotes hang can hold the publisher for ten minutes**: their commands take
   its four places, and every other one waits, turning auto-merge off included.
@@ -288,8 +288,13 @@ pages it concerns explain the design it follows from.
   of files against full lists of globs, a person merges it.
 - **Fournil never takes a pull request out of GitHub's merge queue**: turning auto-merge off acts on
   one still waiting to enter it.
-- **Anyone who can request changes on a pull request keeps it from merging on its own**, until the
-  request is dismissed on the forge or a person merges.
+- **Anyone who can request changes on a pull request keeps it from merging on its own**: a person
+  merges it, even once the request is dismissed on the forge.
+- **A bot with a role on a GitLab project counts by that role**, as an account of a person does, and so
+  does a GitHub machine user. One that copies an outsider's words into a comment passes them to the
+  agent that asked a question.
+- **Anyone who can comment on an issue can quiet its reminders**, by copying the hidden marker of one:
+  the questions still show in the web UI.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a
   repository of the workspace starts tickets that only their attempts stop, and some runs are no
   attempt: the review each new head of an approved ticket asks for, and the run each maintainer's

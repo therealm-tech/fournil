@@ -108,6 +108,7 @@ function moved(to: string | undefined, trigger: string | undefined): string {
     return why ? `Stopped: ${why.charAt(0).toLowerCase()}${why.slice(1)}` : "Stopped";
   }
   if (trigger === "head_not_reviewed") return "New commits not reviewed, back to CI";
+  if (trigger === "merge_held_back") return "Changes requested, waits for a person to merge";
   return MOVES[to] ?? `Moved to ${to}`;
 }
 

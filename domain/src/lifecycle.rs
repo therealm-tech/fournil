@@ -93,6 +93,8 @@ pub enum Trigger {
         allowance: Allowance,
     },
     SensitivePathTouched,
+    /// Someone below maintainer requested changes once auto-merge was on.
+    MergeHeldBack,
 
     /// Two `fournil::profile::*` labels a maintainer applied, before a run.
     ProfileLabelsConflict,
@@ -217,6 +219,7 @@ pub fn next(state: TicketState, trigger: Trigger) -> Result<Next, InvalidTransit
         } else {
             S::AwaitingMerge
         }),
+        (S::Merging, T::MergeHeldBack) => Next::To(S::AwaitingMerge),
 
         (state, trigger) => return Err(InvalidTransition { state, trigger }),
     };
@@ -230,7 +233,7 @@ mod tests {
     use TicketState as S;
     use Trigger as T;
 
-    const ALL_TRIGGERS: [Trigger; 37] = [
+    const ALL_TRIGGERS: [Trigger; 38] = [
         T::MarkedReady,
         T::Unlabelled,
         T::IssueClosed,
@@ -276,6 +279,7 @@ mod tests {
         T::HeadNotReviewed,
         T::MergeConflict { allowance: Left },
         T::SensitivePathTouched,
+        T::MergeHeldBack,
         T::ProfileLabelsConflict,
         T::UnknownProfile,
         T::ModelUnavailable,
@@ -284,7 +288,7 @@ mod tests {
 
     /// Every arrow of the state diagram in `docs/…/workflow/ticket-lifecycle.md`, with an
     /// allowance left.
-    const ARROWS: [(TicketState, Trigger, TicketState); 37] = [
+    const ARROWS: [(TicketState, Trigger, TicketState); 38] = [
         (S::Ready, T::SpecCheckStarted, S::SpecCheck),
         (S::SpecCheck, T::SpecQuestions, S::WaitingUser),
         (
@@ -355,6 +359,7 @@ mod tests {
         (S::Merging, T::HeadNotReviewed, S::Ci),
         (S::Merging, T::MergeConflict { allowance: Left }, S::Running),
         (S::Merging, T::SensitivePathTouched, S::NeedsHuman),
+        (S::Merging, T::MergeHeldBack, S::AwaitingMerge),
         (
             S::Ci,
             T::ChangesRequested {

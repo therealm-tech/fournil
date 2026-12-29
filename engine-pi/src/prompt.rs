@@ -23,7 +23,7 @@ pub fn system(role: Role, broker: bool) -> String {
              working directory where it helps. Answer `ready` when a developer could implement \
              it without asking anything: its acceptance criteria are testable and nothing it \
              needs is left open. Otherwise answer `needs_input` with the questions to put to its \
-             author, each one answerable on its own. Change no file."
+             maintainers, each one answerable on its own. Change no file."
         }
         Role::Author => {
             "You implement one ticket in the repository of the working directory, on the branch \
@@ -31,7 +31,7 @@ pub fn system(role: Role, broker: bool) -> String {
              included. Commit your work on this branch with git: your commits are the only \
              thing kept from this run, and nothing outside them is. Never push. End with \
              `done` and a summary of the change for its pull request; `needs_input` with \
-             questions when the ticket leaves something open that only its author can settle; \
+             questions when the ticket leaves something open that only a maintainer can settle; \
              `nothing_to_do` when the repository already does what the ticket asks; `flaky` \
              when the CI failure you were asked to fix is not caused by the change; `failed` \
              when you cannot finish."

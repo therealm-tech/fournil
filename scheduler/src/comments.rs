@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use domain::run::RunId;
+use domain::run::{Manifest, RunId};
 use domain::ticket::{COMMENT_MARKER as MARKER, Comment};
 
 fn question_marker(run: &RunId) -> String {
@@ -24,7 +24,7 @@ pub fn question(contact: &str, questions: &[String], run: &RunId) -> String {
 #[must_use]
 pub fn reminder(contact: &str) -> String {
     format!(
-        "@{contact} the questions above are still waiting for your answers.\n{MARKER}reminder -->"
+        "@{contact} the questions above are still waiting for your answers. Only a maintainer's reply counts.\n{MARKER}reminder -->"
     )
 }
 
@@ -46,13 +46,14 @@ pub fn is_fournils(comment: &Comment) -> bool {
 }
 
 /// The comment that asked the questions of `run`. The first one wins: a copy posted later
-/// cannot move the point after which replies count.
+/// cannot move the point after which replies count. Nor can one edited into a comment older than
+/// the run, which would turn what maintainers wrote before the question into answers.
 #[must_use]
-pub fn find_question<'a>(comments: &'a [Comment], run: &RunId) -> Option<&'a Comment> {
-    let marker = question_marker(run);
+pub fn find_question<'a>(comments: &'a [Comment], run: &Manifest) -> Option<&'a Comment> {
+    let marker = question_marker(&run.run);
     comments
         .iter()
-        .filter(|c| c.body.contains(&marker))
+        .filter(|c| c.created_at >= run.started_at && c.body.contains(&marker))
         .min_by_key(|c| c.created_at)
 }
 
@@ -99,20 +100,6 @@ mod tests {
 
         assert!(body.starts_with("@ada "));
         assert!(body.contains("1. Which currency?\n2. Rounded how?\n"));
-    }
-
-    #[test]
-    fn finds_the_first_question_of_a_run_again() {
-        let run = RunId("r1".into());
-        let comments = [
-            comment(1, 0, question("ada", &[], &RunId("r0".into()))),
-            comment(2, 1, question("ada", &[], &run)),
-            comment(3, 2, question("ada", &[], &run)),
-        ];
-
-        let found = find_question(&comments, &run);
-
-        assert_eq!(found.map(|c| c.id), Some(2));
     }
 
     #[test]

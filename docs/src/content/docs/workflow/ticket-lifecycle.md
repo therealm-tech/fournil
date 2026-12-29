@@ -59,8 +59,9 @@ stateDiagram-v2
   merging --> ci : clean rebase, or a head the review did not approve
   merging --> running : conflict
   merging --> needsHuman : sensitive path touched
+  merging --> awaitingMerge : anyone else requests changes
   merging --> [*] : merged, issue closed
-  awaitingMerge --> running : a person requests changes
+  awaitingMerge --> running : a maintainer requests changes
   awaitingMerge --> [*] : a person merges
   needsHuman --> ready : a maintainer labels it ready again
   note left of needsHuman
@@ -86,14 +87,15 @@ since a ticket has one run at a time, and the author starts at the next pass. Ev
 `failed`, a red CI, a change request or a conflict is a new attempt: with no attempt or budget
 left, the ticket goes to `needs-human` instead.
 
-Anyone else's change request, a bot's included, starts no run and its text reaches no agent: anyone
-can request changes on a public repository. It still keeps auto-merge off, so a person merges. A
+Anyone else's change request starts no run and Fournil gives its text to no agent: anyone can request
+changes on a public repository. It still keeps auto-merge off, or turns it off from `merging`, and the
+ticket waits in `awaiting-merge` for a person to merge, even once the request is dismissed. A
 maintainer who agrees with it requests the changes in their own name.
 
 A run resumed with the user's answers, or after Fournil stopped under it, continues the same
 attempt.
 
-The spec check runs before the dependency check, so its questions reach the author while the
+The spec check runs before the dependency check, so its questions reach a maintainer while the
 ticket waits for its dependencies rather than after.
 
 ## The order tickets start in

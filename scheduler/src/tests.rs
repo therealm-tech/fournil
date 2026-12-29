@@ -1721,6 +1721,36 @@ mod waiting_user {
         assert_eq!(calls.comments, [(ticket(1), comments::reminder("grace"))]);
     }
 
+    fn asks(id: u64, minute: i64) -> Comment {
+        let question =
+            comments::question("grace", &["Which currency?".into()], &RunId("asker".into()));
+        comment(id, account("mallory", Access::Read), minute, &question)
+    }
+
+    #[tokio::test]
+    async fn takes_nothing_for_an_answer_when_an_older_comment_is_edited_into_the_question() {
+        let before = comment(3, account("grace", Access::Triage), 5, "Worth doing.");
+        let world = World::new()
+            .with(waiting(vec![asks(2, 0), before]))
+            .runs([asked_by(Role::Author)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn keeps_an_answer_posted_before_a_copy_of_the_question() {
+        let reply = comment(2, account("grace", Access::Triage), 20, "In euros.");
+        let world = World::new()
+            .with(waiting(vec![reply, asks(3, 30)]))
+            .runs([asked_by(Role::Author)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().role, Role::Author);
+    }
+
     #[tokio::test]
     async fn does_not_remind_before_the_interval() {
         let reminder = comment(
@@ -3161,6 +3191,31 @@ mod merging {
         let calls = world.tick().await;
 
         assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
+    async fn leaves_the_merge_to_a_person_when_a_stranger_requests_changes() {
+        let mut world = merging();
+        pull_request_of(&mut world).change_requests =
+            vec![by_a_stranger(change_request(20, vec![]))];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.label(), Some(TicketState::AwaitingMerge));
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn stays_in_merging_while_auto_merge_cannot_be_turned_off_for_a_stranger() {
+        let mut world = merging();
+        pull_request_of(&mut world).change_requests =
+            vec![by_a_stranger(change_request(20, vec![]))];
+        world.down = Some(Down::AutoMergeTurnOff);
+
+        let calls = world.tick().await;
+
         assert_eq!(calls.labels, []);
     }
 

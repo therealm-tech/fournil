@@ -13,8 +13,8 @@ whatever the test suite says.
   anyone, so the label alone is not enough. A repository's settings can also restrict tickets to an
   allowlist of authors.
 - **Past `ready`, only accounts with triage or write access direct an agent**: a reply to its questions
-  or a change request on its pull request reaches it from them alone, never from the issue's author
-  without that access.
+  or a change request on its pull request starts a run, and is given to it, from them alone, never from
+  the issue's author without that access. What an agent reads by itself on the internet is not covered.
 - **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
   and merges. The mirrors are fetched outside it and reach the agent read-only.
 - **The web UI calls no forge about a ticket.** The puller reads the forges and keeps what
@@ -52,7 +52,7 @@ whatever the test suite says.
 - **A profile label counts only when an account with triage access or more applied it last.**
 - **Auto-merge requires a required CI check on the repository** and every gate passing: green CI,
   the `approve` of a reviewer the workspace itself ran, no sensitive path touched, the budget not exceeded, and
-  no pending change request from a person.
+  no pending change request, whoever made it.
 - **An approval moves a ticket forward only for the commit the reviewer read.** With
   [another head](/architecture/runs/#every-loop-resumes-the-author), a ticket in `review` or
   `merging` goes back to `ci`, then to a new review.
@@ -62,7 +62,7 @@ whatever the test suite says.
   the scheduler asked, one command at a time per ticket.
 - **Auto-merge follows the approval.** Fournil enables it on the approved commit alone, which the
   forge checks, and turns it off before it pushes to the pull request, before it moves a ticket
-  out of `merging`, and while a person's change request waits for the budget. A forge that refuses
+  out of `merging`, and while a maintainer's change request waits for the budget. A forge that refuses
   to turn it off holds the push and the ticket. What a push gets until the scheduler sees it is a
   [limitation](/security/limitations/).
 - **Sensitive paths keep auto-merge from being enabled**, they do not forbid the change. The list is

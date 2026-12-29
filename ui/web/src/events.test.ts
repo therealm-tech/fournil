@@ -36,6 +36,11 @@ it.each([
     { to: "ci", trigger: "head_not_reviewed" },
     "New commits not reviewed, back to CI",
   ],
+  [
+    "ticket.moved",
+    { to: "awaiting-merge", trigger: "merge_held_back" },
+    "Changes requested, waits for a person to merge",
+  ],
   ["ticket.moved", { to: null, trigger: "issue_closed" }, "Issue closed"],
   ["ticket.moved", { to: null, trigger: "unlabelled" }, "Label removed"],
   [

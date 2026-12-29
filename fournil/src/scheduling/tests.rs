@@ -1,11 +1,18 @@
 use std::time::Duration;
 
+use domain::budget::{Tokens, Usage as Spent};
 use domain::event::Cause;
+use domain::ports::artifacts::ArtifactStore as _;
 use domain::ports::runner::Runs as _;
 use domain::repository::Usage;
+use domain::run::{Manifest, RunId, Usd};
 use sqlx::PgPool;
-use store_postgres::testing::{announcement, attach, keep_pass, run_spec};
+use store_postgres::leases::{Begun, NewLease};
+use store_postgres::providers::ProviderKind;
+use store_postgres::runs::PATIENCE;
+use store_postgres::testing::{announcement, attach, follow, keep_pass, run_spec};
 use tokio::task::{JoinHandle, LocalSet};
+use uuid::Uuid;
 
 use super::*;
 use crate::testing;
@@ -137,4 +144,85 @@ async fn leaves_out_a_pass_started_as_the_instance_before_stopped(pool: PgPool) 
     let counted = counts(&pool, &mut turn.unwrap(), stopped).await;
 
     assert!(!counted, "the pass may show a ticket before its last move");
+}
+
+/// Leaves `r1` as a fournil that died would: its lease open, `used` counted there alone, and its
+/// runner silent for too long.
+async fn left_behind(database: &Database, pool: &PgPool, used: Spent) {
+    let spec = run_spec("r1", 7);
+    let manifest = Manifest {
+        run: spec.run.clone(),
+        ticket: spec.ticket,
+        role: spec.role,
+        charge: Some(spec.charge),
+        model: spec.model.id,
+        base: spec.workspace.target.base,
+        reviewed: None,
+        broker_projects: vec![],
+        mirrors: vec![],
+        session: None,
+        usage: Spent::default(),
+        started_at: jiff::Timestamp::now(),
+        ended_at: None,
+        end: None,
+        bundle: None,
+    };
+    database.artifacts().save_manifest(&manifest).await.unwrap();
+    let (leases, token, call) = (database.leases(), [1; 32], Uuid::now_v7());
+    let lease = NewLease {
+        run: "r1",
+        token: &token,
+        kind: ProviderKind::OpenaiCompatible,
+        base_url: Some("https://llm.example/v1"),
+        model: "qwen",
+        prices: Some("{}"),
+        credential: None,
+        budget: None,
+        day: None,
+    };
+    leases.open(lease).await.unwrap();
+    follow(pool, "r1", Duration::ZERO).await;
+    let begun = leases.begin_call(&token, call, Uuid::nil(), PATIENCE, 8);
+    assert!(matches!(begun.await, Ok(Begun::Yes(_))));
+    leases.end_call("r1", call, used, false).await.unwrap();
+    follow(pool, "r1", PATIENCE * 2).await;
+}
+
+/// What the manifest of `r1` says it used, once its lease is gone.
+async fn recorded(database: &Database, pool: &PgPool) -> Spent {
+    let left = "SELECT count(*) FROM gateway_leases";
+    tokio::time::timeout(Duration::from_secs(40), async {
+        while sqlx::query_scalar::<_, i64>(left)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            > 0
+        {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the lease is still there");
+    let run = RunId("r1".into());
+    let manifest = database.artifacts().manifest(&run).await.unwrap();
+    manifest.unwrap().usage
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn a_scheduler_that_starts_records_what_an_expired_lease_used(pool: PgPool) {
+    let database = Database::from_pool(pool.clone());
+    let used = Spent {
+        tokens: Tokens(1500),
+        cost: Some(Usd(0.25)),
+    };
+    left_behind(&database, &pool, used).await;
+
+    let usage = LocalSet::new()
+        .run_until(async {
+            let _started = started(&pool);
+            recorded(&database, &pool).await
+        })
+        .await;
+
+    assert_eq!(usage, used);
 }

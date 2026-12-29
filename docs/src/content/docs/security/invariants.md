@@ -103,7 +103,7 @@ whatever the test suite says.
 - **Only `fournil migrate` connects as the database's owner.** Every other command connects as
   its component's role, granted the tables its component needs and nothing else; the broker's
   role reaches no table but the schema's version, only views of the runs in flight and of their
-  messages, and the gateway's the runs' leases beside it.
+  messages, and the gateway's the runs' leases beside it, with a view of which runs a runner follows.
   `fournil migrate` refuses a component's role that is the owner, that can do more than its grants, or that serves another
   database ([Database roles](/architecture/components/#database-roles)).
 - **The event log is only appended to.** No component's role may change or delete an event, and a
@@ -135,6 +135,9 @@ whatever the test suite says.
 - **A run's lease holds a credential only the gateway opens, for that run alone.** It is sealed with
   the run, its token's digest, the provider's kind and its base URL, and deleted when the run
   closes.
+- **A run's gateway token works only while a runner follows the run.** Every replica refuses it 30
+  seconds after the runner last showed the run, whether or not anything of Fournil is left to
+  [close its lease](/architecture/model-gateway/#a-lease-lets-calls-in-while-its-run-is-followed).
 - **A webhook's URL never leaves the API it entered**, sealed as a forge connection's token is, and the
   notifier posts only to the hosts of its chat or to those the operator allows.
 - **A forge connection's token never leaves the API it entered.** It is sealed in the database;

@@ -1,7 +1,24 @@
-WITH lease AS (
-    UPDATE gateway_leases SET calls = calls + 1
+-- The silence is read once the lease is locked: read with the rest, it would let in a call whose
+-- run fell silent while it waited for the row.
+WITH free AS (
+    SELECT run_id FROM gateway_leases
     WHERE token_digest = $1 AND closed_at IS NULL AND calls < $5
-    RETURNING *
+    FOR UPDATE
+),
+
+followed AS (
+    SELECT free.run_id FROM free
+    WHERE (
+        SELECT run.silence FROM gateway_runs AS run
+        WHERE run.run_id = free.run_id
+    ) <= make_interval(secs => $6)
+),
+
+lease AS (
+    UPDATE gateway_leases SET calls = gateway_leases.calls + 1
+    FROM followed
+    WHERE gateway_leases.run_id = followed.run_id
+    RETURNING gateway_leases.*
 ),
 
 begun AS (

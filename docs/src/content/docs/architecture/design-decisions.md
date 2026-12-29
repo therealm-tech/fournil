@@ -325,6 +325,11 @@ The database is also the channel between Fournil and the gateway: Fournil opens 
 gateway counts in them, and neither calls the other. There is no control API to guard, no token of
 its own to share, and a gateway that restarts misses nothing.
 
+A lease holds no date it expires at. The runner already shows that it follows each run, and the
+scheduler already judges its silence: the gateway judges that same sign with
+the same patience. A date on the lease would be a second sign to renew, on a row
+every call of the run locks, and could cut a run that goes well when that renewal alone fails.
+
 The credential is in the lease because any replica must be able to forward any call. It is sealed
 to the gateway's own key pair, not to the workspaces': a gateway taken over opens the credentials
 of the runs in flight, not every credential of the instance, and a copy of the database opens

@@ -1,7 +1,9 @@
 //! The leases of the runs in flight at the model gateway, which its replicas share: what each
-//! run's token may call, what it used and reserved, and its calls under way. Every change of a
-//! lease locks its row before its calls and the day it shares, and touches one day alone, so that
-//! no two of them wait for each other.
+//! run's token may call, what it used and reserved, and its calls under way. A lease lets calls in
+//! while a runner follows its run: once it was silent for [`PATIENCE`], every replica refuses them,
+//! and the lease stays, for what it used to be recorded. Every change of a lease locks
+//! its row before its calls and the day it shares, and touches one day alone, so that no two of
+//! them wait for each other.
 
 #[cfg(test)]
 mod tests;
@@ -20,6 +22,7 @@ use uuid::Uuid;
 use crate::accounts::{StoreError, StoreResult, violates};
 use crate::credentials::Sealed;
 use crate::providers::ProviderKind;
+use crate::runs::PATIENCE;
 
 /// Names the run whose usage changed.
 const CHANGES: &str = "fournil_gateway_usage";
@@ -61,7 +64,7 @@ pub struct Lease {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Begun {
     Yes(Box<Lease>),
-    /// No open run has this token.
+    /// No open run that a runner follows has this token.
     Unknown,
     TooMany,
 }
@@ -70,7 +73,7 @@ pub enum Begun {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reserved {
     Yes,
-    /// The run is closed, or the call ended.
+    /// The run is closed, no runner follows it, or the call ended.
     Closed,
     Spent,
     /// Calls under way hold what is left.
@@ -257,8 +260,8 @@ impl Leases {
         Ok(())
     }
 
-    /// Counts the call `call` of the open run `token` belongs to, unless `most` are under way,
-    /// and ties it to `replica` for `ttl`.
+    /// Counts the call `call` of the open run `token` belongs to, which a runner follows, unless
+    /// `most` are under way, and ties it to `replica` for `ttl`.
     ///
     /// # Errors
     ///
@@ -278,16 +281,26 @@ impl Leases {
                 .bind(replica)
                 .bind(ttl.as_secs_f64())
                 .bind(most)
+                .bind(PATIENCE.as_secs_f64())
                 .fetch_optional(&self.pool)
                 .await?;
         if let Some(row) = begun {
             return Ok(Begun::Yes(Box::new(row.into())));
         }
-        let open: bool = sqlx::query_scalar(include_str!("../queries/leases/is_open.sql"))
-            .bind(&token[..])
-            .fetch_one(&self.pool)
-            .await?;
+        let open = self.is_open(Some(token), None).await?;
         Ok(if open { Begun::TooMany } else { Begun::Unknown })
+    }
+
+    /// Whether the run of this `token`, or this `run`, is open and followed by a runner.
+    async fn is_open(&self, token: Option<&TokenDigest>, run: Option<&str>) -> StoreResult<bool> {
+        Ok(
+            sqlx::query_scalar(include_str!("../queries/leases/is_open.sql"))
+                .bind(token.map(|token| &token[..]))
+                .bind(run)
+                .bind(PATIENCE.as_secs_f64())
+                .fetch_one(&self.pool)
+                .await?,
+        )
     }
 
     /// Reserves `reservation` for `call`, unless what the run used and what its calls under way
@@ -311,6 +324,7 @@ impl Leases {
                 .bind(run)
                 .bind(tokens)
                 .bind(&usd)
+                .bind(PATIENCE.as_secs_f64())
                 .fetch_optional(&mut *tx)
                 .await?;
         let Some((budget, day)) = lease else {
@@ -346,10 +360,10 @@ impl Leases {
     async fn refusal(&self, run: &str) -> StoreResult<Reserved> {
         let row = self.rows(&[run.to_owned()]).await?.pop();
         Ok(match row {
-            None => Reserved::Closed,
             Some(row) if row.closed => Reserved::Closed,
             Some(row) if row.spent => Reserved::Spent,
-            Some(_) => Reserved::Held,
+            Some(_) if self.is_open(None, Some(run)).await? => Reserved::Held,
+            None | Some(_) => Reserved::Closed,
         })
     }
 

@@ -22,7 +22,7 @@ sequenceDiagram
   fournil->>db: open the lease: token's digest, model, budget, sealed credential
   fournil->>pi: start, the run token as its key
   pi->>gateway: provider API call, run token
-  gateway->>db: find the lease, count the call
+  gateway->>db: find the lease of a run still followed, count the call
   gateway->>db: reserve the call's most
   gateway->>provider: the same call, the workspace's credential
   provider-->>gateway: answer, with its usage
@@ -59,6 +59,22 @@ is left of its amount once everything the last one spent is counted. Waiting cos
 many as the lease takes to settle. Reserving against the lease instead would count a run's spend in a second
 place, beside its manifest, and could only guess at the calls whose end is not written yet.
 
+## A lease lets calls in while its run is followed
+
+A lease has no end of its own: it lets calls in while a runner follows its run. The runner that
+claimed a run [shows every 5 seconds](/architecture/components/#the-runs-asked-for) that it still
+does, on the database's clock, and the statement that lets a call in, like the one that reserves for
+it, takes a run only when it was shown in the last 30 seconds. So the token of a run works neither
+before a runner claims it, nor once the run ended, nor past 30 seconds after its runner died, on every
+replica at once and with nobody left to close the lease. A run its runner still follows keeps its
+token however long it lasts, whatever happens to the gateway or the scheduler: a runner that cannot
+show a run stops it after 15 seconds, before the gateway refuses its calls. Only a
+[jump of the database's clock](/security/limitations/) can have it refused meanwhile.
+
+A lease that lets nothing in stays, with what its run used. The calls let in before go on to their
+end and are billed, and the scheduler records it all in the run's manifest at its next pass, when
+Fournil starts again if it had stopped.
+
 ## The run token
 
 The token holds 256 bits from a generator the operating system seeds, and is prefixed so that pi
@@ -69,14 +85,14 @@ gets that token in place of the credential, in the environment of its engine pro
 under the provider's own paths: `/models/anthropic/v1/messages` for the Anthropic kinds,
 `/models/openai/chat/completions` for an endpoint.
 
-The token reaches the run's model alone, through the gateway alone, until the run ends or spends
-its budget. The agent can still read it, like anything in its environment, and leak it: another
+The token reaches the run's model alone, through the gateway alone, until the run ends, spends
+its budget or [is no longer followed](#a-lease-lets-calls-in-while-its-run-is-followed). The agent can still read it, like anything in its environment, and leak it: another
 run that gets it spends the first one's budget while it lasts, or without a limit when it has none.
 
 ## Checking a call
 
-The gateway checks the token before it reads a body, and refuses an unknown or closed token with
-a 401 and a run whose budget is spent with a 403, which pi does not retry. A body holds 32 MiB at
+The gateway checks the token before it reads a body, and refuses with a 401 a token that is
+unknown, closed or of a run nobody follows, and a run whose budget is spent with a 403, which pi does not retry. A body holds 32 MiB at
 most and arrives within 30 seconds, and the bodies of all runs being read and checked hold 128
 MiB at most together, past which a body waits for room: a run cannot exhaust the gateway's
 memory, which every run it serves depends on. Those 128 MiB are each replica's own, as its memory
@@ -200,7 +216,7 @@ same in every replica, and the scheduler seals to the public key that
 whose lease is sealed to another key loses its model: change the pair while no run is going.
 
 Both connect to the database as the [gateway's role](/architecture/components/#database-roles),
-which reads the leases and writes their counts, and can neither open one nor change a budget, a
+which reads the leases and which runs are followed, writes the leases' counts, and can neither open one nor change a budget, a
 token or where a credential goes.
 
 Setting it up is in the [Docker Compose](/modes/docker-compose/) and [Kubernetes](/modes/kubernetes/)

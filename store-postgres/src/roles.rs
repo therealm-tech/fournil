@@ -154,7 +154,7 @@ const SCHEDULER: &[Grant] = &[
 ];
 
 /// The gateway counts on the leases the scheduler opens: it neither opens one, nor changes a
-/// budget, a token or where a credential goes.
+/// budget, a token or where a credential goes. Of the runs, it reads which are followed alone.
 const GATEWAY: &[Grant] = &[
     SCHEMA_VERSION,
     grant("gateway_days", "SELECT, UPDATE (spent_usd, reserved_usd)"),
@@ -163,6 +163,7 @@ const GATEWAY: &[Grant] = &[
         "SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls)",
     ),
     grant("gateway_calls", READ_WRITE),
+    grant("gateway_runs", "SELECT"),
 ];
 
 /// The puller takes its part of the workspaces, and keeps what the forges said of their tickets:

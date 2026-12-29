@@ -396,8 +396,8 @@ where
         self.forget_untracked(&directory, snapshot);
     }
 
-    /// Closes the leases of the runs no longer going, which a fournil that died left with their
-    /// tokens good, and records what those runs used before anything counts it: every other run is
+    /// Closes the leases of the runs no longer going, which a fournil that died left, and
+    /// records what those runs used before anything counts it: every other run is
     /// active until its lease is closed, and none starts meanwhile.
     ///
     /// Returns the tickets of the runs whose usage could not be recorded, which would be given more

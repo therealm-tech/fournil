@@ -263,6 +263,22 @@ pub fn announcement(spec: &RunSpec) -> RunStarted {
     }
 }
 
+/// Has a runner follow `run`, silent for `silence`, whether the run was asked for or not.
+pub async fn follow(pool: &PgPool, run: &str, silence: Duration) {
+    sqlx::query(
+        "INSERT INTO runs (run_id, workspace_id, forge, repository_path, issue, recipient, \
+         announcement, cause, claimed_at, runner_id, renewed_at) \
+         VALUES ($1, gen_random_uuid(), 'github.com', $1, 1, '', '{}', '{}', now(), \
+         gen_random_uuid(), clock_timestamp() - make_interval(secs => $2)) \
+         ON CONFLICT (run_id) DO UPDATE SET renewed_at = excluded.renewed_at",
+    )
+    .bind(run)
+    .bind(silence.as_secs_f64())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 /// Keeps `pass` as a puller of its own would, alone with every workspace, then leaves.
 pub async fn keep_pass(pool: &PgPool, snapshots: &Snapshots, pass: &Snapshot) {
     let share = Share::new(pool.clone());

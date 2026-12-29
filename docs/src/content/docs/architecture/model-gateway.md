@@ -68,7 +68,8 @@ it, takes a run only when it was shown in the last 30 seconds. So the token of a
 before a runner claims it, nor once the run ended, nor past 30 seconds after its runner died, on every
 replica at once and with nobody left to close the lease. A run its runner still follows keeps its
 token however long it lasts, whatever happens to the gateway or the scheduler: a runner that cannot
-show a run stops it after 15 seconds, before the gateway refuses its calls.
+show a run stops it after 15 seconds, before the gateway refuses its calls. Only a
+[jump of the database's clock](/security/limitations/) can have it refused meanwhile.
 
 A lease that lets nothing in stays, with what its run used. The calls let in before go on to their
 end and are billed, and the scheduler records it all in the run's manifest at its next pass, when

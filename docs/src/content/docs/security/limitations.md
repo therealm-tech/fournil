@@ -271,6 +271,9 @@ pages it concerns explain the design it follows from.
   model gateway lets the run's calls in until then, within its budget if it has one, and finishes those
   it let in. The lease itself, with its sealed credential, stays until the first pass of the next
   Fournil, which records what the run used and deletes it.
+- **A jump of the database's clock can fail the runs in flight**: past 30 seconds, either way, as when
+  its machine wakes from sleep, the model gateway refuses the calls of every run until its runner shows
+  it again, up to five seconds later, and the scheduler can take the run for abandoned.
 - **A run can be held back by those sharing its day**: a call the others' reservations leave no room
   for is refused with a 429, and a run whose engine gives up trying again ends as crashed, which
   counts as an attempt.

@@ -1,8 +1,9 @@
 //! The leases of the runs in flight at the model gateway, which its replicas share: what each
 //! run's token may call, what it used and reserved, and its calls under way. A lease lets calls in
 //! while a runner follows its run: once it was silent for [`PATIENCE`], every replica refuses them,
-//! and the lease stays, for what it used to be recorded. Every change of a lease locks its row before its calls and the day it shares, and touches one day alone, so that
-//! no two of them wait for each other.
+//! and the lease stays, for what it used to be recorded. Every change of a lease locks
+//! its row before its calls and the day it shares, and touches one day alone, so that no two of
+//! them wait for each other.
 
 #[cfg(test)]
 mod tests;

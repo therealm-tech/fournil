@@ -303,7 +303,14 @@ async fn begins_no_call_of_a_run_shown_long_before_the_clock_was_set_back(pool: 
 #[sqlx::test]
 async fn begins_no_call_of_a_run_no_runner_claimed(pool: PgPool) {
     let roles = Roles::on(&pool).await;
-    roles.scheduler.open(lease("r1", &TOKEN)).await.unwrap();
+    roles.open(lease("r1", &TOKEN)).await;
+    sqlx::query(
+        "UPDATE runs SET claimed_at = NULL, runner_id = NULL, renewed_at = NULL, \
+         encapsulated_key = '', ciphertext = ''",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
     let begun = roles.begins(&TOKEN).await;
 
@@ -351,8 +358,46 @@ async fn reserves_nothing_for_a_call_begun_before_its_runner_fell_silent(pool: P
     assert_eq!(reserved.unwrap(), Reserved::Closed);
 }
 
+/// Holds the row of the only lease until its run, silent since almost too long, is so for good.
+async fn held_past_the_patience(pool: &PgPool) {
+    let almost = PATIENCE.checked_sub(Duration::from_secs(1)).unwrap();
+    follow(pool, "r1", almost).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM gateway_leases FOR UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        holder.commit().await.unwrap();
+    });
+}
+
 #[sqlx::test]
-async fn settles_a_run_nobody_follows_with_all_it_used(pool: PgPool) {
+async fn begins_no_call_whose_run_falls_silent_while_it_waits_for_the_lease(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    roles.open(lease("r1", &TOKEN)).await;
+    held_past_the_patience(&pool).await;
+
+    let begun = roles.begins(&TOKEN).await;
+
+    assert_eq!(begun, Begun::Unknown);
+}
+
+#[sqlx::test]
+async fn reserves_nothing_for_a_run_that_falls_silent_while_the_call_waits(pool: PgPool) {
+    let roles = Roles::on(&pool).await;
+    roles.open(lease("r1", &TOKEN)).await;
+    let call = roles.begin(&TOKEN, TTL).await;
+    held_past_the_patience(&pool).await;
+
+    let reserved = roles.gateway.reserve("r1", call, dollars(1, 0.1)).await;
+
+    assert_eq!(reserved.unwrap(), Reserved::Closed);
+}
+
+#[sqlx::test]
+async fn keeps_what_a_run_nobody_follows_used_until_it_is_settled(pool: PgPool) {
     let roles = Roles::on(&pool).await;
     roles.open(lease("r1", &TOKEN)).await;
     let ended = roles.reserved("r1", &TOKEN, dollars(100, 0.5)).await;

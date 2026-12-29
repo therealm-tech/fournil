@@ -2,7 +2,6 @@
 //! starts real runs in containers, whose engine is a shell script probing what the container
 //! can see and reach.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -317,34 +316,32 @@ async fn refuses_an_image_the_host_does_not_have() {
     );
 }
 
-#[tokio::test]
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test Docker host: task test:docker"]
-async fn removes_the_containers_a_previous_instance_left() {
-    let docker = docker().await;
-    let left = ContainerCreateBody {
-        image: Some(IMAGE.to_owned()),
-        labels: Some(HashMap::from_iter(
-            container::filters(INSTANCE)["label"]
-                .iter()
-                .filter_map(|l| l.split_once('='))
-                .map(|(k, v)| (k.to_owned(), v.to_owned())),
-        )),
-        ..ContainerCreateBody::default()
-    };
-    let options = CreateContainerOptionsBuilder::default()
-        .name("fournil-test-left")
-        .build();
-    docker.create_container(Some(options), left).await.unwrap();
+async fn sees_the_container_of_another_runner_and_leaves_it(pool: PgPool) {
+    let fx = Fixture::new(pool);
+    let (follower, other) = (fx.runner("sleep 60").await, fx.runner("echo done").await);
+    let run = RunId("followed".into());
+    follower.start(fx.spec("followed")).await.unwrap();
 
-    Containers::connect(docker, config(RUNS).await)
-        .await
-        .unwrap();
+    let unfollowed = other.unfollowed().await.unwrap();
 
-    assert!(
-        run_containers().await.is_empty(),
-        "{:?}",
-        run_containers().await
-    );
+    assert_eq!(unfollowed, std::slice::from_ref(&run));
+    assert_eq!(follower.unfollowed().await.unwrap(), []);
+    assert_eq!(run_containers().await.len(), 1);
+    follower.cancel(&run).await.unwrap();
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test Docker host: task test:docker"]
+async fn removes_the_container_of_a_run_another_runner_started(pool: PgPool) {
+    let fx = Fixture::new(pool);
+    let (dead, other) = (fx.runner("sleep 60").await, fx.runner("echo done").await);
+    dead.start(fx.spec("left")).await.unwrap();
+
+    other.discard(&RunId("left".into())).await.unwrap();
+
+    assert_eq!(run_containers().await, [] as [String; 0]);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

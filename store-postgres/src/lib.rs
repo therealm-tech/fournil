@@ -39,6 +39,7 @@ pub mod workspaces;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 use domain::config::{Component, DatabaseConfig};
 use serde_json::Value;
@@ -394,6 +395,17 @@ async fn connect(options: PgConnectOptions) -> Result<PgPool, DatabaseError> {
         .connect_with(options)
         .await
         .map_err(|source| DatabaseError::Connect { user, source })
+}
+
+/// How to connect as `pool` does, but with each statement ended by the server after `limit`, and
+/// each transaction idle that long.
+pub(crate) fn limited_options(pool: &PgPool, limit: Duration) -> PgConnectOptions {
+    let limit_ms = limit.as_millis().to_string();
+    (*pool.connect_options()).clone().options([
+        ("statement_timeout", limit_ms.as_str()),
+        ("lock_timeout", limit_ms.as_str()),
+        ("idle_in_transaction_session_timeout", limit_ms.as_str()),
+    ])
 }
 
 fn connect_options(

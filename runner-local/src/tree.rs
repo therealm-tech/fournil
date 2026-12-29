@@ -101,6 +101,31 @@ pub fn files(root: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(found)
 }
 
+/// The directories under `root` that [`repo_dir`] gave a repository; none when `root` is missing.
+pub fn repositories(root: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
+    let mut directories = vec![root.to_owned()];
+    while let Some(directory) = directories.pop() {
+        let entries = match fs::read_dir(&directory) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            entries => entries?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().is_some_and(|extension| extension == "git") {
+                found.push(path);
+            } else {
+                directories.push(path);
+            }
+        }
+    }
+    Ok(found)
+}
+
 /// Whether `path` only goes down from where it starts.
 pub fn plain(path: &Path) -> bool {
     path.components().all(|c| matches!(c, Component::Normal(_)))

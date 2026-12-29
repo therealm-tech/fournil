@@ -4,9 +4,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use domain::config::GitIdentity;
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
-use domain::run::{CommitId, RunDirs};
+use domain::run::{CommitId, RunDirs, RunId};
 use tokio::process::Command;
 use tracing::debug;
 
@@ -47,8 +48,13 @@ pub struct Processes {
 }
 
 impl Processes {
-    pub(crate) fn new(mise: PathBuf, base_env: BaseEnv) -> Self {
-        Self { mise, base_env }
+    /// Processes with the tools `mise` installs, whose commits are from `identity`.
+    #[must_use]
+    pub fn new(mise: PathBuf, identity: GitIdentity) -> Self {
+        Self {
+            mise,
+            base_env: BaseEnv::new(identity),
+        }
     }
 
     /// Installs the tools of the workspace's mise configuration, with no more than the agent
@@ -148,6 +154,15 @@ impl Host for Processes {
             workspace: layout.workspace.clone(),
             engine_state: layout.engine_state.clone(),
         })
+    }
+
+    /// None: a place is a run's directory, which the next runner of this one's root removes.
+    fn places(&self) -> impl Future<Output = PortResult<Vec<RunId>>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    fn discard(&self, _: &RunId) -> impl Future<Output = PortResult<()>> + Send {
+        std::future::ready(Ok(()))
     }
 }
 

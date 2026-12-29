@@ -15,13 +15,13 @@ runner-local = { path = "../runner-local" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "time"] }
 tracing.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 domain = { path = "../domain", features = ["mock"] }
 sqlx.workspace = true
 store-postgres = { path = "../store-postgres" }
 tempfile.workspace = true
-uuid.workspace = true
 
 [lints]
 workspace = true

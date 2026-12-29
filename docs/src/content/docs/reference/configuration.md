@@ -29,7 +29,7 @@ read.
 
 | Key | Type | Default | Applies to | Description |
 | --- | --- | --- | --- | --- |
-| `state_dir` | path | required | `standalone`, `publisher` | Holds the runner's workspaces and mirrors, and the publisher's clones: caches, made again when they are missing. |
+| `state_dir` | path | required | `standalone`, `publisher`, `runner` | Holds the runner's workspaces and mirrors, and the publisher's clones: caches, made again when they are missing. |
 
 ```toml
 state_dir = "/var/lib/fournil"
@@ -46,8 +46,8 @@ roles](/architecture/components/#database-roles).
 | --- | --- | --- | --- | --- |
 | `database.url` | string | required | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `broker`, `messages`, `events` | `postgres://<user>@<host>:<port>/<database>`, with libpq's query parameters such as `sslmode`, and never a password. The user owns the schema, and only `fournil migrate` connects as it; the components reach the same server and database as their own roles. |
 | `database.password_file` | path | none | `migrate` | The owner's password, when the server asks for one. |
-| `database.roles.<name>.user` | string | `fournil_<name>` | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `broker`, `messages`, `events` | The role the component `<name>` connects as: `puller`, `scheduler`, `publisher`, `runner`, `broker`, `gateway` or `ui`. Lowercase letters, digits and `_`, from a letter or `_`. Each component has a role of its own, never the owner's. Role names span the server: two instances on one server give theirs different names. |
-| `database.roles.<name>.password_file` | path | none | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `ui`, `gateway`, `broker`, `messages`, `events` | The role's password, which the component connects with and `fournil migrate` sets, on a role it created only. An empty file is refused. Without it, `fournil migrate` leaves the role's password as it is. |
+| `database.roles.<name>.user` | string | `fournil_<name>` | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `runner`, `ui`, `gateway`, `broker`, `messages`, `events` | The role the component `<name>` connects as: `puller`, `scheduler`, `publisher`, `runner`, `broker`, `gateway` or `ui`. Lowercase letters, digits and `_`, from a letter or `_`. Each component has a role of its own, never the owner's. Role names span the server: two instances on one server give theirs different names. |
+| `database.roles.<name>.password_file` | path | none | `migrate`, `standalone`, `puller`, `scheduler`, `publisher`, `runner`, `ui`, `gateway`, `broker`, `messages`, `events` | The role's password, which the component connects with and `fournil migrate` sets, on a role it created only. An empty file is refused. Without it, `fournil migrate` leaves the role's password as it is. |
 
 ```toml
 [database]
@@ -192,12 +192,16 @@ What every runner shares. See [Runs](/architecture/runs/) and
 | `runner.env` | table of strings | none | `standalone`, every runner; `scheduler`, `ui` | Variables every run gets, over everything Fournil sets. The web UI passes them to pi when it lists the models' prices. |
 | `runner.identity.name` | string | `fournil` | `standalone`, every runner | The name the agents' commits are from. |
 | `runner.identity.email` | string | `fournil@localhost` | `standalone`, every runner | The email the agents' commits are from. |
-| `runner.stop_grace` | duration | `10s` | `standalone`, every runner | How long an engine asked to stop has before it is killed. |
+| `runner.public_key_file` | path | none | `scheduler`, `controller` | The X25519 public key of the [runners apart](/architecture/components/#the-runners), in PEM, which the scheduler seals what each run starts from to. Without it, a scheduler with no runner in its process starts no run. With it, the runs reach a `fournil gateway` and a `fournil broker`: `listen` is refused in the `gateway` and the `broker` of the runner. The keys of `model_providers` and of the model gateway are refused. `fournil standalone` draws a key pair of its own and ignores it. |
+| `runner.private_key_file` | path | none | `runner` | The private key of `runner.public_key_file`, in PEM (PKCS#8), the same for every [`fournil runner`](/reference/command-line/#fournil-runner), which refuses to start without it. Give it to nothing else. |
+| `runner.stop_grace` | duration | `10s` | `standalone`, every runner | How long an engine asked to stop has before it is killed. Past ten seconds, a runner cut off from the database [may stop too late](/security/limitations/). |
 
 ```toml
 [runner]
 env = { UV_CACHE_DIR = "/var/cache/fournil/uv" }
 identity = { name = "fournil", email = "fournil@localhost" }
+public_key_file = "/etc/fournil/fournil-runner.pub"
+private_key_file = "/run/secrets/fournil-runner.pem"
 stop_grace = "10s"
 ```
 
@@ -226,7 +230,7 @@ program = "/usr/local/bin/pi"
 
 ## `[runner.kubernetes]`
 
-Starts each run in a pod of its own, in the cluster `fournil standalone` runs in, instead of a
+Starts each run in a pod of its own, in the cluster Fournil runs in, instead of a
 process of Fournil's host. See
 [the Kubernetes mode](/modes/kubernetes/) and
 [Run sandbox](/security/sandbox/).
@@ -272,7 +276,7 @@ Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]
 | `runner.docker.image` | string | required | Docker runner | The image the run containers start from, with pi, Node.js, git and mise: the Kubernetes runner's. |
 | `runner.docker.socket` | path | `/var/run/docker.sock` | Docker runner | The Unix socket of the engine's API, preferably a rootless Docker's or Podman's: whoever holds a rootful Docker's socket is root on the host. |
 | `runner.docker.network` | string | `fournil-runs` | Docker runner | The network of the run containers, which the operator creates, IPv4 only, and filters. |
-| `runner.docker.instance` | string | `fournil` | Docker runner | The name of this instance on the host, which labels its containers: at start, it removes those of the same name its previous run left, and no other's. Lowercase letters, digits and dashes, from a letter or a digit. |
+| `runner.docker.instance` | string | `fournil` | Docker runner | The name of this instance on the host, which labels its containers: its runners share it, and remove the containers of the same name whose run nobody follows any more, and no other's. Lowercase letters, digits and dashes, from a letter or a digit. |
 | `runner.docker.runtime` | string | the engine's default | Docker runner | The OCI runtime the run containers run with, a sandboxing one such as gVisor's `runsc`. |
 | `runner.docker.memory` | size | `4g` | Docker runner | The most memory a run container may use, its `/tmp` included: bytes, or a number and `k`, `m` or `g`. |
 | `runner.docker.cpus` | number | `2` | Docker runner | The CPUs a run container may use, such as `1.5`. |
@@ -280,7 +284,8 @@ Fournil's host, through the engine's API. Refused alongside `[runner.kubernetes]
 | `runner.docker.deadline` | duration | `24h` | Docker runner | How long a run container may live: it ends past that, and the engine removes it, whatever becomes of Fournil. |
 | `runner.docker.broker.listen` | address | none | Docker runner | Where `fournil standalone` serves the [broker](/architecture/broker/) for the run containers: the network's gateway, such as `172.30.0.1:7070`. Without it, [`fournil broker`](/reference/command-line/#fournil-broker) serves it. |
 | `runner.docker.broker.url` | URL | required | Docker runner | The URL the run containers reach the broker at, which the network's firewall lets through. |
-| `runner.docker.gateway.listen` | address | required | Docker runner | Where the [model gateway](/architecture/model-gateway/) inside `fournil standalone` listens for the run containers: the network's gateway, on a port of its own, such as `172.30.0.1:7080`. |
+| `runner.docker.gateway.listen` | address | none | `standalone`, Docker runner | Where the [model gateway](/architecture/model-gateway/) inside `fournil standalone` listens for the run containers: the network's gateway, on a port of its own, such as `172.30.0.1:7080`. Either this or `public_key_file` is set, never both. |
+| `runner.docker.gateway.public_key_file` | path | none | Docker runner | The X25519 public key, in PEM, of a [`fournil gateway`](/reference/command-line/#fournil-gateway) apart, which Fournil seals the credentials of the runs in flight to. `fournil standalone` then serves no gateway. [Runners apart](/architecture/components/#the-runners) need it. The key of `model_providers` is refused. |
 | `runner.docker.gateway.url` | URL | required | Docker runner | The URL the run containers reach the model gateway at, which the network's firewall lets through. |
 
 ```toml

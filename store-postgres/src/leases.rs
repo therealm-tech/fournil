@@ -205,17 +205,11 @@ impl Leases {
     /// long: one whose client vanished would otherwise lock its rows until TCP gives up on it.
     #[must_use]
     pub fn apart(&self, connections: u32, limit: Duration) -> Self {
-        let limit_ms = limit.as_millis().to_string();
-        let options = (*self.pool.connect_options()).clone().options([
-            ("statement_timeout", limit_ms.as_str()),
-            ("lock_timeout", limit_ms.as_str()),
-            ("idle_in_transaction_session_timeout", limit_ms.as_str()),
-        ]);
         Self {
             pool: PgPoolOptions::new()
                 .max_connections(connections)
                 .acquire_timeout(limit)
-                .connect_lazy_with(options),
+                .connect_lazy_with(crate::limited_options(&self.pool, limit)),
         }
     }
 

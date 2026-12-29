@@ -37,20 +37,42 @@ pages it concerns explain the design it follows from.
   machine. One on another database cannot share its state directory: on one machine, it waits for the first to
   stop; over a network file system, that depends on its file locks. An instance notices it
   lost the lock at its next check, up to six seconds later: if the server ended its session and
-  another instance took the lock in that window, both may start a run. An instance that takes
-  the lock over from another machine ends the runs the other left going in the database and resumes
-  their sessions at once, while the other stops them within five seconds, or once it reaches the
-  database again. Until then, what such a run writes when it ends can outlive the deletion of its
-  workspace. An instance that lost the lock without knowing it yet can also end the runs of the one that
-  took it, which resumes them, a spec check or a review so stopped counting as an attempt.
+  another instance took the lock in that window, both may start a run. The runs another instance left going stay its runner's while it renews them.
 - **A scheduler with no runner can take the lock.** `fournil scheduler` or `fournil controller` started
   beside `fournil standalone` waits for its turn, and gets it when `fournil standalone` restarts or loses
-  the lock: the runs going are then stopped, and none starts until it stops itself. A warning in its logs says
+  the lock: without `runner.public_key_file`, no run starts until it stops itself. A warning in its logs says
   so.
-- **A deleted workspace's mirrors are erased on one machine alone**, that of the `fournil standalone` at work when
-  the purge runs. Those another one made on its own machine stay there, with the code of the
-  repositories, and so do all of them when a scheduler with no runner runs the purge: erase the
-  `runner/cache` directory of its state directory, once it is stopped.
+- **A stopped runner keeps its mirrors.** Each runner erases those of the repositories no workspace
+  attaches any more, a deleted workspace's included, within a minute, but one that never starts
+  again erases none, nor the workspaces of the runs it was following when it was killed: erase the `runner`
+  directory of its state directory.
+- **A dead runner's run may go on for a while.** Its pod or container is removed by the next sweep of
+  another runner, up to a minute and a half after the death, and its session may be resumed in the
+  meantime: the first one can still call its model, within its budget, until its lease is closed, but no
+  runner reads its outcome. With no other runner, it goes on until one starts, or until the
+  `deadline` of its pod or container.
+- **A run cut off can write after its workspace is deleted.** What a runner that lost the database writes
+  of its runs once it reaches it again can outlive the purge. It can also still write the manifest and the
+  commits of a run the scheduler has already ended.
+- **A run's git token reaches more than the run.** It is the connection's own token on GitLab or with a
+  GitHub personal access token, and with a GitHub App a token of an hour for every repository of the
+  installation, with all the app's permissions. No agent gets it, but a runner taken over holds those of
+  the runs it claims, and can act on the forge with them without the publisher. Connect GitHub with an App
+  rather than a personal access token.
+- **The runner's role is believed about every run.** Whoever holds it can end the runs of every workspace,
+  write a run's manifest and its commits, and read the transcripts and the bundles of all of them: what keeps
+  one runner to its own runs is its code, not the database. It can write the approval of a reviewer that never
+  ran, and so have its own commits merged where auto-merge is on: what Fournil merges still
+  waits for the CI and stops at the sensitive paths, but a git token that may merge goes past both: only the
+  forge's own rules, its protected branches and required checks, stand then. It can replace the session another run resumes. It can also set back what a
+  run or a day has spent, which lifts their budgets, or close the lease of every run.
+- **An outage of the database interrupts the runs.** A runner stops them after 15 seconds without an
+  answer, and when the database is still away half a minute later, the session of a run in a container or a pod
+  is lost whole. The local runner's is recorded as it goes, unless the run resumed one: that one stays as
+  the run before left it.
+- **A `runner.stop_grace` over ten seconds can have two agents on a ticket.** A runner cut off from the
+  database begins to stop its runs 16 seconds after the last answer, and the scheduler has them resumed
+  after 30.
 - **A puller that reaches no forge keeps its workspaces.** It shows it is alive, so the others do not
   take them: their repositories stay unreachable until it is stopped.
 - **A run that never starts is asked for without end**, and costs no attempt. A ticket that was answered
@@ -74,7 +96,7 @@ pages it concerns explain the design it follows from.
 - **Any role of the database can stop the factory.** PostgreSQL puts no privilege on advisory
   locks: a component taken over, the web UI's included, can keep the event log's lock while its
   connection lasts. Each append then fails after a few seconds instead of hanging, so the tickets
-  still advance, slowly and with no history, while the broker refuses its messages, no start of a run
+  still advance, slowly and with no history, while the broker refuses its messages, a run whose agent keeps calling it can be interrupted, no start of a run
   is logged, so a run that is over stays in the runs asked for, and no alert goes out. It can also wake the readers for nothing; it can
   neither read nor change an event its grants leave out. The queue of notifications is the
   server's: any role of any of its databases that fills it makes the appends fail alike, and the scheduler
@@ -114,10 +136,12 @@ pages it concerns explain the design it follows from.
   project with an author run in flight, in every workspace, and posts and reads in the name of any of
   these runs, within the 10 messages of each but with no limit on what it says they read. It can also hold
   the row of such a run, which then ends or stops only once it lets go, and with it the runs a stopped
-  instance left, which are ended together: each try gives up after ten seconds, which its tick waits. It reaches no
+  instance left, which are ended together: each try gives up after ten seconds, which its tick waits. The runner
+  that follows it cannot renew it meanwhile, and stops it after 15 seconds. It reaches no
   other event, and the tokens by their SHA-256 alone; the process itself sees those the runs send it.
-- **A run left behind by a crash keeps its access to the broker** until another instance takes the instance
-  lock and ends it, when `fournil broker` serves it.
+- **A run left behind by a crash keeps its access to the broker** until the scheduler ends it, 30 seconds
+  after its runner last renewed it, or once another instance takes the instance lock when the scheduler
+  stopped too.
 - **Two publishers may do one command at once for some ten seconds**, when the first loses the
   database in the middle of it: the second starts it again at once, the first notices at its next
   sign of life. The ticket's next commands wait for the second alone, so a request the first had

@@ -2,7 +2,6 @@
 //! deletion recorded, one per stay of a repository in it.
 
 use std::collections::BTreeSet;
-use std::future::Future;
 
 use domain::ports::PortResult;
 use domain::ports::artifacts::ArtifactStore;
@@ -11,43 +10,20 @@ use domain::repo::RepoRef;
 use domain::run::{Manifest, RunId};
 use store_postgres::purges::{Purge, Purges};
 use tracing::{info, warn};
-use uuid::Uuid;
 
-/// The runner's own copy of a repository, outside any run: the mirror it keeps for a workspace.
-/// The publisher erases its clones by itself.
-#[cfg_attr(test, mockall::automock)]
-pub trait Copies: Send + Sync {
-    fn forget(
-        &self,
-        workspace: Uuid,
-        repo: &RepoRef,
-    ) -> impl Future<Output = PortResult<()>> + Send;
-}
-
-/// Those of a process that may have no runner, and so no copy.
-impl<C: Copies> Copies for Option<C> {
-    async fn forget(&self, workspace: Uuid, repo: &RepoRef) -> PortResult<()> {
-        match self {
-            Some(copies) => copies.forget(workspace, repo).await,
-            None => Ok(()),
-        }
-    }
-}
-
-pub struct Purger<R, A, C> {
+/// The runners erase their mirrors by themselves, and the publisher its clones.
+pub struct Purger<R, A> {
     purges: Purges,
     asked: R,
     artifacts: A,
-    copies: C,
 }
 
-impl<R: Runs, A: ArtifactStore, C: Copies> Purger<R, A, C> {
-    pub fn new(purges: Purges, asked: R, artifacts: A, copies: C) -> Self {
+impl<R: Runs, A: ArtifactStore> Purger<R, A> {
+    pub fn new(purges: Purges, asked: R, artifacts: A) -> Self {
         Self {
             purges,
             asked,
             artifacts,
-            copies,
         }
     }
 
@@ -87,7 +63,7 @@ impl<R: Runs, A: ArtifactStore, C: Copies> Purger<R, A, C> {
     async fn erase(&self, purge: &Purge) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let repo = RepoRef::new(&purge.forge, &purge.path);
         let mut going = false;
-        // Those of its other repositories too: one that starts copies the mirror of this one again.
+        // Those of its other repositories too: none outlives its workspace.
         for filed in self.asked.list().await? {
             if filed.ended || filed.workspace != purge.workspace_id {
                 continue;
@@ -105,7 +81,6 @@ impl<R: Runs, A: ArtifactStore, C: Copies> Purger<R, A, C> {
         for run in &runs {
             self.artifacts.erase(run).await?;
         }
-        self.copies.forget(purge.workspace_id, &repo).await?;
         Ok(true)
     }
 

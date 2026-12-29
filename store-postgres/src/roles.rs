@@ -118,8 +118,8 @@ const SCHEDULER: &[Grant] = &[
     // The scheduler files, cancels and deletes them; the runner beside it does them.
     grant(
         "runs",
-        "SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, \
-         announced_at, cancel_asked_at, connection_lost, ended_at, failure)",
+        "SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, \
+         renewed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure)",
     ),
     // Neither `seq` nor `id`: a writer can neither choose its place nor rewrite the past.
     grant("event_log", "SELECT, INSERT (cloudevent)"),
@@ -198,7 +198,34 @@ const BROKER: &[Grant] = &[
     grant("broker_events", "INSERT (cloudevent)"),
 ];
 
-const SCHEMA_VERSION_ONLY: &[Grant] = &[SCHEMA_VERSION];
+/// The runner claims the runs asked of it, whose credentials it alone opens, and files none. It
+/// closes their leases, without reading the credential one holds, keeps what each run left, reads
+/// it back to resume a session, and erases its mirrors of the repositories nobody attaches.
+const RUNNER: &[Grant] = &[
+    SCHEMA_VERSION,
+    grant(
+        "runs",
+        "SELECT (run_id, workspace_id, forge, repository_path, issue, recipient, \
+         encapsulated_key, ciphertext, filed_at, runner_id, claimed_at, cancel_asked_at, \
+         ended_at), UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, renewed_at, \
+         started_at, ended_at, failure)",
+    ),
+    grant(
+        "workspace_repositories",
+        "SELECT (workspace_id, forge, repository_path, detached_at)",
+    ),
+    grant("gateway_days", "SELECT, UPDATE (spent_usd, reserved_usd)"),
+    grant(
+        "gateway_leases",
+        "SELECT (run_id, budget_usd, budget_id, budget_day, used_tokens, used_usd, \
+         reserved_tokens, reserved_usd, calls, closed_at), UPDATE (used_tokens, used_usd, \
+         reserved_tokens, reserved_usd, calls, closed_at), DELETE",
+    ),
+    grant("gateway_calls", "SELECT, DELETE"),
+    grant("run_manifests", "SELECT, INSERT, UPDATE (manifest)"),
+    grant("run_bundles", "SELECT, INSERT, DELETE"),
+    grant("run_state", "SELECT, INSERT, DELETE"),
+];
 
 /// The tables `component` reaches, with what it may do there.
 #[must_use]
@@ -208,7 +235,7 @@ pub fn grants(component: Component) -> &'static [Grant] {
         Component::Scheduler => SCHEDULER,
         Component::Publisher => PUBLISHER,
         Component::Puller => PULLER,
-        Component::Runner => SCHEMA_VERSION_ONLY,
+        Component::Runner => RUNNER,
         Component::Broker => BROKER,
         Component::Gateway => GATEWAY,
     }

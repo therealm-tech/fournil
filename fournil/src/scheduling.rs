@@ -27,7 +27,8 @@ use crate::feed::{Feed, SETTLE, schedule};
 use crate::forges::{Forges, Refusals, keyring};
 use crate::listing::{LOOK_EVERY, Listing};
 use crate::notifications::Notifications;
-use crate::purge::{Copies, Purger};
+use crate::purge::Purger;
+use crate::run_keys::{RunKeyError, RunnersApart};
 use crate::ticking::reconcile;
 use crate::{ports, workspaces};
 
@@ -39,6 +40,8 @@ pub enum SchedulingError {
     Lock(#[from] LockError),
     #[error(transparent)]
     CredentialKey(#[from] KeyError),
+    #[error(transparent)]
+    RunKey(#[from] RunKeyError),
     #[error(transparent)]
     Binary(#[from] BinaryError),
     #[error("cannot read the models pi reaches")]
@@ -101,19 +104,47 @@ pub async fn scheduler(
     shutdown: CancellationToken,
 ) -> Result<(), SchedulingError> {
     let scheduling = Scheduling::read(config, keyring(&config.model_providers)?)?;
+    let runners = RunnersApart::read(config)?;
     let database = Database::connect(&config.database, Component::Scheduler).await?;
     let turn = Turn::now(&database).await?;
-    Box::pin(scheduling.lead(config, &database, turn, &shutdown)).await
+    Box::pin(scheduling.lead(config, &database, turn, runners, &shutdown)).await
 }
 
 /// What the scheduler asks its runs with.
-pub struct Hands<C> {
+pub struct Hands {
     pub asked: SealedRuns,
     pub leases: RunLeases,
     pub accesses: RunAccesses,
-    /// The copies of the repositories the runner beside it keeps; `None` when there is no runner,
-    /// and so no run to ask for.
-    pub mirrors: Option<C>,
+    /// Whether there are runners to ask, in this process or apart.
+    pub runners: bool,
+}
+
+impl Hands {
+    /// Those of a scheduler with no runner in its process, which asks the `runners` apart, if any.
+    fn apart(database: &Database, runners: Option<RunnersApart>) -> Self {
+        let some = runners.is_some();
+        let RunnersApart {
+            runners,
+            gateway,
+            gateway_url,
+            broker_url,
+        } = runners.unwrap_or_else(|| {
+            // Keys nothing opens: it asks for no run, and only ends those left.
+            let nobody = || OpeningKey::generate().sealing_key().clone();
+            RunnersApart {
+                runners: nobody(),
+                gateway: nobody(),
+                gateway_url: String::new(),
+                broker_url: String::new(),
+            }
+        });
+        Self {
+            asked: database.runs().sealed_to(runners),
+            leases: RunLeases::new(&database.leases(), gateway, &gateway_url),
+            accesses: RunAccesses::new(database.broker(), broker_url),
+            runners: some,
+        }
+    }
 }
 
 /// What the scheduler reads outside the database, before it waits for its turn.
@@ -155,8 +186,8 @@ impl Scheduling {
         &self.engine
     }
 
-    /// Schedules with no runner until `shutdown`, once it is the turn of this instance when it has
-    /// no `turn`.
+    /// Schedules until `shutdown`, asking for the runs of the `runners` apart, once it is the turn of
+    /// this instance when it has no `turn`.
     ///
     /// # Errors
     ///
@@ -166,6 +197,7 @@ impl Scheduling {
         config: &OperatorConfig,
         database: &Database,
         turn: Option<Turn>,
+        runners: Option<RunnersApart>,
         shutdown: &CancellationToken,
     ) -> Result<(), SchedulingError> {
         let turn = match turn {
@@ -176,14 +208,7 @@ impl Scheduling {
             },
         };
         let Turn { lock, feed } = turn;
-        // Keys nothing opens: it asks for no run, and only ends those of the others.
-        let nobody = || OpeningKey::generate().sealing_key().clone();
-        let hands = Hands::<NoCopies> {
-            asked: database.runs().sealed_to(nobody()),
-            leases: RunLeases::new(&database.leases(), nobody(), ""),
-            accesses: RunAccesses::new(database.broker(), ""),
-            mirrors: None,
-        };
+        let hands = Hands::apart(database, runners);
         let scheduled = Box::pin(self.serve(config, database, &lock, feed, hands, shutdown)).await;
         lock.release().await;
         scheduled
@@ -196,20 +221,20 @@ impl Scheduling {
     /// # Errors
     ///
     /// A database that cannot be listened to.
-    pub async fn serve<C: Copies>(
+    pub async fn serve(
         self,
         config: &OperatorConfig,
         database: &Database,
         lock: &InstanceLock,
         mut feed: Feed,
-        hands: Hands<C>,
+        hands: Hands,
         shutdown: &CancellationToken,
     ) -> Result<(), SchedulingError> {
         let Hands {
             asked,
             leases,
             accesses,
-            mirrors,
+            runners,
         } = hands;
         let events = database.event_log();
         let notifications = Notifications::new(events.clone(), self.notifier)
@@ -246,11 +271,13 @@ impl Scheduling {
             broker: ports::Leased::new(accesses, lock.lease()),
         };
         let mut scheduler = Scheduler::new(ports, config.clone());
-        if mirrors.is_none() {
-            warn!("no runner in this process: no run starts, and the tickets that need one wait");
+        if !runners {
+            warn!(
+                "no runner in this process, and no `runner.public_key_file` for those apart: no run starts, and the tickets that need one wait"
+            );
             scheduler = scheduler.without_runner();
         }
-        let purger = Purger::new(database.purges(), guarded, database.artifacts(), mirrors);
+        let purger = Purger::new(database.purges(), guarded, database.artifacts());
         let mut wakeups = database
             .snapshots()
             .wakeups()
@@ -266,7 +293,7 @@ impl Scheduling {
             shutdown,
             lock.lease(),
             async || {
-                give_up_the_others(&asked).await;
+                end_abandoned(&asked).await;
                 purger.purge(jiff::Timestamp::now()).await;
                 watch.watch(jiff::Timestamp::now()).await;
                 switched.store(true, Ordering::Relaxed);
@@ -293,25 +320,18 @@ impl Scheduling {
     }
 }
 
-/// The copies of a process that has no runner, and so keeps none.
-#[derive(Clone, Copy)]
-enum NoCopies {}
-
-impl Copies for NoCopies {
-    async fn forget(
-        &self,
-        _: uuid::Uuid,
-        _: &domain::repo::RepoRef,
-    ) -> domain::ports::PortResult<()> {
-        match *self {}
+/// Ends the runs whose runner died, whose sessions the scheduler then resumes.
+async fn end_abandoned(asked: &SealedRuns) {
+    if let Err(error) = asked.end_abandoned().await {
+        warn!(%error, "cannot end the runs no runner follows");
     }
-}
-
-/// Ends the runs another instance left, at each tick rather than at start-up alone: one may have
-/// held the lock while this instance had lost it.
-async fn give_up_the_others(asked: &SealedRuns) {
-    if let Err(error) = asked.abandon_others().await {
-        tracing::warn!(%error, "cannot give up the runs another fournil left");
+    match asked.overdue().await {
+        Ok(0) => {}
+        Ok(runs) => warn!(
+            runs,
+            "no runner has claimed these runs for five minutes: is one up, with the private key of `runner.public_key_file`, and free to start them?"
+        ),
+        Err(error) => warn!(%error, "cannot count the runs that wait for a runner"),
     }
 }
 

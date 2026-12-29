@@ -148,9 +148,9 @@ that tick moved it, and the scheduler would take the same step again. For the sa
 scheduler that starts, or that lost the [instance lock](#the-instance-lock) and holds it again, waits
 for a pass that starts after that. Both dates come from the database's clock, the one both read.
 
-A scheduler with no runner beside it, `fournil scheduler` or `fournil controller`, takes every step but
-those that start a run: such a ticket waits in the state it is in, as it does when the day of its
-budget is spent.
+`fournil scheduler` and `fournil controller` have no runner beside them, and ask [those apart](#the-runners).
+Without [`runner.public_key_file`](/reference/configuration/#runner), they take every step but those that
+start a run: such a ticket waits in the state it is in, as it does when the day of its budget is spent.
 
 ### The runs asked for
 
@@ -160,9 +160,10 @@ oldest run first. Four start at once, two of one workspace at most. A start that
 The runner then records there that the run started, that it ended, or why it never started.
 
 - **What a run starts from is sealed.** The row carries the run's whole specification, its git tokens
-  and its gateway token included, sealed to the runner's public key for that run, its workspace and
+  and its gateway and broker tokens included, sealed to the runner's public key for that run, its workspace and
   its ticket. The claim erases it, and so does whatever ends the run before that. `fournil standalone`
-  draws the key pair at start-up and keeps it in memory: there is nothing to configure.
+  draws the key pair at start-up and keeps it in memory; [runners apart](#the-runners) share one the
+  operator writes.
 - **A ticket has one run at a time**, which a unique index enforces. A run that is asked for counts as
   going before it starts, and its ticket waits until it does.
 - **A cancel is a mark on the row.** A run no runner claimed ends at once. The runner stops the others
@@ -174,13 +175,41 @@ The runner then records there that the run started, that it ended, or why it nev
   questions again, so that every reply counts, those posted since included. One whose engine alone did
   not start has a manifest: it is a crashed attempt, and the next one is given neither the replies
   nor the requested changes.
-- **A run claimed and never followed ends**: the runner looks for one at each round, for the answer to
-  a claim can be lost with the connection.
 - **The scheduler logs `run.started` once the engine runs, and deletes the row once it reported the
   run's end.** What a run used is counted before that.
-- **The instance that holds the [lock](#the-instance-lock) ends the runs of every other one** before
-  each tick: the public key of a row tells whose it is. The instance that asked for
-  them is gone, or lost the lock; if it is still up, its runner finds them ended there and stops them.
+- **A run is its runner's for as long as the runner shows it.** The row holds the id of the runner that
+  claimed it, and when that one last renewed it, on the database's clock: every five seconds.
+  Before each tick, the scheduler that holds the [instance lock](#the-instance-lock) ends the runs not
+  renewed for 30 seconds: their runner died, or the answer to its claim was lost. Such a run is
+  `interrupted`, and its session is resumed by the next one.
+- **A runner cut off stops its runs before that.** One the database has not answered for 15 seconds
+  interrupts them itself, before the scheduler has them resumed. It also
+  interrupts a run it finds ended without it.
+- **A run asked of runners that are gone ends**: the public key of a row tells whom it was sealed to,
+  and before each tick the scheduler ends those no runner claimed whose key is not the one it seals to.
+- **A run no runner claims waits.** After five minutes, the scheduler warns of it at each tick: no
+  runner is up, those that are have another private key, or the starts under way take all their places.
+
+## The runners
+
+`fournil runner` is a [runner](/architecture/runs/#runner) in a process of its own, one or several. It
+talks to the scheduler through the database alone, and shares no volume with it nor with the other
+runners: a session is resumed from the artifact store, on whichever runner claims the run.
+
+What it holds is what it takes to start a run: the engine's socket or the right to create pods, exec in
+them and create their Secrets in the runs' namespace, and the private key that opens the runs asked for,
+each with its gateway and broker tokens and URLs, and its git token, which
+[reaches more than the run](/security/limitations/). It is given no key of a model provider, of a forge
+connection nor of the model gateway, and its [database role](#database-roles) reads none of their
+credentials, sealed or not.
+
+- **It removes what a dead runner left.** At start and every minute, each runner lists the pods and Secrets, or the
+  containers, of the instance, then asks the database which of their runs a runner still follows,
+  and removes the others.
+- **It erases its mirrors by itself**, every minute, of the repositories their workspace no longer
+  attaches, or of the workspaces deleted.
+- **A concurrency limit is the scheduler's**, which counts the rows of `runs`: more runners start no
+  more runs.
 
 ## Publisher
 
@@ -292,6 +321,7 @@ flowchart TB
   standalone["fournil standalone"] -->|"scheduler's role, UI's role"| db
   ui["fournil ui, messages, events"] -->|"UI's role"| db
   controller["fournil controller, scheduler"] -->|"scheduler's role"| db
+  runner["fournil runner"] -->|"runner's role"| db
   publisher["fournil publisher"] -->|"publisher's role"| db
   puller["fournil puller"] -->|"puller's role"| db
   broker["fournil broker"] -->|"broker's role"| db
@@ -320,13 +350,13 @@ one transaction, it:
 `fournil standalone` connects as the scheduler, whose role its puller, its publisher, its purger and
 its runner share, as the UI and, when its runs are processes or containers of its host, as the model
 gateway; `fournil controller` connects as the scheduler alone, `fournil scheduler` too, `fournil ui` as
-the UI, `fournil gateway` as the gateway, `fournil broker` as the broker, `fournil puller` as the puller, and `fournil
-publisher` as the publisher. The UI writes the accounts, what its replicas count and the sessions logged out of, the workspaces, their providers, forge
+the UI, `fournil gateway` as the gateway, `fournil broker` as the broker, `fournil puller` as the puller, `fournil
+runner` as the runner, and `fournil publisher` as the publisher. The UI writes the accounts, what its replicas count and the sessions logged out of, the workspaces, their providers, forge
 connections and profiles, and requests the purges of a deleted workspace; the scheduler reads the
 workspaces, their models and budgets, seals a credential again to the current public key, records
 what a forge says of a connection's credential, the repositories it reaches and the alerts it sent
 for stuck tickets, marks a purge done, files and deletes the publisher's commands and the runs asked
-for, whose progress the runner records as the same role, keeps what the puller, which runs beside
+for, whose progress the runner beside it records as the same role, keeps what the puller, which runs beside
 it, read of each ticket, for the UI to show,
 opens and closes the runs' leases, whose counts the gateway keeps, and opens and deletes the runs'
 [accesses to the broker](/architecture/broker/#grants-and-tokens). As the scheduler's role
@@ -338,11 +368,13 @@ and the notifier read it as that role; the UI's role only reads it, and `fournil
 none, reads the manifests, the bundles, the repositories the workspaces attached and the sealed forge
 credentials, and appends to the event log. The puller's role shares the workspaces, keeps what the
 forges said, reads the same attached repositories and sealed forge credentials, and appends to the event log.
-Neither reads a model credential. The broker's role reaches no table but the schema's version: its
+Neither reads a model credential. The runner's role claims the runs and files none, closes their leases
+without reading the credential one holds, writes the artifact store, and reads which repositories are
+attached. The broker's role reaches no table but the schema's version: its
 `broker_` views show it the runs in flight, the messages of their projects and what their tickets read,
-and append what these runs post and read. The runner's role reaches the schema's version alone:
+and append what these runs post and read:
 
-| Table | `ui` | `scheduler` | `gateway` | `publisher` | `puller` | `broker` | `runner` |
+| Table | `ui` | `scheduler` | `gateway` | `publisher` | `puller` | `runner` | `broker` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `_sqlx_migrations` | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) | SELECT (version, success, checksum) |
 | `users` | SELECT, INSERT, UPDATE | | | | | | |
@@ -356,7 +388,7 @@ and append what these runs post and read. The runner's role reaches the schema's
 | `workspace_slugs` | SELECT, INSERT, UPDATE | | | | | | |
 | `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
 | `member_invitations` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
-| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT, UPDATE (connection_id) | | SELECT | SELECT | | |
+| `workspace_repositories` | SELECT, INSERT, UPDATE | SELECT, UPDATE (connection_id) | | SELECT | SELECT | SELECT (workspace_id, forge, repository_path, detached_at) | |
 | `projects` | SELECT, INSERT, DELETE, UPDATE (display_name, is_default) | SELECT | | | | | |
 | `project_repositories` | SELECT, INSERT, DELETE | SELECT | | | | | |
 | `connection_repositories` | SELECT | SELECT, INSERT, DELETE | | | | | |
@@ -374,25 +406,25 @@ and append what these runs post and read. The runner's role reaches the schema's
 | `pullers` | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | | SELECT, INSERT, DELETE, UPDATE (seen_at) | | |
 | `puller_workspaces` | | SELECT, INSERT, DELETE | | | SELECT, INSERT, DELETE | | |
 | `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | | | |
-| `runs` | SELECT (workspace_id, forge, repository_path, ended_at) | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, claimed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure) | | | | | |
+| `runs` | SELECT (workspace_id, forge, repository_path, ended_at) | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, renewed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure) | | | | SELECT (run_id, workspace_id, forge, repository_path, issue, recipient, encapsulated_key, ciphertext, filed_at, runner_id, claimed_at, cancel_asked_at, ended_at), UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, renewed_at, started_at, ended_at, failure) | |
 | `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | SELECT (id), INSERT (cloudevent) | | |
 | `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | | | |
-| `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | | | |
-| `run_bundles` | | SELECT, INSERT, DELETE | | SELECT | | | |
-| `run_state` | SELECT | SELECT, INSERT, DELETE | | | | | |
-| `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | | | | |
-| `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | | | | |
-| `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | | | | |
+| `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | | SELECT, INSERT, UPDATE (manifest) | |
+| `run_bundles` | | SELECT, INSERT, DELETE | | SELECT | | SELECT, INSERT, DELETE | |
+| `run_state` | SELECT | SELECT, INSERT, DELETE | | | | SELECT, INSERT, DELETE | |
+| `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | | | SELECT (run_id, budget_usd, budget_id, budget_day, used_tokens, used_usd, reserved_tokens, reserved_usd, calls, closed_at), UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls, closed_at), DELETE | |
+| `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | | | SELECT, DELETE | |
+| `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | | | SELECT, UPDATE (spent_usd, reserved_usd) | |
 | `broker_access` | | SELECT, INSERT, DELETE, UPDATE (handed_ids) | | | | | |
 | `live_messages` | | SELECT | | | | | |
-| `broker_grants` | | SELECT | | | | SELECT | |
-| `broker_messages` | | SELECT | | | | SELECT | |
-| `broker_readings` | | SELECT | | | | SELECT | |
-| `broker_events` | | INSERT (cloudevent) | | | | INSERT (cloudevent) | |
+| `broker_grants` | | SELECT | | | | | SELECT |
+| `broker_messages` | | SELECT | | | | | SELECT |
+| `broker_readings` | | SELECT | | | | | SELECT |
+| `broker_events` | | INSERT (cloudevent) | | | | | INSERT (cloudevent) |
 
 [store-postgres/src/roles.rs](https://github.com/therealm-tech/fournil/blob/main/store-postgres/src/roles.rs)
 holds these grants, and a test fails when this table and the code differ, or when a table of the
-schema is granted to no component. The tests of the UI, of the scheduler, of the runs asked for and of the publisher's queue reach the
+schema is granted to no component. The tests of the UI, of the scheduler, of the runner and of the publisher's queue reach the
 database as their component's role, so a query outside its grants fails there as it would in production.
 
 ## The instance lock

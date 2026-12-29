@@ -23,6 +23,7 @@ const ANSWER: &str = "event: message_start\ndata: {\"type\":\"message_start\",\"
 /// A replica of the gateway and the leases it serves, both on the database as their roles.
 struct Served {
     leases: RunLeases,
+    meter: RunMeter,
     provider: MockServer,
     client: reqwest::Client,
     pool: PgPool,
@@ -36,7 +37,8 @@ async fn served_draining(pool: &PgPool, drain: Duration) -> Served {
     let provider = MockServer::start().await;
     let url = replica(pool, &provider.uri(), Upkeep::default()).await;
     Served {
-        leases: leases(pool, &url, drain).await,
+        leases: leases(pool, &url).await,
+        meter: meter(pool, drain).await,
         provider,
         client: reqwest::Client::new(),
         pool: pool.clone(),
@@ -63,10 +65,16 @@ async fn replica(pool: &PgPool, anthropic: &str, upkeep: Upkeep) -> String {
     url
 }
 
-/// The leases as the scheduler opens and closes them, for the gateway at `url`.
-async fn leases(pool: &PgPool, url: &str, drain: Duration) -> RunLeases {
+/// The leases as the scheduler opens them, for the gateway at `url`.
+async fn leases(pool: &PgPool, url: &str) -> RunLeases {
     let store = Leases::new(as_component(pool, Component::Scheduler).await);
-    RunLeases::draining(&store, key().sealing_key().clone(), url, drain)
+    RunLeases::new(&store, key().sealing_key().clone(), url)
+}
+
+/// The runs' usage as a runner of its own follows it, and closes their leases.
+async fn meter(pool: &PgPool, drain: Duration) -> RunMeter {
+    let store = Leases::new(as_component(pool, Component::Runner).await);
+    RunMeter::draining(&store, drain)
 }
 
 fn opening(run: &str, model: &RunModel, budget: Option<Usd>) -> Opening {
@@ -162,7 +170,7 @@ impl Served {
     }
 
     async fn close(&self, run: &str) -> Usage {
-        let closed = self.leases.close(&RunId(run.to_owned())).await;
+        let closed = self.meter.close(&RunId(run.to_owned())).await;
         closed.unwrap().usage
     }
 }
@@ -218,7 +226,7 @@ async fn reports_the_usage_once_it_changes(pool: PgPool) {
         spent: false,
     };
     let run = RunId("r1".to_owned());
-    let watching = served.leases.used(&run, start);
+    let watching = served.meter.used(&run, start);
     served.call(&access, &messages("claude-test")).await;
 
     let usage = tokio::time::timeout(Duration::from_secs(5), watching).await;
@@ -580,7 +588,7 @@ async fn charges_what_a_call_reserved_when_its_run_closes_before_it_ends(pool: P
 async fn knows_no_usage_of_a_run_it_never_opened(pool: PgPool) {
     let served = served(&pool).await;
 
-    let closed = served.leases.close(&RunId("r1".to_owned())).await;
+    let closed = served.meter.close(&RunId("r1".to_owned())).await;
 
     assert!(closed.is_err());
 }
@@ -730,7 +738,7 @@ async fn hanging_up() -> String {
 async fn charges_what_a_call_reserved_when_the_provider_hangs_up_on_it(pool: PgPool) {
     let provider = hanging_up().await;
     let url = replica(&pool, &provider, Upkeep::default()).await;
-    let leases = leases(&pool, &url, Duration::from_secs(5)).await;
+    let leases = leases(&pool, &url).await;
     let access = leases
         .open(&opening("r1", &api_key(), Some(Usd(1.0))))
         .await
@@ -745,7 +753,8 @@ async fn charges_what_a_call_reserved_when_the_provider_hangs_up_on_it(pool: PgP
         .unwrap();
     assert_eq!(answer.status(), 502);
 
-    let usage = leases.close(&RunId("r1".to_owned())).await.unwrap().usage;
+    let closing = meter(&pool, Duration::from_secs(5)).await;
+    let usage = closing.close(&RunId("r1".to_owned())).await.unwrap().usage;
 
     let request = serde_json::to_vec(&body).unwrap().len() as u64;
     assert_eq!(usage.tokens, Tokens(request.div_ceil(3) + 10));
@@ -918,8 +927,8 @@ async fn every_replica_refuses_the_token_of_a_run_being_closed(pool: PgPool) {
     served
         .call_under_way(&first, &messages("claude-test"))
         .await;
-    let leases = served.leases.clone();
-    let closing = tokio::spawn(async move { leases.close(&RunId("r1".to_owned())).await });
+    let meter = served.meter.clone();
+    let closing = tokio::spawn(async move { meter.close(&RunId("r1".to_owned())).await });
     closed(&pool, "r1").await;
 
     let statuses = served.at_once(&[first, second]).await;
@@ -935,7 +944,7 @@ async fn keeps_no_credential_of_a_closed_run_once_forgotten(pool: PgPool) {
     served.close("r1").await;
     let run = RunId("r1".to_owned());
 
-    ModelGateway::forget(&served.leases, &run).await.unwrap();
+    ModelGateway::forget(&served.meter, &run).await.unwrap();
 
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM gateway_leases")
         .fetch_one(&pool)
@@ -1035,7 +1044,7 @@ async fn stops_in_time_with_a_call_still_under_way(pool: PgPool) {
 async fn lets_a_run_it_serves_call_while_unknown_tokens_take_every_lookup(pool: PgPool) {
     let store = Leases::new(as_component(&pool, Component::Gateway).await);
     let gateway = Gateway::new(&store, key()).unwrap();
-    let leases = leases(&pool, "http://gateway", Duration::ZERO).await;
+    let leases = leases(&pool, "http://gateway").await;
     let access = leases.open(&opening("r1", &api_key(), None)).await.unwrap();
     gateway
         .call(access.token.expose())

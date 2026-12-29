@@ -60,10 +60,10 @@ connects as the scheduler's role alone. Each replica has a `state_dir` of its ow
 stops the two others. `SIGTERM` or `SIGINT` stops it once the pass and the tick under way and the
 publisher's commands have ended, ten minutes at most.
 
-:::caution[It starts no run]
-Only `fournil standalone` has a runner. While a `fournil controller` or a `fournil scheduler` holds the
-instance lock, a ticket whose next step is a run waits in the state it is in, and the runs already
-going are stopped.
+:::caution[It runs no agent]
+It asks [`fournil runner`](#fournil-runner) for its runs, once
+[`runner.public_key_file`](/reference/configuration/#runner) names the runners' key. Without it, a ticket
+whose next step is a run waits in the state it is in.
 :::
 
 ## `fournil puller`
@@ -81,7 +81,21 @@ It takes no option of its own. It connects as the scheduler's role, and refuses 
 the private key of `[model_providers]` and the webhooks in the configuration, and starts
 pi to list the prices of its models. It purges what deleted workspaces left and sends the
 notifications too. `SIGTERM` or `SIGINT` stops it once the tick under way has ended, or at once while
-it waits for the instance lock. Like `fournil controller`, it starts no run.
+it waits for the instance lock. Like `fournil controller`, it asks `fournil runner` for its runs.
+
+## `fournil runner`
+
+It takes no option of its own. It starts the runs a `fournil scheduler` or a `fournil controller` asks
+for, in the pods of `[runner.kubernetes]` or the containers of `[runner.docker]`, and refuses to start
+without one of the two. It connects as the runner's role, and refuses to start until
+`fournil migrate` has brought the database to the schema of its build. It opens the runs with
+[`runner.private_key_file`](/reference/configuration/#runner), the same for every runner, and keeps its
+mirrors in a `state_dir` no other runner uses: it waits while another uses it. `SIGTERM` or `SIGINT`
+interrupts its runs, whose sessions are resumed on another runner, or on the next one started.
+
+Its runs reach their model through a [`fournil gateway`](#fournil-gateway) and the other agents through a
+[`fournil broker`](#fournil-broker): the scheduler refuses to start with `runner.public_key_file` while the
+runner's `broker` has a `listen`.
 
 ## `fournil publisher`
 
@@ -113,7 +127,7 @@ database to the schema of its build.
 | Variable | Option | Default | Description |
 | --- | --- | --- | --- |
 | `FOURNIL_GATEWAY_LISTEN` | `--listen` | `0.0.0.0:7080` | The address the run pods reach the gateway at. |
-| `FOURNIL_GATEWAY_PRIVATE_KEY_FILE` | `--private-key-file` | required | The gateway's private key, an X25519 key in PEM (PKCS#8) as [`fournil key-pair`](#fournil-key-pair) writes it, the same for every replica. It opens the credentials of the runs in flight, which `fournil standalone` seals to the public key `runner.kubernetes.gateway.public_key_file` names. |
+| `FOURNIL_GATEWAY_PRIVATE_KEY_FILE` | `--private-key-file` | required | The gateway's private key, an X25519 key in PEM (PKCS#8) as [`fournil key-pair`](#fournil-key-pair) writes it, the same for every replica. It opens the credentials of the runs in flight, which the scheduler seals to the public key that `runner.kubernetes.gateway.public_key_file` or `runner.docker.gateway.public_key_file` names. |
 
 `SIGTERM` or `SIGINT` stops it, once its calls under way end or a minute has passed. The runs go on
 through the other replicas, or through the next one started.

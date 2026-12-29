@@ -288,6 +288,22 @@ nothing there. Run containers reach it there too, as they reach the broker: `fou
 their host, which their firewall keeps them from but for those two ports, and a process more
 would draw no boundary the firewall does not already draw.
 
+## The runner is the process that holds the least it can
+
+Whoever starts containers or pods holds a powerful right: a Docker socket is close to root on its host. `fournil runner` puts that right in a
+process that nothing calls, no agent reaches, and that has no key of a stored credential: taken over, it gives the git tokens of
+the runs it claims, not the models nor the forges of the workspaces that run nothing. It takes its work from the database, as the
+other components do, so nothing has to find it, and adding a runner is starting one.
+
+A lease per run, rather than a lock per runner, lets several runners share the runs and one that dies
+lose only its own. The scheduler judges the silence, on the database's clock, because it alone may ask
+for the run that resumes the session. A runner that cannot renew stops first, at half that time, which leaves its
+engines the time to stop before another agent works on the ticket.
+
+A runner shares no volume with another: the mirrors are caches each makes for itself, and a session is in the
+artifact store. Sharing them would tie the runners to one machine, or to a file system whose locks
+cannot be trusted.
+
 ## The gateway's leases are in the database
 
 Every run depends on the gateway for each of its calls, so an operator runs several replicas of it
@@ -348,8 +364,8 @@ A replica that remembered a run would make every other refuse it, so MCP's sessi
 protocol, are left out, and each call finds the run and the messages in PostgreSQL. The scheduler opens
 the access, as it opens the run's lease, in the place that decides what a run may reach: the broker, which
 the runs talk to, can then let no one in. A token holds as long as its run's row says the run goes on,
-so nothing has to revoke it. After a crash, the runs left behind keep theirs until another instance takes
-over and ends them. Views, rather than tables, are what the broker's role is granted: the
+so nothing has to revoke it. A run left behind by a crash keeps its own until the scheduler, or the instance
+that takes over from it, ends it. Views, rather than tables, are what the broker's role is granted: the
 event log holds every workspace's history, of which the broker needs the messages of the runs in
 flight.
 

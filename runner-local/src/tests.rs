@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -204,7 +205,7 @@ impl Fixture {
     async fn with_files(pool: &PgPool, files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let (target, commits) = forge_repo(dir.path(), "shop", files);
-        let artifacts = PgArtifactStore::new(as_component(pool, Component::Scheduler).await);
+        let artifacts = PgArtifactStore::new(as_component(pool, Component::Runner).await);
         Self {
             base: commits.last().unwrap().clone(),
             target,
@@ -917,17 +918,14 @@ async fn hands_the_engine_its_gateway_token_and_keeps_it_out_of_its_state_and_th
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn forgets_the_mirror_of_a_repository(pool: PgPool) {
+async fn erases_the_mirror_of_a_repository_no_workspace_attaches(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
     let runner = fx.runner("echo needs_input");
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
     let mirror = fx.dir.path().join(cache("acme/shop"));
     assert!(mirror.exists());
 
-    runner
-        .forget_repository(workspace(), &RepoRef::new("github.com", "acme/shop"))
-        .await
-        .unwrap();
+    runner.keep_mirrors(&BTreeSet::new()).await.unwrap();
 
     assert!(!mirror.exists());
 }
@@ -948,12 +946,74 @@ async fn keeps_the_mirror_of_a_repository_whose_name_differs_by_an_extension(poo
     run_to_end(&runner, &fx.artifacts, spec).await;
 
     runner
-        .forget_repository(workspace(), &RepoRef::new("github.com", "acme/shop.js"))
+        .keep_mirrors(&BTreeSet::from([(
+            workspace(),
+            RepoRef::new("github.com", "acme/shop"),
+        )]))
         .await
         .unwrap();
 
     assert!(fx.dir.path().join(cache("acme/shop")).exists());
     assert!(!fx.dir.path().join(cache("acme/shop.js")).exists());
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn erases_the_mirror_a_workspace_no_longer_attaches_and_another_does(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("echo needs_input");
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+    let other = uuid::Uuid::from_u128(2);
+
+    runner
+        .keep_mirrors(&BTreeSet::from([(
+            other,
+            RepoRef::new("github.com", "acme/shop"),
+        )]))
+        .await
+        .unwrap();
+
+    assert!(!fx.dir.path().join(cache("acme/shop")).exists());
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn leaves_no_end_to_a_run_it_interrupts(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner("echo session; touch \"$OUT/started\"; sleep 30 & wait");
+    runner.start(fx.spec("r1")).await.unwrap();
+    wait_for_file(&fx.out("r1").join("started")).await;
+
+    runner.interrupt(&RunId("r1".into())).await;
+
+    let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
+    assert_eq!(manifest.unwrap().end, None);
+    assert_eq!(runner.active(), []);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn stops_an_engine_while_the_store_does_not_answer(pool: PgPool) {
+    let fx = Fixture::new(&pool).await;
+    let runner = fx.runner(
+        "trap 'touch \"$OUT/stopped\"; exit' TERM; touch \"$OUT/started\"; \
+         until [ -e \"$OUT/locked\" ]; do sleep 0.05; done; echo session; sleep 30 & wait",
+    );
+    runner.start(fx.spec("r1")).await.unwrap();
+    wait_for_file(&fx.out("r1").join("started")).await;
+    let mut locked = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE run_manifests")
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    std::fs::write(fx.out("r1").join("locked"), "").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (run, left) = (RunId("r1".into()), fx.out("r1").join("stopped"));
+
+    let stopped = tokio::select! {
+        () = runner.interrupt(&run) => true,
+        () = wait_for_file(&left) => true,
+        () = tokio::time::sleep(Duration::from_secs(4)) => false,
+    };
+
+    assert!(stopped);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

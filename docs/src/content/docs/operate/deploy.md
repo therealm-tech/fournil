@@ -130,6 +130,15 @@ forge connection is marked unusable at its next check. A rotation keeps a leaked
 opening what is sealed afterwards, not what a copy of the database already holds: the remedy for a
 leak is a rotation and a new credential for every provider and forge connection.
 
+### Rotating the runners' key pair
+
+Write a new key pair with `fournil key-pair`, give its private key to every [`fournil
+runner`](/reference/command-line/#fournil-runner) in `runner.private_key_file` and its public key to every
+`fournil scheduler` and `fournil controller` in `runner.public_key_file`, and restart them. The runs no
+runner had claimed end, and are asked for again with the new key.
+
+### Rotating a symmetric key
+
 A database whose credentials are sealed with AES-256-GCM under a symmetric key file is sealed
 again the same way: name that file in `model_providers.legacy_key_file` beside the key pair,
 and remove it once a tick has passed with no such warning. The symmetric key still opens the

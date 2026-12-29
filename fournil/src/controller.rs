@@ -9,6 +9,7 @@ use tokio_util::sync::CancellationToken;
 use crate::forges::{Forges, keyring};
 use crate::publishing::{self, PublishingError};
 use crate::pulling::{self, PullingError};
+use crate::run_keys::RunnersApart;
 use crate::scheduling::{Scheduling, SchedulingError, Turn};
 use crate::ticking::stopping_the_others;
 
@@ -38,6 +39,7 @@ pub async fn controller(
 ) -> Result<(), ControllerError> {
     let keyring = keyring(&config.model_providers)?;
     let scheduling = Scheduling::read(config, keyring.clone())?;
+    let runners = RunnersApart::read(config).map_err(SchedulingError::RunKey)?;
     let database = Database::connect(&config.database, Component::Scheduler).await?;
     // On a pool of its own, which each command holds a connection of while it is done.
     let publisher_database = Database::connect(&config.database, Component::Scheduler).await?;
@@ -66,7 +68,7 @@ pub async fn controller(
             stopping_the_others(&shutdown, pulling),
             stopping_the_others(
                 &shutdown,
-                scheduling.lead(config, &database, turn, &shutdown)
+                scheduling.lead(config, &database, turn, runners, &shutdown)
             ),
         )
     })

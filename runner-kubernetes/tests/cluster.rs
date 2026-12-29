@@ -330,6 +330,57 @@ async fn deletes_the_pod_and_its_secret_once_the_run_ends(pool: PgPool) {
     assert!(names.is_empty(), "Secrets left: {names:?}");
 }
 
+/// The Secrets of `run`, and its pods not being deleted.
+async fn left_of(run: &str) -> (Vec<String>, Vec<String>) {
+    let client = cluster(false).await;
+    let selector = ListParams::default().labels(&format!("{}={run}", pod::RUN_LABEL));
+    let secrets = Api::<KubeSecret>::namespaced(client.clone(), RUNS)
+        .list_metadata(&selector)
+        .await
+        .unwrap();
+    let pods = Api::<Pod>::namespaced(client, RUNS)
+        .list_metadata(&selector)
+        .await
+        .unwrap();
+    let secrets = secrets.items.into_iter().filter_map(|s| s.metadata.name);
+    let pods = pods.items.into_iter().map(|p| p.metadata);
+    (
+        secrets.collect(),
+        pods.filter(|m| m.deletion_timestamp.is_none())
+            .filter_map(|m| m.name)
+            .collect(),
+    )
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn sees_the_pod_of_another_runner_and_leaves_it(pool: PgPool) {
+    let fx = Fixture::new(pool);
+    let (follower, other) = (fx.runner("sleep 60").await, fx.runner("echo done").await);
+    let run = RunId("followed".into());
+    follower.start(fx.spec("followed")).await.unwrap();
+
+    let unfollowed = other.unfollowed().await.unwrap();
+
+    assert!(unfollowed.contains(&run), "{unfollowed:?}");
+    assert!(!follower.unfollowed().await.unwrap().contains(&run));
+    let (secrets, pods) = left_of("followed").await;
+    assert_eq!((secrets.len(), pods.len()), (1, 1));
+    follower.cancel(&run).await.unwrap();
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn deletes_the_pod_and_the_secret_of_a_run_another_runner_started(pool: PgPool) {
+    let fx = Fixture::new(pool);
+    let (dead, other) = (fx.runner("sleep 60").await, fx.runner("echo done").await);
+    dead.start(fx.spec("left")).await.unwrap();
+
+    other.discard(&RunId("left".into())).await.unwrap();
+
+    assert_eq!(left_of("left").await, (Vec::new(), Vec::new()));
+}
+
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
 #[ignore = "needs the test cluster: task test:kubernetes"]
 async fn mounts_no_service_account_token(pool: PgPool) {

@@ -28,7 +28,7 @@ use uuid::Uuid;
 use crate::call::Run;
 
 pub use crate::command::{Args, CommandError, serve};
-pub use crate::leases::{LeaseError, RunLeases};
+pub use crate::leases::{LeaseError, RunLeases, RunMeter};
 pub use crate::server::{router, serve_runs};
 
 /// Where the gateway is served, under the listener the runs reach.

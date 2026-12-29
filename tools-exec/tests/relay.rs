@@ -246,3 +246,38 @@ fn ends_at_its_deadline() {
 
     assert!(ended.success());
 }
+
+#[test]
+fn loses_nothing_of_what_a_client_is_slow_to_read() {
+    let tools = Tools::serve();
+    let client = tools
+        .command("head -c 3000000 /dev/zero; echo FAILED >&2; exit 3")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+
+    std::thread::sleep(Duration::from_millis(600));
+    let output = client.wait_with_output().unwrap();
+
+    assert_eq!(output.stdout.len(), 3_000_000);
+    assert_eq!(output.stderr, b"FAILED\n");
+    assert_eq!(output.status.code(), Some(3));
+}
+
+#[test]
+fn kills_what_a_command_left_talking_once_its_client_is_killed() {
+    let tools = Tools::serve();
+    let mut client = tools
+        .command("(while :; do echo t; sleep 0.02; done) & echo $! > left")
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    let left = written_pid(&tools.path("left"));
+    std::thread::sleep(Duration::from_millis(300));
+
+    killpg(pid(client.id()), Signal::SIGKILL).unwrap();
+    client.wait().unwrap();
+
+    assert!(wait_for(|| is_gone(left)));
+}

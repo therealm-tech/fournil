@@ -52,6 +52,9 @@ pub fn init(socket: &Path, deadline: Duration) -> io::Result<()> {
             (restart * 2).min(LONGEST_WAIT)
         };
         std::thread::sleep(restart);
+        // The dead count as processes until they are reaped: those of a container out of them would
+        // keep the next server from starting.
+        while let Ok(Some(_)) = wait(WaitOptions::NOHANG) {}
     }
 }
 

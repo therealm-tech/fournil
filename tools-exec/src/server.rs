@@ -118,6 +118,8 @@ fn kill_when_abandoned(session: &Session, group: Pid) {
     if !state.answered {
         let _ = killpg(group, Signal::SIGKILL);
     }
+    drop(state);
+    session.changed.notify_all();
 }
 
 /// Waits until the command ends, and leaves it to be reaped: its group keeps its number.
@@ -212,7 +214,8 @@ fn answer(client: Arc<UnixStream>) -> io::Result<()> {
     }
     let mut state = session.state();
     state.exited = true;
-    while state.over < 2 {
+    // With its client gone, what the command left in the background has no one to print to.
+    while state.over < 2 && !state.closed {
         state = session
             .changed
             .wait(state)

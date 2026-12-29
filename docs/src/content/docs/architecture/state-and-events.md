@@ -49,7 +49,7 @@ flowchart TB
 | database | Fournil | PostgreSQL: the migrations applied, the instance lock, held by the session of the scheduler at work, which pullers are alive and the workspaces each reads, and the UI's accounts, linked identities, API tokens, invitations and password resets, the tickets being opened through the API, workspaces, their members and projects, their repositories and the settings of each, model providers and forge connections with their sealed credentials, the repositories each connection reaches, defaults and profiles, the purges of deleted workspaces, the last `ticket.stuck` sent for each ticket, what the forges last said of each ticket, for the UI alone, the [snapshot](/architecture/components/#puller) the last pass took of each repository, for the scheduler, the [commands](/architecture/components/#the-publishers-queue) the publisher has left to do and its reports, the [runs asked for](/architecture/components/#the-runs-asked-for) and how each stands, what one not started yet starts from sealed, and the [leases](/architecture/model-gateway/#a-runs-lease) of the runs in flight, with what each used and reserved, and their [accesses to the broker](/architecture/broker/#grants-and-tokens) | which instance is active, which runs are going, who signs in to the UI, which workspace holds each repository and what it runs with, which blocked ticket was reported, what a run in flight may still spend |
 | state directory | runner, publisher | the mirrors, the workspaces of the runs going, the publisher's clones | nothing: made again when missing |
 | mirrors | runner | a clone, for each workspace, of every repository its runs read | nothing: fetched again before each run |
-| operator configuration | the operator | the database and its password, the hosts a workspace may connect to, engines, the credentials key pair, the UI's super admin, login providers and email allowlist | what Fournil may do |
+| operator configuration | the operator | the database and its password, the hosts a workspace may connect to, engines, the default quotas, the credentials key pair, the UI's super admin, login providers and email allowlist | what Fournil may do |
 | repository | the project | conventions, test commands, skills, `mise.toml` | how the work is done |
 
 ## Costs
@@ -67,7 +67,7 @@ ticket, project or day. `run.started` opens the story of a ticket's run, naming 
 and the profile and the budget it counts against, `profile` being `null` for the defaults and
 `budgetId` for no budget, and `run.ended` closes the story of
 every agent run, with the ticket, the role, how the run ended (`finished` with the outcome's name,
-`budget_spent`, `cancelled`, `connection_unusable`, `crashed`, or `interrupted` for a run that died with Fournil), its
+`budget_spent`, `cancelled`, `connection_unusable`, `timed_out`, `crashed`, or `interrupted` for a run that died with Fournil), its
 `tokens` and its `costUsd`, null when its model has no price, and when it started and ended. A spent
 budget is reported with `spentUsd` and `limitUsd`, and a spent day with the workspace, the id and
 the name of its budget too. A run's cost is what

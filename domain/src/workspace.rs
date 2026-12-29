@@ -38,9 +38,19 @@ pub struct Profile {
     pub budget: Option<Budget>,
 }
 
+/// Whose quota the runs of a workspace count in: every workspace of one creator shares it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Quota {
+    /// The user who created the workspace, or the workspace itself when that account is gone.
+    pub holder: Uuid,
+    /// The holder's exception; `None` for the default of the instance.
+    pub concurrent_runs: Option<NonZeroU32>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
     pub id: Uuid,
+    pub quota: Quota,
     /// The repositories of each project, managed or context: their tickets share facts and may
     /// depend on one another, and their agents read them all.
     pub projects: BTreeMap<Uuid, BTreeSet<RepoRef>>,

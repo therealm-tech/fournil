@@ -128,6 +128,18 @@ and a ticket sent back to `running` from `ci`, `review`, `merging` or `awaiting-
 back without waiting in `queued`: finishing a change already under way comes before starting a new
 one.
 
+## The quotas of the workspace's creator
+
+Whoever created the workspace has a [quota](/operate/accounts/#quotas) of runs at once, over all the
+workspaces they created. Every run counts, the spec check's and the reviewer's included. A ticket
+whose next run would go past it waits in its state, with its slot if it has one, and starts at a later
+pass, once another run has ended. It uses up no attempt.
+
+A run that lasts longer than the quota allows is stopped, and ends as `timed_out`. That counts as an
+attempt: the next run goes on in the same session, told why the last one stopped, and the ticket goes to
+`needs-human` once it has no attempt left. Each run has a time of its own, from the moment its engine
+started.
+
 ## Depending on another ticket
 
 A `Depends-on:` line lists the tickets to merge first: `#12` in the same repository,

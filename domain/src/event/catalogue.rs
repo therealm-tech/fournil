@@ -392,8 +392,8 @@ pub struct RunEnded {
     pub workspace_id: Option<Uuid>,
     pub run_id: String,
     pub role: String,
-    /// `finished`, `budget_spent`, `cancelled`, `crashed`, or `interrupted` for a run that
-    /// died with fournil.
+    /// `finished`, `budget_spent`, `cancelled`, `connection_unusable`, `timed_out`, `crashed`, or
+    /// `interrupted` for a run that died with fournil.
     pub end: String,
     /// The outcome's name when `end` is `finished`.
     pub outcome: Option<String>,
@@ -438,6 +438,7 @@ fn end_names(end: Option<&RunEnd>) -> (&'static str, Option<&'static str>) {
         Some(RunEnd::BudgetSpent) => ("budget_spent", None),
         Some(RunEnd::Cancelled) => ("cancelled", None),
         Some(RunEnd::ConnectionUnusable) => ("connection_unusable", None),
+        Some(RunEnd::TimedOut) => ("timed_out", None),
         Some(RunEnd::Crashed { .. }) => ("crashed", None),
         None => ("interrupted", None),
     }

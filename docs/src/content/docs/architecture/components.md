@@ -127,7 +127,8 @@ unreachable, and no other puller takes it.
 ## Scheduler
 
 Owns the [ticket lifecycle](/workflow/ticket-lifecycle/). From the puller's snapshot it computes the next
-transition of each ticket and performs it, within the concurrency limit of each repository. Exactly
+transition of each ticket and performs it, within the concurrency limit of each repository and the
+[quotas](/operate/accounts/#quotas) of each workspace's creator. Exactly
 one scheduler is active at a time: the one that holds the [instance
 lock](#the-instance-lock); the others wait for it. It keeps no ticket's state of its own: each tick, that state is the ticket's label,
 its runs are the manifests in the artifact store since the ticket was last set `ready`, and the runs
@@ -170,6 +171,12 @@ The runner then records there that the run started, that it ended, or why it nev
   going before it starts, and its ticket waits until it does.
 - **A cancel is a mark on the row.** A run no runner claimed ends at once. The runner stops the others
   as soon as it is notified, or within five seconds, and the scheduler sees the end at a later tick.
+- **A run past its time is cancelled the same way.** Before each tick, the scheduler marks the runs
+  whose engine started longer ago than the [quota](/operate/accounts/#quotas) of the workspace's creator
+  allows, on the database's clock, and records why: the run's manifest then says `timed_out`. A run
+  that finished before it was stopped keeps its outcome.
+- **A run counts in its creator's quota from its row**, which holds whose quota it is: the count
+  survives a restart, and the deletion of the workspace.
 - **A run that did not start is asked for again**, and the logs say why it did not. An author the
   reviewer sent back is asked again for the same changes, with those a maintainer requested since, and its
   ticket stays in `running`: the commit is not reviewed twice. One that was to go
@@ -211,8 +218,8 @@ credentials, sealed or not.
   and removes the others.
 - **It erases its mirrors by itself**, every minute, of the repositories their workspace no longer
   attaches, or of the workspaces deleted.
-- **A concurrency limit is the scheduler's**, which counts the rows of `runs`: more runners start no
-  more runs.
+- **A concurrency limit or a quota is the scheduler's**, which counts the rows of `runs`: more
+  runners start no more runs.
 
 ## Publisher
 
@@ -437,6 +444,7 @@ and append what these runs post and read:
 | `password_resets` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
 | `revoked_sessions` | SELECT, INSERT, DELETE | | | | | | |
 | `counted_attempts` | SELECT, INSERT, DELETE, UPDATE (expires_at) | | | | | | |
+| `quota_exceptions` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | | |
 | `workspaces` | SELECT, INSERT, UPDATE, DELETE | SELECT | | | | | |
 | `workspace_slugs` | SELECT, INSERT, UPDATE | | | | | | |
 | `workspace_members` | SELECT, INSERT, UPDATE, DELETE | | | | | | |
@@ -461,7 +469,7 @@ and append what these runs post and read:
 | `puller_workspaces` | | SELECT, INSERT, DELETE | | | SELECT, INSERT, DELETE | | |
 | `publisher_commands` | | SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure) | | SELECT, UPDATE (finished_at, report, failure) | | | |
 | `ticket_requests` | SELECT, DELETE, INSERT (id, workspace_id, draft) | SELECT, DELETE, UPDATE (started_at, opening) | | SELECT, DELETE, UPDATE (started_at, opening) | | | |
-| `runs` | SELECT (workspace_id, forge, repository_path, ended_at) | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, renewed_at, started_at, announced_at, cancel_asked_at, connection_lost, ended_at, failure) | | | | SELECT (run_id, workspace_id, forge, repository_path, issue, recipient, encapsulated_key, ciphertext, filed_at, runner_id, claimed_at, cancel_asked_at, ended_at), UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, renewed_at, started_at, ended_at, failure) | |
+| `runs` | SELECT (workspace_id, forge, repository_path, ended_at) | SELECT, INSERT, DELETE, UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, renewed_at, started_at, announced_at, cancel_asked_at, connection_lost, timed_out, ended_at, failure) | | | | SELECT (run_id, workspace_id, forge, repository_path, issue, recipient, encapsulated_key, ciphertext, filed_at, runner_id, claimed_at, cancel_asked_at, ended_at), UPDATE (encapsulated_key, ciphertext, runner_id, claimed_at, renewed_at, started_at, ended_at, failure) | |
 | `event_log` | SELECT | SELECT, INSERT (cloudevent) | | SELECT (id), INSERT (cloudevent) | SELECT (id), INSERT (cloudevent) | | |
 | `event_cursors` | | SELECT, INSERT, UPDATE (seq) | | | | | |
 | `run_manifests` | SELECT | SELECT, INSERT, DELETE, UPDATE (manifest) | | SELECT | | SELECT, INSERT, UPDATE (manifest) | |

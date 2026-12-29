@@ -89,6 +89,7 @@ pub struct SealedRuns {
 struct FiledRow {
     run_id: String,
     workspace_id: Uuid,
+    quota_holder: Uuid,
     forge: String,
     repository_path: String,
     issue: i64,
@@ -100,7 +101,7 @@ struct FiledRow {
     ended: bool,
     failure: Option<String>,
     /// `None` for a run not asked to stop.
-    connection_lost: Option<bool>,
+    stopping: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -344,6 +345,26 @@ impl SealedRuns {
     }
 }
 
+impl SealedRuns {
+    /// Asks for the end of the runs whose engine has run for longer than their quota lets it:
+    /// the exception of the user it counts in, `default` without one. Only the holder of the
+    /// instance lock may do it. Returns the runs it stops.
+    ///
+    /// # Errors
+    ///
+    /// The database's.
+    pub async fn time_out(&self, default: Duration) -> StoreResult<Vec<RunId>> {
+        let stopped: Vec<String> = sqlx::query_scalar(include_str!("../queries/runs/time_out.sql"))
+            .bind(default.as_secs_f64())
+            .fetch_all(&self.runs.pool)
+            .await?;
+        if !stopped.is_empty() {
+            self.runs.notify().await;
+        }
+        Ok(stopped.into_iter().map(RunId).collect())
+    }
+}
+
 impl runner::Runs for SealedRuns {
     async fn start(
         &self,
@@ -463,6 +484,7 @@ fn filed(row: FiledRow) -> PortResult<FiledRun> {
     Ok(FiledRun {
         run: RunId(row.run_id),
         workspace: row.workspace_id,
+        quota_holder: row.quota_holder,
         ticket: TicketId {
             repo: RepoRef::new(&row.forge, &row.repository_path),
             issue: IssueNumber(u64::try_from(row.issue).map_err(other)?),
@@ -473,12 +495,10 @@ fn filed(row: FiledRow) -> PortResult<FiledRun> {
         announced: row.announced,
         ended: row.ended,
         failure: row.failure,
-        stopping: row.connection_lost.map(|lost| {
-            if lost {
-                Stopping::ConnectionLost
-            } else {
-                Stopping::Cancelled
-            }
+        stopping: row.stopping.map(|why| match why.as_str() {
+            "timed_out" => Stopping::TimedOut,
+            "connection_lost" => Stopping::ConnectionLost,
+            _ => Stopping::Cancelled,
         }),
     })
 }

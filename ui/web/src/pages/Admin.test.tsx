@@ -6,8 +6,15 @@ import { renderAt } from "../../test/render";
 import { server } from "../../test/setup";
 import { sampleData } from "../fake/data";
 
+/** The accounts, once they are read. */
+async function accounts() {
+  const section = within(await screen.findByRole("region", { name: "Accounts" }));
+  await section.findByRole("table");
+}
+
 function row(email: string) {
-  const header = screen.getByRole("rowheader", { name: email });
+  const section = within(screen.getByRole("region", { name: "Accounts" }));
+  const header = section.getByRole("rowheader", { name: email });
   const tr = header.closest("tr");
   if (tr === null) throw new Error(`${email} has no row`);
   return within(tr);
@@ -17,7 +24,7 @@ describe("Admin", () => {
   it("leaves the super admin and the admin's own account alone", async () => {
     renderAt("/admin");
 
-    await screen.findByRole("rowheader", { name: "root@acme.example" });
+    await accounts();
 
     expect(row("root@acme.example").queryByRole("button")).not.toBeInTheDocument();
     expect(row("mara@acme.example").queryByRole("button")).not.toBeInTheDocument();
@@ -27,7 +34,7 @@ describe("Admin", () => {
   it("lets only the super admin make an admin", async () => {
     renderAt("/admin");
 
-    await screen.findByRole("rowheader", { name: "jo@acme.example" });
+    await accounts();
 
     expect(row("jo@acme.example").queryByRole("button", { name: "Make admin" })).toBeNull();
   });
@@ -43,10 +50,10 @@ describe("Admin", () => {
     const user = userEvent.setup();
     renderAt("/admin");
 
-    await screen.findByRole("rowheader", { name: "jo@acme.example" });
+    await accounts();
     await user.click(row("jo@acme.example").getByRole("button", { name: "Enable" }));
 
-    await screen.findByRole("rowheader", { name: "jo@acme.example" });
+    await accounts();
     expect(change).toEqual({ active: true });
   });
 
@@ -54,7 +61,7 @@ describe("Admin", () => {
     const user = userEvent.setup();
     renderAt("/admin");
 
-    await screen.findByRole("rowheader", { name: "jo@acme.example" });
+    await accounts();
     await user.click(row("jo@acme.example").getByRole("button", { name: "Reset link" }));
 
     const shown = await screen.findByRole("region", { name: "Reset link" });

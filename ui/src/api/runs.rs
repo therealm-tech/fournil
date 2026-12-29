@@ -58,6 +58,8 @@ pub enum RunEndResponse {
     Cancelled,
     /// Its workspace no longer reached the repository.
     ConnectionUnusable,
+    /// It went past the longest its quota lets a run last.
+    TimedOut,
     /// The engine stopped with no outcome.
     Crashed,
     /// It died with fournil.
@@ -139,6 +141,7 @@ fn end(end: &str) -> Option<RunEndResponse> {
         "budget_spent" => Some(RunEndResponse::BudgetSpent),
         "cancelled" => Some(RunEndResponse::Cancelled),
         "connection_unusable" => Some(RunEndResponse::ConnectionUnusable),
+        "timed_out" => Some(RunEndResponse::TimedOut),
         "crashed" => Some(RunEndResponse::Crashed),
         "interrupted" => Some(RunEndResponse::Interrupted),
         _ => None,

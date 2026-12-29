@@ -1,8 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { markLoggedOut, resetAuth } from "./auth";
-import { apiPath, send, sendJson } from "./client";
+import { apiPath, getJson, send, sendJson } from "./client";
 import {
+  zGetApiV1DefaultQuotasResponse,
   zGetApiV1InvitationsResponse,
+  zGetApiV1QuotaExceptionsResponse,
   zGetApiV1TokensResponse,
   zGetApiV1UsersResponse,
   zPatchApiV1UsersByUserIdResponse,
@@ -10,6 +12,7 @@ import {
   zPostApiV1TokensResponse,
   zPostApiV1UsersByUserIdPasswordResetsResponse,
   zPostApiV1UsersResponse,
+  zPutApiV1QuotaExceptionsByUserIdResponse,
 } from "./generated/zod.gen";
 import { allPages } from "./queries";
 import type {
@@ -17,6 +20,7 @@ import type {
   CreateSessionRequest,
   CreateTokenRequest,
   CreateUserRequest,
+  ReplaceQuotaExceptionRequest,
   UpdateUserRequest,
 } from "./types";
 
@@ -127,6 +131,45 @@ export function useCreateReset() {
         undefined,
         zPostApiV1UsersByUserIdPasswordResetsResponse,
       ),
+  });
+}
+
+export function useDefaultQuotas() {
+  return useQuery({
+    queryKey: ["default-quotas"],
+    queryFn: ({ signal }) =>
+      getJson(apiPath("default-quotas"), zGetApiV1DefaultQuotasResponse, signal),
+  });
+}
+
+export function useQuotaExceptions() {
+  return useQuery({
+    queryKey: ["quota-exceptions"],
+    queryFn: ({ signal }) =>
+      allPages(apiPath("quota-exceptions"), {}, zGetApiV1QuotaExceptionsResponse, signal),
+  });
+}
+
+export function useSetQuotaException() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ userId, request }: { userId: string; request: ReplaceQuotaExceptionRequest }) =>
+      sendJson(
+        "PUT",
+        apiPath("quota-exceptions", userId),
+        request,
+        zPutApiV1QuotaExceptionsByUserIdResponse,
+      ),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["quota-exceptions"] }),
+  });
+}
+
+/** Puts the account back under the instance's quotas. */
+export function useDeleteQuotaException() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (userId: string) => send("DELETE", apiPath("quota-exceptions", userId)),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["quota-exceptions"] }),
   });
 }
 

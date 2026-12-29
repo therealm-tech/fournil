@@ -77,6 +77,7 @@ const ENDS: Record<string, string> = {
   budget_spent: "stopped, budget spent",
   cancelled: "cancelled",
   connection_unusable: "stopped, connection lost",
+  timed_out: "stopped, too long",
   crashed: "crashed",
   interrupted: "interrupted",
 };

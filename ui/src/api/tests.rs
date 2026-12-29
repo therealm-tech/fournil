@@ -235,12 +235,15 @@ async fn documents_every_resource_under_the_versioned_prefix() {
     assert_eq!(
         paths,
         [
+            "/api/v1/default-quotas",
             "/api/v1/identities/{identityId}",
             "/api/v1/invitations",
             "/api/v1/invitations/{invitationId}",
             "/api/v1/membership-previews",
             "/api/v1/memberships",
             "/api/v1/password-changes",
+            "/api/v1/quota-exceptions",
+            "/api/v1/quota-exceptions/{userId}",
             "/api/v1/session",
             "/api/v1/tokens",
             "/api/v1/tokens/{tokenId}",

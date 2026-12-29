@@ -72,8 +72,15 @@ impl Workspaces {
         let defaults = store.defaults(id).await.map_err(port)?;
         let profiles = store.profiles(id, EVERYTHING).await.map_err(port)?.items;
         let projects = self.database.projects().list(id).await.map_err(port)?;
+        let quota = self
+            .database
+            .quotas()
+            .of_workspace(id)
+            .await
+            .map_err(port)?;
         Ok(Workspace {
             id,
+            quota,
             projects: projects
                 .into_iter()
                 .map(|project| (project.id, attached(project.repositories)))
@@ -253,6 +260,7 @@ fn profile_of(settings: &ProfileSettings, budget: Option<Budget>) -> Profile {
 #[cfg(test)]
 mod tests {
     use domain::run::Usd;
+    use std::num::NonZeroU32;
     use std::sync::LazyLock;
 
     use domain::secret::Secret;
@@ -262,6 +270,7 @@ mod tests {
     use store_postgres::credentials::{OpeningKey, SealingKey};
     use store_postgres::profiles::ModelChoice as StoredChoice;
     use store_postgres::providers::{DeclaredModel, NewProvider};
+    use store_postgres::quotas::QuotaException;
     use store_postgres::testing::attach;
 
     use domain::config::{AllowedHosts, Component};
@@ -373,6 +382,24 @@ mod tests {
             .unwrap();
         assert_eq!(workspace.id, acme);
         assert_eq!(workspace.defaults.as_ref().unwrap().models.len(), 3);
+    }
+
+    #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+    async fn reads_the_exception_of_the_user_who_created_a_workspace(pool: PgPool) {
+        let (database, acme, _, _) = acme(&pool).await;
+        let creator = database.quotas().of_workspace(acme).await.unwrap().holder;
+        let exception = QuotaException {
+            concurrent_runs: NonZeroU32::new(2),
+            run_minutes: None,
+        };
+        let quotas = database.quotas();
+        quotas.set_exception(creator, exception).await.unwrap();
+
+        let directory = workspaces(database, None).await.directory().await.unwrap();
+
+        let quota = directory.workspaces[&acme].quota;
+        assert_eq!(quota.holder, creator);
+        assert_eq!(quota.concurrent_runs, NonZeroU32::new(2));
     }
 
     #[sqlx::test(migrator = "store_postgres::MIGRATOR")]

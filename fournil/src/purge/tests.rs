@@ -150,6 +150,7 @@ fn starting(id: &str, workspace: Uuid) -> FiledRun {
     FiledRun {
         run: RunId(id.into()),
         workspace,
+        quota_holder: workspace,
         announcement: Some((
             RunStarted {
                 ticket: (&ticket).into(),

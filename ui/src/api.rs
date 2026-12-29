@@ -8,6 +8,7 @@ mod messages;
 mod profiles;
 mod projects;
 mod providers;
+mod quotas;
 mod repositories;
 pub(crate) mod runs;
 mod session;
@@ -120,6 +121,7 @@ fn documented() -> (ApiRouter<AppState>, OpenApi) {
     let routes = ApiRouter::new()
         .merge(session::routes())
         .merge(users::routes())
+        .merge(quotas::routes())
         .merge(invitations::routes())
         .merge(tokens::routes())
         .merge(workspaces::routes())
@@ -216,7 +218,7 @@ fn describe(api: TransformOpenApi<'_>) -> TransformOpenApi<'_> {
         tag(TAG_SESSION, "Who the caller is, and signing in and out."),
         tag(
             TAG_USERS,
-            "Accounts, their invitations, passwords and linked provider accounts.",
+            "Accounts, their invitations, passwords, linked provider accounts and quotas.",
         ),
         tag(
             TAG_TOKENS,

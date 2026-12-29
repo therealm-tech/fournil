@@ -374,3 +374,119 @@ async fn tells_a_run_that_lost_its_connection_from_one_cancelled(pool: PgPool) {
         [Some(Stopping::Cancelled), Some(Stopping::ConnectionLost)]
     );
 }
+
+/// Has the engine of every run going since `ago`.
+async fn started(pool: &PgPool, ago: Duration) {
+    sqlx::query(
+        "UPDATE runs SET encapsulated_key = NULL, ciphertext = NULL, claimed_at = now(), \
+         runner_id = gen_random_uuid(), renewed_at = now(), \
+         started_at = now() - make_interval(secs => $1)",
+    )
+    .bind(ago.as_secs_f64())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+const HOUR: Duration = Duration::from_hours(1);
+
+/// Run `run` of ticket `issue`, in `workspace`.
+fn of(workspace: Uuid, run: &str, issue: u64) -> RunSpec {
+    let mut spec = run_spec(run, issue);
+    spec.charge.workspace = workspace;
+    spec
+}
+
+#[sqlx::test]
+async fn stops_the_runs_past_the_longest_they_may_last(pool: PgPool) {
+    let (_, asked, _) = queue(&pool).await;
+    ask(&asked, &run_spec("r1", 7)).await.unwrap();
+    started(&pool, 2 * HOUR).await;
+    ask(&asked, &run_spec("r2", 8)).await.unwrap();
+
+    let stopped = asked.time_out(HOUR).await.unwrap();
+
+    assert_eq!(stopped, [r1()]);
+    let listed = asked.list().await.unwrap();
+    assert_eq!(listed[0].stopping, Some(Stopping::TimedOut));
+    assert_eq!(listed[1].stopping, None);
+}
+
+#[sqlx::test]
+async fn leaves_a_run_already_asked_to_stop_with_its_reason(pool: PgPool) {
+    let (_, asked, _) = queue(&pool).await;
+    ask(&asked, &run_spec("r1", 7)).await.unwrap();
+    started(&pool, 2 * HOUR).await;
+    asked.disconnect(&r1()).await.unwrap();
+
+    let stopped = asked.time_out(HOUR).await.unwrap();
+
+    assert_eq!(stopped, []);
+    let listed = asked.list().await.unwrap();
+    assert_eq!(listed[0].stopping, Some(Stopping::ConnectionLost));
+}
+
+#[sqlx::test]
+async fn gives_the_runs_of_a_user_the_time_of_their_exception(pool: PgPool) {
+    let (_, asked, _) = queue(&pool).await;
+    let (acme, ada) = crate::providers::tests::workspace(&pool, "acme").await;
+    let day = crate::quotas::QuotaException {
+        concurrent_runs: None,
+        run_minutes: std::num::NonZeroU32::new(24 * 60),
+    };
+    let quotas = crate::quotas::Quotas::new(pool.clone());
+    quotas.set_exception(ada, day).await.unwrap();
+    ask(&asked, &of(acme, "r1", 7)).await.unwrap();
+    ask(&asked, &run_spec("r2", 8)).await.unwrap();
+    started(&pool, 2 * HOUR).await;
+
+    let stopped = asked.time_out(HOUR).await.unwrap();
+
+    assert_eq!(stopped, [RunId("r2".into())]);
+}
+
+#[sqlx::test]
+async fn keeps_counting_a_run_in_its_creators_quota_once_its_workspace_is_deleted(pool: PgPool) {
+    let (_, asked, _) = queue(&pool).await;
+    let (acme, ada) = crate::providers::tests::workspace(&pool, "acme").await;
+    ask(&asked, &of(acme, "r1", 7)).await.unwrap();
+
+    sqlx::query("DELETE FROM workspaces")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(asked.list().await.unwrap()[0].quota_holder, ada);
+}
+
+#[sqlx::test]
+async fn lets_no_runner_change_whose_quota_a_run_counts_in(pool: PgPool) {
+    let runner = as_component(&pool, Component::Runner).await;
+
+    let changed =
+        sqlx::query("UPDATE runs SET quota_holder = gen_random_uuid(), timed_out = FALSE")
+            .execute(&runner)
+            .await;
+
+    assert!(changed.is_err());
+}
+
+#[sqlx::test]
+async fn stops_the_other_overlong_runs_while_the_row_of_one_is_held(pool: PgPool) {
+    let (_, asked, _) = queue(&pool).await;
+    ask(&asked, &run_spec("r1", 7)).await.unwrap();
+    ask(&asked, &run_spec("r2", 8)).await.unwrap();
+    started(&pool, 2 * HOUR).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM runs WHERE run_id = 'r1' FOR NO KEY UPDATE")
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+
+    let stopped = tokio::time::timeout(Duration::from_secs(5), asked.time_out(HOUR)).await;
+
+    assert_eq!(
+        stopped.expect("waits for the row").unwrap(),
+        [RunId("r2".into())]
+    );
+}

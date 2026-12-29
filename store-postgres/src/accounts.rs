@@ -332,7 +332,7 @@ pub(crate) fn violates(error: &sqlx::Error, constraint: &str) -> bool {
         .is_some_and(|e| e.is_unique_violation() && e.constraint() == Some(constraint))
 }
 
-fn page<R, T>(rows: Vec<R>, split: impl Fn(R) -> (T, i64)) -> Page<T> {
+pub(crate) fn page<R, T>(rows: Vec<R>, split: impl Fn(R) -> (T, i64)) -> Page<T> {
     let mut total = 0;
     let items = rows
         .into_iter()
@@ -437,6 +437,12 @@ impl Accounts {
     #[must_use]
     pub fn budgets(&self) -> crate::budgets::Budgets {
         crate::budgets::Budgets::new(self.pool.clone())
+    }
+
+    /// The exceptions to the instance's quotas, on the same database.
+    #[must_use]
+    pub fn quotas(&self) -> crate::quotas::Quotas {
+        crate::quotas::Quotas::new(self.pool.clone())
     }
 
     /// # Errors

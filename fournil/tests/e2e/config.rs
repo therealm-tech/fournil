@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use domain::config::{
     AllowedHosts, AuthConfig, DatabaseConfig, Engines, LocalPi, LocalRunnerSettings,
-    ModelProvidersConfig, OperatorConfig, PiConfig, RunnerConfig, Timing,
+    ModelProvidersConfig, OperatorConfig, PiConfig, Quotas, RunnerConfig, Timing,
 };
 
 /// The credentials sealed to the public key beside `private_key_file`, `gitlab` allowed when it
@@ -18,6 +18,7 @@ pub fn operator(
     gitlab: Option<String>,
 ) -> OperatorConfig {
     OperatorConfig {
+        quotas: Quotas::default(),
         engines: Engines {
             pi: PiConfig::default(),
         },

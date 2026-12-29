@@ -166,7 +166,8 @@ pub enum Access {
 }
 
 impl Access {
-    /// Whether the account may set `fournil::ready` and answer questions as a maintainer.
+    /// Whether the account may direct an agent: set `fournil::ready`, answer its questions,
+    /// request changes of it.
     #[must_use]
     pub fn is_maintainer(self) -> bool {
         self >= Self::Triage
@@ -273,10 +274,10 @@ impl Comment {
 }
 
 impl Issue {
-    /// Whether `account` may answer the questions asked on the issue.
+    /// Whom to ask about the ticket: who set it `ready`, as the author's answers may not count.
     #[must_use]
-    pub fn takes_answers_of(&self, account: &Account) -> bool {
-        account.login == self.author.login || account.access.is_maintainer()
+    pub fn contact(&self) -> &Account {
+        self.ready_by.as_ref().unwrap_or(&self.author)
     }
 }
 

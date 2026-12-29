@@ -169,7 +169,7 @@ The runner then records there that the run started, that it ended, or why it nev
 - **A cancel is a mark on the row.** A run no runner claimed ends at once. The runner stops the others
   as soon as it is notified, or within five seconds, and the scheduler sees the end at a later tick.
 - **A run that did not start is asked for again**, and the logs say why it did not. An author the
-  reviewer sent back is asked again for the same changes, with those a person requested since, and its
+  reviewer sent back is asked again for the same changes, with those a maintainer requested since, and its
   ticket stays in `running`: the commit is not reviewed twice. One that was to go
   on from a person's replies first puts its ticket back in `waiting-user`, without asking the
   questions again, so that every reply counts, those posted since included. One whose engine alone did

@@ -750,13 +750,12 @@ impl<F: Tickets + ChangeRequests> Asking<'_, F> {
 }
 
 /// Leaves out of `observed` what the scheduler has no use for, so that nobody fills up a ticket
-/// that is not theirs: of an account whose answers do not count, only fournil's marker stays,
-/// which its own questions are found by. Requested changes are cut short, a maintainer's last,
-/// and never left out: that they were requested counts by itself.
+/// that is not theirs: of an account below maintainer, only fournil's marker stays, which its own
+/// questions are found by, and of the changes it requests, that it did: this keeps auto-merge off.
 fn trim(observed: &mut TicketObservation) {
     let issue = &observed.issue;
     observed.comments.retain_mut(|comment| {
-        if issue.takes_answers_of(&comment.author) {
+        if comment.author.access.is_maintainer() {
             return true;
         }
         let marker = comment
@@ -1408,10 +1407,23 @@ mod tests {
     }
 
     #[test]
-    fn cuts_short_what_a_stranger_requests_before_what_a_maintainer_does() {
-        let flood = change_request(Access::Read, "é".repeat(MAX_REQUESTED_TEXT));
+    fn keeps_only_that_a_stranger_requested_changes_beside_what_a_maintainer_wrote() {
+        let flood = change_request(Access::Read, "a".repeat(MAX_REQUESTED_TEXT));
         let asked = change_request(Access::Write, "Rename it.".into());
         let mut ticket = observed(vec![], vec![flood, asked.clone()]);
+
+        trim(&mut ticket);
+
+        let requests = ticket.pull_request.unwrap().change_requests;
+        assert_eq!(requests[0].comments, []);
+        assert_eq!(requests[1], asked);
+    }
+
+    #[test]
+    fn cuts_short_what_a_triager_requests_before_what_an_admin_does() {
+        let long = change_request(Access::Triage, "é".repeat(MAX_REQUESTED_TEXT));
+        let asked = change_request(Access::Admin, "Rename it.".into());
+        let mut ticket = observed(vec![], vec![long, asked.clone()]);
 
         trim(&mut ticket);
 

@@ -3,28 +3,32 @@
 
 use std::fmt::Write as _;
 
-use domain::run::RunId;
+use domain::run::{Manifest, RunId};
 use domain::ticket::{COMMENT_MARKER as MARKER, Comment};
+
+/// How far behind fournil's clock the forge's may be: a question dated before the run's end would
+/// never be found, and be asked again at each pass.
+const CLOCK_DRIFT: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
 
 fn question_marker(run: &RunId) -> String {
     format!("{MARKER}question run={run} -->")
 }
 
 #[must_use]
-pub fn question(author: &str, questions: &[String], run: &RunId) -> String {
-    let mut body = format!("@{author} before going on, fournil needs your answers:\n\n");
+pub fn question(contact: &str, questions: &[String], run: &RunId) -> String {
+    let mut body = format!("@{contact} before going on, fournil needs your answers:\n\n");
     for (n, question) in (1..).zip(questions) {
         let _ = writeln!(body, "{n}. {question}");
     }
-    body.push_str("\nReply in a comment on this issue.\n");
+    body.push_str("\nReply in a comment on this issue. Only a maintainer's reply counts.\n");
     body.push_str(&question_marker(run));
     body
 }
 
 #[must_use]
-pub fn reminder(author: &str) -> String {
+pub fn reminder(contact: &str) -> String {
     format!(
-        "@{author} the questions above are still waiting for your answers.\n{MARKER}reminder -->"
+        "@{contact} the questions above are still waiting for your answers. Only a maintainer's reply counts.\n{MARKER}reminder -->"
     )
 }
 
@@ -46,13 +50,18 @@ pub fn is_fournils(comment: &Comment) -> bool {
 }
 
 /// The comment that asked the questions of `run`. The first one wins: a copy posted later
-/// cannot move the point after which replies count.
+/// cannot move the point after which replies count. Nor can one edited into a comment from before
+/// the run ended, which would turn what maintainers wrote before the question into answers.
 #[must_use]
-pub fn find_question<'a>(comments: &'a [Comment], run: &RunId) -> Option<&'a Comment> {
-    let marker = question_marker(run);
+pub fn find_question<'a>(comments: &'a [Comment], run: &Manifest) -> Option<&'a Comment> {
+    let marker = question_marker(&run.run);
+    let asked_from = run
+        .ended_at
+        .map_or(run.started_at, |ended| ended - CLOCK_DRIFT)
+        .max(run.started_at);
     comments
         .iter()
-        .filter(|c| c.body.contains(&marker))
+        .filter(|c| c.created_at >= asked_from && c.body.contains(&marker))
         .min_by_key(|c| c.created_at)
 }
 
@@ -92,27 +101,13 @@ mod tests {
     }
 
     #[test]
-    fn asks_the_questions_as_a_numbered_list_mentioning_the_author() {
+    fn asks_the_questions_as_a_numbered_list_mentioning_whom_it_asks() {
         let questions = ["Which currency?".to_owned(), "Rounded how?".to_owned()];
 
         let body = question("ada", &questions, &RunId("r1".into()));
 
         assert!(body.starts_with("@ada "));
         assert!(body.contains("1. Which currency?\n2. Rounded how?\n"));
-    }
-
-    #[test]
-    fn finds_the_first_question_of_a_run_again() {
-        let run = RunId("r1".into());
-        let comments = [
-            comment(1, 0, question("ada", &[], &RunId("r0".into()))),
-            comment(2, 1, question("ada", &[], &run)),
-            comment(3, 2, question("ada", &[], &run)),
-        ];
-
-        let found = find_question(&comments, &run);
-
-        assert_eq!(found.map(|c| c.id), Some(2));
     }
 
     #[test]

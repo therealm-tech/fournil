@@ -104,7 +104,7 @@ pages it concerns explain the design it follows from.
 - **A closed ticket's title stays in the database** while a workspace holds its repository, with
   the rest of what the forge last said of it, unless the forge no longer has the issue.
 - **A ticket or a repository that holds too much text waits**, with a warning in the logs alone: a
-  ticket over 4 MiB, of its body and of the answers of its author and the maintainers, and a
+  ticket over 4 MiB, of its body and of the maintainers' answers, and a
   repository over 200 MiB in all. The comments of anyone else do not count.
 - **What a run left is kept until its workspace is deleted.** Its manifest, its bundle, up to
   512 MiB, and its transcript, up to 256 MiB, stay in the database, which grows with each run, and
@@ -147,7 +147,7 @@ pages it concerns explain the design it follows from.
   sign of life. The ticket's next commands wait for the second alone, so a request the first had
   already sent may reach the forge after them. A push then fails, the branch having moved; auto-merge
   can come back on, for the approved commit alone, after it was turned off. Fournil turns it off again
-  when it sees it in `ci` or `review`, but not while the author works on a change a person requested:
+  when it sees it in `ci` or `review`, but not while the author works on a change a maintainer requested:
   the forge may then merge the commit the reviewer approved.
 - **Two repositories whose remotes hang can hold the publisher for ten minutes**: their commands take
   its four places, and every other one waits, turning auto-merge off included.
@@ -288,10 +288,20 @@ pages it concerns explain the design it follows from.
   of files against full lists of globs, a person merges it.
 - **Fournil never takes a pull request out of GitHub's merge queue**: turning auto-merge off acts on
   one still waiting to enter it.
+- **Anyone who can request changes on a pull request keeps it from merging on its own** once
+  Fournil sees the request, unless the forge merges first. When the request still stands at the approval,
+  or comes after it, a person merges, even once it is dismissed on the forge.
+- **A comment posted between the last five minutes of a run and its question can pass for that
+  question**, once edited into a copy of it: what a maintainer wrote between the two then counts as an answer.
+- **A bot with a role on a GitLab project counts by that role**, as an account of a person does, and so
+  does a GitHub machine user. One that copies an outsider's words into a comment passes them to the
+  agent that asked a question.
+- **Anyone who can comment on an issue can quiet its reminders**, by copying the hidden marker of one:
+  the questions still show in the web UI.
 - **Without a budget, nothing caps what a ticket spends**: whoever has triage access or more on a
   repository of the workspace starts tickets that only their attempts stop, and some runs are no
-  attempt: the review each new head of an approved ticket asks for, and the run each trusted
-  reply to an agent's questions starts, the issue's author being trusted whatever their access. The
+  attempt: the review each new head of an approved ticket asks for, and the run each maintainer's
+  reply to an agent's questions starts. The
   gateway token of a run without a budget, once leaked, spends until the run is closed.
 - **The model gateway limits each run's calls, not its connections**: it sets no cap on the
   connections a run pod opens, nor a deadline on the headers that open a request.

@@ -306,6 +306,7 @@ fn trigger_name(trigger: Trigger) -> &'static str {
         Trigger::HeadNotReviewed => "head_not_reviewed",
         Trigger::MergeConflict { .. } => "merge_conflict",
         Trigger::SensitivePathTouched => "sensitive_path_touched",
+        Trigger::MergeHeldBack => "merge_held_back",
         Trigger::ProfileLabelsConflict => "profile_labels_conflict",
         Trigger::UnknownProfile => "unknown_profile",
         Trigger::ModelUnavailable => "model_unavailable",

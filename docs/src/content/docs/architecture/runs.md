@@ -237,11 +237,11 @@ loaded or installed.
 
 Every loop goes back to the author's session, forked into the new run: a red CI with the failing logs, a
 `request_changes` with the reviewer's comments, a rebase conflict with the conflicting files, a
-person's change request on the pull request. Each one counts as an attempt, and every attempt
+maintainer's change request on the pull request. Each one counts as an attempt, and every attempt
 spends from the same ticket budget. A clean rebase is mechanical: it reruns CI and consumes no
 attempt, and the reviewer then reviews the rebased change again.
 
-The changes a review or a person requested stay due until an author's run answers them: until one
+The changes a review or a maintainer requested stay due until an author's run answers them: until one
 that started after the request ends with `done` or `nothing_to_do`. A run that crashes, that is interrupted
 or cancelled, or that its budget stops may never have read them, so when an author's run stops this way or
 ends with `failed`, the next one is given them again, with why the last one stopped if it goes on in

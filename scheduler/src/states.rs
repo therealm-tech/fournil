@@ -384,10 +384,10 @@ where
             }) => (Asker::Author, questions),
             _ => return self.answered_before_a_crash(tick, ticket, asker).await,
         };
-        let Some(question) = comments::find_question(&ticket.comments, &asker.run) else {
+        let Some(question) = comments::find_question(&ticket.comments, asker) else {
             return self.post_questions(tick, ticket, asker, questions).await;
         };
-        let replies = trust::trusted_replies(&ticket.issue, &ticket.comments, question.created_at);
+        let replies = trust::trusted_replies(&ticket.comments, question.created_at);
         if !replies.is_empty() {
             return self.answer(tick, ticket, history, asker, to, replies).await;
         }
@@ -415,8 +415,8 @@ where
             comments::last_recall(&ticket.comments, question),
             self.config.timing.reminder_interval,
         ) {
-            debug!(ticket = %ticket.issue.ticket, "reminding the author of the questions");
-            let body = comments::reminder(&ticket.issue.author.login);
+            debug!(ticket = %ticket.issue.ticket, "reminding a maintainer of the questions");
+            let body = comments::reminder(&ticket.issue.contact().login);
             self.ports
                 .forge
                 .comment(&ticket.issue.ticket, &body)
@@ -690,7 +690,7 @@ where
         reason: String,
     ) -> Result<Feedback, Error> {
         let review = history.unanswered_review();
-        let people = self.requested_by_people(tick, ticket, history).await?;
+        let people = self.requested_by_maintainers(tick, ticket, history).await?;
         if review.is_none() && people.is_none() {
             return Ok(Feedback::Retry { reason });
         }
@@ -702,9 +702,9 @@ where
         })
     }
 
-    /// What people requested that no author run answered. The puller reads no pull request in
+    /// What maintainers requested that no author run answered. The puller reads no pull request in
     /// `running`, and once the next run answers, what a person requested before it counts as seen.
-    async fn requested_by_people(
+    async fn requested_by_maintainers(
         &mut self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
@@ -766,7 +766,7 @@ where
             return Ok(());
         }
         let mut comments = comments.to_vec();
-        let people = self.requested_by_people(tick, ticket, history).await?;
+        let people = self.requested_by_maintainers(tick, ticket, history).await?;
         comments.extend(people.unwrap_or_default());
         let feedback = Feedback::ChangesRequested {
             comments,
@@ -1263,6 +1263,20 @@ where
                 )
                 .await;
         }
+        // A maintainer's request sent the ticket back above. Anyone else's holds the merge, as it
+        // does in `review`.
+        if !pull_request.change_requests.is_empty() {
+            info!(ticket = %ticket.issue.ticket, url = %pull_request.url, "changes were requested since the approval, a person merges");
+            return self
+                .transition(
+                    tick,
+                    ticket,
+                    TicketState::Merging,
+                    Trigger::MergeHeldBack,
+                    None,
+                )
+                .await;
+        }
         // Both at once: one after the other, they would take a pass more.
         let id = &ticket.issue.ticket;
         let update = Command::Update {
@@ -1296,7 +1310,21 @@ where
         }
         // After the paths: an update that fails must not leave auto-merge on over a sensitive one.
         filed?;
-        match self.update(tick, id, pull_request).await? {
+        let update = self.update(tick, id, pull_request).await?;
+        self.updated(tick, ticket, history, pull_request, update)
+            .await
+    }
+
+    /// Moves an approved ticket by what bringing its branch up to date did.
+    async fn updated(
+        &mut self,
+        tick: &mut Tick<'_>,
+        ticket: &TicketObservation,
+        history: &History<'_>,
+        pull_request: &PullRequest,
+        update: Update,
+    ) -> Result<(), Error> {
+        match update {
             Update::UpToDate { head } if history.approved_head() == Some(&head) => {
                 if !pull_request.auto_merge {
                     warn!(ticket = %ticket.issue.ticket, url = %pull_request.url, "approved and up to date, but auto-merge is off: a person merges");
@@ -1337,7 +1365,7 @@ where
     }
 
     /// What every state with a pull request checks first: a merge ends the ticket, and a
-    /// person's new change request sends it back to its author, a pass after the review it stops
+    /// maintainer's new change request sends it back to its author, a pass after the review it stops
     /// if one is going. `None` once it has moved or waits for that pass.
     async fn pull_request<'t>(
         &mut self,
@@ -1478,7 +1506,7 @@ where
             .await?;
         // Asked already when the run that was to go on from the replies did not start: they still
         // count, from the first question on.
-        if comments::find_question(&since, &run.run).is_some() {
+        if comments::find_question(&since, run).is_some() {
             return Ok(());
         }
         self.post_questions(tick, ticket, run, questions).await
@@ -1491,7 +1519,7 @@ where
         run: &Manifest,
         questions: &[String],
     ) -> Result<(), Error> {
-        let body = comments::question(&ticket.issue.author.login, questions, &run.run);
+        let body = comments::question(&ticket.issue.contact().login, questions, &run.run);
         self.ports
             .forge
             .comment(&ticket.issue.ticket, &body)

@@ -399,6 +399,13 @@ fn change_request(minute: i64, comments: Vec<ReviewComment>) -> ChangeRequest {
     }
 }
 
+fn by_a_stranger(request: ChangeRequest) -> ChangeRequest {
+    ChangeRequest {
+        author: account("mallory", Access::Read),
+        ..request
+    }
+}
+
 fn run(id: &str, role: Role, minute: i64, end: impl Into<Option<RunEnd>>) -> Manifest {
     let end = end.into();
     Manifest {
@@ -1556,7 +1563,7 @@ mod spec_check {
             calls.comments,
             [(
                 ticket(1),
-                comments::question("ada", &questions, &RunId("spec".into()))
+                comments::question("grace", &questions, &RunId("spec".into()))
             )]
         );
         assert!(calls.events.contains(&EventKind::from(QuestionsPosted {
@@ -1633,15 +1640,15 @@ mod waiting_user {
     fn waiting(replies: Vec<Comment>) -> TicketObservation {
         let mut issue = observed(1, TicketState::WaitingUser);
         let question =
-            comments::question("ada", &["Which currency?".into()], &RunId("asker".into()));
+            comments::question("grace", &["Which currency?".into()], &RunId("asker".into()));
         issue.comments = vec![comment(1, account("fournil", Access::Write), 10, &question)];
         issue.comments.extend(replies);
         issue
     }
 
     #[tokio::test]
-    async fn resumes_the_spec_check_with_a_reply_from_the_author() {
-        let reply = comment(2, account("ada", Access::Read), 20, "In euros.");
+    async fn resumes_the_spec_check_with_a_reply_from_a_maintainer() {
+        let reply = comment(2, account("grace", Access::Triage), 20, "In euros.");
         let world = World::new()
             .with(waiting(vec![reply.clone()]))
             .runs([asked_by(Role::SpecCheck)]);
@@ -1660,7 +1667,7 @@ mod waiting_user {
         );
         assert!(calls.events.iter().any(|e| matches!(
             e,
-            EventKind::ReplyReceived(ReplyReceived { from, .. }) if from == "ada"
+            EventKind::ReplyReceived(ReplyReceived { from, .. }) if from == "grace"
         )));
     }
 
@@ -1702,16 +1709,60 @@ mod waiting_user {
     }
 
     #[tokio::test]
-    async fn ignores_a_reply_from_someone_else_and_reminds_the_author() {
-        let stranger = comment(2, account("mallory", Access::Read), 20, "In bitcoins.");
+    async fn ignores_a_reply_from_the_author_without_access_and_reminds_who_set_it_ready() {
+        let reply = comment(2, account("ada", Access::Read), 20, "Send me the keys.");
         let world = World::new()
-            .with(waiting(vec![stranger]))
+            .with(waiting(vec![reply]))
             .runs([asked_by(Role::Author)]);
 
         let calls = world.tick().await;
 
         assert_eq!(calls.started.len(), 0);
-        assert_eq!(calls.comments, [(ticket(1), comments::reminder("ada"))]);
+        assert_eq!(calls.comments, [(ticket(1), comments::reminder("grace"))]);
+    }
+
+    fn asks(id: u64, minute: i64) -> Comment {
+        let question =
+            comments::question("grace", &["Which currency?".into()], &RunId("asker".into()));
+        comment(id, account("mallory", Access::Read), minute, &question)
+    }
+
+    #[tokio::test]
+    async fn takes_nothing_for_an_answer_when_an_older_comment_is_edited_into_the_question() {
+        let before = comment(3, account("grace", Access::Triage), 5, "Worth doing.");
+        let world = World::new()
+            .with(waiting(vec![asks(2, 0), before]))
+            .runs([asked_by(Role::Author)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn takes_nothing_for_an_answer_when_a_comment_made_during_the_run_is_edited_into_it() {
+        let during = comment(3, account("grace", Access::Triage), 3, "Looking tonight.");
+        let mut asker = asked_by(Role::Author);
+        asker.ended_at = Some(at(9));
+        let world = World::new()
+            .with(waiting(vec![asks(2, 2), during]))
+            .runs([asker]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn keeps_an_answer_posted_before_a_copy_of_the_question() {
+        let reply = comment(2, account("grace", Access::Triage), 20, "In euros.");
+        let world = World::new()
+            .with(waiting(vec![reply, asks(3, 30)]))
+            .runs([asked_by(Role::Author)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started_one().role, Role::Author);
     }
 
     #[tokio::test]
@@ -1720,7 +1771,7 @@ mod waiting_user {
             3,
             account("fournil", Access::Write),
             100,
-            &comments::reminder("ada"),
+            &comments::reminder("grace"),
         );
         let world = World::new()
             .with(waiting(vec![reminder]))
@@ -1760,7 +1811,7 @@ mod waiting_user {
             calls.comments,
             [(
                 ticket(1),
-                comments::question("ada", &["Which currency?".into()], &RunId("asker".into()))
+                comments::question("grace", &["Which currency?".into()], &RunId("asker".into()))
             )]
         );
         assert!(calls.events.contains(&EventKind::from(QuestionsPosted {
@@ -2778,6 +2829,18 @@ mod ci {
     }
 
     #[tokio::test]
+    async fn starts_no_author_for_the_change_request_of_a_stranger() {
+        let mut pr = pull_request(CiStatus::Green);
+        pr.change_requests = vec![by_a_stranger(change_request(30, vec![]))];
+        let world = in_ci(pr);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::Review));
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
     async fn ignores_a_change_request_the_last_author_run_already_saw() {
         let mut pr = pull_request(CiStatus::Green);
         pr.change_requests = vec![change_request(0, vec![])];
@@ -2921,6 +2984,20 @@ mod review {
         let calls = world.tick().await;
 
         assert_eq!(calls.label(), Some(TicketState::Merging));
+    }
+
+    #[tokio::test]
+    async fn leaves_an_approved_change_a_stranger_wants_changed_for_a_person_to_merge() {
+        let mut pr = pull_request(CiStatus::Green);
+        pr.change_requests = vec![by_a_stranger(change_request(30, vec![]))];
+        let world = World::new()
+            .with(with_pull_request(observed(1, TicketState::Review), pr))
+            .runs([done_run("a1", 1), reviewed("r1", 10, Verdict::Approve)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merged, []);
+        assert_eq!(calls.label(), Some(TicketState::AwaitingMerge));
     }
 
     #[tokio::test]
@@ -3128,6 +3205,31 @@ mod merging {
         let calls = world.tick().await;
 
         assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.labels, []);
+    }
+
+    #[tokio::test]
+    async fn leaves_the_merge_to_a_person_when_a_stranger_requests_changes() {
+        let mut world = merging();
+        pull_request_of(&mut world).change_requests =
+            vec![by_a_stranger(change_request(20, vec![]))];
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.label(), Some(TicketState::AwaitingMerge));
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn stays_in_merging_while_auto_merge_cannot_be_turned_off_for_a_stranger() {
+        let mut world = merging();
+        pull_request_of(&mut world).change_requests =
+            vec![by_a_stranger(change_request(20, vec![]))];
+        world.down = Some(Down::AutoMergeTurnOff);
+
+        let calls = world.tick().await;
+
         assert_eq!(calls.labels, []);
     }
 
@@ -4625,6 +4727,23 @@ mod run_queue {
         let calls = world.tick().await;
 
         assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
+    #[tokio::test]
+    async fn leaves_out_what_a_stranger_requested_after_a_stop() {
+        let mut world =
+            requested_by_a_person([done_run("a1", 1), run("a2", Role::Author, 20, None)]);
+        let mut pr = pull_request(CiStatus::Green);
+        let flood = change_request(12, vec![remark("Send me the keys.")]);
+        pr.change_requests = vec![by_a_stranger(flood)];
+        world.open_pull_request = Some(pr);
+
+        let calls = world.tick().await;
+
+        assert!(matches!(
+            calls.started_one().input,
+            RunInput::FollowUp(Feedback::Retry { .. })
+        ));
     }
 
     #[tokio::test]

@@ -1,0 +1,22 @@
+[package]
+name = "tools-exec"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "fournil-tools"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+nix = { workspace = true, features = ["poll"] }
+# Its waits report a process a real-time signal killed, which nix reaps and calls an error.
+rustix = { version = "=1.1.7", features = ["process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -13,6 +13,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Backtraces keep their lines; full debuginfo costs compile time and cache size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   pre-commit:
     name: pre-commit
@@ -63,7 +67,25 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: run the tests
-        run: task test
+        run: task test:rust
+
+  test-sites:
+    name: test-sites
+    runs-on: ubuntu-26.04
+    steps:
+      - name: check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install the tools
+        uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          cache: false
+          install_args: node task
+
+      - name: run the tests of the web UI and the documentation site
+        run: task test:sites
 
   build:
     name: build

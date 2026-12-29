@@ -119,8 +119,9 @@ task docs:build
 ### The database
 
 [docker-compose.yaml](docker-compose.yaml) runs the PostgreSQL the tests and a development
-`fournil standalone` use, on port 5435 of the loopback, with no password. `task test` starts it; to start
-it alone:
+`fournil standalone` use, on port 5435 of the loopback, with no password. It runs without `fsync`,
+which slows the tests down, so a crash of the machine can corrupt its data:
+`docker compose down --volumes` starts it afresh. `task test` starts it; to start it alone:
 
 ```sh
 task db
@@ -165,10 +166,10 @@ Two runs of the Rust tests at once, from two worktrees for instance, need a Post
 databases, and both reach the server's limit of connections. `DATABASE_URL` points a run at
 another server.
 
-The tests whose path matches a filter:
+The Rust tests whose path matches a filter:
 
 ```sh
-task test -- lifecycle
+task test:rust -- lifecycle
 ```
 
 `task test` runs the web UI's tests too, with Vitest and Testing Library against the fake API. Those
@@ -342,7 +343,7 @@ repository, change its configuration in the same pull request and say why.
 
 | Workflow | Purpose | Reproduce locally |
 | --- | --- | --- |
-| [quality](.github/workflows/quality.yaml) | the hooks, the tests, and the binary built with its web UI | `task lint`, `task test`, `task build` |
+| [quality](.github/workflows/quality.yaml) | the hooks, the tests of the Rust code and of the two sites, and the binary built with its web UI | `task lint`, `task test`, `task build` |
 | [coverage](.github/workflows/coverage.yaml) | test coverage report, not required | `task coverage` |
 | [security](.github/workflows/security.yaml) | vulnerabilities and secrets in the code and the lockfiles, also daily | `trivy fs .` |
 | [codeql](.github/workflows/codeql.yaml) | static analysis of the web code and the workflows, not required, also weekly | — |
@@ -351,13 +352,15 @@ repository, change its configuration in the same pull request and say why.
 | [scorecard](.github/workflows/scorecard.yaml) | publishes the OpenSSF Scorecard results, never on a pull request | — |
 | [renovate](.github/workflows/renovate.yaml) | opens the dependency update pull requests | — |
 
-Merging requires every job of `quality` and `security`. `docs` runs only when the site, the logo
-or its workflow changes, so it is never required. A red scheduled `security` run means a
-vulnerability was published against a dependency, with no change of anyone's. CodeQL runs from
-these workflows rather than the repository's default setup, which analyses the Rust code of every
-pull request, changed or not; the two cannot be on together. The `renovate` workflow needs the `RENOVATE_TOKEN` secret: a pull request opened with
-`GITHUB_TOKEN` triggers no CI. It mounts the `uv` pinned in `mise.toml` into Renovate's container,
-where `mise lock` needs it to lock `sqlfluff`'s dependencies.
+Merging requires every job of `quality` and `security`. `docs` runs only when the site, the logo or
+its workflow changes, so it is never required. A red scheduled `security` run means a vulnerability
+was published against a dependency, with no change of anyone's. CodeQL runs from these workflows
+rather than the repository's default setup, which analyses the Rust code of every pull request,
+changed or not; the two cannot be on together. `quality` and `coverage` build with line tables only
+instead of full debuginfo, which makes their builds and caches smaller. The `renovate` workflow
+needs the `RENOVATE_TOKEN` secret: a pull request opened with `GITHUB_TOKEN` triggers no CI. It
+mounts the `uv` pinned in `mise.toml` into Renovate's container, where `mise lock` needs it to lock
+`sqlfluff`'s dependencies.
 
 ## Submitting a change
 

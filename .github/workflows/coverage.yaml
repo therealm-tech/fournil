@@ -13,6 +13,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # Backtraces keep their lines; full debuginfo costs compile time and cache size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
 jobs:
   coverage:
     name: coverage

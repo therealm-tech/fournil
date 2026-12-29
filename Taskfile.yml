@@ -64,6 +64,12 @@ tasks:
 
   test:
     desc: Run the Rust, the web UI and the documentation site test suites
+    cmds:
+      - task: test:rust
+      - task: test:sites
+
+  test:rust:
+    desc: Run the Rust test suite
     deps:
       - db
     env:
@@ -71,6 +77,10 @@ tasks:
         sh: mise which pi
     cmds:
       - cargo test --workspace --all-features --locked {{.CLI_ARGS}}
+
+  test:sites:
+    desc: Run the test suites of the web UI and the documentation site
+    cmds:
       - task: web:test
       - task: docs:test
 

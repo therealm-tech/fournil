@@ -1,0 +1,11 @@
+# What the Kubernetes runner needs of the cluster, which deploy/kubernetes/base includes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - limit-range.yaml
+  - namespace.yaml
+  - network-policy-broker.yaml
+  - network-policy-gateway.yaml
+  - network-policy-runs.yaml
+  - role-binding.yaml
+  - role.yaml

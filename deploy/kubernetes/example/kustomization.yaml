@@ -1,0 +1,71 @@
+# An instance of Fournil: copy this directory to `instance/`, beside it, and adapt the copy.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../base
+images:
+  - name: fournil
+    newName: registry.example.com/fournil
+    newTag: 1.10.0
+configMapGenerator:
+  # The configuration, and the public keys it names.
+  - name: fournil
+    namespace: fournil
+    files:
+      - fournil.toml
+      - secrets/model-credentials.pub
+      - secrets/gateway.pub
+      - secrets/runner.pub
+  # The options of `fournil ui`, by their environment variables.
+  - name: fournil-ui
+    namespace: fournil
+    literals:
+      - FOURNIL_UI_PUBLIC_URL=https://fournil.example.com
+# One Secret per component, with the files it reads and no other.
+secretGenerator:
+  - name: fournil-migrate
+    namespace: fournil
+    files:
+      - secrets/postgres-password
+      - secrets/postgres-puller-password
+      - secrets/postgres-scheduler-password
+      - secrets/postgres-publisher-password
+      - secrets/postgres-runner-password
+      - secrets/postgres-broker-password
+      - secrets/postgres-gateway-password
+      - secrets/postgres-ui-password
+  - name: fournil-puller
+    namespace: fournil
+    files:
+      - secrets/postgres-puller-password
+      - secrets/model-credentials.pem
+  - name: fournil-scheduler
+    namespace: fournil
+    files:
+      - secrets/postgres-scheduler-password
+      - secrets/model-credentials.pem
+  - name: fournil-publisher
+    namespace: fournil
+    files:
+      - secrets/postgres-publisher-password
+      - secrets/model-credentials.pem
+  - name: fournil-runner
+    namespace: fournil
+    files:
+      - secrets/postgres-runner-password
+      - secrets/runner.pem
+  - name: fournil-broker
+    namespace: fournil
+    files:
+      - secrets/postgres-broker-password
+  - name: fournil-gateway
+    namespace: fournil
+    files:
+      - secrets/postgres-gateway-password
+      - secrets/gateway.pem
+  - name: fournil-ui
+    namespace: fournil
+    files:
+      - secrets/postgres-ui-password
+      - secrets/ui-session.key
+      - secrets/super-admin-password

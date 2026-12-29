@@ -1,0 +1,8 @@
+# The namespace of Fournil's own pods, apart from the runs'.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: fournil
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest

@@ -28,7 +28,7 @@ use store_postgres::artifacts::PgArtifactStore;
 use tokio::io::AsyncReadExt;
 
 const RUNS: &str = "fournil-runs";
-const SERVICE_ACCOUNT: &str = "system:serviceaccount:fournil:fournil";
+const SERVICE_ACCOUNT: &str = "system:serviceaccount:fournil:fournil-runner";
 const BROKER: &str = "fournil-broker.fournil.svc.cluster.local";
 const GATEWAY: &str = "fournil-gateway.fournil.svc.cluster.local";
 const CREDENTIAL: &str = "FOURNIL_TEST_CREDENTIAL";

@@ -1,8 +1,20 @@
-# Fournil in the Docker Compose mode, on one host: `fournil migrate`, then `fournil standalone`,
-# its PostgreSQL, and each run in a container of its own on the runs' network, filtered before
-# Fournil starts. Fournil shares the host's network, so that the model gateway and the broker
-# listen on the runs' network gateway.
+# Fournil in the Docker Compose mode, on one host: each component in a container of its own, with the
+# secrets it reads and no other, its PostgreSQL, and each run in a container of its own on the runs'
+# network, filtered before the runner starts. One replica of each: the gateway, the broker and the
+# runner share the host's network, where a single process listens on 172.30.0.1:7080.
 name: fournil
+
+# What every container of Fournil's image shares.
+x-fournil: &fournil
+  image: fournil:local
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  tmpfs:
+    - /tmp
+  restart: unless-stopped
 
 services:
   postgres:
@@ -84,10 +96,10 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  # Migrates the database as its owner and gives each component its role, then exits:
-  # `fournil standalone` connects with its roles once it has.
+  # Migrates the database as its owner and gives each component its role, then exits: the
+  # components start once it has.
   migrate:
-    image: fournil:local
+    <<: *fournil
     build:
       context: ../..
       dockerfile: fournil/Dockerfile
@@ -97,52 +109,150 @@ services:
     volumes:
       - postgres-socket:/run/postgresql
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
-    # The owner's password, and the roles' it sets: no other service gets the first.
+    # The owner's password, and the roles' it sets: no other service of Fournil gets the first.
     secrets:
       - postgres-password
       - postgres-scheduler-password
-      - postgres-ui-password
+      - postgres-runner-password
+      - postgres-broker-password
       - postgres-gateway-password
+      - postgres-ui-password
     depends_on:
       postgres:
         condition: service_healthy
     restart: "no"
 
-  fournil:
-    image: fournil:local
+  # The puller, the scheduler and the publisher: the only one that opens a stored credential.
+  controller:
+    <<: *fournil
     command:
-      - standalone
-      - --public-url
-      - ${FOURNIL_PUBLIC_URL:-http://127.0.0.1:8080}
-      - --session-key-file
-      - /run/secrets/ui-session.key
+      - controller
+    networks:
+      - controller
+    volumes:
+      - controller-state:/var/lib/fournil
+      - postgres-socket:/run/postgresql
+      - ./fournil.toml:/etc/fournil/fournil.toml:ro
+    secrets:
+      - postgres-scheduler-password
+      - model-credentials.pem
+      - model-credentials.pub
+      - gateway.pub
+      - runner.pub
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    # A command of the publisher may last ten minutes.
+    stop_grace_period: 11m
+
+  # Starts the runs, the only one with the engine's socket. On the host's network, whose addresses
+  # it checks that no run reaches.
+  runner:
+    <<: *fournil
+    command:
+      - runner
     network_mode: host
-    # The group that owns the engine's socket, which Fournil starts the runs through.
+    # The group that owns the engine's socket.
     group_add:
       - ${DOCKER_GID:?set DOCKER_GID to the group of the engine's socket}
     volumes:
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
-      - state:/var/lib/fournil
+      - runner-state:/var/lib/fournil
       - postgres-socket:/run/postgresql
       - ./fournil.toml:/etc/fournil/fournil.toml:ro
-    # The roles it connects as, the scheduler's, the UI's and the model gateway's, and never the
-    # owner's password.
     secrets:
-      - postgres-scheduler-password
-      - postgres-ui-password
-      - postgres-gateway-password
-      - model-credentials.pub
-      - model-credentials.pem
-      - ui-session.key
-      - super-admin-password
+      - postgres-runner-password
+      - runner.pem
+      - gateway.pub
+    # It stops before the gateway and the broker its runs call.
     depends_on:
       migrate:
         condition: service_completed_successfully
       firewall:
         condition: service_healthy
-    restart: unless-stopped
+      gateway:
+        condition: service_started
+      broker:
+        condition: service_started
+    stop_grace_period: 1m
+
+  # On the host's network, to listen on the runs' network gateway.
+  gateway:
+    <<: *fournil
+    command:
+      - gateway
+      - --listen
+      - 172.30.0.1:7080
+      - --private-key-file
+      - /run/secrets/gateway.pem
+    network_mode: host
+    volumes:
+      - postgres-socket:/run/postgresql
+      - ./fournil.toml:/etc/fournil/fournil.toml:ro
+    secrets:
+      - postgres-gateway-password
+      - gateway.pem
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      firewall:
+        condition: service_healthy
+    # It ends its calls under way for up to a minute.
+    stop_grace_period: 90s
+
+  # On the host's network, to listen on the runs' network gateway.
+  broker:
+    <<: *fournil
+    command:
+      - broker
+      - --listen
+      - 172.30.0.1:7070
+    network_mode: host
+    volumes:
+      - postgres-socket:/run/postgresql
+      - ./fournil.toml:/etc/fournil/fournil.toml:ro
+    secrets:
+      - postgres-broker-password
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      firewall:
+        condition: service_healthy
+    stop_grace_period: 20s
+
+  ui:
+    <<: *fournil
+    command:
+      - ui
+      - --listen
+      - 0.0.0.0:8080
+      - --public-url
+      - ${FOURNIL_PUBLIC_URL:-http://127.0.0.1:8080}
+      - --session-key-file
+      - /run/secrets/ui-session.key
+    environment:
+      # Set in the shell that starts Compose, it names the header of the reverse proxy in front.
+      - FOURNIL_UI_CLIENT_IP_HEADER
+    networks:
+      - ui
+    ports:
+      - 127.0.0.1:8080:8080
+    volumes:
+      - postgres-socket:/run/postgresql
+      - ./fournil.toml:/etc/fournil/fournil.toml:ro
+    secrets:
+      - postgres-ui-password
+      - model-credentials.pub
+      - ui-session.key
+      - super-admin-password
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
 
 networks:
+  # One each, so that neither reaches the other.
+  controller:
+  ui:
   runs:
     name: fournil-runs
     driver: bridge
@@ -157,7 +267,8 @@ networks:
 volumes:
   postgres:
   postgres-socket:
-  state:
+  controller-state:
+  runner-state:
 
 # Each service mounts the files of `secrets/` it reads, at /run/secrets/<name>, and no other.
 secrets:
@@ -165,14 +276,26 @@ secrets:
     file: secrets/postgres-password
   postgres-scheduler-password:
     file: secrets/postgres-scheduler-password
-  postgres-ui-password:
-    file: secrets/postgres-ui-password
+  postgres-runner-password:
+    file: secrets/postgres-runner-password
+  postgres-broker-password:
+    file: secrets/postgres-broker-password
   postgres-gateway-password:
     file: secrets/postgres-gateway-password
+  postgres-ui-password:
+    file: secrets/postgres-ui-password
   model-credentials.pub:
     file: secrets/model-credentials.pub
   model-credentials.pem:
     file: secrets/model-credentials.pem
+  gateway.pub:
+    file: secrets/gateway.pub
+  gateway.pem:
+    file: secrets/gateway.pem
+  runner.pub:
+    file: secrets/runner.pub
+  runner.pem:
+    file: secrets/runner.pem
   ui-session.key:
     file: secrets/ui-session.key
   super-admin-password:

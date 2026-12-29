@@ -15,6 +15,8 @@ vars:
   # its API published on the loopback alone.
   DIND: fournil-test-docker
   DIND_HOST: tcp://127.0.0.1:23750
+  # Another, of `task test:compose`: Compose creates the runs' network there itself.
+  COMPOSE_HOST: fournil-test-compose
   DIND_IMAGE: docker:29.10.2-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
 
 tasks:
@@ -103,7 +105,9 @@ tasks:
       - task: cluster:create
       - docker build --file runner-kubernetes/Dockerfile --tag fournil-run:dev .
       - k3d image import --cluster {{.CLUSTER}} fournil-run:dev
-      - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --filename runner-kubernetes/tests/cluster/namespace.yaml --filename runner-kubernetes/manifests/namespace.yaml --filename runner-kubernetes/manifests --filename runner-kubernetes/tests/cluster
+      - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --filename runner-kubernetes/tests/cluster/namespace.yaml
+      - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --kustomize runner-kubernetes/manifests
+      - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --filename runner-kubernetes/tests/cluster
       - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} wait --for=condition=Ready --timeout=2m --namespace fournil pod/broker pod/gateway
       - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} wait --for=condition=Ready --timeout=2m --namespace default pod/outsider
 
@@ -153,6 +157,31 @@ tasks:
     desc: Delete the disposable Docker host and everything in it
     cmds:
       - docker rm --force --volumes {{.DIND}}
+
+  test:compose:
+    desc: Start the Docker Compose deployment on a disposable Docker host, where a ticket goes through two runs with a fake forge and a fake model
+    vars:
+      IMAGES: fournil:local fournil-run:1.10.0 fournil-firewall:local
+    env:
+      DOCKER_GID: '0'
+    cmds:
+      - docker compose --file deploy/docker-compose/docker-compose.yaml build
+      - task: compose:host
+      - docker save {{.IMAGES}} | docker exec --interactive {{.COMPOSE_HOST}} docker load --quiet
+      - docker exec {{.COMPOSE_HOST}} sh /fournil-deploy/check/setup.sh
+
+  compose:host:
+    internal: true
+    status:
+      - docker container inspect {{.COMPOSE_HOST}}
+    cmds:
+      - docker run --detach --privileged --name {{.COMPOSE_HOST}} --env DOCKER_TLS_CERTDIR= --volume {{.ROOT_DIR}}/deploy/docker-compose:/fournil-deploy:ro {{.DIND_IMAGE}}
+      - docker exec {{.COMPOSE_HOST}} sh -c 'for _ in $(seq 60); do docker info >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
+
+  compose:down:
+    desc: Delete the disposable Docker host of the Docker Compose deployment's check and everything in it
+    cmds:
+      - docker rm --force --volumes {{.COMPOSE_HOST}}
 
   test:engine:
     desc: Run the engine tests that call a real model through pi, which cost money

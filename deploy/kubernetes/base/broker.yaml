@@ -1,0 +1,38 @@
+# Lets the agents of a project share facts: any replica serves any run.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fournil-broker
+  namespace: fournil
+  labels: &labels
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: broker
+spec:
+  replicas: 2
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: fournil
+          image: fournil
+          args:
+            - broker
+          ports:
+            - name: http
+              containerPort: 7070
+          readinessProbe:
+            tcpSocket:
+              port: http
+          volumeMounts:
+            - name: secrets
+              mountPath: /run/secrets/fournil
+              readOnly: true
+      volumes:
+        - name: secrets
+          secret:
+            secretName: fournil-broker
+            defaultMode: 0440

@@ -1,0 +1,14 @@
+# What the cluster's ingress sends the web UI's requests to.
+apiVersion: v1
+kind: Service
+metadata:
+  name: fournil-ui
+  namespace: fournil
+spec:
+  selector:
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: ui
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

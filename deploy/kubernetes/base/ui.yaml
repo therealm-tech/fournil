@@ -1,0 +1,45 @@
+# Serves the web UI and its API: any replica serves anyone.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fournil-ui
+  namespace: fournil
+  labels: &labels
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: ui
+spec:
+  replicas: 2
+  selector:
+    matchLabels: *labels
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: fournil
+          image: fournil
+          args:
+            - ui
+            - --listen
+            - 0.0.0.0:8080
+            - --session-key-file
+            - /run/secrets/fournil/ui-session.key
+          envFrom:
+            - configMapRef:
+                name: fournil-ui
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            tcpSocket:
+              port: http
+          volumeMounts:
+            - name: secrets
+              mountPath: /run/secrets/fournil
+              readOnly: true
+      volumes:
+        - name: secrets
+          secret:
+            secretName: fournil-ui
+            defaultMode: 0440

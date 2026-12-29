@@ -221,6 +221,17 @@ poll_interval = "30s"
     }
 
     #[test]
+    fn loads_the_kubernetes_example() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../deploy/kubernetes/example/fournil.toml");
+
+        let loaded = load(&path);
+
+        let config = loaded.unwrap();
+        assert!(config.runner.kubernetes.is_some());
+    }
+
+    #[test]
     fn names_the_file_it_cannot_read() {
         let path = Path::new("/nonexistent/fournil.toml");
 

@@ -1,0 +1,18 @@
+# The web UI takes connections on its port, from anywhere in the cluster but the run pods, whose
+# own policy keeps them from it: add a `from` to leave it to the ingress controller alone.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: fournil-ui
+  namespace: fournil
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: fournil
+      app.kubernetes.io/component: ui
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080

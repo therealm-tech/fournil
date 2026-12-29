@@ -1,0 +1,30 @@
+# Migrates the database as its owner and gives each component its role: until it has, the
+# components refuse to start, and the cluster starts them again.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: fournil-migrate
+  namespace: fournil
+  labels: &labels
+    app.kubernetes.io/name: fournil
+    app.kubernetes.io/component: migrate
+spec:
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: fournil
+          image: fournil
+          args:
+            - migrate
+          volumeMounts:
+            - name: secrets
+              mountPath: /run/secrets/fournil
+              readOnly: true
+      volumes:
+        - name: secrets
+          secret:
+            secretName: fournil-migrate
+            defaultMode: 0440

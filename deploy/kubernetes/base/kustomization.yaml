@@ -1,0 +1,35 @@
+# Every component of Fournil in pods of its own, and the runs' namespace. It holds no Secret and
+# no configuration: ../example adds them.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../runner-kubernetes/manifests
+  - broker-service.yaml
+  - broker.yaml
+  - gateway-service.yaml
+  - gateway.yaml
+  - migrate.yaml
+  - namespace.yaml
+  - network-policy-broker-egress.yaml
+  - network-policy-default.yaml
+  - network-policy-gateway-egress.yaml
+  - network-policy-ui.yaml
+  - publisher.yaml
+  - puller.yaml
+  - runner.yaml
+  - scheduler.yaml
+  - service-account.yaml
+  - ui-service.yaml
+  - ui.yaml
+patches:
+  - path: workload.yaml
+    target:
+      kind: Deployment|Job
+  # The runner alone calls the API server.
+  - target:
+      kind: Deployment
+      name: fournil-runner
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/automountServiceAccountToken
+        value: true

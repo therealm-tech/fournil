@@ -246,9 +246,9 @@ pages it concerns explain the design it follows from.
 - **Workspaces that share a quota have no guaranteed turn.** A busy one can keep the others of the same
   creator waiting, and its members use up the quota of someone who may have left it. That person cannot
   see which workspace does: an instance admin can only raise their quota.
-- **The quota on time is for a run, not for a ticket.** A ticket whose runs all go past it starts again
-  as many times as its workspace gives it [attempts](/use/models-and-budgets/), up to 100, and as many
-  again each time a maintainer sets `ready`.
+- **The quota on time is for a run, not for a ticket.** When all go past it, the author runs as many
+  times as the workspace gives a ticket [attempts](/use/models-and-budgets/), up to 100, the spec check
+  and the reviewer as many in a row each, and all of them again each time a maintainer sets `ready`.
 - **Two schedulers can start a few runs past a quota** when the database cuts the connection that holds the
   [instance lock](/architecture/components/#the-instance-lock): for a few seconds the first one goes on
   with its count while the second makes its own.
@@ -260,8 +260,9 @@ pages it concerns explain the design it follows from.
   prepare, before its engine starts, does not count.
 - **A runner or a broker taken over escapes the quotas**: the database role of the first writes when
   its runs started and ended, and that of the second can hold the row of a run, which is not stopped
-  meanwhile. A runner cut off from the database as it stops a run can also have it recorded as
-  `interrupted`, which uses up no attempt.
+  meanwhile.
+- **A run stopped for its time may not be recorded so.** When its runner is cut off from the database around then,
+  it can end as `interrupted` or `cancelled` instead, and an author's run then uses up no attempt.
 - **A slow forge delays the others.** A pass lasts as long as its slowest connection, a minute or so,
   and a tick up to a minute and a half longer when contexts are slow to read. The workspaces take turns, so each one's
   runs start in the end, later the more slow workspaces there are. In the same way, a connection's

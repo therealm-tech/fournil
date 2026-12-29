@@ -483,7 +483,10 @@ async fn stops_the_other_overlong_runs_while_the_row_of_one_is_held(pool: PgPool
         .await
         .unwrap();
 
-    let stopped = asked.time_out(HOUR).await.unwrap();
+    let stopped = tokio::time::timeout(Duration::from_secs(5), asked.time_out(HOUR)).await;
 
-    assert_eq!(stopped, [RunId("r2".into())]);
+    assert_eq!(
+        stopped.expect("waits for the row").unwrap(),
+        [RunId("r2".into())]
+    );
 }

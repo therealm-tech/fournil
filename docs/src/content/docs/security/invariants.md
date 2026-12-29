@@ -37,16 +37,22 @@ whatever the test suite says.
   two workspaces manage the same one.
 - **The reviewer never loads instructions from the branch it reviews**: no skill, no `AGENTS.md`,
   no `CLAUDE.md`, nothing under `.pi/`, no extension and no MCP server from the pull request, and
-  no environment from its `mise.toml`: the runner runs no mise for it. Nor does the spec check,
-  from the ticket's repository.
+  nothing of it runs for the reviewer, which gets no tools container. Nor does the spec check, from the
+  ticket's repository.
 - **No role's pi obeys the `.pi/` of a branch.** The author's pi takes the context
   files, `AGENTS.md` and the like, and the `.agents/skills` of its working branch as text, and runs or
   applies nothing under `.pi/`: no extension, no MCP server, no setting.
 - **A run inherits nothing from an earlier run but the session it resumes.** No configuration,
   instruction or code an agent leaves in its engine state reaches a later run of the ticket.
-- **Preparing a workspace runs with the agent's privileges, never more.** Trusting the repository's
-  `mise.toml` is safe only because it grants nothing the agent does not already have: only the
-  author, whose agent runs commands, gets its tools and its environment. Instructions and
+- **Under the Kubernetes and Docker runners, nothing of a repository runs next to the run's tokens.** The
+  agent's commands, and the preparation of the repository's tools, run in a container of their own,
+  which gets no token and sees neither pi's processes nor its files. pi itself is given nothing it would run a
+  command from: its settings, its models and its credentials, which it reads again during the run, are
+  read-only to its file tools. No variable a repository sets reaches
+  pi, whatever the runner.
+- **Preparing a workspace runs with the privileges of the agent's commands, never more.** Trusting the
+  repository's `mise.toml` is safe only because it grants nothing they do not already have: only the
+  author, whose agent runs commands, gets its tools and their environment. Instructions and
   `mise.toml` come from the ticket's repository alone, never from a mirror.
 - **A budget's amount per ticket covers all the ticket's attempts**, its review included, and the
   ticket stops at whichever of the amount or the attempt limit is reached first. Its day applies

@@ -112,11 +112,12 @@ tasks:
       - cargo test -p runner-kubernetes --test cluster --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
 
   cluster:up:
-    desc: Start the disposable k3d cluster of the Kubernetes runner's tests, with the run image
+    desc: Start the disposable k3d cluster of the Kubernetes runner's tests, with the runs' images
     cmds:
       - task: cluster:create
       - docker build --file runner-kubernetes/Dockerfile --tag fournil-run:dev .
-      - k3d image import --cluster {{.CLUSTER}} fournil-run:dev
+      - docker build --tag fournil-tools:dev tools-image
+      - k3d image import --cluster {{.CLUSTER}} fournil-run:dev fournil-tools:dev
       - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --filename runner-kubernetes/tests/cluster/namespace.yaml
       - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --kustomize runner-kubernetes/manifests
       - kubectl --kubeconfig {{.CLUSTER_KUBECONFIG}} apply --filename runner-kubernetes/tests/cluster
@@ -150,11 +151,12 @@ tasks:
       - cargo test -p runner-docker --test docker --locked -- --ignored --test-threads=1 {{.CLI_ARGS}}
 
   dind:up:
-    desc: Start the disposable Docker host of the Docker runner's tests, with the run image, its networks and fixtures
+    desc: Start the disposable Docker host of the Docker runner's tests, with the runs' images, its networks and fixtures
     cmds:
       - task: dind:create
       - docker build --file runner-kubernetes/Dockerfile --tag fournil-run:dev .
-      - docker save fournil-run:dev | docker --host {{.DIND_HOST}} load --quiet
+      - docker build --tag fournil-tools:dev tools-image
+      - docker save fournil-run:dev fournil-tools:dev | docker --host {{.DIND_HOST}} load --quiet
       - docker exec {{.DIND}} sh /fournil-docker/tests/docker/setup.sh
 
   dind:create:
@@ -174,10 +176,11 @@ tasks:
     desc: Start the Docker Compose deployment on a disposable Docker host, where a ticket goes through two runs with a fake forge and a fake model
     vars:
       # Not the deployment's own tags, which an instance on this machine would start next.
-      IMAGES: fournil:compose-check fournil-run:compose-check fournil-firewall:compose-check
+      IMAGES: fournil:compose-check fournil-run:compose-check fournil-tools:compose-check fournil-firewall:compose-check
     cmds:
       - docker build --file fournil/Dockerfile --tag fournil:compose-check .
       - docker build --file runner-kubernetes/Dockerfile --tag fournil-run:compose-check .
+      - docker build --tag fournil-tools:compose-check tools-image
       - docker build --tag fournil-firewall:compose-check runner-docker
       - task: compose:host
       - docker save {{.IMAGES}} | docker exec --interactive {{.COMPOSE_HOST}} docker load --quiet

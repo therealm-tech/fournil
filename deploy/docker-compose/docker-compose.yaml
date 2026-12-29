@@ -47,7 +47,7 @@ services:
       retries: 30
     restart: unless-stopped
 
-  # Builds the image every run starts from, and creates the runs' network, which no other service
+  # Builds the image every run's engine starts from, and creates the runs' network, which no other service
   # joins: Compose creates a network only for a container on it. It exits at once.
   run-image:
     image: fournil-run:1.10.0
@@ -58,6 +58,16 @@ services:
       - "true"
     networks:
       - runs
+    restart: "no"
+
+  # Builds the image the agents' commands run in, then exits at once.
+  tools-image:
+    image: fournil-tools:1.10.0
+    build:
+      context: ../../tools-image
+    command:
+      - "true"
+    network_mode: none
     restart: "no"
 
   # Filters the runs' network, then stays up so that the host's restart applies the rules again.
@@ -168,6 +178,8 @@ services:
     # It stops before the gateway and the broker its runs call.
     depends_on:
       migrate:
+        condition: service_completed_successfully
+      tools-image:
         condition: service_completed_successfully
       firewall:
         condition: service_healthy

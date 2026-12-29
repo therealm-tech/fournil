@@ -15,6 +15,7 @@ fi
 
 docker tag fournil:compose-check fournil:local
 docker tag fournil-run:compose-check fournil-run:1.10.0
+docker tag fournil-tools:compose-check fournil-tools:1.10.0
 docker tag fournil-firewall:compose-check fournil-firewall:local
 
 if [ -d "$to" ]; then

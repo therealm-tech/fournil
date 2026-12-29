@@ -7,7 +7,8 @@ sidebar:
 
 In this mode, Docker Compose runs each [component](/architecture/what-runs-where/#docker-compose) of
 Fournil in a container of its own on one host, with their PostgreSQL, and `fournil runner` starts
-each run in a container of its own there. A run container mounts nothing of the
+each run there in a container of its own, and the commands of an author in
+[a second one](/security/sandbox/#two-containers-for-an-author). A run container mounts nothing of the
 host, runs unprivileged on a read-only root filesystem within memory, CPU and process limits, on a
 network the host's firewall filters: it reaches DNS, the model gateway, the broker and the
 internet, but neither the host, nor the database, nor another run. An instance that several
@@ -105,8 +106,8 @@ Before the components start, Compose runs `fournil migrate` once, as the databas
 it brings the schema to the one of the image, and gives each component its role, with the
 passwords in `secrets/` ([Database roles](/architecture/components/#database-roles)).
 
-Compose builds three images from the repository: Fournil's, the one every run starts from, and the
-firewall's, which filters the runs' network before the runner starts, and again whenever the host
+Compose builds four images from the repository: Fournil's, the one pi runs in, the
+[tools image](/security/sandbox/#the-tools-image) the authors' commands run in, and the firewall's, which filters the runs' network before the runner starts, and again whenever the host
 restarts. The runs reach their model through [`fournil gateway`](/architecture/model-gateway/) and
 share facts through [`fournil broker`](/architecture/broker/), both at the runs' network gateway,
 `172.30.0.1`. One process alone can listen there on a port, so Compose runs one replica of each

@@ -72,14 +72,14 @@ fn plain(path: &Path) -> Option<PathBuf> {
     (!plain.as_os_str().is_empty()).then_some(plain)
 }
 
-/// Extracts the regular files and directories of `archive` into `into`, skipping `keep` at its
-/// top and anything else: links, devices, and any path leaving `into`. Nothing it writes
+/// Extracts the regular files and directories of `archive` into `into`, skipping the paths of
+/// `keep` and anything else: links, devices, and any path leaving `into`. Nothing it writes
 /// follows a link.
 ///
 /// # Errors
 ///
 /// The archive cannot be read, holds too many entries, or a file cannot be written.
-pub fn unpack(archive: impl Read, into: &Path, keep: &[&str]) -> Result<usize, UnpackError> {
+pub fn unpack(archive: impl Read, into: &Path, keep: &[PathBuf]) -> Result<usize, UnpackError> {
     let mut archive = tar::Archive::new(archive);
     let mut files = 0;
     for (count, entry) in archive.entries()?.enumerate() {
@@ -90,7 +90,7 @@ pub fn unpack(archive: impl Read, into: &Path, keep: &[&str]) -> Result<usize, U
         let Some(path) = plain(&entry.path()?) else {
             continue;
         };
-        if path.components().count() == 1 && keep.iter().any(|k| path.as_os_str() == *k) {
+        if keep.contains(&path) {
             continue;
         }
         let target = into.join(&path);
@@ -247,7 +247,7 @@ mod tests {
         fs::write(dir.path().join("fournil-stdout.jsonl"), "kept").unwrap();
         let tar = archive(&[("fournil-stdout.jsonl", tar::EntryType::Regular, "forged")]);
 
-        unpack(tar.as_slice(), dir.path(), &["fournil-stdout.jsonl"]).unwrap();
+        unpack(tar.as_slice(), dir.path(), &["fournil-stdout.jsonl".into()]).unwrap();
 
         assert_eq!(
             fs::read_to_string(dir.path().join("fournil-stdout.jsonl")).unwrap(),

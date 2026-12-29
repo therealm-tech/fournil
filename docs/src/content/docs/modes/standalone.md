@@ -18,7 +18,8 @@ instance that several teams share, or that works repositories it does not trust,
 
 1. Install Fournil and pi on the host, as [Deploy Fournil](/operate/deploy/#prerequisites) says, and
    [mise](https://mise.jdx.dev/getting-started.html): before an author runs, the local runner
-   installs the repository's tools with it, from the repository's `mise.toml`.
+   installs the repository's tools with it, from the repository's `mise.toml`, when it finds `mise` on
+   the `PATH`.
 
 2. When `pi` on the `PATH` is a launcher that reads its configuration from `HOME`, such as a
    version manager's shim, give the real binary's path as `runner.local.pi.program`.

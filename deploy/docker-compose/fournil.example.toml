@@ -36,6 +36,7 @@ private_key_file = "/run/secrets/runner.pem"
 
 [runner.docker]
 image = "fournil-run:1.10.0"
+tools_image = "fournil-tools:1.10.0"
 gateway = { url = "http://172.30.0.1:7080", public_key_file = "/run/secrets/gateway.pub" }
 broker = { url = "http://172.30.0.1:7070" }
 

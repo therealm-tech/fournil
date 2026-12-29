@@ -24,6 +24,7 @@ const ENDS: Record<NonNullable<RunSummaryResponse["end"]>, ShownOutcome> = {
   finished: { label: "Finished", tone: "muted" },
   budget_spent: { label: "Budget spent", tone: "alert" },
   crashed: { label: "Crashed", tone: "alert" },
+  tools_unavailable: { label: "Tools unavailable", tone: "alert" },
   cancelled: { label: "Cancelled", tone: "muted" },
   connection_unusable: { label: "Connection lost", tone: "alert" },
   timed_out: { label: "Timed out", tone: "alert" },

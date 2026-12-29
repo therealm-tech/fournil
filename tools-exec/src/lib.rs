@@ -4,9 +4,13 @@
 
 mod client;
 mod init;
+mod kill;
+mod prepare;
 mod protocol;
 mod server;
 
 pub use client::{UNAVAILABLE, run};
-pub use init::init;
+pub use init::{hold, init};
+pub use kill::kill_all;
+pub use prepare::prepare;
 pub use server::serve;

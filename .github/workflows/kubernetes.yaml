@@ -1,5 +1,5 @@
 # The isolation of the run pods, in a disposable k3d cluster. Apart from quality.yaml for its path
-# filter: only what the runner, its manifests or its image are made of can break it.
+# filter: only what the runner, its manifests or its images are made of can break it.
 name: kubernetes
 
 on:
@@ -10,6 +10,8 @@ on:
       - runner-kubernetes/**
       - runner-container/**
       - runner-local/**
+      - tools-exec/**
+      - tools-image/**
       - Cargo.toml
       - Cargo.lock
       - mise.toml
@@ -22,6 +24,8 @@ on:
       - runner-kubernetes/**
       - runner-container/**
       - runner-local/**
+      - tools-exec/**
+      - tools-image/**
       - Cargo.toml
       - Cargo.lock
       - mise.toml

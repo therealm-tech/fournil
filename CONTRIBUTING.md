@@ -263,8 +263,8 @@ task test:e2e -- gitlab
 The Kubernetes runner's tests start real runs in a disposable [k3d](https://k3d.io) cluster,
 `fournil-test`, whose k3s enforces NetworkPolicies: they check what a run pod can see and reach,
 and that its commits come back. They need Docker, and download the k3s image, about 85 MB, on
-the first run. `task test:kubernetes` creates the cluster when it is missing, builds the run image
-and imports it, applies [runner-kubernetes/manifests](runner-kubernetes/manifests/) and the
+the first run. `task test:kubernetes` creates the cluster when it is missing, builds the run and
+tools images and imports them, applies [runner-kubernetes/manifests](runner-kubernetes/manifests/) and the
 fixtures of [runner-kubernetes/tests/cluster](runner-kubernetes/tests/cluster/), then runs the
 tests as the runner's service account, on the database `task db` starts. The cluster's kubeconfig is
 `target/k3d-fournil-test.kubeconfig`, never merged into `~/.kube/config`, and the tests refuse any
@@ -279,8 +279,8 @@ The Docker runner's tests start real runs on a disposable Docker host, `fournil-
 Docker in a privileged container of yours, its API published on `127.0.0.1:23750` alone. They
 check what a run container can see and reach, that `fournil standalone` refuses a network that lets it
 reach the host, and that its commits come back. They download the Docker image, about 110 MB, on
-the first run. `task test:docker` starts the host when it is missing, builds the run image and
-loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
+the first run. `task test:docker` starts the host when it is missing, builds the run and tools
+images and loads them there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
 in it: the runs' network filtered by [runner-docker/firewall.sh](runner-docker/firewall.sh), as
 [the Docker Compose guide](https://therealm-tech.github.io/fournil/modes/docker-compose/) sets it up, a
 network left unfiltered, a database and services of the host to probe. The runs' artifacts go to
@@ -294,9 +294,9 @@ task dind:down
 
 `task test:compose` starts the deployment of [deploy/docker-compose](deploy/docker-compose/) on another
 disposable Docker host, `fournil-test-compose`, set up as its guide says, and has a ticket go through
-two runs there, the spec check and the author's. The forge and the model are fake, served by
+two runs there, the spec check and the author's, whose agent runs a command in the tools container. The forge and the model are fake, served by
 [check.mjs](deploy/docker-compose/check/check.mjs), so it takes no account and costs nothing; pi and every
-component of Fournil are real. It builds the three images first, which takes several minutes the first
+component of Fournil are real. It builds the four images first, which takes several minutes the first
 time, and fails when a run does not finish or when a service stopped or restarted. Run it when a change
 touches the deployment or how the components talk:
 
@@ -337,7 +337,7 @@ pre-commit run cargo-clippy --all-files
 | `docs-biome` | the documentation site's formatting and lint rules | `npm --prefix docs run lint -- --write` |
 | `astro-check` | the documentation site's types and page frontmatter | the reported errors |
 | `sqlfluff-lint` | the style of the migrations and queries, per [.sqlfluff](.sqlfluff) | `sqlfluff fix <file>` |
-| `hadolint`, `trivy-dockerfile*` | the Dockerfiles: the run image's, Fournil's and the firewall's | the reported lines |
+| `hadolint`, `trivy-dockerfile*` | the Dockerfiles: the run image's, the tools image's, Fournil's and the firewall's | the reported lines |
 
 `--no-verify` and `SKIP=` are not the fix: a red hook is a real finding. If a rule is wrong for this
 repository, change its configuration in the same pull request and say why.
@@ -350,7 +350,8 @@ repository, change its configuration in the same pull request and say why.
 | [coverage](.github/workflows/coverage.yaml) | test coverage report, not required | `task coverage` |
 | [security](.github/workflows/security.yaml) | vulnerabilities and secrets in the code and the lockfiles, also daily, with the last published run image | `trivy fs .` |
 | [run-image](.github/workflows/run-image.yaml) | builds the run image and scans it, not required, on the pull requests that change it | `docker build --file runner-kubernetes/Dockerfile --tag fournil-run:dev .`, then `trivy image fournil-run:dev` |
-| [kubernetes](.github/workflows/kubernetes.yaml) | the Kubernetes runner's tests in a disposable cluster, not required, on the pull requests that change the runner, its manifests or its image | `task test:kubernetes` |
+| [tools-image](.github/workflows/tools-image.yaml) | builds the default tools image and scans it, not required, on the pull requests that change it | `docker build --tag fournil-tools:dev tools-image`, then `trivy image fournil-tools:dev` |
+| [kubernetes](.github/workflows/kubernetes.yaml) | the Kubernetes runner's tests in a disposable cluster, not required, on the pull requests that change the runner, its manifests or its images | `task test:kubernetes` |
 | [release-run-image](.github/workflows/release-run-image.yaml) | publishes the run image from a `run-*` tag ([Releasing](#releasing)) | — |
 | [codeql](.github/workflows/codeql.yaml) | static analysis of the web code and the workflows, not required, also weekly | — |
 | [codeql-rust](.github/workflows/codeql-rust.yaml) | static analysis of the Rust code, not required, on the pull requests that change some, also weekly | — |
@@ -359,8 +360,8 @@ repository, change its configuration in the same pull request and say why.
 | [renovate](.github/workflows/renovate.yaml) | opens the dependency update pull requests | — |
 
 Merging requires every job of `quality` and `security`. `docs` runs only when the site, the logo or
-its workflow changes, so it is never required, nor are `run-image` and `kubernetes`, which have a path
-filter too: read their result before merging. Neither covers [deploy/](deploy/), which
+its workflow changes, so it is never required, nor are `run-image`, `tools-image` and `kubernetes`,
+which have a path filter too: read their result before merging. None covers [deploy/](deploy/), which
 `task test:compose` tests in part. A red scheduled `security` run means a vulnerability
 was published against a dependency, with no change of anyone's. CodeQL runs from these workflows
 rather than the repository's default setup, which analyses the Rust code of every pull request,

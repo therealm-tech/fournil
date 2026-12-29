@@ -40,6 +40,7 @@ private_key_file = "/run/secrets/fournil/runner.pem"
 
 [runner.kubernetes]
 image = "registry.example.com/fournil-run:1.10.0"
+tools_image = "registry.example.com/fournil-tools:1.10.0"
 gateway = { url = "http://fournil-gateway.fournil.svc:7080", public_key_file = "/etc/fournil/gateway.pub" }
 broker = { url = "http://fournil-broker.fournil.svc:7070" }
 

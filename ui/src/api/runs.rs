@@ -62,6 +62,8 @@ pub enum RunEndResponse {
     TimedOut,
     /// The engine stopped with no outcome.
     Crashed,
+    /// The repository's tools could not be prepared.
+    ToolsUnavailable,
     /// It died with fournil.
     Interrupted,
 }
@@ -143,6 +145,7 @@ fn end(end: &str) -> Option<RunEndResponse> {
         "connection_unusable" => Some(RunEndResponse::ConnectionUnusable),
         "timed_out" => Some(RunEndResponse::TimedOut),
         "crashed" => Some(RunEndResponse::Crashed),
+        "tools_unavailable" => Some(RunEndResponse::ToolsUnavailable),
         "interrupted" => Some(RunEndResponse::Interrupted),
         _ => None,
     }

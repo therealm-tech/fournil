@@ -31,10 +31,15 @@ holds the components, and `example` an instance to copy.
 
 From a clone of the repository:
 
-1. Build the image of the runs and Fournil's, and push them to your registry:
+1. Build the image pi runs in, the [tools image](/security/sandbox/#the-tools-image) the authors'
+   commands run in and Fournil's, and push them to your registry:
 
    ```sh
    docker build --file runner-kubernetes/Dockerfile --tag registry.example.com/fournil-run:1.10.0 .
+   ```
+
+   ```sh
+   docker build --tag registry.example.com/fournil-tools:1.10.0 tools-image
    ```
 
    ```sh
@@ -42,7 +47,7 @@ From a clone of the repository:
    ```
 
    ```sh
-   docker push registry.example.com/fournil-run:1.10.0 && docker push registry.example.com/fournil:1.10.0
+   for image in fournil-run fournil-tools fournil; do docker push "registry.example.com/$image:1.10.0"; done
    ```
 
    The image of the runs may also be a [published one](#the-published-run-image).
@@ -58,7 +63,7 @@ From a clone of the repository:
    ```
 
    In `kustomization.yaml`, set Fournil's image, the web UI's public URL and the namespace of your
-   ingress controller. In `fournil.toml`, set the database's URL, the image of the runs, the super
+   ingress controller. In `fournil.toml`, set the database's URL, the images of the runs, the super
    admin's email, and [`allowed_hosts`](/reference/configuration/#allowed_hosts) for a GitLab instance
    or a model endpoint workspaces may connect to.
 
@@ -121,8 +126,11 @@ follows.
 Each [tag `run-<version>`](https://github.com/therealm-tech/fournil/tags) of the repository publishes
 the image of the runs as `ghcr.io/therealm-tech/fournil-run:<version>`, for amd64 and arm64. The
 version is that of the pi it holds; a suffix, as in `1.12.0-2`, is another image with the same pi.
-Take a tag of the commit you deploy, or one with the same `runner-kubernetes/Dockerfile`, `mise.toml`
-and `mise.lock`.
+Take a tag of the commit you deploy, or one with the same `runner-kubernetes/Dockerfile`, `tools-exec/`,
+`Cargo.toml`, `Cargo.lock`, `mise.toml` and `mise.lock`.
+
+The [tools image](/security/sandbox/#the-tools-image) is not published: build it from the commit you
+deploy.
 
 GitHub attests which commit and which workflow built it. With the
 [GitHub CLI](https://cli.github.com/), check it before you deploy it:

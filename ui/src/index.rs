@@ -104,11 +104,11 @@ impl Run {
     }
 
     /// Whether the next author run of its ticket is a new attempt, as the scheduler counts
-    /// them: after commits, a failure or a crash, not after questions or a stop of fournil.
+    /// them: after commits, a failure, a crash or tools it could not get, not after questions or a stop of fournil.
     #[must_use]
     pub fn ends_an_attempt(&self) -> bool {
         self.ended.as_ref().is_some_and(|e| {
-            e.end == "crashed"
+            matches!(e.end.as_str(), "crashed" | "tools_unavailable")
                 || (e.end == "finished"
                     && matches!(e.outcome.as_deref(), Some("done" | "failed" | "flaky")))
         })

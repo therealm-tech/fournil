@@ -18,7 +18,7 @@ decides which commands run, where each run goes, and what stands between it and 
 | Broker | `fournil standalone` | `fournil broker` | `fournil broker` |
 | Web UI | `fournil standalone` | `fournil ui` | `fournil ui` |
 | Replicas | one at work | one of each | as many of each as the operator chooses |
-| Each run | a process | a container | a pod |
+| Each run | processes | a container, and one for an author's commands | a pod, with a container for an author's commands |
 
 In every mode, `fournil migrate` prepares the database before the rest starts. `fournil key-pair` writes
 a key pair, `fournil messages` prints the broker's messages from the event log, and `fournil events`

@@ -83,15 +83,27 @@ const api = {
 	[`GET ${SHOP}/merge_requests`]: () => [],
 };
 
+/** What the author's model has the agent run, and what that prints in the tools container alone. */
+const COMMAND = "command -v fournil-prepare mise pi; env | grep _TOKEN; true";
+const EXPECTED = "/usr/local/bin/fournil-prepare\n/usr/local/bin/mise";
+let printed;
+
 function complete(request) {
 	const author = (request.tools ?? []).some((tool) => tool.function?.name === "bash");
+	const last = request.messages.at(-1);
+	if (last.role === "tool") {
+		printed = typeof last.content === "string" ? last.content : last.content.map((part) => part.text).join("");
+	}
 	const outcome = author ? { outcome: "nothing_to_do", reason: "a check" } : { outcome: "ready" };
 	const chunk = (fields) =>
 		`data: ${JSON.stringify({ id: "c1", object: "chat.completion.chunk", created: 1, model: "fake", ...fields })}\n\n`;
 	const content = `\`\`\`json\n${JSON.stringify(outcome)}\n\`\`\``;
+	const call = { index: 0, id: "call1", type: "function", function: { name: "bash", arguments: JSON.stringify({ command: COMMAND }) } };
+	const runs = author && printed === undefined;
+	const delta = runs ? { role: "assistant", tool_calls: [call] } : { role: "assistant", content };
 	return [
-		chunk({ choices: [{ index: 0, delta: { role: "assistant", content } }] }),
-		chunk({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] }),
+		chunk({ choices: [{ index: 0, delta }] }),
+		chunk({ choices: [{ index: 0, delta: {}, finish_reason: runs ? "tool_calls" : "stop" }] }),
 		chunk({ choices: [], usage: { prompt_tokens: 1000, completion_tokens: 50, total_tokens: 1050 } }),
 		"data: [DONE]\n\n",
 	].join("");
@@ -222,6 +234,8 @@ async function check() {
 		if (run.end !== "finished") throw new Error(`the ${role} run ended as ${run.end}`);
 		console.log(`the ${role} run finished: ${JSON.stringify(run.outcome)}`);
 	}
+	if (printed?.trim() !== EXPECTED) throw new Error(`the author's command printed ${JSON.stringify(printed)}`);
+	console.log("the author's command ran in the tools container");
 }
 
 check().then(

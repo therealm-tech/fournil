@@ -1,4 +1,6 @@
-*
-!mise.toml
-!mise.lock
-!.mise/locks/
+.git/
+target/
+docs/
+**/node_modules/
+ui/web/dist/
+deploy/

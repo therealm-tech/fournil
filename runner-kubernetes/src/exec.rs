@@ -33,16 +33,22 @@ impl Drop for Connection {
     }
 }
 
-/// One run's pod, where commands run through the API server's `exec`.
+/// One container of a run's pod, where commands run through the API server's `exec`.
 #[derive(Clone)]
 pub struct PodExec {
     api: Api<Pod>,
     pod: String,
+    /// The container of the pod.
+    container: &'static str,
 }
 
 impl PodExec {
-    pub fn new(api: Api<Pod>, pod: String) -> Self {
-        Self { api, pod }
+    pub fn new(api: Api<Pod>, pod: String, container: &'static str) -> Self {
+        Self {
+            api,
+            pod,
+            container,
+        }
     }
 }
 
@@ -58,8 +64,9 @@ impl Exec for PodExec {
         command: Vec<String>,
         stdin: bool,
     ) -> Result<Attached<Connection>, ExecError> {
-        debug!(pod = %self.pod, program = ?command.first(), "exec");
+        debug!(pod = %self.pod, container = self.container, program = ?command.first(), "exec");
         let params = AttachParams::default()
+            .container(self.container)
             .stdin(stdin)
             .stdout(true)
             .stderr(true)

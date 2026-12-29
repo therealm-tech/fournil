@@ -50,7 +50,7 @@ async fn accepts_an_engine_older_than_the_client() {
         }
     });
     let docker = runner_docker::client(&socket).unwrap();
-    let config = ContainersConfig::new("test", "runs", "image");
+    let config = ContainersConfig::new("test", "runs", "image", "tools");
 
     let connected = Containers::connect(docker, config).await;
 

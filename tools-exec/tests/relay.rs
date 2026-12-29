@@ -281,3 +281,84 @@ fn kills_what_a_command_left_talking_once_its_client_is_killed() {
 
     assert!(wait_for(|| is_gone(left)));
 }
+
+/// A `fournil-prepare` of `script` in a directory of its own, to put on the `PATH`.
+fn preparation(script: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("fournil-prepare");
+    std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    std::fs::set_permissions(
+        &program,
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    dir
+}
+
+/// Runs the relay's `prepare` in `workspace`, with `bin` first on its `PATH`.
+fn prepare(bin: &std::path::Path, workspace: &std::path::Path) -> std::process::Output {
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    std::process::Command::new(env!("CARGO_BIN_EXE_fournil-tools"))
+        .arg("prepare")
+        .arg(workspace)
+        .env("PATH", path)
+        .env("BASH_ENV", "/not/for/a/preparation")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn prepares_the_workspace_with_the_program_of_the_image() {
+    let bin = preparation("printf %s \"${BASH_ENV-unset}\" > prepared");
+    let workspace = tempfile::tempdir().unwrap();
+
+    let output = prepare(bin.path(), workspace.path());
+
+    assert!(output.status.success(), "{output:?}");
+    let prepared = std::fs::read_to_string(workspace.path().join("prepared")).unwrap();
+    assert_eq!(prepared, "unset");
+}
+
+#[test]
+fn needs_no_preparation_of_an_image_without_one() {
+    let (bin, workspace) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+
+    let output = prepare(bin.path(), workspace.path());
+
+    assert!(output.status.success(), "{output:?}");
+}
+
+#[test]
+fn says_the_end_of_what_a_failed_preparation_printed() {
+    let bin = preparation("yes noise | head -c 3000000; echo no such tool; exit 3");
+    let workspace = tempfile::tempdir().unwrap();
+
+    let output = prepare(bin.path(), workspace.path());
+
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(error.contains("no such tool"), "{error}");
+    assert!(error.len() < 10_000, "{}", error.len());
+}
+
+#[test]
+fn does_not_wait_for_what_a_failed_preparation_left_running() {
+    let bin = preparation("sleep 30 & exit 1");
+    let workspace = tempfile::tempdir().unwrap();
+    let since = std::time::Instant::now();
+
+    let output = prepare(bin.path(), workspace.path());
+
+    assert!(!output.status.success());
+    assert!(since.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn refuses_to_kill_outside_a_run_s_container() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_fournil-tools"))
+        .args(["kill", "term"])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success());
+}

@@ -15,40 +15,60 @@ const STUCK: &[&str] = &[
     "InvalidImageName",
     "ErrImageNeverPull",
     "CreateContainerError",
+    "RunContainerError",
 ];
 /// How many times a pod or a Secret is deleted again after a failure, waiting twice as long
 /// each time from a second.
 const DELETE_ATTEMPTS: u32 = 6;
 
+/// Whether each of the pod's containers runs.
 pub fn running(pod: &Pod) -> bool {
-    pod.status
-        .iter()
+    let wanted = pod.spec.as_ref().map_or(0, |spec| spec.containers.len());
+    let statuses = pod.status.iter();
+    let running = statuses
         .flat_map(|s| s.container_statuses.iter().flatten())
-        .any(|c| c.state.as_ref().is_some_and(|s| s.running.is_some()))
+        .filter(|c| c.state.as_ref().is_some_and(|s| s.running.is_some()));
+    wanted > 0 && running.count() == wanted
 }
 
-/// Why the pod's container will not start, once that is sure.
-pub fn failed(pod: &Pod) -> Option<String> {
+/// Why a pod will not start.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub reason: String,
+    /// Whether its tools container is at fault.
+    pub tools: bool,
+}
+
+/// Why the pod's containers will not all run, once that is sure.
+pub fn failed(pod: &Pod) -> Option<Failure> {
     let status = pod.status.as_ref()?;
-    if let Some(phase @ ("Failed" | "Succeeded")) = status.phase.as_deref() {
-        return Some(format!(
-            "{phase}: {}",
-            status.message.clone().unwrap_or_default()
-        ));
-    }
-    status
-        .container_statuses
+    let mut containers = status
+        .init_container_statuses
         .iter()
-        .flatten()
-        .filter_map(|c| c.state.as_ref()?.waiting.as_ref())
-        .find(|w| w.reason.as_deref().is_some_and(|r| STUCK.contains(&r)))
-        .map(|w| {
-            format!(
-                "{}: {}",
-                w.reason.clone().unwrap_or_default(),
-                w.message.clone().unwrap_or_default()
-            )
+        .chain(&status.container_statuses)
+        .flatten();
+    let stuck = containers.find_map(|c| {
+        let state = c.state.as_ref()?;
+        let (reason, message) = if let Some(waiting) = &state.waiting {
+            let reason = waiting.reason.as_deref()?;
+            STUCK.contains(&reason).then_some(())?;
+            (reason, &waiting.message)
+        } else {
+            let ended = state.terminated.as_ref().filter(|t| t.exit_code != 0)?;
+            (ended.reason.as_deref().unwrap_or("Error"), &ended.message)
+        };
+        Some(Failure {
+            reason: format!("{reason}: {}", message.clone().unwrap_or_default()),
+            tools: c.name == crate::pod::TOOLS,
         })
+    });
+    stuck.or_else(|| match status.phase.as_deref() {
+        Some(phase @ ("Failed" | "Succeeded")) => Some(Failure {
+            reason: format!("{phase}: {}", status.message.clone().unwrap_or_default()),
+            tools: false,
+        }),
+        _ => None,
+    })
 }
 
 /// Deletes a run's pod and its Secret: when told to, or when dropped first.
@@ -109,5 +129,99 @@ async fn delete(pods: &Api<Pod>, secrets: &Api<Secret>, name: &str) {
         }
         warn!(errors = ?failed, name, attempt, "cannot delete the run pod");
         tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use k8s_openapi::api::core::v1::{
+        Container, ContainerState, ContainerStateRunning, ContainerStateTerminated,
+        ContainerStateWaiting, ContainerStatus, PodSpec, PodStatus,
+    };
+
+    use super::*;
+
+    /// A pod of the engine's container and the tools container, in these states.
+    fn pod(engine: ContainerState, tools: ContainerState) -> Pod {
+        let status = |name: &str, state| ContainerStatus {
+            name: name.to_owned(),
+            state: Some(state),
+            ..ContainerStatus::default()
+        };
+        Pod {
+            spec: Some(PodSpec {
+                containers: vec![Container::default(); 2],
+                ..PodSpec::default()
+            }),
+            status: Some(PodStatus {
+                container_statuses: Some(vec![status("pi", engine), status("tools", tools)]),
+                ..PodStatus::default()
+            }),
+            ..Pod::default()
+        }
+    }
+
+    fn up() -> ContainerState {
+        ContainerState {
+            running: Some(ContainerStateRunning::default()),
+            ..ContainerState::default()
+        }
+    }
+
+    fn waiting(reason: &str) -> ContainerState {
+        ContainerState {
+            waiting: Some(ContainerStateWaiting {
+                reason: Some(reason.to_owned()),
+                message: Some("why".to_owned()),
+            }),
+            ..ContainerState::default()
+        }
+    }
+
+    #[test]
+    fn waits_for_the_tools_container_too() {
+        let pod = pod(up(), waiting("ContainerCreating"));
+
+        assert!(!running(&pod));
+        assert_eq!(failed(&pod), None);
+    }
+
+    #[test]
+    fn runs_once_both_containers_do() {
+        let pod = pod(up(), up());
+
+        assert!(running(&pod));
+    }
+
+    #[test]
+    fn blames_the_tools_for_an_image_that_cannot_be_pulled() {
+        let pod = pod(up(), waiting("ErrImagePull"));
+
+        let failure = failed(&pod);
+
+        let reason = "ErrImagePull: why".to_owned();
+        assert_eq!(
+            failure,
+            Some(Failure {
+                reason,
+                tools: true
+            })
+        );
+    }
+
+    #[test]
+    fn blames_the_tools_for_a_first_process_that_ends_at_once() {
+        let ended = ContainerState {
+            terminated: Some(ContainerStateTerminated {
+                exit_code: 126,
+                ..ContainerStateTerminated::default()
+            }),
+            ..ContainerState::default()
+        };
+        let pod = pod(up(), ended);
+
+        let failure = failed(&pod);
+
+        assert!(failure.is_some_and(|f| f.tools));
     }
 }

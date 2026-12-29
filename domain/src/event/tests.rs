@@ -313,6 +313,9 @@ fn counts_the_cost_of_every_run_that_ended_as_complete() {
         RunEnd::Crashed {
             reason: "the engine exited".into(),
         },
+        RunEnd::ToolsUnavailable {
+            reason: "fournil-prepare failed".into(),
+        },
     ];
 
     let complete = ends.map(|end| {
@@ -326,6 +329,7 @@ fn counts_the_cost_of_every_run_that_ended_as_complete() {
             ("budget_spent".to_owned(), true),
             ("cancelled".to_owned(), true),
             ("crashed".to_owned(), true),
+            ("tools_unavailable".to_owned(), true),
         ]
     );
 }

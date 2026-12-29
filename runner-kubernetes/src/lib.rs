@@ -19,9 +19,9 @@ use kube::api::{DeleteParams, ListParams, PostParams};
 use kube::runtime::wait::await_condition;
 use kube::{Api, Client};
 use runner_container::exec::Shell;
-use runner_container::{ContainerPlace, ContainerProcess};
-use runner_local::host::{Host, Layout};
-use runner_local::{Env, Git, HostRunner};
+use runner_container::{ContainerPlace, ContainerProcess, Shells, Variables};
+use runner_local::host::{Host, Layout, PrepareError, RunEnv};
+use runner_local::{Git, HostRunner};
 use tracing::{debug, info};
 use uuid::Uuid;
 
@@ -42,6 +42,8 @@ pub struct PodsConfig {
     pub namespace: String,
     /// The image with the engine and the tools every run needs.
     pub image: String,
+    /// The image the agents' commands run in.
+    pub tools_image: String,
     /// The `RuntimeClass` of the run pods, a sandboxing runtime such as gVisor's.
     pub runtime_class: Option<String>,
     /// The resources each run pod requests, and its limits, as Kubernetes quantities.
@@ -57,10 +59,15 @@ pub struct PodsConfig {
 
 impl PodsConfig {
     #[must_use]
-    pub fn new(namespace: impl Into<String>, image: impl Into<String>) -> Self {
+    pub fn new(
+        namespace: impl Into<String>,
+        image: impl Into<String>,
+        tools_image: impl Into<String>,
+    ) -> Self {
         Self {
             namespace: namespace.into(),
             image: image.into(),
+            tools_image: tools_image.into(),
             runtime_class: None,
             requests: BTreeMap::new(),
             limits: BTreeMap::new(),
@@ -91,6 +98,8 @@ pub enum PodsError {
     Leaking { namespace: String, reached: String },
     #[error("the run pod {pod} did not start: {reason}")]
     NotStarted { pod: String, reason: String },
+    #[error("the tools container of the image {image} did not start: {reason}")]
+    ToolsNotStarted { image: String, reason: String },
     #[error("cannot prepare the run pod {pod}: {source}")]
     Prepare {
         pod: String,
@@ -102,6 +111,15 @@ pub enum PodsError {
 impl From<PodsError> for PortError {
     fn from(error: PodsError) -> Self {
         Self::Other(Box::new(error))
+    }
+}
+
+impl From<PodsError> for PrepareError {
+    fn from(error: PodsError) -> Self {
+        match error {
+            PodsError::ToolsNotStarted { .. } => Self::ToolsUnavailable(error.to_string()),
+            _ => Self::Host(error.into()),
+        }
     }
 }
 
@@ -200,7 +218,7 @@ impl Pods {
     /// Starts a run pod and deletes it: `start` fails when the pod is not isolated.
     async fn check_isolation(&self) -> Result<(), PodsError> {
         let run = RunId(format!("{CHECKING}{}", Uuid::now_v7().simple()));
-        let (_, cleanup, _) = Box::pin(self.start(&run, BTreeMap::new())).await?;
+        let (_, cleanup, _) = Box::pin(self.start(&run, &Variables::default())).await?;
         runner_container::Cleanup::delete(cleanup).await;
         info!(namespace = %self.config.namespace, "the run pods are isolated");
         Ok(())
@@ -236,29 +254,36 @@ impl Pods {
             })
     }
 
-    /// Creates the run's pod, then its Secret holding `env`, and waits until the pod runs.
+    /// Creates the run's pod, then its Secret holding `variables`, and waits until the pod runs.
     /// The guard returned deletes both, as does dropping it.
     async fn start(
         &self,
         run: &RunId,
-        env: BTreeMap<String, String>,
-    ) -> Result<(Shell<PodExec>, place::Cleanup, Pod), PodsError> {
+        variables: &Variables,
+    ) -> Result<(Shells<PodExec>, place::Cleanup, Pod), PodsError> {
         let name = pod::name(run);
         let post = PostParams::default();
         // Armed before anything exists, should the run end, or this be dropped, on the way.
         let cleanup = place::Cleanup::new(self.api.clone(), self.secrets.clone(), name.clone());
-        let created = self.api.create(&post, &pod::pod(run, &self.config)).await?;
+        let created = self
+            .api
+            .create(&post, &pod::pod(run, &self.config, variables))
+            .await?;
         self.secrets
-            .create(&post, &pod::secret(&created, run, env))
+            .create(&post, &pod::secret(&created, run, variables))
             .await?;
         debug!(pod = %name, "run pod created");
         let started = self.started(&name).await?;
-        let shell = Shell::new(PodExec::new(self.api.clone(), name));
-        self.isolated(&shell, &started).await?;
-        Ok((shell, cleanup, started))
+        let shell = |container| Shell::new(PodExec::new(self.api.clone(), name.clone(), container));
+        let shells = Shells {
+            engine: shell(pod::ENGINE),
+            tools: variables.tools.as_ref().map(|_| shell(pod::TOOLS)),
+        };
+        self.isolated(&shells.engine, &started).await?;
+        Ok((shells, cleanup, started))
     }
 
-    /// Waits until the pod's container runs, or cannot; returns the pod then.
+    /// Waits until the pod's containers run, or one cannot; returns the pod then.
     async fn started(&self, name: &str) -> Result<Pod, PodsError> {
         let not_started = |reason: String| PodsError::NotStarted {
             pod: name.to_owned(),
@@ -274,7 +299,11 @@ impl Pods {
             .map_err(|e| not_started(e.to_string()))?;
         let pod = pod.ok_or_else(|| not_started("deleted".to_owned()))?;
         match place::failed(&pod) {
-            Some(reason) => Err(not_started(reason)),
+            Some(failure) if failure.tools => Err(PodsError::ToolsNotStarted {
+                image: self.config.tools_image.clone(),
+                reason: failure.reason,
+            }),
+            Some(failure) => Err(not_started(failure.reason)),
             None => Ok(pod),
         }
     }
@@ -292,16 +321,14 @@ impl Host for Pods {
         git: &Git,
         layout: &Layout,
         invocation: Invocation,
-        env: Env,
-    ) -> PortResult<PodPlace> {
+        env: RunEnv,
+    ) -> Result<PodPlace, PrepareError> {
         let name = pod::name(&layout.run);
-        let start = async |env| {
-            let (shell, cleanup, _) = Box::pin(self.start(&layout.run, env)).await?;
-            Ok::<_, PodsError>((shell, cleanup))
+        let start = async |variables: Variables| {
+            let (shells, cleanup, _) = Box::pin(self.start(&layout.run, &variables)).await?;
+            Ok::<_, PodsError>((shells, cleanup))
         };
-        runner_container::prepare(&name, git, layout, invocation, env, start)
-            .await
-            .map_err(|e| PortError::Other(Box::new(e)))
+        runner_container::prepare(&name, git, layout, invocation, env, start).await
     }
 
     async fn places(&self) -> PortResult<Vec<RunId>> {

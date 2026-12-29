@@ -1,6 +1,7 @@
 //! What the runners that start each engine in a container of its own share, whatever starts
-//! the container: the run image's layout, the run's files copied in and out through the
-//! container's standard streams, and the engine driven through commands run in it.
+//! the containers: their layout, the run's files copied in and out through their standard
+//! streams, the engine driven through commands run in its container, and the tools container
+//! its agent's commands run in.
 
 pub mod archive;
 pub mod exec;
@@ -12,15 +13,17 @@ use std::future::Future;
 use std::path::Path;
 use std::time::Duration;
 
+use domain::ports::PortError;
 use domain::ports::engine::Invocation;
 use domain::run::RunDirs;
-use runner_local::host::{self, Layout};
-use runner_local::{Env, Git};
+use runner_local::Git;
+use runner_local::host::{Layout, PrepareError, RunEnv};
 use tracing::{debug, info};
 
 use crate::archive::Source;
 use crate::exec::{Exec, ExecError, LONG, QUICK, Shell};
 pub use crate::place::{Cleanup, ContainerPlace, ContainerProcess};
+use crate::place::{NO_INPUT, strings};
 
 /// The run's directories as the engine sees them in its container.
 #[must_use]
@@ -32,124 +35,199 @@ pub fn dirs(layout: &Layout) -> RunDirs {
             .mirrors
             .as_ref()
             .map_or_else(Default::default, |_| paths::MIRRORS.into()),
+        shell: layout.tools.then(|| paths::RELAY.into()),
     }
 }
 
-/// The variables of the run's container: its home, then `env`, then the invocation's own,
-/// then its credentials.
-#[must_use]
-pub fn run_env(env: Env, invocation: &Invocation) -> BTreeMap<String, String> {
-    std::iter::once(("HOME".to_owned(), paths::HOME.to_owned()))
-        .chain(env)
+/// The variables of a run's containers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Variables {
+    /// The engine's, its credentials among them.
+    pub engine: BTreeMap<String, String>,
+    /// Those of the tools container, when the run has one: none of the run's credentials.
+    pub tools: Option<BTreeMap<String, String>>,
+}
+
+/// The variables of the run's containers: in each, its home, then the runner's own; in the
+/// engine's, then the invocation's, then its credentials.
+fn variables(env: RunEnv, invocation: &Invocation, tools: bool) -> Variables {
+    let set = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let secrets = invocation.secret_env.iter();
+    let engine = std::iter::once(set("HOME", paths::ENGINE_HOME))
+        .chain(env.engine)
         .chain(invocation.env.iter().cloned())
-        .chain(
-            invocation
-                .secret_env
-                .iter()
-                .map(|(name, value)| (name.clone(), value.expose().to_owned())),
-        )
-        .collect()
+        .chain(tools.then(|| set(SOCKET, paths::SOCKET)))
+        .chain(secrets.map(|(name, value)| (name.clone(), value.expose().to_owned())))
+        .collect();
+    let tools = tools.then(|| {
+        std::iter::once(set("HOME", paths::HOME))
+            .chain(env.commands)
+            .collect()
+    });
+    Variables { engine, tools }
+}
+
+/// The variable the relay takes its socket from, in the engine's container.
+const SOCKET: &str = "FOURNIL_TOOLS_SOCKET";
+
+/// The first command of the tools container.
+#[must_use]
+pub fn tools_command(deadline: Duration) -> Vec<String> {
+    strings(&[
+        paths::TOOLS_RELAY,
+        "init",
+        "--socket",
+        paths::SOCKET,
+        "--deadline",
+        &deadline.as_secs().to_string(),
+    ])
+}
+
+/// The first command of the engine's container, which the engine is started next to.
+#[must_use]
+pub fn engine_command(deadline: Duration) -> Vec<String> {
+    strings(&[
+        paths::RELAY,
+        "hold",
+        "--deadline",
+        &deadline.as_secs().to_string(),
+    ])
+}
+
+/// The most memory the engine's container gets next to a tools container, in bytes: the commands
+/// take what the operator gives a run.
+pub const ENGINE_MEMORY: u64 = 1 << 30;
+/// The most CPU it gets there, in CPUs.
+pub const ENGINE_CPUS: u16 = 1;
+
+/// The containers of a run, where commands run as the agent.
+#[derive(Clone)]
+pub struct Shells<E> {
+    pub engine: Shell<E>,
+    /// The tools container, for a run whose agent runs commands.
+    pub tools: Option<Shell<E>>,
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("cannot prepare the run's container {container}: {source}")]
-pub struct PrepareError {
-    pub container: String,
+struct Unprepared {
+    container: String,
     #[source]
-    pub source: Box<dyn std::error::Error + Send + Sync>,
+    source: Box<dyn std::error::Error + Send + Sync>,
 }
 
-/// Readies the run laid out as `layout` in a container `start` creates with the run's
-/// variables: its files copied in, its tools installed. What `start` returns takes the
-/// container down, as does dropping it, should this fail on the way.
+/// Readies the run laid out as `layout` in the containers `start` creates with the run's
+/// variables: its files copied in, its tools prepared. What `start` returns takes the
+/// containers down, as does dropping it, should this fail on the way.
 ///
 /// # Errors
 ///
-/// The layout cannot be packed, `start` fails, or the files or tools cannot be put in the
-/// container.
+/// The layout cannot be packed, `start` fails, the files cannot be put in the containers, or the
+/// tools cannot be prepared.
 pub async fn prepare<E, C, S, F>(
     name: &str,
     git: &Git,
     layout: &Layout,
     invocation: Invocation,
-    env: Env,
-    start: impl FnOnce(BTreeMap<String, String>) -> F,
+    env: RunEnv,
+    start: impl FnOnce(Variables) -> F,
 ) -> Result<ContainerPlace<E, C>, PrepareError>
 where
     E: Exec,
     C: Cleanup,
-    S: std::error::Error + Send + Sync + 'static,
-    F: Future<Output = Result<(Shell<E>, C), S>>,
+    S: Into<PrepareError>,
+    F: Future<Output = Result<(Shells<E>, C), S>>,
 {
-    let prepare = |source: Box<dyn std::error::Error + Send + Sync>| PrepareError {
-        container: name.to_owned(),
-        source,
+    let unprepared = |source: Box<dyn std::error::Error + Send + Sync>| {
+        PrepareError::Host(PortError::Other(Box::new(Unprepared {
+            container: name.to_owned(),
+            source,
+        })))
     };
     git.run(
         &layout.workspace,
         &["remote", "set-url", "origin", paths::ORIGIN],
     )
     .await
-    .map_err(|e| prepare(e.into()))?;
+    .map_err(|e| unprepared(e.into()))?;
     let archive = layout.run_dir.join("upload.tar");
     let stdin = invocation.stdin.clone().unwrap_or_default();
     let size = pack(layout, stdin, &archive)
         .await
-        .map_err(|e| prepare(e.into()))?;
-    let env = run_env(env, &invocation);
-    let names: Vec<String> = env.keys().cloned().collect();
-    let (shell, cleanup) = start(env).await.map_err(|e| prepare(e.into()))?;
-    upload(&shell, &archive, size)
+        .map_err(|e| unprepared(e.into()))?;
+    let variables = variables(env, &invocation, layout.tools);
+    let (shells, cleanup) = start(variables).await.map_err(Into::into)?;
+    upload(&shells.engine, &archive, size)
         .await
-        .map_err(|e| prepare(e.into()))?;
+        .map_err(|e| unprepared(e.into()))?;
     let _ = tokio::fs::remove_file(&archive).await;
-    let tools = if installs_tools(layout) {
-        place::mise(&shell, &names)
+    if let Some(tools) = &shells.tools {
+        prepare_tools(&shells.engine, tools)
             .await
-            .map_err(|e| prepare(e.into()))?
-    } else {
-        Vec::new()
-    };
-    info!(container = %name, "run container ready");
+            .map_err(|error| match error {
+                ExecError::Failed { .. }
+                | ExecError::TooLarge { .. }
+                | ExecError::TimedOut { .. } => PrepareError::ToolsUnavailable(error.to_string()),
+                ExecError::Connect(_) | ExecError::Io(_) => unprepared(error.into()),
+            })?;
+    }
+    info!(container = %name, tools = shells.tools.is_some(), "run containers ready");
     Ok(ContainerPlace::new(place::Ready {
-        shell,
+        shells,
         cleanup,
         invocation,
-        tools,
         engine_state: layout.engine_state.clone(),
         origin: layout.origin.clone(),
         run_dir: layout.run_dir.clone(),
     }))
 }
 
-/// Writes the archive of what the run's container starts with into `into`: the ticket's
-/// repository, its workspace, the mirrors, the engine's state, the home and the engine's input.
+/// Runs the preparation of the tools image in the workspace, then a first command the way the
+/// engine will: an image that cannot run one would fail each of the agent's.
+async fn prepare_tools(
+    engine: &Shell<impl Exec>,
+    tools: &Shell<impl Exec>,
+) -> Result<(), ExecError> {
+    let prepare = strings(&[paths::TOOLS_RELAY, "prepare", paths::WORKSPACE]);
+    tools.run(prepare, NO_INPUT, None, LONG).await?;
+    let first = strings(&[paths::RELAY, "-c", "git --version"]);
+    engine.run(first, NO_INPUT, None, QUICK).await?;
+    debug!(container = tools.container(), "tools prepared");
+    Ok(())
+}
+
+/// Writes the archive of what the run's containers start with into `into`: in the directory they
+/// share, the ticket's repository, its workspace, the mirrors and a home; in the engine's own, its
+/// state, a home and its input.
 async fn pack(layout: &Layout, stdin: String, into: &Path) -> std::io::Result<u64> {
     let (layout, into) = (layout.clone(), into.to_owned());
     tokio::task::spawn_blocking(move || {
+        let home = || layout.home.as_deref().map_or(Source::EmptyDir, Source::Dir);
         let mut entries = vec![
-            ("origin.git", Source::Dir(&layout.origin)),
-            ("workspace", Source::Dir(&layout.workspace)),
-            ("engine", Source::Dir(&layout.engine_state)),
-            (
-                "home",
-                layout.home.as_deref().map_or(Source::EmptyDir, Source::Dir),
-            ),
-            ("stdin", Source::File(stdin.as_bytes())),
+            (paths::ORIGIN, Source::Dir(&layout.origin)),
+            (paths::WORKSPACE, Source::Dir(&layout.workspace)),
+            (paths::HOME, home()),
+            (paths::ENGINE_STATE, Source::Dir(&layout.engine_state)),
+            (paths::ENGINE_HOME, home()),
+            (paths::STDIN, Source::File(stdin.as_bytes())),
         ];
         if let Some(mirrors) = &layout.mirrors {
-            entries.push(("mirrors", Source::Dir(mirrors)));
+            entries.push((paths::MIRRORS, Source::Dir(mirrors)));
         }
+        let entries: Vec<_> = entries
+            .into_iter()
+            .map(|(path, source)| (path.trim_start_matches('/'), source))
+            .collect();
         archive::pack(&entries, &into)
     })
     .await
     .map_err(std::io::Error::other)?
 }
 
-/// Extracts the archive at `archive`, `size` bytes long, into the container's run directory.
+/// Extracts the archive at `archive`, `size` bytes long, into the container's two directories.
 async fn upload(shell: &Shell<impl Exec>, archive: &Path, size: u64) -> Result<(), ExecError> {
     let file = tokio::fs::File::open(archive).await?;
-    let command = format!("head -c {size} | tar -x -f - -C {}", paths::ROOT);
+    let command = format!("head -c {size} | tar -x -f - -C /");
     shell
         .run(
             vec!["sh".to_owned(), "-c".to_owned(), command],
@@ -171,11 +249,6 @@ const PROBE: &str = r#"while [ "$#" -gt 1 ]; do
   shift 2
 done
 wait"#;
-/// Whether mise installs the workspace's tools in the container of the run laid out as
-/// `layout`, and gives the engine their environment.
-fn installs_tools(layout: &Layout) -> bool {
-    layout.tools && host::has_mise_config(&layout.workspace)
-}
 
 /// How long a new run container may take to be isolated.
 const ISOLATION_WAIT: Duration = Duration::from_secs(30);
@@ -221,49 +294,15 @@ pub async fn unreached(
 
 #[cfg(test)]
 mod tests {
-    use domain::run::RunId;
-
     use super::*;
 
-    /// A run laid out in `dir`, whose workspace's `mise.toml` sets a variable.
-    fn layout_with_mise_env(dir: &Path, tools: bool) -> Layout {
-        let workspace = dir.join("workspace");
-        std::fs::create_dir_all(&workspace).unwrap();
-        std::fs::write(
-            workspace.join("mise.toml"),
-            "[env]\nNODE_OPTIONS = \"--require ./x.js\"\n",
-        )
-        .unwrap();
-        Layout {
-            run: RunId("r1".into()),
-            run_dir: dir.to_owned(),
-            origin: dir.join("origin.git"),
-            workspace,
-            mirrors: None,
-            engine_state: dir.join("engine"),
-            home: None,
-            tools,
-        }
-    }
-
-    #[test]
-    fn runs_no_mise_in_the_container_of_a_run_without_tools() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = layout_with_mise_env(dir.path(), false);
-
-        let installs = installs_tools(&layout);
-
-        assert!(!installs);
-    }
-
-    #[test]
-    fn runs_mise_in_the_container_of_a_run_with_tools() {
-        let dir = tempfile::tempdir().unwrap();
-        let layout = layout_with_mise_env(dir.path(), true);
-
-        let installs = installs_tools(&layout);
-
-        assert!(installs);
+    /// The variables of a run whose runner sets `env` on both sides.
+    fn variables_of(env: Vec<(String, String)>, invocation: &Invocation) -> Variables {
+        let env = RunEnv {
+            engine: env.clone(),
+            commands: env,
+        };
+        variables(env, invocation, true)
     }
 
     fn invocation(
@@ -285,10 +324,10 @@ mod tests {
         let env = vec![("PI_OFFLINE".to_owned(), "0".to_owned())];
         let invocation = invocation(vec![("PI_OFFLINE".to_owned(), "1".to_owned())], Vec::new());
 
-        let env = run_env(env, &invocation);
+        let env = variables_of(env, &invocation).engine;
 
         assert_eq!(env["PI_OFFLINE"], "1");
-        assert_eq!(env["HOME"], "/fournil/home");
+        assert_eq!(env["HOME"], "/fournil-engine/home");
     }
 
     #[test]
@@ -308,7 +347,7 @@ mod tests {
             ],
         );
 
-        let env = run_env(env, &invocation);
+        let env = variables_of(env, &invocation).engine;
 
         assert_eq!(
             (
@@ -317,5 +356,40 @@ mod tests {
             ),
             ("sk-ant-run", "run-token")
         );
+    }
+
+    #[test]
+    fn gives_the_tools_container_none_of_the_engine_s_variables() {
+        let env = vec![("HTTPS_PROXY".to_owned(), "http://proxy".to_owned())];
+        let invocation = invocation(
+            vec![("PI_OFFLINE".to_owned(), "1".to_owned())],
+            vec![(
+                "FOURNIL_BROKER_TOKEN".to_owned(),
+                domain::secret::Secret::new("run-token"),
+            )],
+        );
+
+        let tools = variables_of(env, &invocation).tools.unwrap();
+
+        let tools: Vec<_> = tools
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            tools,
+            [("HOME", "/fournil/home"), ("HTTPS_PROXY", "http://proxy")]
+        );
+    }
+
+    #[test]
+    fn gives_a_run_without_commands_no_tools_container() {
+        let variables = variables(
+            RunEnv::default(),
+            &invocation(Vec::new(), Vec::new()),
+            false,
+        );
+
+        assert_eq!(variables.tools, None);
+        assert!(!variables.engine.contains_key("FOURNIL_TOOLS_SOCKET"));
     }
 }

@@ -22,6 +22,8 @@ pub use stream::PiReader;
 /// pi's own calls to pi.dev, its version check and model catalogue refresh: a run prices its
 /// messages with the catalogue of the pinned pi.
 const OFFLINE: &str = "PI_OFFLINE";
+/// pi keeps the compiled code of its modules under `/tmp`, where its agent's file tools write.
+const NO_COMPILE_CACHE: &str = "NODE_DISABLE_COMPILE_CACHE";
 /// The MCP servers of the run, in its agent directory: the broker, or none.
 const MCP_CONFIG: &str = "mcp.json";
 /// The name the broker's MCP server goes by, which prefixes its tools.
@@ -32,6 +34,12 @@ const BROKER_TOKEN: &str = "FOURNIL_BROKER_TOKEN";
 /// The models of the run, in its agent directory: its provider, reached through fournil's model
 /// gateway.
 const MODELS_CONFIG: &str = "models.json";
+/// pi's settings for the run, in its agent directory.
+const SETTINGS: &str = "settings.json";
+/// pi's stored credentials. Before each request it reads them again, prefers them to its
+/// environment and runs one that starts with `!` as a command: the agent would have pi run
+/// anything next to the run's tokens if it could write this file.
+const AUTH: &str = "auth.json";
 /// The provider pi knows a workspace's OpenAI-compatible endpoint by.
 const ENDPOINT_PROVIDER: &str = "fournil-endpoint";
 /// The run's gateway token for an endpoint, which `models.json` reads from the environment so
@@ -216,12 +224,25 @@ impl Pi {
             .cloned()
     }
 
-    /// The files of a run on `model`: its MCP servers and its models.
-    fn files(model: &LeasedModel, broker: Option<&BrokerAccess>) -> Vec<(PathBuf, String)> {
-        vec![
+    /// The files of a run on `model`: its MCP servers, its models, no credential, and the shell of its commands
+    /// when it is not pi's own.
+    fn files(
+        model: &LeasedModel,
+        broker: Option<&BrokerAccess>,
+        shell: Option<&Path>,
+    ) -> Vec<(PathBuf, String)> {
+        let settings = shell.map(|shell| {
+            let settings = serde_json::json!({ "shellPath": shell });
+            (PathBuf::from(SETTINGS), settings.to_string())
+        });
+        [
             (PathBuf::from(MCP_CONFIG), mcp_config(broker)),
             (PathBuf::from(MODELS_CONFIG), models_config(model)),
+            (PathBuf::from(AUTH), "{}".to_owned()),
         ]
+        .into_iter()
+        .chain(settings)
+        .collect()
     }
 
     /// The options every run gets: JSON mode, the model, the run's own agent directory and
@@ -288,10 +309,12 @@ impl Engine for Pi {
         Invocation {
             program: self.program.clone(),
             args,
-            env: vec![(OFFLINE.to_owned(), "1".to_owned())],
+            env: [OFFLINE, NO_COMPILE_CACHE]
+                .map(|name| (name.to_owned(), "1".to_owned()))
+                .into(),
             secret_env,
             stdin: Some(prompt::message(spec, &dirs.mirrors)),
-            files: Self::files(&spec.model, broker),
+            files: Self::files(&spec.model, broker, dirs.shell.as_deref()),
         }
     }
 

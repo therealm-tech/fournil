@@ -383,8 +383,6 @@ pub struct LocalRunnerSettings {
     pub home: Option<PathBuf>,
     #[serde(default = "git_program")]
     pub git: PathBuf,
-    #[serde(default = "mise_program")]
-    pub mise: PathBuf,
     #[serde(default)]
     pub pi: LocalPi,
 }
@@ -394,7 +392,6 @@ impl Default for LocalRunnerSettings {
         Self {
             home: None,
             git: git_program(),
-            mise: mise_program(),
             pi: LocalPi::default(),
         }
     }
@@ -433,8 +430,10 @@ pub struct KubernetesConfig {
     /// The namespace of the run pods, which holds nothing else.
     #[serde(default = "runs_namespace")]
     pub namespace: String,
-    /// The image the run pods start from, with the engine and git.
+    /// The image the run pods' engine starts from.
     pub image: String,
+    /// The image the agents' commands run in, in a container apart from their engine's.
+    pub tools_image: String,
     /// The `RuntimeClass` the run pods run with, a sandboxing runtime such as gVisor's.
     #[serde(default)]
     pub runtime_class: Option<String>,
@@ -511,8 +510,10 @@ pub struct DockerConfig {
     /// The network of the run containers, which the operator creates and filters.
     #[serde(default = "runs_network")]
     pub network: String,
-    /// The image the run containers start from, with the engine and git.
+    /// The image the run containers' engine starts from.
     pub image: String,
+    /// The image the agents' commands run in, in a container apart from their engine's.
+    pub tools_image: String,
     /// The OCI runtime the run containers run with, a sandboxing one such as gVisor's `runsc`.
     #[serde(default)]
     pub runtime: Option<String>,
@@ -685,10 +686,6 @@ fn pod_deadline() -> Duration {
 
 fn git_program() -> PathBuf {
     PathBuf::from("git")
-}
-
-fn mise_program() -> PathBuf {
-    PathBuf::from("mise")
 }
 
 fn stop_grace() -> Duration {
@@ -1073,7 +1070,7 @@ mod tests {
         let mut json = minimal();
         json["runner"] = serde_json::json!({
             "kubernetes": {
-                "image": "registry.example/fournil-run:1",
+                "image": "registry.example/fournil-run:1", "tools_image": "fournil-tools:1",
                 "broker": {
                     "listen": "0.0.0.0:7070",
                     "url": "http://fournil-broker.fournil.svc:7070",
@@ -1193,7 +1190,9 @@ mod tests {
 
     #[test]
     fn serves_the_broker_where_the_run_containers_reach_it() {
-        let config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
+        let config = in_containers(
+            &serde_json::json!({"image": "fournil-run:1", "tools_image": "fournil-tools:1"}),
+        );
 
         let broker = config.runner.broker().map(|b| b.url.as_str());
 
@@ -1235,7 +1234,9 @@ mod tests {
 
     #[test]
     fn refuses_a_docker_gateway_that_is_neither_inside_nor_apart_or_both() {
-        let mut config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
+        let mut config = in_containers(
+            &serde_json::json!({"image": "fournil-run:1", "tools_image": "fournil-tools:1"}),
+        );
         let inside = config.runner.docker.clone().unwrap().gateway;
         let key = Some(PathBuf::from("/run/secrets/fournil-gateway.pub"));
         let neither = DockerGateway {
@@ -1260,7 +1261,8 @@ mod tests {
     #[test]
     fn refuses_run_containers_without_a_broker_or_a_gateway() {
         for server in ["broker", "gateway"] {
-            let mut docker = serde_json::json!({"image": "fournil-run:1"});
+            let mut docker =
+                serde_json::json!({"image": "fournil-run:1", "tools_image": "fournil-tools:1"});
             for other in ["broker", "gateway"].iter().filter(|s| **s != server) {
                 docker[other] = serde_json::json!({
                     "listen": "172.30.0.1:7070",
@@ -1282,7 +1284,7 @@ mod tests {
     #[test]
     fn reads_the_container_limits_as_written() {
         let config = in_containers(&serde_json::json!({
-            "image": "fournil-run:1",
+            "image": "fournil-run:1", "tools_image": "fournil-tools:1",
             "memory": "512m",
             "cpus": 1.5,
         }));
@@ -1294,7 +1296,9 @@ mod tests {
 
     #[test]
     fn bounds_the_run_containers_by_default() {
-        let config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
+        let config = in_containers(
+            &serde_json::json!({"image": "fournil-run:1", "tools_image": "fournil-tools:1"}),
+        );
 
         let docker = config.runner.docker.unwrap();
 
@@ -1312,7 +1316,7 @@ mod tests {
     #[test]
     fn refuses_a_size_it_cannot_read() {
         let mut json = minimal();
-        json["runner"] = serde_json::json!({"docker": {"image": "i", "memory": "4 tons"}});
+        json["runner"] = serde_json::json!({"docker": {"image": "i", "tools_image": "fournil-tools:1", "memory": "4 tons"}});
 
         let result = serde_json::from_value::<OperatorConfig>(json);
 
@@ -1321,7 +1325,9 @@ mod tests {
 
     #[test]
     fn refuses_two_isolated_runners() {
-        let mut config = in_containers(&serde_json::json!({"image": "fournil-run:1"}));
+        let mut config = in_containers(
+            &serde_json::json!({"image": "fournil-run:1", "tools_image": "fournil-tools:1"}),
+        );
         config.runner.kubernetes = serde_json::from_value::<OperatorConfig>(in_pods())
             .unwrap()
             .runner
@@ -1334,7 +1340,9 @@ mod tests {
 
     #[test]
     fn refuses_an_instance_name_docker_cannot_carry() {
-        let config = in_containers(&serde_json::json!({"image": "i", "instance": "Prod/1"}));
+        let config = in_containers(
+            &serde_json::json!({"image": "i", "tools_image": "fournil-tools:1", "instance": "Prod/1"}),
+        );
 
         let result = config.validate();
 

@@ -416,8 +416,26 @@ up keeps the local runner's lifecycle whole: the same layout, the same reading o
 same bundle and state checks, with the pod as one more place to run in. The run's files travel as
 an archive over the API instead of through a shared volume, so a run pod mounts nothing another
 run or Fournil can see, and a node needs no storage of Fournil's. The pod's variables sit in a
-Secret of the run's own because a pod spec is readable by whoever can list pods; the mise
-environment, which holds no credential, goes on the engine's command line.
+Secret of the run's own because a pod spec is readable by whoever can list pods.
+
+## The agent's commands run apart from pi
+
+What a repository runs, its tests and the packages they install, is code nobody at the operator's read,
+and pi holds the run's tokens. In one container both are the same user, and `/proc` hands each process
+the environment of the others. Two containers with two sets of processes leave the commands nothing to
+read, and let a repository's tools come from an image that knows nothing of pi or Node.js.
+
+pi has no way to run its commands elsewhere, but it lets its shell be named (`shellPath`). The shell it
+gets is `fournil-tools`, a small static binary that passes each command to a server in the tools container
+and prints what comes back, exit status included. The server is the same binary, copied into the tools
+container by Fournil, so the image needs none of Fournil's and its libc does not matter. They talk over
+a Unix socket in the volume that holds the workspace: a socket file is reached by who mounts it, where a
+port would be open to the whole network namespace, and a command started through the container engine's
+API would give pi's container a credential for it.
+
+The server is not trusted: a command can kill it or take its place, and then answers for the commands of
+its own run, which it could already influence. Nothing in Fournil reads a command's status, and pi's side
+only prints bytes. A server that ends is started again, and the commands it was running end with it.
 
 ## The cluster enforces the network, Fournil checks it does
 

@@ -4720,7 +4720,7 @@ mod run_queue {
     }
 
     /// Every way an author run ends without an answer to what it was asked.
-    fn stops() -> [Option<RunEnd>; 7] {
+    fn stops() -> [Option<RunEnd>; 8] {
         let failed = AuthorOutcome::Failed {
             reason: "tests fail".into(),
         };
@@ -4728,6 +4728,9 @@ mod run_queue {
             None,
             Some(RunEnd::Crashed {
                 reason: "cannot start the engine".into(),
+            }),
+            Some(RunEnd::ToolsUnavailable {
+                reason: "no such tool".into(),
             }),
             Some(RunEnd::Cancelled),
             Some(RunEnd::ConnectionUnusable),

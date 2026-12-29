@@ -11,6 +11,8 @@ mod session;
 mod tree;
 
 use std::collections::{BTreeSet, HashMap};
+use std::fs::Permissions;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,8 +38,8 @@ use uuid::Uuid;
 use crate::env::BaseEnv;
 pub use crate::env::Env;
 pub use crate::git::{Git, GitError};
-use crate::host::{BundleError, Host, Layout, Place, Process, STDOUT_LOG};
-pub use crate::local::{Directory, MiseError, Processes};
+use crate::host::{BundleError, Host, Layout, Place, PrepareError, Process, RunEnv, STDOUT_LOG};
+pub use crate::local::{Directory, Processes};
 use crate::session::Recorder;
 
 const RUNS: &str = "runs";
@@ -77,14 +79,11 @@ pub struct LocalRunnerConfig {
     /// Holds the repositories' caches and each run's directory while it is laid out and runs.
     pub root: PathBuf,
     pub git: PathBuf,
-    /// The mise that installs a workspace's tools, for the local host.
-    pub mise: PathBuf,
-    /// The variables of fournil's environment the engine receives, its model provider's
-    /// credentials among them.
+    /// The variables of fournil's environment the engine receives.
     pub pass_env: Vec<String>,
     /// The directory each run's home starts as a copy of; an empty home when unset.
     pub home: Option<PathBuf>,
-    /// Variables every run's engine gets, over all the others.
+    /// Variables every run gets, its engine and its agent's commands, over all the others.
     pub env: Vec<(String, String)>,
     pub identity: GitIdentity,
     /// How long an engine asked to stop has before it is killed.
@@ -97,7 +96,6 @@ impl LocalRunnerConfig {
         Self {
             root: root.into(),
             git: PathBuf::from("git"),
-            mise: PathBuf::from("mise"),
             pass_env: Vec::new(),
             home: None,
             env: Vec::new(),
@@ -120,19 +118,15 @@ impl Shared {
         tree::run_dir(&self.config.root.join(RUNS), &run.0)
     }
 
-    /// What every run's engine gets, whatever the host: its credential, git kept away from the
-    /// configuration of fournil's account, and the operator's variables over both.
-    fn run_env(&self) -> Env {
-        let mut env = self.credential();
-        env.extend(self.base_env.isolation());
-        env.extend(self.config.env.iter().cloned());
-        env
-    }
-
-    /// The model provider's credential a run gets: the variables of fournil's environment the
-    /// operator passes through.
-    fn credential(&self) -> Env {
-        env::passed_through(&self.config.pass_env)
+    /// What every run gets, whatever the host: git kept away from the configuration of
+    /// fournil's account, and the operator's variables over it. The engine alone gets the
+    /// variables of fournil's own environment the operator passes through.
+    fn run_env(&self) -> RunEnv {
+        let mut commands = self.base_env.isolation();
+        commands.extend(self.config.env.iter().cloned());
+        let mut engine = env::passed_through(&self.config.pass_env);
+        engine.extend(commands.iter().cloned());
+        RunEnv { engine, commands }
     }
 
     /// The run of `role` as laid out in `run_dir`.
@@ -158,9 +152,8 @@ impl Shared {
     }
 }
 
-/// Whether a run of `role` gets its workspace's tools from mise, and their environment. The
-/// spec check and the reviewer run no command, and read a branch agents wrote: its `mise.toml`
-/// would set their engine's variables, `NODE_OPTIONS` among them, and so run code in it.
+/// Whether the agent of a run of `role` runs commands, with its workspace's tools. The spec check
+/// and the reviewer run none, and read a branch agents wrote: nothing of it runs for them.
 fn gets_tools(role: Role) -> bool {
     match role {
         Role::Author => true,
@@ -177,14 +170,18 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| PortError::Other(e.into()))
 }
 
-/// Writes the files an engine asks for into its state, over any the seed brought.
+/// Writes the files an engine asks for into its state, read-only: under a runner whose containers keep the agent's
+/// commands apart, its file tools could otherwise change what the engine reads of them.
 async fn write_files(engine_state: &Path, files: &[(PathBuf, String)]) -> PortResult<()> {
-    for (path, content) in files {
-        tokio::fs::write(engine_state.join(path), content)
-            .await
-            .map_err(|e| PortError::Other(e.into()))?;
-    }
-    Ok(())
+    let written = async {
+        for (path, content) in files {
+            let path = engine_state.join(path);
+            tokio::fs::write(&path, content).await?;
+            tokio::fs::set_permissions(&path, Permissions::from_mode(0o444)).await?;
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    written.await.map_err(|e| PortError::Other(e.into()))
 }
 
 async fn remove_dir(dir: PathBuf) {
@@ -247,6 +244,8 @@ enum RunError {
     NoSession { ticket: TicketId, session: String },
     #[error("cannot start the engine: {0}")]
     Spawn(std::io::Error),
+    #[error("the run's tools are unavailable: {0}")]
+    ToolsUnavailable(String),
 }
 
 impl From<RunError> for PortError {
@@ -369,7 +368,7 @@ where
 {
     /// A runner whose runs reach their model through `gateway`.
     pub fn new(config: LocalRunnerConfig, engine: E, artifacts: A, gateway: G) -> Self {
-        let host = Processes::new(config.mise.clone(), config.identity.clone());
+        let host = Processes::new();
         Self::with_host(config, host, engine, artifacts, gateway)
     }
 }
@@ -536,10 +535,23 @@ where
         );
         let invocation = self.engine.invocation(spec, &self.host.dirs(&layout));
         write_files(&layout.engine_state, &invocation.files).await?;
-        let place = self
+        let prepared = self
             .host
             .prepare(&shared.git, &layout, invocation, shared.run_env())
-            .await?;
+            .await;
+        let place = match prepared {
+            Ok(place) => place,
+            Err(PrepareError::Host(error)) => return Err(error),
+            Err(PrepareError::ToolsUnavailable(reason)) => {
+                let end = RunEnd::ToolsUnavailable {
+                    reason: tail(&reason),
+                };
+                self.artifacts
+                    .save_manifest(&never_started(manifest(spec), end))
+                    .await?;
+                return Err(RunError::ToolsUnavailable(reason).into());
+            }
+        };
         match self.start_in(spec, &layout, &place).await {
             Ok((output, manifest)) => Ok(Launched {
                 output,
@@ -561,34 +573,7 @@ where
         layout: &Layout,
         place: &H::Place,
     ) -> PortResult<(Output<<H::Place as Place>::Process>, Manifest)> {
-        let mut manifest = Manifest {
-            run: spec.run.clone(),
-            ticket: spec.ticket.clone(),
-            role: spec.role,
-            charge: Some(spec.charge.clone()),
-            model: spec.model.id.clone(),
-            base: spec.workspace.target.base.clone(),
-            mirrors: spec
-                .workspace
-                .mirrors
-                .iter()
-                .map(|m| MirrorHead {
-                    repo: m.repo.clone(),
-                    head: m.head.clone(),
-                })
-                .collect(),
-            session: spec.resume.clone(),
-            usage: domain::budget::Usage::default(),
-            started_at: jiff::Timestamp::now(),
-            ended_at: None,
-            end: None,
-            bundle: None,
-            broker_projects: spec.broker_projects.clone(),
-            reviewed: match &spec.input {
-                RunInput::Review { head, .. } => Some(head.clone()),
-                RunInput::Ticket(_) | RunInput::FollowUp(_) | RunInput::Restart { .. } => None,
-            },
-        };
+        let manifest = manifest(spec);
         self.artifacts.save_manifest(&manifest).await?;
         let started = match place.spawn().await {
             Ok(process) => Output::new(process, &layout.engine_state).await,
@@ -597,11 +582,12 @@ where
         match started {
             Ok(output) => Ok((output, manifest)),
             Err(error) => {
-                manifest.end = Some(RunEnd::Crashed {
+                let end = RunEnd::Crashed {
                     reason: format!("cannot start the engine: {error}"),
-                });
-                manifest.ended_at = Some(jiff::Timestamp::now());
-                self.artifacts.save_manifest(&manifest).await?;
+                };
+                self.artifacts
+                    .save_manifest(&never_started(manifest, end))
+                    .await?;
                 Err(RunError::Spawn(error).into())
             }
         }
@@ -1018,6 +1004,47 @@ where
         self.inner.tasks.close();
         self.inner.tasks.wait().await;
         info!("runner stopped");
+    }
+}
+
+/// The first manifest of the run of `spec`, as it starts.
+fn manifest(spec: &RunSpec) -> Manifest {
+    Manifest {
+        run: spec.run.clone(),
+        ticket: spec.ticket.clone(),
+        role: spec.role,
+        charge: Some(spec.charge.clone()),
+        model: spec.model.id.clone(),
+        base: spec.workspace.target.base.clone(),
+        mirrors: spec
+            .workspace
+            .mirrors
+            .iter()
+            .map(|m| MirrorHead {
+                repo: m.repo.clone(),
+                head: m.head.clone(),
+            })
+            .collect(),
+        session: spec.resume.clone(),
+        usage: domain::budget::Usage::default(),
+        started_at: jiff::Timestamp::now(),
+        ended_at: None,
+        end: None,
+        bundle: None,
+        broker_projects: spec.broker_projects.clone(),
+        reviewed: match &spec.input {
+            RunInput::Review { head, .. } => Some(head.clone()),
+            RunInput::Ticket(_) | RunInput::FollowUp(_) | RunInput::Restart { .. } => None,
+        },
+    }
+}
+
+/// The manifest of a run whose engine never started, because of `end`.
+fn never_started(manifest: Manifest, end: RunEnd) -> Manifest {
+    Manifest {
+        end: Some(end),
+        ended_at: Some(jiff::Timestamp::now()),
+        ..manifest
     }
 }
 

@@ -31,6 +31,45 @@ gVisor's `runsc` in [`runner.docker.runtime`](/reference/configuration/#runnerdo
 wall around each run.
 :::
 
+## On your machine, to try it
+
+The `stack` profile of the repository's
+[docker-compose.yaml](https://github.com/therealm-tech/fournil/blob/main/docker-compose.yaml) runs
+the same components, firewall and run containers on any machine Docker runs on, Docker Desktop and
+OrbStack on macOS included, whose Linux VM the firewall filters. What makes it start in one command
+also makes it fit for trying Fournil alone:
+
+- its PostgreSQL has no password, and no network: the components reach it through a socket they
+  share, and any of them as its owner;
+- every component reads [deploy/local/fournil.toml](https://github.com/therealm-tech/fournil/blob/main/deploy/local/fournil.toml),
+  and the key pairs a service draws on the first start;
+- the runner holds the engine's socket, as here, and a rootful engine's socket is root on the
+  machine, or under Docker Desktop and OrbStack on their Linux VM and the folders of the Mac it
+  shares;
+- its runs' firewall uses the same chains as this mode's: an engine that runs an instance of this
+  mode cannot run the profile beside it.
+
+The super admin's password, 12 characters or more, comes from `FOURNIL_SUPER_ADMIN_PASSWORD`,
+exported or written in `.env` at the root of the clone, which git ignores. From a clone of the
+repository:
+
+```sh
+echo "FOURNIL_SUPER_ADMIN_PASSWORD=$(openssl rand -base64 18)" > .env
+docker compose --profile stack up --build --detach
+```
+
+On Linux, `DOCKER_GID` names the group of the engine's socket; Docker Desktop's and OrbStack's
+belong to root, the default. The web UI listens on `http://localhost:8080`: sign in as
+`admin@example.com`, the email the configuration names, with that password. Another value takes
+over once the UI's container is recreated, and signs out every session of the super admin:
+
+```sh
+docker compose --profile stack up --detach --force-recreate --no-deps ui
+```
+
+`docker compose --profile stack down` stops it, and `--volumes` deletes everything, the tests'
+database too.
+
 ## Set it up
 
 1. Write the configuration from the example, then set the super admin's email, and

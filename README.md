@@ -33,7 +33,7 @@ Fournil runs that loop. The human work is deciding what to build.
 ## Getting started
 
 To try Fournil on your machine with Docker alone, see
-[In containers, to try it](https://therealm-tech.github.io/fournil/modes/standalone/#in-containers-to-try-it).
+[On your machine, to try it](https://therealm-tech.github.io/fournil/modes/docker-compose/#on-your-machine-to-try-it).
 
 ### Prerequisites
 

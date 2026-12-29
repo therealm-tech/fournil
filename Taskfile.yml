@@ -64,13 +64,25 @@ tasks:
 
   test:
     desc: Run the Rust, the web UI and the documentation site test suites
+    cmds:
+      - task: test:rust
+      - task: test:sites
+
+  test:rust:
+    desc: Run the Rust test suite
     deps:
       - db
     env:
       FOURNIL_TEST_PI:
         sh: mise which pi
     cmds:
-      - cargo test --workspace --all-features --locked {{.CLI_ARGS}}
+      - cargo nextest run --workspace --all-features --locked {{.CLI_ARGS}}
+      # nextest runs no doctest.
+      - cargo test --workspace --all-features --locked --doc
+
+  test:sites:
+    desc: Run the test suites of the web UI and the documentation site
+    cmds:
       - task: web:test
       - task: docs:test
 
@@ -225,7 +237,7 @@ tasks:
       FOURNIL_TEST_PI:
         sh: mise which pi
     cmds:
-      - cargo llvm-cov --workspace --all-targets --all-features --locked {{.CLI_ARGS}}
+      - cargo llvm-cov nextest --workspace --all-targets --all-features --locked {{.CLI_ARGS}}
       - cargo llvm-cov report --html
       - task: web:coverage
 

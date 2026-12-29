@@ -2,6 +2,7 @@ min_version = "2026.12.3"
 
 [tools]
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
+cargo-nextest = "0.9.154"
 "github:groupbees/pollen" = "0.8.0"
 hadolint = "2.18.0"
 # The disposable cluster the Kubernetes runner's tests run against.

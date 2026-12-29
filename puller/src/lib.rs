@@ -931,6 +931,7 @@ mod tests {
             state_since: Some(ready_at()),
             depends_on: vec![],
             unresolved_depends_on: vec![],
+            edited: None,
             profile_labels: vec![],
             labels: vec![],
         }

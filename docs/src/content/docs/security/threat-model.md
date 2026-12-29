@@ -141,6 +141,7 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | budgets | a replica killed in the middle of a call | another replica charges the run all the call reserved, within 35 seconds |
 | budgets | an outsider labelling an issue with a costly profile, or an unlimited one | a profile label counts only when someone with triage access or more applied it last |
 | agents | an outsider directing one, by answering its questions on the issue they opened or requesting changes on its pull request | neither starts a run or reaches an agent below triage access; the request only keeps auto-merge off |
+| agents | an outsider who edits their issue once a maintainer set it `ready` | the run is stopped and the ticket waits in `needs-human` for a maintainer to set `ready` again; no run starts on the new text |
 | tickets' order | an outsider whose issue gets a priority label from a template or a triage bot | it starts nothing without a maintainer's `ready`; it can then go before the other tickets of its workspace, never of another, until someone removes the label |
 | a deleted workspace's data | another workspace attaching the repository | the purge erases the deleted workspace's runs, and keeps what the other makes |
 | database | a component's role password leaked, or the component taken over | the role reaches its component's tables alone, never the schema; only `fournil migrate` holds the owner's password, and no long-running process does: in the Docker Compose mode, each service mounts its own secrets alone |

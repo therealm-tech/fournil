@@ -42,7 +42,8 @@ not count a `304 Not Modified` against the rate limit. GitHub has no scoped labe
 keeps a ticket's `fournil::*` label single: it adds the new one before removing the old, since an
 issue left with none in between reads as cancelled, and an issue carrying several, such as `ready`
 added by a person over `needs-human`, is in the state labelled last according to its timeline.
-Bots, Fournil's own app included, never count as maintainers. A commit whose branch requires a
+Who edited an issue's body comes from the GraphQL API, which counts each request: one covers fifty
+issues of a repository. Bots, Fournil's own app included, never count as maintainers. A commit whose branch requires a
 check that has not reported yet is pending, not without CI: GitHub registers the workflows of a
 push a moment after it. Enabling auto-merge on a pull request with nothing left to wait for
 merges it directly, since GitHub refuses auto-merge then. Both calls name the approved commit,
@@ -55,7 +56,8 @@ refuses an instance not served over HTTPS. Every read carries the `ETag` of its 
 reuses that answer on a `304 Not Modified`. Scoped labels exist only on GitLab's paid tiers, so
 setting a state removes the other `fournil::*` labels in the same call. A reporter counts as a
 triager and a developer as a writer, and who applied `fournil::ready` comes from the issue's label
-events. The required check is "Pipelines must succeed". A commit's CI is its latest branch or merge
+events. Who edited the title or the description comes from the notes GitLab leaves on the issue, a
+ticked checkbox included. The required check is "Pipelines must succeed". A commit's CI is its latest branch or merge
 request pipeline, never a tag's, and a merge request whose head has no pipeline yet is pending as
 long as the repository defines a CI. An "is blocked by" link counts as a `Depends-on:` entry.
 GitLab issues have no "not planned" close reason: an issue closed as a duplicate or moved to

@@ -2,7 +2,7 @@ use domain::ports::forge::Tickets;
 use domain::ports::{PortError, PortResult};
 use domain::repo::{DependencyRef, RepoRef, parse_depends_on};
 use domain::ticket::{
-    Comment, DependencyStatus, Issue, IssueNumber, ProfileLabel, TicketDraft, TicketId,
+    Comment, DependencyStatus, Edit, Issue, IssueNumber, ProfileLabel, TicketDraft, TicketId,
     TicketState, profile_of_label,
 };
 use serde_json::json;
@@ -44,6 +44,12 @@ impl<T: Transport> GitlabForge<T> {
             Some(user) => Some(accounts.get(user).await?),
             None => None,
         };
+        let edited = match ready {
+            Some(ready) if state != TicketState::NeedsHuman => {
+                self.edited_since(&path, ready.created_at, accounts).await?
+            }
+            _ => None,
+        };
         let mut profile_labels = Vec::new();
         for label in &issue.labels {
             let Some(name) = profile_of_label(label) else {
@@ -72,12 +78,41 @@ impl<T: Transport> GitlabForge<T> {
             state,
             ready_by,
             ready_at: ready.map(|e| e.created_at),
+            edited,
             state_since: last_added(&events, &state.label()).map(|e| e.created_at),
             depends_on,
             unresolved_depends_on,
             profile_labels,
             labels: issue.labels,
         }))
+    }
+
+    /// GitLab dates no edit of an issue in its REST API, but notes each one on it. Read after the
+    /// issue, so that no edit it already shows is missed.
+    async fn edited_since(
+        &self,
+        path: &str,
+        ready_at: jiff::Timestamp,
+        accounts: &mut Accounts<'_, T>,
+    ) -> PortResult<Option<Edit>> {
+        let notes: Vec<Note> = self
+            .api
+            .get_all(
+                &format!("{path}/notes"),
+                &[("activity_filter", "only_activity")],
+            )
+            .await?;
+        let mut edits = Vec::new();
+        for note in notes
+            .iter()
+            .filter(|n| n.created_at >= ready_at && notes_an_edit(n))
+        {
+            edits.push(Edit {
+                by: Some(accounts.get(&note.author).await?),
+                at: note.created_at,
+            });
+        }
+        Ok(Edit::first_untrusted(edits, ready_at))
     }
 
     /// The `Depends-on:` entries of the body, then the issues that block this one; and the
@@ -124,6 +159,18 @@ impl<T: Transport> GitlabForge<T> {
             created_at: note.created_at,
         }
     }
+}
+
+/// Whether GitLab wrote the note for a change of the title or the description. One that also
+/// ticks a checkbox may be noted as the checkbox alone.
+fn notes_an_edit(note: &Note) -> bool {
+    const EDITS: [&str; 4] = [
+        "changed title",
+        "changed the description",
+        "marked the checklist item",
+        "marked the task",
+    ];
+    note.system && EDITS.iter().any(|edit| note.body.starts_with(edit))
 }
 
 /// The issue's `fournil::*` state. Without scoped labels, which only some GitLab tiers offer,
@@ -312,7 +359,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::api::tests::route;
+    use crate::api::tests::{Route, route};
     use crate::test_support::{PROJECT, forge, member, shop, ticket, user};
 
     fn reference(path: &str, iid: u64) -> String {
@@ -330,6 +377,13 @@ mod tests {
             "moved_to_id": null,
             "duplicated_to_id": null,
         })
+    }
+
+    fn activity(notes: serde_json::Value) -> Route {
+        route(
+            &format!("GET {PROJECT}/issues/4/notes?activity_filter=only_activity&per_page=100"),
+            notes,
+        )
     }
 
     fn label_event(
@@ -362,6 +416,7 @@ mod tests {
                     "2026-12-01T10:00:00Z"
                 )]),
             ),
+            activity(json!([])),
             member(9, Some(30)),
             member(7, None),
             route(
@@ -391,6 +446,7 @@ mod tests {
                 state_since: Some("2026-12-01T10:00:00Z".parse().unwrap()),
                 depends_on: vec![],
                 unresolved_depends_on: vec![],
+                edited: None,
                 profile_labels: vec![],
                 labels: vec!["bug".into(), "fournil::ready".into()],
             }]
@@ -412,6 +468,7 @@ mod tests {
                     label_event(9, "bob", "fournil::ready", "add", "2026-12-02T09:00:00Z"),
                 ]),
             ),
+            activity(json!([])),
             member(9, Some(40)),
             member(7, Some(40)),
             route(
@@ -428,6 +485,111 @@ mod tests {
             Some("2026-12-02T09:00:00Z".parse().unwrap())
         );
         assert_eq!(issues[0].state_since, issues[0].ready_at);
+    }
+
+    /// Reads issue 4, set `ready` by bob on December 2nd, with one note of `username`'s on it.
+    async fn edited_by_a_note(
+        user_id: u64,
+        username: &str,
+        at: &str,
+        system: bool,
+        body: &str,
+    ) -> Option<Edit> {
+        let forge = forge(vec![
+            route(
+                &format!("GET {PROJECT}/issues?state=opened&per_page=100"),
+                json!([issue(4, &["fournil::queued"], "")]),
+            ),
+            route(
+                &format!("GET {PROJECT}/issues/4/resource_label_events?per_page=100"),
+                json!([label_event(
+                    9,
+                    "bob",
+                    "fournil::ready",
+                    "add",
+                    "2026-12-02T10:00:00Z"
+                )]),
+            ),
+            activity(json!([{
+                "id": 1,
+                "body": body,
+                "author": user(user_id, username),
+                "created_at": at,
+                "system": system,
+            }])),
+            member(9, Some(30)),
+            member(7, None),
+            route(
+                &format!("GET {PROJECT}/issues/4/links?per_page=100"),
+                json!([]),
+            ),
+        ]);
+
+        forge
+            .tracked_issues(&shop())
+            .await
+            .unwrap()
+            .remove(0)
+            .edited
+    }
+
+    #[tokio::test]
+    async fn reads_each_kind_of_edit_since_ready_by_someone_without_access() {
+        for body in [
+            "changed title from **{-A-}** to **{+B+}**",
+            "changed the description",
+            "marked the checklist item **Done** as completed",
+        ] {
+            let edited = edited_by_a_note(7, "alice", "2026-12-03T10:00:00Z", true, body).await;
+
+            assert_eq!(
+                edited,
+                Some(Edit {
+                    by: Some(Account {
+                        login: "alice".into(),
+                        access: Access::None
+                    }),
+                    at: "2026-12-03T10:00:00Z".parse().unwrap(),
+                }),
+                "{body}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn takes_no_other_note_for_an_untrusted_edit() {
+        let edit = "changed the description";
+        for (case, id, name, at, system, body) in [
+            (
+                "a maintainer's",
+                9,
+                "bob",
+                "2026-12-03T10:00:00Z",
+                true,
+                edit,
+            ),
+            (
+                "before ready",
+                7,
+                "alice",
+                "2026-12-01T10:00:00Z",
+                true,
+                edit,
+            ),
+            ("a comment", 7, "alice", "2026-12-03T10:00:00Z", false, edit),
+            (
+                "another note",
+                7,
+                "alice",
+                "2026-12-03T10:00:00Z",
+                true,
+                "mentioned in issue #5",
+            ),
+        ] {
+            let edited = edited_by_a_note(id, name, at, system, body).await;
+
+            assert_eq!(edited, None, "{case}");
+        }
     }
 
     #[tokio::test]

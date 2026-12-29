@@ -1,12 +1,13 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::PoisonError;
 
 use domain::ports::forge::Tickets;
 use domain::ports::{PortError, PortResult};
 use domain::repo::{DependencyRef, RepoRef, parse_depends_on};
 use domain::ticket::{
-    Access, Comment, DependencyStatus, Issue, IssueNumber, ProfileLabel, TicketDraft, TicketId,
-    TicketState,
+    Access, Comment, DependencyStatus, Edit, Issue, IssueNumber, ProfileLabel, TicketDraft,
+    TicketId, TicketState,
 };
 use jiff::Timestamp;
 use reqwest::Method;
@@ -42,6 +43,69 @@ const CLOSER_QUERY: &str = "query($owner: String!, $name: String!, $number: Int!
     }
   }
 }";
+
+/// How many issues one query reads the edits of.
+const EDITS_BATCH: usize = 50;
+
+fn edits_alias(issue: u64) -> String {
+    format!("i{issue}")
+}
+
+/// The latest edits of each issue's body, the most recent first.
+fn edits_query(issues: &[u64]) -> String {
+    let mut fields = String::new();
+    for &issue in issues {
+        let _ = write!(
+            fields,
+            "{}: issue(number: {issue}) {{ userContentEdits(first: 100) \
+             {{ nodes {{ editedAt editor {{ __typename login }} }} }} }} ",
+            edits_alias(issue)
+        );
+    }
+    format!(
+        "query($owner: String!, $name: String!) \
+         {{ repository(owner: $owner, name: $name) {{ {fields}}} }}"
+    )
+}
+
+#[derive(Deserialize)]
+struct EditsData {
+    repository: Option<HashMap<String, Option<EditedIssue>>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EditedIssue {
+    user_content_edits: BodyEdits,
+}
+
+#[derive(Deserialize)]
+struct BodyEdits {
+    nodes: Vec<BodyEdit>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BodyEdit {
+    edited_at: Timestamp,
+    editor: Option<Editor>,
+}
+
+#[derive(Deserialize)]
+struct Editor {
+    #[serde(rename = "__typename")]
+    kind: String,
+    login: String,
+}
+
+impl From<Editor> for model::User {
+    fn from(editor: Editor) -> Self {
+        Self {
+            login: editor.login,
+            kind: editor.kind,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 struct CloserData {
@@ -148,6 +212,21 @@ impl GithubForge {
             Some((user, at_time)) => (Some(self.account(at, &user, known).await?), Some(at_time)),
             None => (None, None),
         };
+        let mut renames = Vec::new();
+        for event in timeline.iter().filter(|e| e.event == "renamed") {
+            // Only the renames since `ready`: each new account costs a request.
+            if let Some(at_time) = event
+                .created_at
+                .filter(|at| ready_at.is_some_and(|r| *at >= r))
+            {
+                let by = match &event.actor {
+                    Some(user) => Some(self.account(at, user, known).await?),
+                    None => None,
+                };
+                renames.push(Edit { by, at: at_time });
+            }
+        }
+        let edited = ready_at.and_then(|ready_at| Edit::first_untrusted(renames, ready_at));
         let mut profiles = Vec::new();
         for (name, applier) in profile_labels(&issue.labels, &timeline) {
             let applied_by = match applier {
@@ -168,12 +247,76 @@ impl GithubForge {
             state,
             ready_by,
             ready_at,
+            edited,
             state_since: applied_at(state, &timeline),
             depends_on,
             unresolved_depends_on,
             profile_labels: profiles,
             labels: issue.labels.into_iter().map(|label| label.name).collect(),
         }))
+    }
+
+    /// Fills in who edited the bodies of `issues` since each was set `ready`, which only the
+    /// GraphQL API tells. Read after the bodies, so that no edit they already show is missed.
+    async fn read_body_edits(
+        &self,
+        repo: &RepoRef,
+        at: &Location,
+        issues: &mut [Issue],
+        known: &mut HashMap<String, Access>,
+    ) -> PortResult<()> {
+        let (owner, name) = repo.path.split_once('/').unwrap_or_default();
+        let unanswered = |of: &dyn std::fmt::Display| {
+            other(GithubError::GraphQl(format!(
+                "no edits in the answer for {of}"
+            )))
+        };
+        let mut started: Vec<_> = issues
+            .iter_mut()
+            .filter(|i| i.state != TicketState::NeedsHuman)
+            .filter_map(|i| i.ready_at.map(|ready_at| (ready_at, i)))
+            .collect();
+        for batch in started.chunks_mut(EDITS_BATCH) {
+            let numbers: Vec<u64> = batch.iter().map(|(_, i)| i.ticket.issue.0).collect();
+            let response = self
+                .api
+                .graphql::<EditsData>(
+                    &at.owner,
+                    &edits_query(&numbers),
+                    json!({ "owner": owner, "name": name }),
+                )
+                .await?;
+            if !response.errors.is_empty() {
+                let messages: Vec<_> = response.errors.into_iter().map(|e| e.message).collect();
+                return Err(other(GithubError::GraphQl(messages.join("; "))));
+            }
+            let mut read = response
+                .data
+                .and_then(|d| d.repository)
+                .ok_or_else(|| unanswered(repo))?;
+            for (ready_at, issue) in batch {
+                let found = read
+                    .remove(&edits_alias(issue.ticket.issue.0))
+                    .flatten()
+                    .ok_or_else(|| unanswered(&issue.ticket))?;
+                let mut edits: Vec<_> = issue.edited.take().into_iter().collect();
+                for edit in found.user_content_edits.nodes {
+                    if edit.edited_at < *ready_at {
+                        continue;
+                    }
+                    let by = match edit.editor {
+                        Some(editor) => Some(self.account(at, &editor.into(), known).await?),
+                        None => None,
+                    };
+                    edits.push(Edit {
+                        by,
+                        at: edit.edited_at,
+                    });
+                }
+                issue.edited = Edit::first_untrusted(edits, *ready_at);
+            }
+        }
+        Ok(())
     }
 
     /// Creates the `fournil::*` labels the repository lacks, once per process: GitHub would
@@ -268,6 +411,8 @@ impl Tickets for GithubForge {
                 tracked.push(issue);
             }
         }
+        self.read_body_edits(repo, &at, &mut tracked, &mut known)
+            .await?;
         debug!(%repo, tracked = tracked.len(), "listed the tracked issues");
         Ok(tracked)
     }
@@ -497,6 +642,18 @@ mod tests {
         .await;
     }
 
+    /// The body edits GitHub answers for issue 1, the most recent first.
+    async fn body_edits(server: &MockServer, edits: Value) {
+        respond(
+            server,
+            "POST",
+            "/graphql",
+            200,
+            json!({ "data": { "repository": { "i1": { "userContentEdits": { "nodes": edits } } } } }),
+        )
+        .await;
+    }
+
     async fn every_label_exists(server: &MockServer) {
         let labels: Vec<Value> = TicketState::ALL
             .iter()
@@ -565,6 +722,7 @@ mod tests {
             ]),
         )
         .await;
+        body_edits(&server, json!([])).await;
         permission(&server, "alice", "read").await;
         permission(&server, "bob", "triage").await;
 
@@ -639,6 +797,7 @@ mod tests {
             )]),
         )
         .await;
+        body_edits(&server, json!([])).await;
         permission(&server, "alice", "read").await;
 
         let issues = forge.tracked_issues(&repo()).await.unwrap();
@@ -676,11 +835,124 @@ mod tests {
             ]),
         )
         .await;
+        body_edits(&server, json!([])).await;
         permission(&server, "alice", "write").await;
 
         let issues = forge.tracked_issues(&repo()).await.unwrap();
 
         assert_eq!(issues[0].state, TicketState::Ready);
+    }
+
+    /// Issue 1, set `ready` by bob on December 2nd, with what happened to it since.
+    async fn readied(server: &MockServer, since: &[Value], edits: Value) {
+        respond(
+            server,
+            "GET",
+            &format!("{BASE}/issues"),
+            200,
+            json!([issue(1, &["fournil::queued"], "")]),
+        )
+        .await;
+        let ready = labeled("fournil::ready", &user("bob"), "2026-12-02T10:00:00Z");
+        timeline(server, 1, json!([&[ready], since].concat())).await;
+        body_edits(server, edits).await;
+        permission(server, "alice", "read").await;
+        permission(server, "bob", "triage").await;
+    }
+
+    fn body_edit(kind: &str, login: &str, at: &str) -> Value {
+        json!({ "editedAt": at, "editor": { "__typename": kind, "login": login } })
+    }
+
+    #[tokio::test]
+    async fn reads_the_first_edit_of_the_body_since_ready_by_someone_without_access() {
+        let (server, forge) = forge().await;
+        let edits = json!([
+            body_edit("User", "alice", "2026-12-05T10:00:00Z"),
+            body_edit("User", "alice", "2026-12-04T10:00:00Z"),
+            body_edit("User", "bob", "2026-12-03T10:00:00Z"),
+            body_edit("User", "alice", "2026-12-01T10:00:00Z"),
+        ]);
+        readied(&server, &[], edits).await;
+
+        let issues = forge.tracked_issues(&repo()).await.unwrap();
+
+        assert_eq!(
+            issues[0].edited,
+            Some(Edit {
+                by: Some(Account {
+                    login: "alice".into(),
+                    access: Access::Read
+                }),
+                at: at("2026-12-04T10:00:00Z"),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn trusts_the_edits_of_maintainers_and_those_before_ready() {
+        let (server, forge) = forge().await;
+        let edits = json!([
+            body_edit("User", "bob", "2026-12-03T10:00:00Z"),
+            body_edit("User", "alice", "2026-12-01T10:00:00Z"),
+        ]);
+        readied(&server, &[], edits).await;
+
+        let issues = forge.tracked_issues(&repo()).await.unwrap();
+
+        assert_eq!(issues[0].edited, None);
+    }
+
+    #[tokio::test]
+    async fn trusts_no_edit_of_a_bot_nor_of_an_account_github_forgot() {
+        for editor in [
+            json!({ "__typename": "Bot", "login": "helper" }),
+            Value::Null,
+        ] {
+            let (server, forge) = forge().await;
+            let edit = json!({ "editedAt": "2026-12-03T10:00:00Z", "editor": editor });
+            readied(&server, &[], json!([edit])).await;
+
+            let issues = forge.tracked_issues(&repo()).await.unwrap();
+
+            assert!(issues[0].edited.is_some(), "{editor}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reads_a_new_title_since_ready_as_an_edit() {
+        let (server, forge) = forge().await;
+        let renamed = json!({
+            "event": "renamed",
+            "actor": user("alice"),
+            "created_at": "2026-12-03T10:00:00Z",
+        });
+        readied(&server, &[renamed], json!([])).await;
+
+        let issues = forge.tracked_issues(&repo()).await.unwrap();
+
+        assert_eq!(
+            issues[0].edited.as_ref().map(|e| e.at),
+            Some(at("2026-12-03T10:00:00Z"))
+        );
+    }
+
+    #[tokio::test]
+    async fn reads_no_issue_whose_edits_github_does_not_tell() {
+        let (server, forge) = forge().await;
+        respond(
+            &server,
+            "POST",
+            "/graphql",
+            200,
+            json!({ "data": { "repository": { "i1": null } } }),
+        )
+        .await;
+        readied(&server, &[], json!([])).await;
+
+        let result = forge.tracked_issues(&repo()).await;
+
+        assert!(result.is_err(), "{result:?}");
     }
 
     #[tokio::test]

@@ -172,13 +172,32 @@ where
         if ticket.issue.state == TicketState::NeedsHuman {
             return Ok(());
         }
+        // A merged pull request is past stopping: its state closes the issue.
+        let merged = ticket
+            .pull_request
+            .as_ref()
+            .is_some_and(|p| p.state == PullRequestState::Merged);
+        if let Some(edit) = &ticket.issue.edited
+            && !merged
+        {
+            let by = edit.by.as_ref().map_or("someone", |a| a.login.as_str());
+            let reason = format!(
+                "{by} edited the issue after it was set ready, and a maintainer has to read it again"
+            );
+            return self
+                .stop(tick, ticket, &manifests, Trigger::IssueEdited, &reason)
+                .await;
+        }
         let directory = tick.directory;
         let (workspace, defaults) = workable(directory, &ticket.issue.ticket.repo)
             .expect("only the tickets of a workspace with defaults are advanced");
         tick.plan = match plan::resolve(workspace, defaults, &ticket.issue) {
             Ok(plan) => Some(plan),
             Err(unresolved) => {
-                return self.unresolved(tick, ticket, &manifests, &unresolved).await;
+                let trigger = unresolved.trigger();
+                return self
+                    .stop(tick, ticket, &manifests, trigger, &unresolved.to_string())
+                    .await;
             }
         };
         if ticket.issue.state == TicketState::Ready {
@@ -212,28 +231,23 @@ where
         }
     }
 
-    /// The ticket's labels name no profile it can run with: a person picks one, then sets
-    /// `ready` again. A run of an earlier start is stopped.
-    async fn unresolved(
+    /// The ticket cannot go on from any state, as when its labels name no profile it can run
+    /// with: a person settles it, then sets `ready` again. Its runs are stopped, even one of an
+    /// earlier start.
+    async fn stop(
         &mut self,
         tick: &mut Tick<'_>,
         ticket: &TicketObservation,
         manifests: &[Manifest],
-        unresolved: &plan::Unresolved,
+        trigger: Trigger,
+        reason: &str,
     ) -> Result<(), Error> {
         for run in manifests.iter().filter(|m| tick.active.contains(&m.run)) {
-            info!(ticket = %ticket.issue.ticket, run = %run.run, "the profile labels conflict, stopping the run");
+            info!(ticket = %ticket.issue.ticket, run = %run.run, reason, "the ticket cannot go on, stopping the run");
             self.ports.runs.cancel(&run.run).await?;
         }
-        self.needs_human(
-            tick,
-            ticket,
-            ticket.issue.state,
-            unresolved.trigger(),
-            &unresolved.to_string(),
-            None,
-        )
-        .await
+        self.needs_human(tick, ticket, ticket.issue.state, trigger, reason, None)
+            .await
     }
 
     /// `ready` starts the ticket from scratch: a run of an earlier start is stopped, and the next

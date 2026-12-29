@@ -71,6 +71,11 @@ const UI: &[Grant] = &[
          ciphertext, failure)",
     ),
     grant("repository_purges", "INSERT"),
+    // Its publisher alone starts a request, and says how it ended.
+    grant(
+        "ticket_requests",
+        "SELECT, DELETE, INSERT (id, workspace_id, draft)",
+    ),
     grant("ticket_observations", "SELECT"),
     grant("observation_passes", "SELECT"),
     grant("event_log", "SELECT"),
@@ -123,6 +128,11 @@ const SCHEDULER: &[Grant] = &[
     grant(
         "publisher_commands",
         "SELECT, INSERT, DELETE, UPDATE (finished_at, report, failure)",
+    ),
+    // What the publisher beside it opens for the web UI.
+    grant(
+        "ticket_requests",
+        "SELECT, DELETE, UPDATE (started_at, opening)",
     ),
     // The scheduler files, cancels and deletes them; the runner beside it does them.
     grant(
@@ -182,14 +192,18 @@ const PULLER: &[Grant] = &[
     grant("event_log", "SELECT (id), INSERT (cloudevent)"),
 ];
 
-/// The publisher does what the scheduler files, and files nothing itself: it reads what an author
-/// run left, and through which connections the workspaces manage their repositories, whose
+/// The publisher does what the scheduler files and opens the tickets the web UI asks for, and files
+/// nothing itself: it reads what an author run left, and through which connections the workspaces manage their repositories, whose
 /// credentials it opens. It can neither attach one nor change a connection.
 const PUBLISHER: &[Grant] = &[
     SCHEMA_VERSION,
     grant(
         "publisher_commands",
         "SELECT, UPDATE (finished_at, report, failure)",
+    ),
+    grant(
+        "ticket_requests",
+        "SELECT, DELETE, UPDATE (started_at, opening)",
     ),
     grant("workspace_repositories", "SELECT"),
     grant("forge_connections", SERVING),

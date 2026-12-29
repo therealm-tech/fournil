@@ -157,7 +157,9 @@ carries: an unknown, expired or revoked token, or one whose account is disabled,
 401. Any other credential there, such as the `Basic` a reverse proxy passes along, is not
 Fournil's: the request is read from its cookie, so the UI keeps working behind such a proxy. A
 token belongs to an account and one workspace it is a member of: it reads that workspace under
-the account's role there at the time of each request, no other workspace, and manages nothing:
+the account's role there at the time of each request, no other workspace. One created with *May create
+tickets* also [opens tickets](/use/api/#open-a-ticket) there, while that role is member or more; the
+others get 403 `token-reads-only`. No token manages anything:
 accounts, workspaces, invitations, resets, links and tokens all take a session. Leaving the
 workspace, or being removed from it, deletes the account's tokens for it. A password change keeps the tokens and a reset deletes them;
 disabling the account refuses them, until it is enabled again. A token is never logged; its id is, at the debug level.

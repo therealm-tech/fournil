@@ -206,7 +206,8 @@ fn issue_at(url: &str, near: &ForgeId) -> Option<TicketId> {
     repo.is_well_formed().then_some(TicketId { repo, issue })
 }
 
-const DEPENDS_ON: &str = "Depends-on:";
+/// What starts the line of an issue body that names the tickets it depends on.
+pub const DEPENDS_ON: &str = "Depends-on:";
 
 /// The entries of the `Depends-on:` lines of an issue body, separated by commas or spaces.
 #[must_use]

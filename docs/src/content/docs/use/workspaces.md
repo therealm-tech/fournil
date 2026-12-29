@@ -117,7 +117,7 @@ A role says what each member does:
 | --- | --- | --- |
 | owner | everything | the workspace, deleting it included, and every member |
 | admin | everything | its settings, members and viewers |
-| member | everything, transcripts and agents' messages included | nothing |
+| member | everything, transcripts and agents' messages included | nothing; opens [tickets](/use/tickets-from-your-agent/), as admins and owners do |
 | viewer | the board, tickets, costs and history, without what agents wrote | nothing |
 
 The last owner can neither leave nor be demoted. An instance admin reads no workspace it is not

@@ -11,6 +11,7 @@ mod listing;
 mod messages;
 mod notifications;
 mod notifier;
+mod opening;
 mod ports;
 mod publishing;
 mod pulling;
@@ -93,13 +94,16 @@ enum Command {
     Messages(messages::Args),
     /// Export the event log to standard output, one CloudEvents document per line
     Events,
-    /// Serve the read-only web UI and its API
+    /// Serve the web UI and its API
     Ui(ui::Args),
     /// Serve the model gateway the run pods reach their model through: one replica, or several on
     /// the same database
     Gateway(gateway::Args),
     /// Serve the broker the runs share facts through: one replica, or several on the same database
     Broker(broker::Args),
+    /// Serve MCP on standard input and output to a person's own agent, which opens tickets through
+    /// the API of a Fournil that runs elsewhere; it reads no configuration file
+    Mcp(mcp::Args),
     /// Write a new key pair, for the model providers' credentials, the model gateway or the runners
     KeyPair(key_pair::Args),
     /// Apply the database migrations as the owner, then give each component its role and
@@ -185,6 +189,7 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn Error>> {
             let base = config.runner.broker().map(|endpoint| endpoint.url.as_str());
             broker::serve(&args, base, &database, ticking::stop_on_signal()).await?;
         }
+        Command::Mcp(args) => mcp::serve(&args).await?,
         Command::KeyPair(args) => key_pair::run(&args)?,
         Command::Migrate => {
             store_postgres::migrate(&config::load(&cli.config_file)?.database).await?;
@@ -337,6 +342,25 @@ mod tests {
             key_pair.private_key_file,
             PathBuf::from("/run/secrets/credentials.pem")
         );
+    }
+
+    #[test]
+    fn parses_the_mcp_subcommand_with_the_address_and_the_token_file() {
+        let args = [
+            "fournil",
+            "mcp",
+            "--url",
+            "https://fournil.acme.example",
+            "--token-file",
+            "/home/ada/.config/fournil/token",
+        ];
+
+        let cli = Cli::try_parse_from(args).unwrap();
+
+        let Command::Mcp(mcp) = cli.command else {
+            panic!("not the mcp subcommand: {:?}", cli.command);
+        };
+        assert_eq!(mcp.url, "https://fournil.acme.example");
     }
 
     #[test]

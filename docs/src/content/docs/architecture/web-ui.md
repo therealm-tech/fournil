@@ -7,7 +7,8 @@ sidebar:
 
 The web UI, which `fournil standalone` serves from its own listener and `fournil ui` serves as a process of its own, shows what Fournil observed and did, per
 workspace, and changes no ticket: every action it offers on the work is a link to the issue or
-the pull request on the forge. What it changes is its own: accounts and workspaces.
+the pull request on the forge. What it changes is its own: accounts and workspaces. Its API opens a
+ticket by asking [the publisher](/architecture/components/#tickets-opened-through-the-api).
 It serves a public JSON API under `/api/v1`, its OpenAPI document at `/openapi.json` and its
 reference at `/docs`, and a React single-page app, embedded in the binary, that reads only that
 API. Its sources are the event log, which it indexes in memory at start-up and then follows as it
@@ -37,7 +38,8 @@ flowchart TB
   db[("PostgreSQL")] -->|"accounts, workspaces, providers, profiles"| api
   spa -->|"JSON, server-sent events"| api
   browser["browser"] --> spa
-  script["script with an API token"] --> api
+  api -->|"tickets to open"| db
+  script["script, or fournil mcp,<br/>with an API token"] --> api
 ```
 
 ## The event log index

@@ -1,3 +1,5 @@
+mod creation;
+
 use aide::axum::ApiRouter;
 use aide::axum::routing::get_with;
 use std::borrow::Cow;
@@ -485,7 +487,8 @@ pub fn routes() -> ApiRouter<AppState> {
                         .summary("List the tickets")
                         .description("The latest to change state first."),
                 )
-            }),
+            })
+            .post_with(creation::create_ticket, creation::describe),
         )
         .api_route(
             "/tickets/{ticketId}",

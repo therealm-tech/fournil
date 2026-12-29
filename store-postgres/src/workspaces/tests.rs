@@ -4,7 +4,7 @@ use jiff::{SignedDuration, Timestamp};
 use sqlx::PgPool;
 
 use super::*;
-use crate::accounts::Accounts;
+use crate::accounts::{Accounts, NewToken};
 use crate::projects::Projects;
 use crate::repositories::Repositories;
 use crate::testing::attach;
@@ -327,10 +327,13 @@ async fn revokes_the_api_tokens_of_a_removed_member(pool: PgPool) {
     accounts
         .create_token(
             lin,
-            acme.id,
-            "ci",
+            &NewToken {
+                workspace_id: acme.id,
+                name: "ci",
+                creates_tickets: false,
+                expires_at: now() + SignedDuration::from_hours(1),
+            },
             &[9; 32],
-            now() + SignedDuration::from_hours(1),
             now(),
         )
         .await

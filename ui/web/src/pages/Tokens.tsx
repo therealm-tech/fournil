@@ -31,11 +31,12 @@ function CreateForm({ workspaces }: { workspaces: WorkspaceResponse[] }) {
     () => (workspaces.find((w) => w.slug === lastWorkspace()) ?? workspaces[0])?.id ?? "",
   );
   const [days, setDays] = useState(DEFAULT_DAYS);
+  const [createsTickets, setCreatesTickets] = useState(false);
   const create = useCreateToken();
   const submit = (event: FormEvent) => {
     event.preventDefault();
     create.mutate(
-      { name, expiresInDays: days, workspaceId: workspace },
+      { name, expiresInDays: days, workspaceId: workspace, createsTickets },
       { onSuccess: () => setName("") },
     );
   };
@@ -90,6 +91,14 @@ function CreateForm({ workspaces }: { workspaces: WorkspaceResponse[] }) {
             onChange={(event) => setDays(Number(event.target.value))}
           />
         </div>
+        <label className="row">
+          <input
+            type="checkbox"
+            checked={createsTickets}
+            onChange={(event) => setCreatesTickets(event.target.checked)}
+          />
+          May create tickets
+        </label>
         <button type="submit" className="button primary" disabled={create.isPending}>
           Create token
         </button>
@@ -116,6 +125,7 @@ function TokenList({ workspaces }: { workspaces: WorkspaceResponse[] }) {
                 <tr>
                   <th scope="col">Name</th>
                   <th scope="col">Workspace</th>
+                  <th scope="col">Creates tickets</th>
                   <th scope="col">Created</th>
                   <th scope="col">Expires</th>
                   <th scope="col">Last used</th>
@@ -129,6 +139,7 @@ function TokenList({ workspaces }: { workspaces: WorkspaceResponse[] }) {
                   <tr key={token.id}>
                     <th scope="row">{token.name}</th>
                     <td>{nameOf(token.workspaceId)}</td>
+                    <td>{token.createsTickets ? "Yes" : "No"}</td>
                     <td>{date(token.createdAt)}</td>
                     <td>{date(token.expiresAt)}</td>
                     <td>{token.lastUsedAt ? date(token.lastUsedAt) : "Never"}</td>

@@ -33,6 +33,7 @@ pub mod snapshots;
 pub mod stuck_alerts;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod ticket_requests;
 mod turns;
 pub mod wakeups;
 pub mod webhooks;
@@ -237,6 +238,11 @@ impl Database {
     #[must_use]
     pub fn commands(&self) -> commands::Commands {
         commands::Commands::new(self.pool.clone())
+    }
+
+    #[must_use]
+    pub fn ticket_requests(&self) -> ticket_requests::TicketRequests {
+        ticket_requests::TicketRequests::new(self.pool.clone())
     }
 
     #[must_use]

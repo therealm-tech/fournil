@@ -19,7 +19,13 @@ whatever the test suite says.
 - **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
   and merges. The mirrors are fetched outside it and reach the agent read-only.
 - **The web UI calls no forge about a ticket.** The puller reads the forges and keeps what
-  they said in the database, where the UI's role may only read it.
+  they said in the database, where the UI's role may only read it. It asks the publisher
+  to open an issue, and can ask it for nothing else.
+- **A ticket opened through the API starts nothing.** Its issue has no `fournil::*` label, and its text
+  can set none: a line GitLab would run as a quick action is refused. A maintainer sets
+  `fournil::ready` on the forge.
+- **A ticket opened through the API goes to and waits for what its workspace holds alone**: a repository it manages, and
+  dependencies in the projects of that repository, which the web UI checks, written on the `Depends-on:` line by Fournil alone.
 - **Only a workspace's owners and admins set what its agents read**, among what the workspace's own
   forge connections reach. A context declared in a repository is refused.
 - **What a repository holds never leads the publisher out of its clone**: each clone has a directory no
@@ -63,7 +69,7 @@ whatever the test suite says.
 - **A workspace is held by one puller at a time**, and the snapshot and the ticket records of a
   puller that no longer holds it are dropped.
 - **The publisher decides nothing.** Its role can neither file a command nor start a run: it does what
-  the scheduler asked, one command at a time per ticket.
+  the scheduler asked, one command at a time per ticket, and opens the tickets the web UI asks for.
 - **Auto-merge follows the approval.** Fournil enables it on the approved commit alone, which the
   forge checks, and turns it off before it pushes to the pull request, before it moves a ticket
   out of `merging`, and while a maintainer's change request waits for the budget. A forge that refuses

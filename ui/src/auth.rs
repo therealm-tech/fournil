@@ -280,6 +280,7 @@ pub struct Auth {
     providers: Providers,
     limiter: limiter::Limiter,
     checks: limiter::ProviderChecks,
+    creations: limiter::TicketCreations,
     config: AuthConfig,
     hasher: Hasher,
     /// Bounds the Argon2 work under way, each taking its own memory: a flood of logins then
@@ -328,6 +329,7 @@ impl Auth {
             keys,
             limiter: limiter::Limiter::new(accounts.limits()),
             checks: limiter::ProviderChecks::new(accounts.limits()),
+            creations: limiter::TicketCreations::new(accounts.limits()),
             accounts,
             providers: Providers::new(&config.login_providers, settings.https_only)?,
             config: config.clone(),
@@ -352,6 +354,11 @@ impl Auth {
     #[must_use]
     pub fn checks(&self) -> &limiter::ProviderChecks {
         &self.checks
+    }
+
+    #[must_use]
+    pub fn creations(&self) -> &limiter::TicketCreations {
+        &self.creations
     }
 
     #[must_use]
@@ -546,6 +553,7 @@ impl Auth {
                 session: None,
                 until: bearer.expires_at.min(now + RECHECK),
                 workspace: Some(bearer.workspace_id),
+                creates_tickets: bearer.creates_tickets,
             }));
         }
         let sessions = cookie::values(headers, self.site.session_scope().name)
@@ -570,6 +578,7 @@ impl Auth {
                 }),
                 until: until.min(now + RECHECK),
                 workspace: None,
+                creates_tickets: true,
             }));
         }
         Ok(None)

@@ -142,6 +142,7 @@ async fn lets_the_roles_apart_from_the_scheduler_reach_no_other_table(pool: PgPo
                 "publisher_commands",
                 "run_bundles",
                 "run_manifests",
+                "ticket_requests",
                 "workspace_repositories",
             ],
         ),

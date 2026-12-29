@@ -22,6 +22,8 @@ pub use stream::PiReader;
 /// pi's own calls to pi.dev, its version check and model catalogue refresh: a run prices its
 /// messages with the catalogue of the pinned pi.
 const OFFLINE: &str = "PI_OFFLINE";
+/// pi keeps the compiled code of its modules under `/tmp`, where its agent's file tools write.
+const NO_COMPILE_CACHE: &str = "NODE_DISABLE_COMPILE_CACHE";
 /// The MCP servers of the run, in its agent directory: the broker, or none.
 const MCP_CONFIG: &str = "mcp.json";
 /// The name the broker's MCP server goes by, which prefixes its tools.
@@ -307,7 +309,9 @@ impl Engine for Pi {
         Invocation {
             program: self.program.clone(),
             args,
-            env: vec![(OFFLINE.to_owned(), "1".to_owned())],
+            env: [OFFLINE, NO_COMPILE_CACHE]
+                .map(|name| (name.to_owned(), "1".to_owned()))
+                .into(),
             secret_env,
             stdin: Some(prompt::message(spec, &dirs.mirrors)),
             files: Self::files(&spec.model, broker, dirs.shell.as_deref()),

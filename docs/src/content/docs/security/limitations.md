@@ -217,8 +217,8 @@ pages it concerns explain the design it follows from.
 - **A command can end or replace the server that runs its run's commands**, and make up what the next ones
   print. It fools the agent of its own run alone.
 - **Under the Kubernetes runner, a command out of memory ends the tools container**, on a cluster that kills a
-  container whole. The agent's next commands fail with status 125, and what it committed is lost: the run
-  ends as crashed, and counts as an attempt.
+  container whole. The agent's next commands fail with status 125 while its run goes on and
+  spends its budget, and what it committed is lost: the run ends as crashed, and counts as an attempt.
 - **A message reaches an agent when it reads.** The unread messages come with each start and
   resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
   with `done`; nothing interrupts it mid-run.

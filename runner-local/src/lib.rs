@@ -170,8 +170,7 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| PortError::Other(e.into()))
 }
 
-/// Writes the files an engine asks for into its state, over any the seed brought.
-/// Writes the engine's `files`, read-only: under a runner whose containers keep the agent's
+/// Writes the files an engine asks for into its state, read-only: under a runner whose containers keep the agent's
 /// commands apart, its file tools could otherwise change what the engine reads of them.
 async fn write_files(engine_state: &Path, files: &[(PathBuf, String)]) -> PortResult<()> {
     let written = async {

@@ -211,7 +211,10 @@ fn resumes_a_session_at_the_thinking_level_its_model_name_sets() {
 fn keeps_pi_from_calling_home() {
     let invocation = author();
 
-    assert_eq!(invocation.env, [("PI_OFFLINE".to_owned(), "1".to_owned())]);
+    assert_eq!(
+        invocation.env,
+        ["PI_OFFLINE", "NODE_DISABLE_COMPILE_CACHE"].map(|name| (name.to_owned(), "1".to_owned()))
+    );
 }
 
 #[test]

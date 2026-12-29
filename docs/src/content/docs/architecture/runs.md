@@ -124,7 +124,9 @@ directories above it, never from those below: in each, the first of `AGENTS.over
 `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD`. The default
 [sensitive paths](/reference/configuration/#sensitive_paths) hold all five at any depth, since an
 agent can read one of a subdirectory with its tools.
-`PI_OFFLINE` keeps pi from calling pi.dev. The message goes on standard input; the role's instructions go through
+
+`PI_OFFLINE` keeps pi from calling pi.dev, and
+`NODE_DISABLE_COMPILE_CACHE` from loading code from a directory its agent writes in. The message goes on standard input; the role's instructions go through
 `--append-system-prompt`, and end with the JSON schema of the role's outcome. pi has no
 schema-constrained output: the agent ends with a last message holding its outcome as a JSON object
 in a `json` fence, which the engine reads back into the domain's outcome types and refuses when it

@@ -288,8 +288,11 @@ pages it concerns explain the design it follows from.
   of files against full lists of globs, a person merges it.
 - **Fournil never takes a pull request out of GitHub's merge queue**: turning auto-merge off acts on
   one still waiting to enter it.
-- **Anyone who can request changes on a pull request keeps it from merging on its own**: a person
-  merges it, even once the request is dismissed on the forge.
+- **Anyone who can request changes on a pull request keeps it from merging on its own** once
+  Fournil sees the request, unless the forge merges first. When the request still stands at the approval,
+  or comes after it, a person merges, even once it is dismissed on the forge.
+- **A comment posted in the last five minutes of a run can pass for its question**, once edited into a
+  copy of it: what a maintainer wrote between the two then counts as an answer.
 - **A bot with a role on a GitLab project counts by that role**, as an account of a person does, and so
   does a GitHub machine user. One that copies an outsider's words into a comment passes them to the
   agent that asked a question.

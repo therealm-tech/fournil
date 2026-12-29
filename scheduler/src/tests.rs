@@ -1740,6 +1740,20 @@ mod waiting_user {
     }
 
     #[tokio::test]
+    async fn takes_nothing_for_an_answer_when_a_comment_made_during_the_run_is_edited_into_it() {
+        let during = comment(3, account("grace", Access::Triage), 3, "Looking tonight.");
+        let mut asker = asked_by(Role::Author);
+        asker.ended_at = Some(at(9));
+        let world = World::new()
+            .with(waiting(vec![asks(2, 2), during]))
+            .runs([asker]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.started.len(), 0);
+    }
+
+    #[tokio::test]
     async fn keeps_an_answer_posted_before_a_copy_of_the_question() {
         let reply = comment(2, account("grace", Access::Triage), 20, "In euros.");
         let world = World::new()

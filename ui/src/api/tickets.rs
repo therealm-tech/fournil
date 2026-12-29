@@ -146,7 +146,7 @@ pub enum AttentionReason {
     Questions,
     /// `needs-human`: fournil gave up; a person sets `ready` again.
     Stopped,
-    /// `awaiting-merge`: every gate passed but auto-merge is off; a person merges.
+    /// `awaiting-merge`: approved, but fournil does not merge it; a person does.
     ToMerge,
     /// `blocked` for longer than `timing.stuck_after`: a person moves what it waits on.
     Stuck,

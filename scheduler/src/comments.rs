@@ -6,6 +6,10 @@ use std::fmt::Write as _;
 use domain::run::{Manifest, RunId};
 use domain::ticket::{COMMENT_MARKER as MARKER, Comment};
 
+/// How far behind fournil's clock the forge's may be: a question dated before the run's end would
+/// never be found, and be asked again at each pass.
+const CLOCK_DRIFT: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+
 fn question_marker(run: &RunId) -> String {
     format!("{MARKER}question run={run} -->")
 }
@@ -46,14 +50,18 @@ pub fn is_fournils(comment: &Comment) -> bool {
 }
 
 /// The comment that asked the questions of `run`. The first one wins: a copy posted later
-/// cannot move the point after which replies count. Nor can one edited into a comment older than
-/// the run, which would turn what maintainers wrote before the question into answers.
+/// cannot move the point after which replies count. Nor can one edited into a comment from before
+/// the run ended, which would turn what maintainers wrote before the question into answers.
 #[must_use]
 pub fn find_question<'a>(comments: &'a [Comment], run: &Manifest) -> Option<&'a Comment> {
     let marker = question_marker(&run.run);
+    let asked_from = run
+        .ended_at
+        .map_or(run.started_at, |ended| ended - CLOCK_DRIFT)
+        .max(run.started_at);
     comments
         .iter()
-        .filter(|c| c.created_at >= run.started_at && c.body.contains(&marker))
+        .filter(|c| c.created_at >= asked_from && c.body.contains(&marker))
         .min_by_key(|c| c.created_at)
 }
 

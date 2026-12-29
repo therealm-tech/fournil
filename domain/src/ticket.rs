@@ -211,6 +211,30 @@ impl ProfileLabel {
     }
 }
 
+/// A change of an issue's title or body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edit {
+    /// `None` when the forge no longer knows the account.
+    pub by: Option<Account>,
+    pub at: jiff::Timestamp,
+}
+
+impl Edit {
+    /// The first of `edits` from `ready_at` on that no maintainer made. One of the same second
+    /// counts: the forges date to the second, and which came first is unknown.
+    #[must_use]
+    pub fn first_untrusted(
+        edits: impl IntoIterator<Item = Self>,
+        ready_at: jiff::Timestamp,
+    ) -> Option<Self> {
+        edits
+            .into_iter()
+            .filter(|edit| edit.at >= ready_at)
+            .filter(|edit| !edit.by.as_ref().is_some_and(|a| a.access.is_maintainer()))
+            .min_by_key(|edit| edit.at)
+    }
+}
+
 /// An open issue carrying a `fournil::*` label, as the forge reports it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
@@ -224,6 +248,10 @@ pub struct Issue {
     pub ready_by: Option<Account>,
     /// When `fournil::ready` was last applied: runs before it belong to an earlier start.
     pub ready_at: Option<jiff::Timestamp>,
+    /// The first change made to the title or the body since `ready_at` by someone below
+    /// maintainer: what a maintainer read when setting `ready` is no longer what an agent reads.
+    #[serde(default)]
+    pub edited: Option<Edit>,
     /// When the label of `state` was last applied; `None` when the forge does not show it.
     #[serde(default)]
     pub state_since: Option<jiff::Timestamp>,

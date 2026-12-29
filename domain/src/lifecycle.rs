@@ -104,19 +104,22 @@ pub enum Trigger {
     ModelUnavailable,
     /// The run's model has no price, and it runs under a budget.
     ModelUnpriced,
+    /// Someone below maintainer changed the issue's title or body after `ready`.
+    IssueEdited,
 }
 
 impl Trigger {
-    /// Whether the trigger is the workspace's settings keeping a run from starting, which
-    /// sends a ticket to `needs-human` from any state a run starts in.
+    /// Whether the trigger sends a ticket to `needs-human` from any other state: the workspace's
+    /// settings keep a run from starting, or its issue is not the one a maintainer read.
     #[must_use]
-    pub fn is_settings_problem(self) -> bool {
+    pub fn stops_from_any_state(self) -> bool {
         matches!(
             self,
             Self::ProfileLabelsConflict
                 | Self::UnknownProfile
                 | Self::ModelUnavailable
                 | Self::ModelUnpriced
+                | Self::IssueEdited
         )
     }
 }
@@ -209,7 +212,7 @@ pub fn next(state: TicketState, trigger: Trigger) -> Result<Next, InvalidTransit
             },
         ) => back_to_author(allowance),
 
-        (state, trigger) if trigger.is_settings_problem() && state != S::NeedsHuman => {
+        (state, trigger) if trigger.stops_from_any_state() && state != S::NeedsHuman => {
             Next::To(S::NeedsHuman)
         }
 
@@ -233,7 +236,7 @@ mod tests {
     use TicketState as S;
     use Trigger as T;
 
-    const ALL_TRIGGERS: [Trigger; 38] = [
+    const ALL_TRIGGERS: [Trigger; 39] = [
         T::MarkedReady,
         T::Unlabelled,
         T::IssueClosed,
@@ -284,6 +287,7 @@ mod tests {
         T::UnknownProfile,
         T::ModelUnavailable,
         T::ModelUnpriced,
+        T::IssueEdited,
     ];
 
     /// Every arrow of the state diagram in `docs/…/workflow/ticket-lifecycle.md`, with an
@@ -501,18 +505,21 @@ mod tests {
 
         let accepted = pairs
             .filter(|(state, trigger)| next(*state, *trigger).is_ok())
-            .filter(|(_, trigger)| !person_trigger(*trigger) && !trigger.is_settings_problem())
+            .filter(|(_, trigger)| !person_trigger(*trigger) && !trigger.stops_from_any_state())
             .count();
 
         assert_eq!(accepted, ARROWS.len());
     }
 
     #[test]
-    fn a_workspace_that_cannot_run_the_ticket_sends_it_to_a_person_from_any_working_state() {
+    fn a_ticket_that_cannot_run_or_was_edited_goes_to_a_person_from_any_working_state() {
         let working = TicketState::ALL.into_iter().filter(|s| *s != S::NeedsHuman);
 
         for state in working {
-            for trigger in ALL_TRIGGERS.into_iter().filter(|t| t.is_settings_problem()) {
+            for trigger in ALL_TRIGGERS
+                .into_iter()
+                .filter(|t| t.stops_from_any_state())
+            {
                 let next = next(state, trigger);
 
                 assert_eq!(next, Ok(Next::To(S::NeedsHuman)), "{state} on {trigger:?}");

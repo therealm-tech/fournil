@@ -402,7 +402,19 @@ impl Api {
             .post(&url)
             .json(&GraphQlRequest { query, variables });
         let response = self.execute(owner, request, &url).await?;
-        decode(&response.bytes().await.map_err(transient)?, &url)
+        let headers = response.headers().clone();
+        let answer: GraphQlResponse<T> = decode(&response.bytes().await.map_err(transient)?, &url)?;
+        // The one rate limit GitHub reports with a 200.
+        if answer
+            .errors
+            .iter()
+            .any(|e| e.kind.as_deref() == Some("RATE_LIMITED"))
+        {
+            return Err(PortError::RateLimited {
+                retry_after: retry_after(&headers, Timestamp::now()),
+            });
+        }
+        Ok(answer)
     }
 }
 
@@ -438,6 +450,18 @@ pub(crate) fn rate_limited(status: StatusCode, headers: &HeaderMap) -> bool {
         || (status == StatusCode::FORBIDDEN && (headers.contains_key("retry-after") || spent()))
 }
 
+fn retry_after(headers: &HeaderMap, now: Timestamp) -> Option<Duration> {
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<i64>().ok())
+    };
+    header("retry-after")
+        .or_else(|| header("x-ratelimit-reset").map(|reset| reset - now.as_second()))
+        .map(|secs| Duration::from_secs(secs.max(0).unsigned_abs()))
+}
+
 /// Sorts a GitHub error answer by what the caller can do about it.
 fn status_error(
     status: StatusCode,
@@ -446,17 +470,10 @@ fn status_error(
     message: String,
     now: Timestamp,
 ) -> PortError {
-    let header = |name: &str| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<i64>().ok())
-    };
     if rate_limited(status, headers) {
-        let retry_after = header("retry-after")
-            .or_else(|| header("x-ratelimit-reset").map(|reset| reset - now.as_second()))
-            .map(|secs| Duration::from_secs(secs.max(0).unsigned_abs()));
-        return PortError::RateLimited { retry_after };
+        return PortError::RateLimited {
+            retry_after: retry_after(headers, now),
+        };
     }
     match status {
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {

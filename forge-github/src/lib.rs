@@ -150,7 +150,10 @@ impl GithubForge {
         user: &User,
         known: &mut HashMap<String, Access>,
     ) -> PortResult<Account> {
-        let access = if let Some(access) = known.get(&user.login) {
+        // Before what is known by login: a bot's may be a person's too.
+        let access = if user.is_bot() {
+            Access::None
+        } else if let Some(access) = known.get(&user.login) {
             *access
         } else {
             let access = self.access(at, user).await?;
@@ -164,9 +167,6 @@ impl GithubForge {
     }
 
     async fn access(&self, at: &Location, user: &User) -> PortResult<Access> {
-        if user.is_bot() {
-            return Ok(Access::None);
-        }
         let path = format!(
             "{}/collaborators/{}/permission",
             at.base,

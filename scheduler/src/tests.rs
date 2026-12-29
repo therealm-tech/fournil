@@ -33,8 +33,8 @@ use domain::run::{
 };
 use domain::secret::Secret;
 use domain::ticket::{
-    Access, Account, Comment, DependencyStatus, Issue, IssueNumber, ProfileLabel, TicketDraft,
-    TicketId, TicketState,
+    Access, Account, Comment, DependencyStatus, Edit, Issue, IssueNumber, ProfileLabel,
+    TicketDraft, TicketId, TicketState,
 };
 use domain::workspace::{Defaults, Directory, Managed, ModelChoice, Profile, Stay, Workspace};
 use uuid::Uuid;
@@ -356,6 +356,7 @@ fn observed(issue: u64, state: TicketState) -> TicketObservation {
             state_since: Some(ready_at()),
             depends_on: vec![],
             unresolved_depends_on: vec![],
+            edited: None,
             profile_labels: vec![],
             labels: vec![],
         },
@@ -1188,6 +1189,86 @@ mod trust {
 
         assert_eq!(calls.labels, []);
         assert_eq!(calls.started.len(), 0);
+    }
+}
+
+mod edited_issue {
+    use super::*;
+
+    fn edited(state: TicketState) -> TicketObservation {
+        let mut observation = observed(1, state);
+        observation.issue.edited = Some(Edit {
+            by: Some(account("mallory", Access::Read)),
+            at: at(5),
+        });
+        observation
+    }
+
+    #[tokio::test]
+    async fn starts_nothing_on_a_text_no_maintainer_read() {
+        let world = World::new().with(edited(TicketState::Ready));
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+        assert_eq!(calls.started.len(), 0);
+        assert!(calls.comments[0].1.contains("mallory edited the issue"));
+    }
+
+    #[tokio::test]
+    async fn stops_the_run_going() {
+        let world = World::new()
+            .with(edited(TicketState::Running))
+            .runs([run("a1", Role::Author, 1, None)])
+            .alive("a1");
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.cancelled, [RunId("a1".into())]);
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
+    #[tokio::test]
+    async fn turns_auto_merge_off() {
+        let ticket = with_pull_request(edited(TicketState::Merging), pull_request(CiStatus::Green));
+        let world = World::new()
+            .with(ticket)
+            .runs([done_run("a1", 1), reviewed("r1", 10, Verdict::Approve)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.auto_merge_off, [0]);
+        assert_eq!(calls.label(), Some(TicketState::NeedsHuman));
+    }
+
+    #[tokio::test]
+    async fn accuses_nobody_of_an_edit_the_forge_does_not_attribute() {
+        let mut unknown = edited(TicketState::Ready);
+        unknown.issue.edited.as_mut().unwrap().by = None;
+        let world = World::new().with(unknown);
+
+        let calls = world.tick().await;
+
+        assert!(calls.comments[0].1.contains("may have been edited"));
+    }
+
+    #[tokio::test]
+    async fn still_closes_the_issue_of_a_merged_pull_request() {
+        let merged = PullRequest {
+            state: PullRequestState::Merged,
+            ..pull_request(CiStatus::Green)
+        };
+        let world = World::new()
+            .with(with_pull_request(
+                edited(TicketState::AwaitingMerge),
+                merged,
+            ))
+            .runs([done_run("a1", 1), reviewed("r1", 10, Verdict::Approve)]);
+
+        let calls = world.tick().await;
+
+        assert_eq!(calls.closed, [ticket(1)]);
+        assert_eq!(calls.labels, []);
     }
 }
 

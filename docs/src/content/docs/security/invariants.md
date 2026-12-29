@@ -14,7 +14,8 @@ whatever the test suite says.
   allowlist of authors.
 - **Past `ready`, only accounts with triage or write access direct an agent**: a reply to its questions
   or a change request on its pull request starts a run, and is given to it, from them alone, never from
-  the issue's author without that access. What an agent reads by itself on the internet is not covered.
+  the issue's author without that access. An issue such an account edits after `ready` stops its ticket
+  until a maintainer sets `ready` again. What an agent reads by itself on the internet is not covered.
 - **No forge credential enters the sandbox**, and only the publisher pushes, opens pull requests
   and merges. The mirrors are fetched outside it and reach the agent read-only.
 - **The web UI calls no forge about a ticket.** The puller reads the forges and keeps what

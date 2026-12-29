@@ -65,7 +65,8 @@ stateDiagram-v2
   awaitingMerge --> [*] : a person merges
   needsHuman --> ready : a maintainer labels it ready again
   note left of needsHuman
-    from any other state: conflicting or unknown profile labels,
+    from any other state: an issue edited after ready,
+    conflicting or unknown profile labels,
     a model that cannot be opened, or a budget on a model with no price
   end note
 ```
@@ -80,6 +81,10 @@ The person stays in control through the labels:
 - **What the workspace cannot run sends the ticket to `needs-human` from any other state**: two
   profile labels a maintainer applied, one naming no profile, a model whose credential cannot be
   opened, or a budget on a model that has no price.
+- **Editing the issue after `ready` sends the ticket to `needs-human` from any other state**, and
+  stops its run, when anyone below triage access, or a GitHub bot, changes the title or the body: agents read both
+  again at each step, and a maintainer agreed to another text. A maintainer reads the issue again and
+  sets `ready`. Their own edits stop nothing. Neither does an edit once the pull request is merged.
 
 A maintainer's change request on the pull request sends the ticket back to `running` from `ci`,
 `review`, `merging` or `awaiting-merge`, like the reviewer's. It stops a review under way,

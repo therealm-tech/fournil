@@ -144,6 +144,7 @@ const STOPPED: Record<string, string> = {
   unknown_profile: "Unknown profile",
   model_unavailable: "Model unavailable",
   model_unpriced: "Model without a price",
+  issue_edited: "Issue edited after ready",
   dependency_unsatisfiable: "Impossible dependency",
   budget_spent: "Budget spent",
   spec_check_failed: "Spec check failed",

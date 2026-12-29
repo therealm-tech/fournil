@@ -311,6 +311,7 @@ fn trigger_name(trigger: Trigger) -> &'static str {
         Trigger::UnknownProfile => "unknown_profile",
         Trigger::ModelUnavailable => "model_unavailable",
         Trigger::ModelUnpriced => "model_unpriced",
+        Trigger::IssueEdited => "issue_edited",
     }
 }
 

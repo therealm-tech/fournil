@@ -32,7 +32,8 @@ const CHANGED: &str = "fournil_runs";
 /// How often a runner shows it still follows its runs.
 pub const BEAT: Duration = Duration::from_secs(5);
 
-/// How long a runner may be silent on a run before the run is ended without it.
+/// How long a runner may be silent on a run before the run is ended without it, and before the
+/// gateway refuses its calls.
 pub const PATIENCE: Duration = Duration::from_secs(30);
 
 /// How long a run may wait for a runner before it looks like none can claim it.

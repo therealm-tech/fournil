@@ -10,7 +10,8 @@ use domain::run::{Model, ModelAccess, Prices, RunId, RunModel, Usd};
 use domain::secret::Secret;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use store_postgres::testing::as_component;
+use store_postgres::runs::PATIENCE;
+use store_postgres::testing::{as_component, follow};
 use tokio::task::JoinHandle;
 use wiremock::matchers::{body_partial_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -133,8 +134,13 @@ async fn answers_anthropic_after(provider: &MockServer, delay: Duration) {
 
 impl Served {
     async fn open(&self, run: &str, model: &RunModel, budget: Option<Usd>) -> GatewayAccess {
-        let opening = opening(run, model, budget);
-        self.leases.open(&opening).await.unwrap()
+        self.open_followed(&opening(run, model, budget)).await
+    }
+
+    /// Opens the lease of a run that a runner follows.
+    async fn open_followed(&self, opening: &Opening) -> GatewayAccess {
+        follow(&self.pool, &opening.run.0, Duration::ZERO).await;
+        self.leases.open(opening).await.unwrap()
     }
 
     async fn call(&self, access: &GatewayAccess, body: &Value) -> reqwest::Response {
@@ -739,6 +745,7 @@ async fn charges_what_a_call_reserved_when_the_provider_hangs_up_on_it(pool: PgP
     let provider = hanging_up().await;
     let url = replica(&pool, &provider, Upkeep::default()).await;
     let leases = leases(&pool, &url).await;
+    follow(&pool, "r1", Duration::ZERO).await;
     let access = leases
         .open(&opening("r1", &api_key(), Some(Usd(1.0))))
         .await
@@ -845,7 +852,7 @@ async fn runs_sharing_a_day_let_in_together_only_the_calls_it_covers(pool: PgPoo
             day: Some(day),
             ..opening(run, &api_key(), None)
         };
-        let access = served.leases.open(&opening).await.unwrap();
+        let access = served.open_followed(&opening).await;
         accesses.extend([access.clone(), access.clone(), access]);
     }
 
@@ -935,6 +942,35 @@ async fn every_replica_refuses_the_token_of_a_run_being_closed(pool: PgPool) {
 
     assert_eq!(statuses, [401, 401]);
     assert_eq!(closing.await.unwrap().unwrap().usage.tokens, Tokens(1500));
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn every_replica_refuses_the_token_of_a_run_nobody_follows(pool: PgPool) {
+    let served = served(&pool).await;
+    answers_anthropic(&served.provider).await;
+    let second = served.second(Upkeep::default()).await;
+    let first = served.open("r1", &api_key(), None).await;
+    let second = through(&second, &first);
+    let accesses = [first, second];
+    served.at_once(&accesses).await;
+    follow(&pool, "r1", PATIENCE + Duration::from_secs(1)).await;
+
+    let statuses = served.at_once(&accesses).await;
+
+    assert_eq!(statuses, [401, 401]);
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn a_replica_that_starts_serves_a_run_still_followed(pool: PgPool) {
+    let served = served(&pool).await;
+    answers_anthropic(&served.provider).await;
+    let access = served.open("r1", &api_key(), None).await;
+    follow(&pool, "r1", PATIENCE / 2).await;
+    let restarted = served.second(Upkeep::default()).await;
+
+    let statuses = served.at_once(&[through(&restarted, &access)]).await;
+
+    assert_eq!(statuses, [200]);
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -1046,6 +1082,7 @@ async fn lets_a_run_it_serves_call_while_unknown_tokens_take_every_lookup(pool: 
     let gateway = Gateway::new(&store, key()).unwrap();
     let leases = leases(&pool, "http://gateway").await;
     let access = leases.open(&opening("r1", &api_key(), None)).await.unwrap();
+    follow(&pool, "r1", Duration::ZERO).await;
     gateway
         .call(access.token.expose())
         .await

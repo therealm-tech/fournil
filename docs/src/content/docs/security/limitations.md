@@ -62,8 +62,8 @@ pages it concerns explain the design it follows from.
   directory of its state directory.
 - **A dead runner's run may go on for a while.** Its pod or container is removed by the next sweep of
   another runner, up to a minute and a half after the death, and its session may be resumed in the
-  meantime: the first one can still call its model, within its budget, until its lease is closed, but no
-  runner reads its outcome. With no other runner, it goes on until one starts, or until the
+  meantime: the first one can still call its model, within its budget, for up to 30 seconds after its
+  runner last renewed it, but no runner reads its outcome. With no other runner, it goes on until one starts, or until the
   `deadline` of its pod or container.
 - **A run cut off can write after its workspace is deleted.** What a runner that lost the database writes
   of its runs once it reaches it again can outlive the purge. It can also still write the manifest and the
@@ -267,8 +267,10 @@ pages it concerns explain the design it follows from.
   database role open those of the leases, and change their counts. The key also opens the leases a
   copy of the database holds. The remedy is a new key pair for the gateway and a new credential for
   every provider whose runs it served.
-- **A lease outlives a Fournil that died** until the next one starts, whose first pass deletes it: its
-  token goes on working until then, within its budget if it has one.
+- **A run's token outlives its runner by up to 30 seconds**: when Fournil dies, every replica of the
+  model gateway lets the run's calls in until then, within its budget if it has one, and finishes those
+  it let in. The lease itself, with its sealed credential, stays until the first pass of the next
+  Fournil, which records what the run used and deletes it.
 - **A run can be held back by those sharing its day**: a call the others' reservations leave no room
   for is refused with a 429, and a run whose engine gives up trying again ends as crashed, which
   counts as an attempt.

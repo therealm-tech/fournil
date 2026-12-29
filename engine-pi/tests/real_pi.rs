@@ -8,6 +8,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use domain::budget::{Tokens, Usage};
 use domain::outcome::{Outcome, Role, Verdict};
@@ -23,10 +24,12 @@ use domain::secret::Secret;
 use domain::ticket::{IssueNumber, TicketId};
 use engine_pi::{Pi, PiReader};
 use gateway::{Gateway, RunLeases, RunMeter, Upkeep};
-use sqlx::ConnectOptions as _;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{ConnectOptions as _, PgPool};
 use store_postgres::credentials::OpeningKey;
 use store_postgres::leases::Leases;
+use store_postgres::runs::BEAT;
+use store_postgres::testing::follow;
 
 /// What a branch plants in every place pi reads instructions from.
 const PLANTED: &[(&str, &str)] = &[
@@ -66,6 +69,7 @@ fn pi() -> Pi {
 struct Served {
     leases: RunLeases,
     meter: RunMeter,
+    pool: PgPool,
     runtime: tokio::runtime::Runtime,
     database: String,
 }
@@ -94,7 +98,7 @@ fn served_with(anthropic: &str) -> Served {
         .build()
         .unwrap();
     let name = format!("fournil_pi_{}", uuid::Uuid::now_v7().simple());
-    let (leases, meter) = runtime.block_on(async {
+    let (leases, meter, pool) = runtime.block_on(async {
         administer(format!("CREATE DATABASE {name}")).await;
         let pool = PgPoolOptions::new()
             .max_connections(4)
@@ -102,7 +106,7 @@ fn served_with(anthropic: &str) -> Served {
             .await
             .unwrap();
         store_postgres::MIGRATOR.run(&pool).await.unwrap();
-        let store = Leases::new(pool);
+        let store = Leases::new(pool.clone());
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
             .await
             .unwrap();
@@ -117,11 +121,12 @@ fn served_with(anthropic: &str) -> Served {
             gateway,
             std::future::pending(),
         ));
-        (leases, RunMeter::new(&store))
+        (leases, RunMeter::new(&store), pool)
     });
     Served {
         leases,
         meter,
+        pool,
         runtime,
         database: name,
     }
@@ -146,8 +151,21 @@ struct Planned {
 }
 
 impl Served {
+    /// Shows again and again that `run` is followed, as a runner does.
+    fn hold(&self, run: &RunId) {
+        let (pool, run) = (self.pool.clone(), run.0.clone());
+        self.runtime.block_on(follow(&pool, &run, Duration::ZERO));
+        self.runtime.spawn(async move {
+            loop {
+                tokio::time::sleep(BEAT).await;
+                follow(&pool, &run, Duration::ZERO).await;
+            }
+        });
+    }
+
     /// The run's spec, once it reaches its model through the gateway.
     fn open(&self, planned: &Planned) -> RunSpec {
+        self.hold(&planned.spec.run);
         let opening = Opening {
             run: planned.spec.run.clone(),
             model: planned.model.clone(),

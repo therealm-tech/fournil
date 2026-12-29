@@ -382,7 +382,8 @@ credentials, and appends to the event log. The puller's role shares the workspac
 forges said, reads the same attached repositories and sealed forge credentials, and appends to the event log.
 Neither reads a model credential. The runner's role claims the runs and files none, closes their leases
 without reading the credential one holds, writes the artifact store, and reads which repositories are
-attached. The broker's role reaches no table but the schema's version: its
+attached. The gateway's role reads the leases, writes their counts, and sees of the runs, through the
+`gateway_runs` view, only which a runner follows. The broker's role reaches no table but the schema's version: its
 `broker_` views show it the runs in flight, the messages of their projects and what their tickets read,
 and append what these runs post and read:
 
@@ -428,6 +429,7 @@ and append what these runs post and read:
 | `gateway_leases` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls) | | | SELECT (run_id, budget_usd, budget_id, budget_day, used_tokens, used_usd, reserved_tokens, reserved_usd, calls, closed_at), UPDATE (used_tokens, used_usd, reserved_tokens, reserved_usd, calls, closed_at), DELETE | |
 | `gateway_calls` | | SELECT, DELETE | SELECT, INSERT, UPDATE, DELETE | | | SELECT, DELETE | |
 | `gateway_days` | | SELECT, INSERT, UPDATE, DELETE | SELECT, UPDATE (spent_usd, reserved_usd) | | | SELECT, UPDATE (spent_usd, reserved_usd) | |
+| `gateway_runs` | | | SELECT | | | | |
 | `broker_access` | | SELECT, INSERT, DELETE, UPDATE (handed_ids) | | | | | |
 | `live_messages` | | SELECT | | | | | |
 | `broker_grants` | | SELECT | | | | | SELECT |

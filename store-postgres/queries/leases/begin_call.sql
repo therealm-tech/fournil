@@ -1,6 +1,13 @@
 WITH lease AS (
     UPDATE gateway_leases SET calls = calls + 1
-    WHERE token_digest = $1 AND closed_at IS NULL AND calls < $5
+    WHERE
+        token_digest = $1
+        AND closed_at IS NULL
+        AND calls < $5
+        AND run_id IN (
+            SELECT gateway_runs.run_id FROM gateway_runs
+            WHERE gateway_runs.silence <= make_interval(secs => $6)
+        )
     RETURNING *
 ),
 

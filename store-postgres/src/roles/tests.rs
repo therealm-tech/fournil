@@ -116,6 +116,7 @@ async fn lets_the_roles_apart_from_the_scheduler_reach_no_other_table(pool: PgPo
                 "gateway_calls",
                 "gateway_days",
                 "gateway_leases",
+                "gateway_runs",
             ],
         ),
         (

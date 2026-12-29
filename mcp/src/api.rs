@@ -50,6 +50,8 @@ pub enum ApiError {
 
 #[derive(Debug, Deserialize)]
 struct Problem {
+    #[serde(rename = "type")]
+    kind: String,
     title: String,
     detail: Option<String>,
 }
@@ -223,7 +225,8 @@ impl Api {
                     ApiError::Lost
                 }
             })?;
-        let failed = answer.status().is_server_error();
+        let status = answer.status();
+        let failed = status.is_server_error() || status == reqwest::StatusCode::REQUEST_TIMEOUT;
         match answered(answer).await {
             // A proxy in front may have given up on an answer that was coming.
             Err(ApiError::Unreadable) => Err(ApiError::Lost),
@@ -239,7 +242,9 @@ async fn answered<T: DeserializeOwned>(answer: reqwest::Response) -> Result<T, A
     if status.is_success() {
         return answer.json().await.map_err(|_| ApiError::Unreadable);
     }
-    let Ok(problem) = answer.json::<Problem>().await else {
+    // Fournil's types are bare words, a gateway's are `about:blank` or a URL.
+    let problem = answer.json::<Problem>().await.ok();
+    let Some(problem) = problem.filter(|p| !p.kind.contains(':')) else {
         return Err(ApiError::Unexplained(status));
     };
     tracing::debug!(%status, title = problem.title, "the API refused a call");

@@ -339,7 +339,7 @@ pages it concerns explain the design it follows from.
 - **An issue can hold text its page does not show**, such as an HTML comment, which the agent reads. A
   maintainer who did not write a ticket reads its source before labelling it. Mentions and references to
   other issues in the text are the forge's to follow: they notify and link in the connection's name.
-- **A member can tell whether an issue exists**, a confidential one included, in a repository that shares a
+- **A member can tell whether an issue exists, or was closed without a merge**, a confidential one included, in a repository that shares a
   project with the ticket's, by naming it as a dependency.
 - **A ticket asked for twice is two issues.** The API has no key that makes a call safe to send again, and
   when the forge or the publisher fails while the issue is opened, the caller is told to look for it.

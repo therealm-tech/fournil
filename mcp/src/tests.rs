@@ -147,6 +147,9 @@ async fn relays_why_the_api_refused() {
 async fn says_the_issue_may_be_there_when_the_answer_is_not_fournils() {
     let answers = [
         ResponseTemplate::new(504).set_body_string("<html>Gateway Timeout</html>"),
+        ResponseTemplate::new(502)
+            .set_body_json(json!({"type": "about:blank", "title": "Bad Gateway"})),
+        ResponseTemplate::new(408),
         ResponseTemplate::new(201).set_body_string("cut"),
     ];
 

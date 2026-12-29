@@ -74,7 +74,9 @@ Fournil opens nothing, and tells the agent why, when:
 - a dependency is of a repository that shares no project with the ticket's, does not exist, or was
   closed without a merge;
 - a line of the text starts with `Depends-on:`, which would set a dependency nobody checked;
-- on GitLab, a line of the text is a quick action, such as `/label`.
+- on GitLab, a line of the text is a quick action, such as `/label`;
+- the title is over 255 characters or on several lines, the ticket over 60,000 characters or 20
+  dependencies, or the text holds a control character.
 
 When the forge fails while it opens the issue, the agent is told that the issue may be there: look on
 the forge before you ask again.

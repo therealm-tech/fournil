@@ -25,7 +25,7 @@ whatever the test suite says.
   can set none: a line GitLab would run as a quick action is refused. A maintainer sets
   `fournil::ready` on the forge.
 - **A ticket opened through the API goes to and waits for what its workspace holds alone**: a repository it manages, and
-  dependencies in the projects of that repository, written on the `Depends-on:` line by Fournil alone.
+  dependencies in the projects of that repository, which the web UI checks, written on the `Depends-on:` line by Fournil alone.
 - **Only a workspace's owners and admins set what its agents read**, among what the workspace's own
   forge connections reach. A context declared in a repository is refused.
 - **What a repository holds never leads the publisher out of its clone**: each clone has a directory no

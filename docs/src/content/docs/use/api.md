@@ -45,7 +45,7 @@ script.
 :::caution[A call sent again opens a second issue]
 After a 504 `ticket-unconfirmed`, an answer you lost, or an error page of a proxy in front of the UI, look
 on the forge first. After any other error of the API, nothing was opened. A proxy in front should wait
-a minute for the answer.
+90 seconds for the answer.
 :::
 
 An account opens 30 tickets in ten minutes at most, and a workspace 60; past that, the answer is a 429

@@ -325,7 +325,9 @@ pub enum DraftError {
     NoTitle,
     #[error("the ticket has no acceptance criteria")]
     NoAcceptanceCriteria,
-    #[error("the title is over {MAX_TITLE} characters, or on several lines")]
+    #[error(
+        "the title is over {MAX_TITLE} characters, on several lines or holds a control character"
+    )]
     Title,
     #[error("the ticket is over {MAX_BODY} characters")]
     TooLong,
@@ -378,13 +380,16 @@ impl TicketDraft {
         if self.acceptance_criteria.iter().all(|c| c.trim().is_empty()) {
             return Err(DraftError::NoAcceptanceCriteria);
         }
-        if self.title.chars().count() > MAX_TITLE || lines(&self.title).nth(1).is_some() {
+        // GitLab deletes each `\r` before it looks for quick actions: `/\rlabel` is one there.
+        let forbidden = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
+        if self.title.chars().count() > MAX_TITLE
+            || lines(&self.title).nth(1).is_some()
+            || self.title.contains(forbidden)
+        {
             return Err(DraftError::Title);
         }
         let text = self.text();
-        // GitLab deletes each `\r` before it looks for quick actions: `/\rlabel` is one there.
-        let forbidden = |c: char| c.is_control() && !matches!(c, '\n' | '\t');
-        if self.title.contains(forbidden) || text.contains(forbidden) {
+        if text.contains(forbidden) {
             return Err(DraftError::ControlCharacter);
         }
         for line in lines(&text) {
@@ -725,7 +730,7 @@ mod tests {
             [
                 Err(DraftError::Title),
                 Err(DraftError::Title),
-                Err(DraftError::ControlCharacter),
+                Err(DraftError::Title),
                 Err(DraftError::TooLong),
             ]
         );

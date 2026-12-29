@@ -278,15 +278,24 @@ credential the run never gets, so the usage it reads in the provider's answers i
 and it refuses the next call once the budget is spent. It costs a hop on every call and a component
 to deploy for the run pods.
 
-## The run pods' gateway is a process of its own
+## Each component is a process of its own where the runs are isolated
 
-`fournil gateway` takes the agents' traffic in a pod that holds no forge credential and no key that
-opens the workspaces' stored credentials, only a key of its own that opens those of the runs in
-flight, and it lives in the cluster, where a NetworkPolicy admits the run pods to it. Runs on Fournil's host
-reach a gateway inside `fournil standalone`: the local runner is no boundary, and a process more would guard
-nothing there. Run containers reach it there too, as they reach the broker: `fournil standalone` runs on
-their host, which their firewall keeps them from but for those two ports, and a process more
-would draw no boundary the firewall does not already draw.
+What an agent reaches should hold as little as it can. The model gateway and the broker take the
+agents' traffic, so they run apart from what opens the stored credentials: `fournil gateway` holds only
+a key of its own, which opens the credentials of the runs in flight, and `fournil broker` no key at all.
+The web UI, which people reach, holds the key that seals and none that opens. The Docker Compose and
+Kubernetes modes run them all apart, each with its own secrets. In the standalone mode, the local
+runner is no boundary, and more processes would guard nothing: `fournil standalone` runs everything.
+
+The Docker Compose mode groups the puller, the scheduler and the publisher in `fournil controller`: no run
+and no person reaches them, and all three open the same stored credentials. In the Kubernetes mode, they
+are three, so that each has the database role of its component, and as many replicas as it needs.
+
+Under Compose, the model gateway, the broker and the runner share the host's network. The first two
+listen on the gateway of the runs' network, an address of the host that the runs' firewall opens on two
+ports, so that a run reaches no container; the runner looks for a way from a run to the host, which it
+only sees from there. That gives them the host's network to call, which
+[NetworkPolicies](/security/sandbox/#network) limit in the Kubernetes mode.
 
 ## The runner is the process that holds the least it can
 

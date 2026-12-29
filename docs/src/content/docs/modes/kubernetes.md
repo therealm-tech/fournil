@@ -1,24 +1,37 @@
 ---
 title: Kubernetes
-description: "Each run in a pod of its own, with the model gateway in the cluster."
+description: "Each component in pods of its own, as many of each as you choose, and each run in a pod of its own."
 sidebar:
   order: 3
 ---
 
-In this mode `[runner.kubernetes]` starts each run in a pod of its own, with no Secret but its own, no service account token, and a network limited to
-DNS, the model gateway, the broker and the internet. Fournil runs in the same cluster, under a
-service account of its own, and the cluster needs a CNI that enforces NetworkPolicies.
+In this mode every [component](/architecture/what-runs-where/#kubernetes) of Fournil runs in pods of
+its own, as many replicas of each as you choose, and `fournil runner` starts each run in a pod of its
+own too, with no Secret but its own, no service account token, and a network limited to
+DNS, the model gateway, the broker and the internet.
 
 An instance that several teams share uses this mode, or [Docker Compose](/modes/docker-compose/)
 without a cluster: in the [standalone](/modes/standalone/) mode, an agent of any workspace reads
 what Fournil's account reads, the other workspaces' runs, transcripts and credentials included
 ([Run sandbox](/security/sandbox/)).
 
+It needs:
+
+- a cluster of Kubernetes 1.33 or later, whose nodes give a pod a user namespace of its own and whose
+  CNI enforces NetworkPolicies;
+- a PostgreSQL database, 16 or later, that the pods reach and the runs do not, and the account that
+  owns it ([Prerequisites](/operate/deploy/#prerequisites));
+- a registry the cluster pulls from.
+
+The manifests are for [Kustomize](https://kustomize.io/), which `kubectl` includes, in
+[deploy/kubernetes/](https://github.com/therealm-tech/fournil/tree/main/deploy/kubernetes): `base`
+holds the components, and `example` an instance to copy.
+
+## Set it up
+
 From a clone of the repository:
 
-1. Build the run image, which holds pi, Node.js, git and mise, and Fournil's, and push them
-   where the cluster pulls from. The runs launch the image's pi; Fournil still starts the one of
-   `[runner.local.pi]` once, to list the models and their prices:
+1. Build the image of the runs and Fournil's, and push them to your registry:
 
    ```sh
    docker build --file runner-kubernetes/Dockerfile --tag registry.example.com/fournil-run:1.10.0 .
@@ -28,87 +41,134 @@ From a clone of the repository:
    docker build --file fournil/Dockerfile --tag registry.example.com/fournil:1.10.0 .
    ```
 
-2. Apply the run namespace, the role Fournil's service account `fournil/fournil` gets there, the
-   default limits of a run pod and the NetworkPolicies, after adjusting the ports of the broker
-   and the model gateway, the labels of Fournil's pod, `app.kubernetes.io/name: fournil` and
-   `app.kubernetes.io/component: reconciler`, and those of the gateway's,
-   `app.kubernetes.io/component: gateway`, to your deployment:
-
    ```sh
-   kubectl apply --filename runner-kubernetes/manifests/namespace.yaml --filename runner-kubernetes/manifests
+   docker push registry.example.com/fournil-run:1.10.0 && docker push registry.example.com/fournil:1.10.0
    ```
 
-   `kubectl` applies the files of a directory alphabetically, so the namespace is applied first on
-   its own: the other manifests need it to exist.
-
-3. Write the gateway's own key pair, which seals the credentials of the runs in flight, apart from
-   the one of `model_providers`, which `fournil standalone` refuses here. The gateway's pods get the private key alone, and Fournil's the
-   public key alone:
+2. Copy the example to `instance`, which git ignores:
 
    ```sh
-   fournil key-pair --private-key-file fournil-gateway.pem --public-key-file fournil-gateway.pub
+   cp -R deploy/kubernetes/example deploy/kubernetes/instance
    ```
 
    ```sh
-   kubectl create secret generic fournil-gateway-private-key --namespace fournil --from-file=fournil-gateway.pem
+   cd deploy/kubernetes/instance
+   ```
+
+   In `kustomization.yaml`, set Fournil's image, the web UI's public URL and the namespace of your
+   ingress controller. In `fournil.toml`, set the database's URL, the image of the runs, the super
+   admin's email, and [`allowed_hosts`](/reference/configuration/#allowed_hosts) for a GitLab instance
+   or a model endpoint workspaces may connect to.
+
+3. Put the secrets in `secrets/`: three key pairs, for the workspaces' credentials, the model gateway
+   and the runners, the session key, and the passwords, all drawn at random:
+
+   ```sh
+   mkdir secrets
    ```
 
    ```sh
-   kubectl create configmap fournil-gateway-public-key --namespace fournil --from-file=fournil-gateway.pub
-   ```
-
-4. Run [`fournil gateway`](/reference/command-line/#fournil-gateway), the
-   [model gateway](/architecture/model-gateway/) the run pods reach their model through, in one pod
-   or several of the `fournil` namespace with the gateway's labels, from Fournil's image, behind a
-   Service `fournil-gateway` on port 7080. Mount the private key and the password of the gateway's
-   database role there, and the configuration, of which it reads `[database]`:
-
-   ```sh
-   fournil gateway --private-key-file /run/secrets/fournil-gateway/fournil-gateway.pem
-   ```
-
-   Set the URL the run pods reach the Service at and the public key's path in
-   `runner.kubernetes.gateway`. Give the pods 90 seconds to stop
-   (`terminationGracePeriodSeconds`): a replica ends its calls under way for up to a minute.
-
-5. Give run pods a Service in front of Fournil's pod on the port of the
-   [broker](/architecture/broker/), and set its URL in `runner.kubernetes.broker`. To run the broker in
-   pods of its own, leave `listen` out of that section, run
-   [`fournil broker`](/reference/command-line/#fournil-broker) from Fournil's image in one pod or several of the
-   `fournil` namespace, labelled `app.kubernetes.io/name: fournil` and `app.kubernetes.io/component: broker`,
-   and put the Service in front of them. Mount the configuration and the password of the broker's database role there, and no other secret.
-   A replica holds at most 64 connections from one address, so that a run keeps none from the others: let it
-   see the pods' own addresses, with no network that rewrites them and no sidecar proxy in front of it.
-
-6. Keep the database owner's password and each role's in Secrets of their own, and run
-   [`fournil migrate`](/operate/deploy/#migrating-the-database) once, as a Job from Fournil's
-   image that mounts the owner's Secret and the roles', before
-   `fournil standalone` and `fournil gateway` start, and again after each upgrade. Fournil's pod
-   mounts the scheduler's and the UI's Secrets, the gateway's pods the gateway's, and neither the
-   owner's.
-
-   ```sh
-   for role in scheduler ui gateway; do openssl rand -base64 -out "postgres-$role-password" 24; done
+   for pair in model-credentials gateway runner; do openssl genpkey -algorithm X25519 -out "secrets/$pair.pem" && openssl pkey -in "secrets/$pair.pem" -pubout -out "secrets/$pair.pub"; done
    ```
 
    ```sh
-   kubectl create secret generic fournil-postgres-scheduler --namespace fournil --from-file=password=postgres-scheduler-password
+   openssl rand -out secrets/ui-session.key 32
    ```
 
    ```sh
-   kubectl create secret generic fournil-postgres-ui --namespace fournil --from-file=password=postgres-ui-password
+   for password in postgres-puller-password postgres-scheduler-password postgres-publisher-password postgres-runner-password postgres-broker-password postgres-gateway-password postgres-ui-password super-admin-password; do openssl rand -base64 -out "secrets/$password" 24; done
    ```
+
+   Write the password of the database's owner in `secrets/postgres-password`.
+
+   `kustomization.yaml` makes a Secret per component from these files, with those it reads and no
+   other. A secret the configuration adds goes there too, such as a login provider's client secret in
+   `fournil-ui`. When the cluster takes its Secrets from elsewhere, such as an external secret store,
+   give them the same names and drop `secretGenerator`.
+
+4. Apply it:
 
    ```sh
-   kubectl create secret generic fournil-postgres-gateway --namespace fournil --from-file=password=postgres-gateway-password
+   kubectl apply --kustomize .
    ```
 
-7. Set [`[runner.kubernetes]`](/reference/configuration/#runnerkubernetes) in the configuration,
-   and start `fournil standalone` in the cluster, from Fournil's image and under the service account
-   `fournil/fournil`.
+   The Job `fournil-migrate` brings the database to the schema of the image and gives each component
+   its role. Until it has, the other pods refuse to start, and the cluster starts them again.
 
-:::note[What Fournil checks]
-A runner refuses to start when no NetworkPolicy of the namespace isolates the run pods, or
-when a run pod it starts there reaches the API server, its node or a cloud's metadata endpoint.
-A run namespace serves one Fournil instance: its runners delete the run pods there that none of them follows.
+5. Send your ingress to the Service `fournil-ui`, port 8080, with TLS. Then sign in as the super admin,
+   with the password in `secrets/super-admin-password`, and create a [workspace](/use/workspaces/).
+
+:::caution[The ingress says who is calling]
+The failed-login limits count per address, which the web UI reads in the last entry of
+`X-Forwarded-For`. The ingress controller must write there the address it sees, and see the client's
+own: behind a load balancer that hides it, everyone shares one address, and a few wrong passwords
+refuse everyone's. The web UI takes connections from the ingress controller's namespace alone. One on
+the nodes' network takes another rule in the patch of `fournil-ui`, an `ipBlock` of the nodes.
 :::
+
+:::note[What the runner checks]
+`fournil runner` refuses to start when no NetworkPolicy of the run namespace isolates the run pods, or
+when a run pod it starts there reaches the API server, its node or a cloud's metadata endpoint.
+A run namespace serves one Fournil instance: its runners delete the run pods there that none of them
+follows.
+:::
+
+## Choose the replicas
+
+`base` runs two replicas of each component. Set another number in your `kustomization.yaml`:
+
+```yaml
+replicas:
+  - name: fournil-runner
+    count: 4
+```
+
+[The roles apart](/architecture/what-runs-where/#the-roles-apart) says how the replicas of
+each share the work: a second scheduler only waits for the first to stop.
+
+The broker takes at most 64 connections from one address, so that a run keeps none from the others:
+let it see the pods' own addresses, with no network that rewrites them and no sidecar proxy in front
+of it.
+
+## Adapt the network
+
+The run pods alone reach the model gateway and the broker, the ingress controller's namespace alone the
+web UI, and nothing the other components. What each component calls is limited too:
+
+| Component | Reaches |
+| --- | --- |
+| broker | the cluster's DNS, and port 5432 of any address |
+| model gateway | the cluster's DNS, and ports 5432 and 443 of any address but a cloud's metadata endpoints |
+| the others | any address but a cloud's metadata endpoints, where DNS, 443 and 6443 alone are open |
+
+Adapt these NetworkPolicies in your `kustomization.yaml`:
+
+- for a database on another port than 5432, or a model endpoint on another than 443, patch
+  `fournil-broker-egress` and `fournil-gateway-egress`;
+- on nodes that run a DNS cache of their own, NodeLocal DNSCache, let these two reach its address too;
+- a run reaches every public address: when the database has one, add it to the exceptions of the
+  policy `fournil-runs`, or let the database take connections from Fournil's pods alone.
+
+## Upgrade
+
+A component goes on with the schema it started on, so stop them all before the new image migrates. A
+Job never changes, so the former one goes too:
+
+```sh
+kubectl scale deployment --namespace fournil --selector app.kubernetes.io/name=fournil --replicas 0
+```
+
+```sh
+kubectl delete job fournil-migrate --namespace fournil
+```
+
+```sh
+kubectl wait pod --namespace fournil --selector app.kubernetes.io/name=fournil --for delete --timeout 11m
+```
+
+```sh
+kubectl apply --kustomize .
+```
+
+A change of the configuration or of a secret takes no stop: delete the Job, then apply. Kustomize names
+each ConfigMap and Secret after its content, so the pods that read it are replaced.

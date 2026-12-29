@@ -42,9 +42,10 @@ Fournil runs that loop. The human work is deciding what to build.
 
 - A GitHub or GitLab account, a PostgreSQL database, and a Rust toolchain.
 
-On a Linux host with Docker, the
-[Docker Compose](https://therealm-tech.github.io/fournil/modes/docker-compose/) mode needs none
-of these but the forge account, and runs each agent in a container of its own.
+For several teams, Fournil runs each of its components and each agent apart: in containers of one Linux
+host with [Docker Compose](https://therealm-tech.github.io/fournil/modes/docker-compose/), which needs
+none of these but the forge account, or in pods, with
+[Kubernetes](https://therealm-tech.github.io/fournil/modes/kubernetes/).
 [Deploy Fournil](https://therealm-tech.github.io/fournil/operate/deploy/) gives the details.
 
 ### Installation

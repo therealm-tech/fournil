@@ -163,17 +163,17 @@ a connection of their own, and a query that takes too long is given up.
 
 ```mermaid
 flowchart TB
-  subgraph host["Fournil's host"]
+  subgraph host["standalone: Fournil's host"]
     run["fournil standalone<br/>with a gateway inside"]
     local["local runs"]
-    containers["run containers<br/>Docker runner"]
   end
-  subgraph cluster["Kubernetes cluster"]
+  subgraph apart["Docker Compose: a host; Kubernetes: a cluster"]
+    containers["run containers"]
     pods["run pods"]
-    gw["fournil gateway<br/>one replica or more"]
+    gw["fournil gateway<br/>one replica, or several in Kubernetes"]
   end
   local -->|"loopback, a free port"| run
-  containers -->|"the host's address on the runs' network"| run
+  containers -->|"the host's address on the runs' network, by the firewall"| gw
   pods -->|"the gateway's port, by NetworkPolicy"| gw
   run -->|"leases"| db[("PostgreSQL")]
   gw -->|"leases"| db
@@ -181,11 +181,12 @@ flowchart TB
   gw -->|"the workspace's credential"| provider
 ```
 
-Runs on Fournil's host reach a gateway inside `fournil standalone`, on a free port of the loopback. Run
-containers reach that same gateway at the address of the Docker host on their network,
-[`runner.docker.gateway`](/reference/configuration/#runnerdocker), whose port their firewall lets
-them reach, or a `fournil gateway` when that section names its public key, as the runs of
-[`fournil runner`](/architecture/components/#the-runners) always do. Run pods reach [`fournil gateway`](/reference/command-line/#fournil-gateway), a
+Local runs reach a gateway inside `fournil standalone`, on a free port of the loopback. Run
+containers reach [`fournil gateway`](/reference/command-line/#fournil-gateway) at the address of the Docker
+host on their network, whose port their firewall lets them reach, when
+[`runner.docker.gateway`](/reference/configuration/#runnerdocker) names its public key, as it does in the
+Docker Compose mode and for every [`fournil runner`](/architecture/components/#the-runners); with a
+`listen` there instead, `fournil standalone` serves them itself. Run pods reach [`fournil gateway`](/reference/command-line/#fournil-gateway), a
 process of its own in the cluster, behind a Service: as many replicas as the operator runs, whose
 pods hold the gateway's private key and its database role's password, no forge credential and not
 the private key of the workspaces' credentials. A NetworkPolicy admits the run pods alone on its
@@ -202,6 +203,6 @@ Both connect to the database as the [gateway's role](/architecture/components/#d
 which reads the leases and writes their counts, and can neither open one nor change a budget, a
 token or where a credential goes.
 
-Setting it up is in [the Kubernetes mode](/modes/kubernetes/); why the gateway
-exists, why its leases are in the database, and why the run pods' one is a process of its own is in
+Setting it up is in the [Docker Compose](/modes/docker-compose/) and [Kubernetes](/modes/kubernetes/)
+modes; why the gateway exists, why its leases are in the database, and why it is a process of its own is in
 [Design decisions](/architecture/design-decisions/#what-a-run-used-is-counted-on-the-way-to-its-model-not-from-what-it-says).

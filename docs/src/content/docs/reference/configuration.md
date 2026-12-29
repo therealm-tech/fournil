@@ -67,8 +67,8 @@ password_file = "/run/secrets/postgres-gateway-password"
 
 `fournil standalone` connects as the scheduler, as the UI and, unless its runs are pods, as the
 gateway; `fournil controller` and `fournil scheduler` connect as the scheduler, `fournil puller` as
-the puller, `fournil publisher` as the publisher, `fournil ui` as the UI, and `fournil gateway` as the
-gateway.
+the puller, `fournil publisher` as the publisher, `fournil runner` as the runner, `fournil ui` as the UI,
+`fournil gateway` as the gateway, and `fournil broker` as the broker.
 
 ## `[model_providers]`
 

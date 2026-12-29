@@ -9,9 +9,11 @@ The assets Fournil protects, the attacks on each, and what stops them. The trust
 
 ```mermaid
 flowchart TB
-  subgraph operator["operator side: forge credentials, database credentials, keys, the engine's socket"]
-    run["fournil standalone, or beside it<br/>controller, puller, scheduler, publisher,<br/>runner, broker"]
-    ui["web UI: in fournil standalone,<br/>or fournil ui apart"]
+  subgraph operator["operator side, a process each or all in fournil standalone"]
+    run["puller, scheduler, publisher:<br/>the key to the stored credentials"]
+    runner["runner: the engine's socket or the right to start pods,<br/>the key to the runs asked for"]
+    broker["broker: its database role alone"]
+    ui["web UI: the key that seals,<br/>the session key"]
     files[("configuration and the files it names")]
   end
   subgraph sandbox["run sandbox: the run's gateway token and broker token alone"]
@@ -26,11 +28,12 @@ flowchart TB
   end
   browser -->|"session or API token, origin checked"| ui
   forges -->|"issues, comments, labels: untrusted text"| run
-  run -->|"bundle in, nothing out but the run's own files"| agent
+  runner -->|"bundle in, nothing out but the run's own files"| agent
   agent -->|"whatever the run reaches"| internet
-  agent -->|"MCP with a run token"| run
+  agent -->|"MCP with a run token"| broker
   agent -->|"model API with its gateway token, within its budget"| gateway
   run -->|"open, usage, close"| db
+  run & runner & broker & ui -->|"a role each"| db
   gateway -->|"check, reserve, charge"| db
   gateway -->|"the workspace's credential"| providers["model providers"]
 ```
@@ -121,7 +124,7 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | model credentials | a copy of the database with leases in it | each credential is sealed to the gateway's key, and each token is there by its SHA-256 alone |
 | git, gateway and broker tokens of a run | a copy of the database, its backups or its write-ahead log, with a run asked for in it | what the run starts from is sealed whole to the runner's key, which `fournil standalone` draws at start-up and never writes down, so that once it stops no one opens it, and which `fournil runner` reads from a file of the operator's |
 | git, gateway and broker tokens of a run | the runners' private key leaked | with a copy of the database, it opens the runs no runner had claimed yet, their git tokens included, which reach [more than the run](/security/limitations/); [replace the key pair](/operate/deploy/#rotating-the-runners-key-pair), and the tokens of the forge connections in use |
-| forge credentials, tickets | `fournil runner` taken over | it holds the engine's socket or the right to start pods in the runs' namespace, the tokens of the runs it follows and the key that opens those asked for; no model credential, and none of the stored ones it does not already use: it is given no key of theirs, and its role reads none. The git tokens reach what their connection does, and what it says of a run is believed, a reviewer's verdict included. Only the forge's own rules, its protected branches and required checks, stand between it and a merge: the sensitive paths hold back what Fournil merges, not what a git token does ([Limitations](/security/limitations/)) |
+| forge credentials, tickets | `fournil runner` taken over | it holds the engine's socket or the right to start pods in the runs' namespace, the tokens of the runs it follows and the key that opens those asked for; no model credential, and none of the stored ones it does not already use: it is given no key of theirs, and its role reads none. With the socket of a rootful Docker, though, it is root on the host and reads the secrets of the services beside it, all of them in the Docker Compose mode. The git tokens reach what their connection does, and what it says of a run is believed, a reviewer's verdict included. Only the forge's own rules, its protected branches and required checks, stand between it and a merge: the sensitive paths hold back what Fournil merges, not what a git token does ([Limitations](/security/limitations/)) |
 | runs | a runner cut off from the database, then back | it stops its runs after 15 seconds without an answer, their sessions are resumed elsewhere after 30, and the rows of `runs` it no longer holds take nothing from it |
 | git, gateway and broker tokens of a run | someone who writes to the database changing a run asked for, so that its token goes to a server of theirs | the URLs are sealed with the tokens, and the associated data names the run, its workspace and its ticket: changed, or moved to another row, it does not open, and the run does not start |
 | model credentials | someone who writes to the database pointing a lease at a server of theirs | the credential's associated data names the run, its token, the provider's kind and its base URL: changed, it does not open, and nothing is sent |
@@ -142,7 +145,9 @@ Under the local runner the sandbox is no boundary: the agent reads what Fournil'
 | budgets | an outsider labelling an issue with a costly profile, or an unlimited one | a profile label counts only when someone with triage access or more applied it last |
 | tickets' order | an outsider whose issue gets a priority label from a template or a triage bot | it starts nothing without a maintainer's `ready`; it can then go before the other tickets of its workspace, never of another, until someone removes the label |
 | a deleted workspace's data | another workspace attaching the repository | the purge erases the deleted workspace's runs, and keeps what the other makes |
-| database | a component's role password leaked, or the component taken over | the role reaches its component's tables alone, never the schema; only `fournil migrate` holds the owner's password, and no long-running process does: in the Docker Compose mode, each service mounts its own secrets alone |
+| database | a component's role password leaked, or the component taken over | the role reaches its component's tables alone, never the schema; of Fournil's commands, only `fournil migrate` holds the owner's password: in the Docker Compose and Kubernetes modes, each component mounts its own secrets alone |
+| database | in the Docker Compose mode, a component taken over listening in PostgreSQL's place, to be sent the others' passwords | every component mounts the directory of PostgreSQL's socket read-only |
+| Fournil's network, the cloud's credentials | in the Kubernetes mode, the model gateway, the broker or the web UI taken over | NetworkPolicies: each calls no more than its component needs, never a cloud's metadata endpoint, and holds no service account token; in the Docker Compose mode, the first two call whatever the host does ([Limitations](/security/limitations/)) |
 | auto-merge | the publisher's role leaked, or `fournil publisher` taken over | it can file no command and start no run, but it answers those filed: a report that hides a sensitive path, gives the reviewer another diff, or says that auto-merge is off when it is on, is believed; the reviewer still loads the base branch the scheduler read ([Limitations](/security/limitations/)) |
 | tickets | the puller's role leaked, or `fournil puller` taken over | it can file no run and no command, and its role reads the sealed forge credentials and no model credential; what it says of a ticket is believed, who readied it included, so it can have an issue nobody approved worked on, within the workspace's budgets; taken over, the process also holds the private key, and so acts on the forges as every workspace's connections ([Limitations](/security/limitations/)) |
 | tickets | a puller cut off from the database, then back with an old pass | it lost its workspaces after 30 seconds, and the transaction that keeps a pass checks so |

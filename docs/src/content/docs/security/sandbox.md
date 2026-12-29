@@ -17,7 +17,7 @@ runner, the operator's choice in the [configuration](/reference/configuration/#r
 | Home | a directory of the run's own | the same, copied into the container | the same, copied into the pod |
 | Environment | emptied, then the run's own variables | the container's own configuration, removed with it | the run's own Secret, deleted with the pod |
 | Reads on disk | what Fournil's account reads, other runs and workspaces included | its own files only | its own files only |
-| Model | through the gateway inside `fournil standalone`, with a token of the run's own | the same, at the host's address on the runs' network | through `fournil gateway`, with a token of the run's own |
+| Model | through the gateway inside `fournil standalone`, with a token of the run's own | through `fournil gateway`, at the host's address on the runs' network, with a token of the run's own | through `fournil gateway`, with a token of the run's own |
 | Network | what the host reaches | DNS, the model gateway's and the broker's ports and the internet, by the host's firewall | DNS, the model gateway's and the broker's ports and the internet, by NetworkPolicy |
 | A boundary between runs and workspaces | no | yes | yes |
 
@@ -79,18 +79,19 @@ instance whose run none of them follows, so instances sharing a host each name t
 ```mermaid
 flowchart TB
   subgraph host["the Docker host"]
-    fournil["fournil standalone"]
+    runner["fournil runner"]
     socket["the engine's socket<br/>rootless Docker or Podman"]
+    served["fournil gateway, fournil broker"]
     subgraph net["the runs' network, filtered by the host's firewall"]
       container["run container<br/>read-only root, no capability,<br/>runtime, limits, deadline"]
       hostaddr["the host's address on the network:<br/>the model gateway's and the broker's ports"]
     end
     db[("database, SSH, the engine's API")]
   end
-  fournil -->|"Docker Engine API"| socket
+  runner -->|"Docker Engine API"| socket
   socket -->|"create, exec: archive in, engine, bundle out"| container
   container -->|"model API, gateway token; MCP, broker token"| hostaddr
-  hostaddr --> fournil
+  hostaddr --> served
   container -->|"public IPv4 addresses only"| internet["internet"]
   container -.->|"refused by the firewall"| db
   container -.->|"refused by the firewall"| other["another run container"]
@@ -103,8 +104,8 @@ flowchart TB
 flowchart TB
   subgraph cluster["cluster"]
     subgraph fns["Fournil's namespace"]
-      fournil["fournil standalone<br/>service account: role in the run namespace"]
-      svc["broker Service"]
+      runner["fournil runner<br/>service account: role in the run namespace"]
+      svc["fournil broker<br/>its Service"]
       gw["fournil gateway<br/>its Service"]
     end
     subgraph runs["run namespace: nothing but run pods"]
@@ -113,7 +114,7 @@ flowchart TB
     end
     api["API server, kubelet"]
   end
-  fournil -->|"exec: archive in, engine, bundle out"| pod
+  runner -->|"exec: archive in, engine, bundle out"| pod
   secret -->|"environment"| pod
   pod -->|"MCP, broker token"| svc
   pod -->|"model API, gateway token"| gw
@@ -152,15 +153,22 @@ all the runs leave together ([Limitations](/security/limitations/)).
 A NetworkPolicy of the run namespace, in
 [runner-kubernetes/manifests](https://github.com/therealm-tech/fournil/tree/main/runner-kubernetes/manifests), lets a run pod reach DNS, the broker
 and the model gateway on their ports, and the internet outside the private, carrier-grade NAT and
-link-local ranges, and nothing reach it. Another admits to the pod of `fournil gateway` the run
-pods alone, on its port. `fournil standalone` refuses to start when no policy of the namespace selects the run
-pods both ways, or when a run pod it starts there reaches the API server, its node's kubelet or
-API port, or a cloud's metadata endpoint. Every run pod waits until it reaches none of them before
-anything is copied in, since a CNI applies a policy to a new pod some time after it starts, and
-a pod still reaching one after thirty seconds fails its run; it deletes the run pods and Secrets a previous
-instance left there, since their runs died with it, so a run namespace serves one instance.
-The runner reaches the API with its pod's service account, and needs no more than the role of the same directory grants in the run
-namespace.
+link-local ranges, and nothing reach it. Two others admit the run pods alone to the pods of
+`fournil gateway` and `fournil broker`, on their port. A runner refuses to start when no policy of the
+namespace selects the run pods both ways, or when a run pod it starts there reaches the API server, its
+node's kubelet or API port, or a cloud's metadata endpoint. Every run pod waits until it reaches none of
+them before anything is copied in, since a CNI applies a policy to a new pod some time after it starts,
+and a pod still reaching one after thirty seconds fails its run. The runners delete the run pods and
+Secrets whose run none of them follows, so a run namespace serves one instance.
+The runner reaches the API with its pod's service account, and needs no more than the role of the same
+directory grants in the run namespace.
+
+[deploy/kubernetes/base](https://github.com/therealm-tech/fournil/tree/main/deploy/kubernetes/base) holds
+the policies of Fournil's own pods. No connection reaches one unless a policy admits it, and each calls
+no more than its component needs: the broker and the model gateway, which the runs reach, call DNS and
+the database, and the gateway port 443 for the model providers; no component calls a cloud's metadata
+endpoint. In the Docker Compose mode, the runner, the model gateway and the broker share the host's
+network and call [whatever the host does](/security/limitations/).
 
 [Docker Compose](/modes/docker-compose/) and
 [Kubernetes](/modes/kubernetes/) say how to set each one up.

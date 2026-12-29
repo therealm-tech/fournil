@@ -28,8 +28,9 @@ Every mode needs:
   Maintainer role on the projects to manage
   ([Forge connections](/use/workspaces/#forge-connections)).
 
-The [Docker Compose](/modes/docker-compose/) mode brings the rest: its page says what the host
-needs. The [standalone](/modes/standalone/) and [Kubernetes](/modes/kubernetes/) modes run the
+The [Docker Compose](/modes/docker-compose/) mode brings the rest, and the
+[Kubernetes](/modes/kubernetes/) mode all but the database below: their pages say what the host and the
+cluster need, and how to set Fournil up there. The [standalone](/modes/standalone/) mode runs the
 `fournil` binary on a host, which needs:
 
 - Git.
@@ -106,9 +107,12 @@ component runs as:
 for role in scheduler ui gateway; do openssl rand -base64 -out "/run/secrets/postgres-$role-password" 24; done
 ```
 
-`fournil controller` and `fournil scheduler` connect as the scheduler's role. `fournil puller` and
-`fournil publisher` each have one of their own, and so a password more: `[database.roles.puller]` and
-`[database.roles.publisher]`.
+`fournil controller` and `fournil scheduler` connect as the scheduler's role. `fournil puller`,
+`fournil publisher`, `fournil runner` and `fournil broker` each have one of their own, and so a password
+more, `[database.roles.<component>]`. The runners and the model gateway apart also have a key pair each
+([`[runner]`](/reference/configuration/#runner), [`fournil
+gateway`](/reference/command-line/#fournil-gateway)): the [Docker Compose](/modes/docker-compose/) and
+[Kubernetes](/modes/kubernetes/) modes set them all.
 
 ### Rotating the credentials key pair
 

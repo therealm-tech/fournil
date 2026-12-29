@@ -23,15 +23,22 @@ pages it concerns explain the design it follows from.
   counts, held by another, is refused with a 503; the queue before it has no limit.
 - **The login limits' digests can be guessed from a copy of the database**: an email or an address
   that failed to sign in is kept as a plain SHA-256, until logins counted after its window erase it.
-- **`fournil standalone` serves the web UI beside the engine's socket.** The UI listens in the
+- **`fournil standalone` serves the web UI beside every credential.** The UI listens in the
   process that holds the run tokens, the key that opens the credentials of the runs in flight, the private key that
-  opens every stored model credential and, in the Docker mode, the engine's socket: a flaw in the
-  UI or its API that runs code reaches all of them, and the engine is root on the host with a
-  rootful Docker. `fournil ui` as a process of its own holds the public key and the configuration,
+  opens every stored credential and, with the Docker runner, the engine's socket: a flaw in the
+  UI or its API that runs code reaches all of them. `fournil ui`, which the Docker Compose and Kubernetes
+  modes run, holds the public key and the configuration,
   but neither the forge credentials, the engine, the runs' tokens nor the private key; run on
-  another machine than `fournil standalone`, it keeps whoever takes that machine away from them
-  too. Everything a person reaches goes through a session or an API token, and the listener
-  is on the loopback unless `--listen` says otherwise.
+  another machine than the other components, it keeps whoever takes that machine away from them
+  too. Everything a person reaches goes through a session or an API token.
+- **The runner of the Docker Compose mode is root on its host with a rootful Docker.** It holds the
+  engine's socket, so one taken over reads the secrets of every other service there, the private key
+  that opens the stored credentials and the owner's password included. What keeps the secrets apart
+  holds between the other services. A rootless engine leaves it what the engine's account reaches.
+- **The model gateway and the broker of the Docker Compose mode call whatever their host does.** They
+  share its network, so one taken over by a run reaches the host's loopback, the machines around it and
+  a cloud's metadata endpoint. The host's other containers also reach their two ports, where only a
+  run's token opens anything.
 - **One active instance.** Labels have no compare-and-swap, so two schedulers would claim the same
   ticket. The instance lock keeps a second scheduler on the same database waiting, on any
   machine. One on another database cannot share its state directory: on one machine, it waits for the first to
@@ -160,9 +167,13 @@ pages it concerns explain the design it follows from.
 - **`fournil standalone` holds several roles.** It runs the web UI, the scheduler and, unless its
   runs are pods, the model gateway in one process, so it connects as each of them, and a takeover
   of its web UI reaches the others' tables too. Its puller, its publisher and its broker share the scheduler's role,
-  as the first two do in `fournil controller`: their narrower roles only hold in processes of their own.
+  as the first two do in `fournil controller`, which the Docker Compose mode runs: their narrower roles
+  only hold in processes of their own, as in the Kubernetes mode.
 - **`fournil migrate` holds every role's password.** It sets each role's password from the file
   the configuration names, so its job mounts all of them, beside the owner's.
+- **A run pod reaches a database that has a public address.** The policy of the run pods opens the
+  internet, and the runner's checks do not try the database: the database's own rules, or an exception
+  added to the policy, keep the runs from its port, and its password from anything more.
 - **The local process runner is not a security boundary, between runs or between workspaces.**
   The agent runs as the same user as Fournil and can read what that user can read: the
   environment of the other runs, their broker tokens included, whatever workspace they belong
@@ -180,7 +191,7 @@ pages it concerns explain the design it follows from.
   kubelet's `podPidsLimit`.
 - **A run container is as isolated as its host makes it.** It shares the host's kernel unless
   `runtime` names a sandboxing runtime. The firewall is the host's IPv4 rules, which a reboot
-  drops until the operator applies them again, and the check tries the host, the database, the
+  drops until they are applied again, as the Docker Compose mode does, and the check tries the host, the database, the
   metadata endpoints and one other container, not every address the host routes to: another
   machine of the host's network stays out of reach only through the firewall's ranges. Nothing
   bounds the disk a run's files take but the filesystem of the engine's data root.
@@ -308,8 +319,6 @@ pages it concerns explain the design it follows from.
 - **A rotation keeps a leaked private key from nothing already copied.** Every credential a copy
   of the database holds opens with the key it was sealed to: only new credentials at each
   provider undo the leak.
-- **The Docker Compose mode mounts every secret in PostgreSQL's container too**, the private key
-  included.
 - **A compromised `fournil ui` reads the credentials typed into it**, which it seals: only those
   already stored stay out of its reach.
 - **The symmetric key of `legacy_key_file` still opens the copies of the database** taken before

@@ -16,12 +16,12 @@ the option on the command line wins over the variable.
 | `fournil puller` | Reads the forges and keeps what they say in the database, until stopped: one or several, which share the workspaces. See [the puller](/architecture/components/#puller). |
 | `fournil scheduler` | Decides each ticket's next step, until stopped: one instance at a time, the others wait for their turn. It runs no agent. See [the scheduler](/architecture/components/#scheduler). |
 | `fournil publisher` | Does what the scheduler asks of the forges, from the queue it fills, until stopped: one or several, beside the publisher `fournil standalone` or `fournil controller` runs. See [the publisher's queue](/architecture/components/#the-publishers-queue). |
-| `fournil ui` | Serves the web UI and its API alone, from the database a `fournil standalone` keeps, one replica or several. See [Serve the web UI](/operate/web-ui/). |
-| `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods reach their model through, one replica or several on the same database. See [the Kubernetes mode](/modes/kubernetes/). |
+| `fournil ui` | Serves the web UI and its API alone, from the database the other components keep, one replica or several. See [Serve the web UI](/operate/web-ui/). |
+| `fournil gateway` | Serves the [model gateway](/architecture/model-gateway/) the run pods and containers reach their model through, one replica or several on the same database. See [where it runs](/architecture/model-gateway/#where-it-runs). |
 | `fournil broker` | Serves the [broker](/architecture/broker/) the run pods and containers share facts through, one replica or several on the same database. |
 | `fournil messages` | Prints what agents shared through the broker, and who read it, from the event log. See [Read what the agents told each other](/use/agent-messages/). |
 | `fournil events` | Exports the event log as JSONL. See [State and events](/architecture/state-and-events/#the-event-log). |
-| `fournil key-pair` | Writes a new key pair, for the workspaces' model credentials or for the model gateway. See [Deploy Fournil](/operate/deploy/#configuration) and [the Kubernetes mode](/modes/kubernetes/). |
+| `fournil key-pair` | Writes a new key pair, for the workspaces' credentials, the model gateway or the runners. See [Deploy Fournil](/operate/deploy/#configuration). |
 
 ## Every command
 

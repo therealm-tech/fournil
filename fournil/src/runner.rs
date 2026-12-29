@@ -174,7 +174,11 @@ fn pods_config(kubernetes: &KubernetesConfig) -> PodsConfig {
         storage: kubernetes.storage.clone(),
         start_timeout: kubernetes.start_timeout,
         deadline: kubernetes.deadline,
-        ..PodsConfig::new(&kubernetes.namespace, &kubernetes.image)
+        ..PodsConfig::new(
+            &kubernetes.namespace,
+            &kubernetes.image,
+            &kubernetes.tools_image,
+        )
     }
 }
 
@@ -188,7 +192,12 @@ fn containers_config(docker: &DockerConfig, database: Option<(String, u16)>) -> 
         pids: docker.pids,
         deadline: docker.deadline,
         forbidden: database.into_iter().collect(),
-        ..ContainersConfig::new(&docker.instance, &docker.network, &docker.image)
+        ..ContainersConfig::new(
+            &docker.instance,
+            &docker.network,
+            &docker.image,
+            &docker.tools_image,
+        )
     }
 }
 
@@ -203,7 +212,6 @@ pub fn settings(config: &OperatorConfig) -> Result<LocalRunnerConfig, RunnerErro
     }
     Ok(LocalRunnerConfig {
         git: local.git.clone(),
-        mise: local.mise.clone(),
         pass_env: config.engines.pi.pass_env.clone(),
         home: local.home.clone(),
         env: runner.env.clone().into_iter().collect(),

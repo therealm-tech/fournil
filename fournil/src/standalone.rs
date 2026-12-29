@@ -462,7 +462,7 @@ mod tests {
         let mut config = testing::parse(&testing::minimal_config(Path::new("/unused"), "unused"));
         config.runner.docker = Some(
             serde_json::from_value(serde_json::json!({
-                "image": "fournil-run:1",
+                "image": "fournil-run:1", "tools_image": "fournil-tools:1",
                 "broker": {"url": "http://172.30.0.1:7070"},
                 "gateway": {"listen": "172.30.0.1:7080", "url": "http://172.30.0.1:7080"},
             }))

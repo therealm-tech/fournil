@@ -79,6 +79,7 @@ const ENDS: Record<string, string> = {
   connection_unusable: "stopped, connection lost",
   timed_out: "stopped, too long",
   crashed: "crashed",
+  tools_unavailable: "stopped, tools unavailable",
   interrupted: "interrupted",
 };
 

@@ -511,6 +511,7 @@ export const zRunEndResponse = z.union([
     z.literal('connection_unusable'),
     z.literal('timed_out'),
     z.literal('crashed'),
+    z.literal('tools_unavailable'),
     z.literal('interrupted')
 ]);
 

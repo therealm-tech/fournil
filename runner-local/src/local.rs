@@ -1,10 +1,8 @@
 //! The host that runs each engine as a child process of fournil, in the run's directory on the
 //! operator side. It is not a sandbox: the agent runs as fournil's user.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use domain::config::GitIdentity;
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
 use domain::run::{CommitId, RunDirs, RunId};
@@ -13,7 +11,7 @@ use tracing::debug;
 
 use crate::env::{self, BaseEnv, Env};
 use crate::git::Git;
-use crate::host::{self, BundleError, Host, Layout, Place};
+use crate::host::{self, BundleError, Host, Layout, Place, PrepareError, RunEnv};
 use crate::process::EngineProcess;
 use crate::tree;
 
@@ -21,99 +19,83 @@ use crate::tree;
 /// fournil runs as.
 const HOME: &str = "home";
 
-#[derive(Debug, thiserror::Error)]
-pub enum MiseError {
-    #[error("cannot run {program}: {source}")]
-    Spawn {
-        program: PathBuf,
-        source: std::io::Error,
-    },
-    #[error("mise {step} failed: {output}")]
-    Failed { step: &'static str, output: String },
-    #[error("unreadable `mise env --json`: {0}")]
-    Env(serde_json::Error),
-}
-
-impl From<MiseError> for PortError {
-    fn from(error: MiseError) -> Self {
-        Self::Other(Box::new(error))
-    }
-}
+/// Where the scripts that give the agent's commands the repository's tools are, in the run's
+/// directory: those of the default tools image.
+const TOOLS: &str = "tools";
+const PREPARE: &str = include_str!("../../tools-image/fournil-prepare");
+const COMMANDS_ENV: &str = include_str!("../../tools-image/env.bash");
 
 /// Child processes of fournil.
-#[derive(Debug, Clone)]
-pub struct Processes {
-    mise: PathBuf,
-    base_env: BaseEnv,
-}
+#[derive(Debug, Clone, Default)]
+pub struct Processes;
 
 impl Processes {
-    /// Processes with the tools `mise` installs, whose commits are from `identity`.
     #[must_use]
-    pub fn new(mise: PathBuf, identity: GitIdentity) -> Self {
-        Self {
-            mise,
-            base_env: BaseEnv::new(identity),
-        }
+    pub fn new() -> Self {
+        Self
     }
+}
 
-    /// Installs the tools of the workspace's mise configuration, with no more than the agent
-    /// may do, and returns the environment mise gives them, the workspace's trust included:
-    /// a run's home has no trust list, and mise's shims refuse a configuration not trusted.
-    async fn mise(&self, workspace: &Path) -> PortResult<Env> {
-        if !host::has_mise_config(workspace) {
-            debug!(workspace = %workspace.display(), "no mise configuration");
-            return Ok(Env::new());
-        }
-        // Trusts this workspace's configuration for these two commands alone, rather than
-        // recording it in the trust list of the account fournil runs as.
-        let trust = (
-            "MISE_TRUSTED_CONFIG_PATHS".to_owned(),
-            workspace.display().to_string(),
-        );
-        let mut env = BaseEnv::inherited();
-        env.extend(self.base_env.isolation());
-        env.push(trust.clone());
-        env.push(("MISE_YES".to_owned(), "1".to_owned()));
-        self.run_mise(workspace, &env, "install", &["install"])
-            .await?;
-        let json = self
-            .run_mise(workspace, &env, "env", &["env", "--json"])
-            .await?;
-        let vars: BTreeMap<String, String> = serde_json::from_str(&json).map_err(MiseError::Env)?;
-        debug!(workspace = %workspace.display(), vars = vars.len(), "mise installed");
-        Ok(vars.into_iter().chain([trust]).collect())
-    }
+/// `value` as one word of a shell.
+fn quoted(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
 
-    async fn run_mise(
-        &self,
-        workspace: &Path,
-        env: &Env,
-        step: &'static str,
-        args: &[&str],
-    ) -> Result<String, MiseError> {
-        let output = Command::new(&self.mise)
-            .args(args)
-            .env_clear()
-            .envs(env.iter().cloned())
-            .current_dir(workspace)
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output()
-            .await
-            .map_err(|source| MiseError::Spawn {
-                program: self.mise.clone(),
-                source,
-            })?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-        } else {
-            Err(MiseError::Failed {
-                step,
-                output: crate::tail(&String::from_utf8_lossy(&output.stderr)),
-            })
-        }
+/// Prepares the repository's tools in the run's workspace, with no more than the agent may do:
+/// `env` and none of the engine's variables. Returns the file its commands' bash reads first.
+///
+/// mise gets the directories of fournil's account, for the run's home is its own, and the
+/// workspace's trust, in the scripts alone: the engine runs with none of them.
+async fn tools(layout: &Layout, env: Env) -> Result<PathBuf, PrepareError> {
+    let dir = layout.run_dir.join(TOOLS);
+    let mise: Env = env::mise_dirs()
+        .into_iter()
+        .chain([
+            (
+                "MISE_TRUSTED_CONFIG_PATHS".to_owned(),
+                layout.workspace.display().to_string(),
+            ),
+            ("MISE_YES".to_owned(), "1".to_owned()),
+        ])
+        .collect();
+    let exports: Vec<_> = mise
+        .iter()
+        .map(|(name, value)| {
+            format!(
+                "export {name}={}
+",
+                quoted(value)
+            )
+        })
+        .collect();
+    let exports = exports.concat();
+    let (prepare, commands) = (dir.join("fournil-prepare"), dir.join("env.bash"));
+    let written = async {
+        tokio::fs::create_dir_all(&dir).await?;
+        tokio::fs::write(&prepare, PREPARE).await?;
+        tokio::fs::write(&commands, format!("{exports}{COMMANDS_ENV}")).await
+    };
+    written.await.map_err(|e| PortError::Other(e.into()))?;
+    let prepared = Command::new("bash")
+        .arg(&prepare)
+        .env_clear()
+        .envs(env)
+        .envs(mise)
+        .current_dir(&layout.workspace)
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|error| PrepareError::ToolsUnavailable(format!("cannot run bash: {error}")))?;
+    if !prepared.status.success() {
+        return Err(PrepareError::ToolsUnavailable(format!(
+            "fournil-prepare failed ({}): {}",
+            prepared.status,
+            crate::tail(&String::from_utf8_lossy(&prepared.stderr))
+        )));
     }
+    debug!(run = %layout.run, "tools prepared");
+    Ok(commands)
 }
 
 impl Host for Processes {
@@ -123,30 +105,31 @@ impl Host for Processes {
         layout.dirs()
     }
 
-    /// The engine's environment, in a home of the run's own, mise giving the repository's
-    /// tools when the layout asks for them, `env` and then the invocation's own over everything
-    /// else.
+    /// The engine's environment, in a home of the run's own, `env` and then the invocation's own
+    /// over everything else. The agent's commands are the engine's children: they get its
+    /// variables, and the repository's tools when the layout asks for them.
     async fn prepare(
         &self,
         _git: &Git,
         layout: &Layout,
         invocation: Invocation,
-        env: Env,
-    ) -> PortResult<Directory> {
+        env: RunEnv,
+    ) -> Result<Directory, PrepareError> {
         let home = layout.run_dir.join(HOME);
         tree::seed_home(layout.home.as_deref(), &home)
             .await
             .map_err(|e| PortError::Other(e.into()))?;
-        let mut all = BaseEnv::inherited();
+        let own = |env: Env| {
+            let mut all = BaseEnv::inherited();
+            all.push(("HOME".to_owned(), home.display().to_string()));
+            all.extend(env);
+            all
+        };
+        let mut all = own(env.engine);
         if layout.tools {
-            let mise_env = self.mise(&layout.workspace).await?;
-            all.extend(env::mise_dirs());
-            all.extend(mise_env);
-        } else {
-            debug!(run = %layout.run, "no mise for this role");
+            let commands = tools(layout, own(env.commands)).await?;
+            all.push(("BASH_ENV".to_owned(), commands.display().to_string()));
         }
-        all.push(("HOME".to_owned(), home.display().to_string()));
-        all.extend(env);
         all.extend(invocation.env.iter().cloned());
         Ok(Directory {
             invocation,

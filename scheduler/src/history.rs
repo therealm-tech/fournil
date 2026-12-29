@@ -213,6 +213,7 @@ impl<'a> History<'a> {
                 matches!(
                     end,
                     RunEnd::Crashed { .. }
+                        | RunEnd::ToolsUnavailable { .. }
                         | RunEnd::Cancelled
                         | RunEnd::TimedOut
                         | RunEnd::BudgetSpent
@@ -290,7 +291,8 @@ fn ends_an_attempt(end: Option<&RunEnd>) -> bool {
                         | AuthorOutcome::Flaky { .. },
                 ),
             } | RunEnd::Crashed { .. }
-                | RunEnd::TimedOut,
+                | RunEnd::TimedOut
+                | RunEnd::ToolsUnavailable { .. },
         )
     )
 }

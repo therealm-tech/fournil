@@ -204,7 +204,17 @@ pages it concerns explain the design it follows from.
   bounds the disk a run's files take but the filesystem of the engine's data root.
 - **A run pod or container installs its repository's tools on every author run**: nothing of a run
   outlives its pod or container, so a repository with a heavy `mise.toml` pays its download each
-  time.
+  time. A [tools image](/security/sandbox/#the-tools-image) that holds them already spares it.
+- **An author's run takes two containers**: pi's own uses up to one CPU and 1 GiB of memory over what the
+  operator gives a run.
+- **The commands of a run share pi's network**, the model gateway and the broker included, but not the
+  tokens that make either answer.
+- **pi's own file tools act in pi's container.** `read`, `edit` and `write` reach what pi can: the
+  workspace, but also its session, its settings and, for writing, what pi reads there. The
+  environment that holds the run's tokens is not readable that way under the Kubernetes and Docker
+  runners.
+- **A command can end or replace the server that runs its run's commands**, and make up what the next ones
+  print. It fools the agent of its own run alone.
 - **A message reaches an agent when it reads.** The unread messages come with each start and
   resume of a run, and when the agent calls `read_messages`, which it is told to do before ending
   with `done`; nothing interrupts it mid-run.
@@ -395,12 +405,8 @@ pages it concerns explain the design it follows from.
   not loaded; its `CLAUDE.md` is read only where it has no `AGENTS.md`, and an `AGENTS.override.md`
   replaces both.
 - **The author's pi follows the symbolic links of its branch.** An `AGENTS.md` that is one hands the
-  model any file pi can read, its own environment and the run's tokens there included, as the agent's
-  file tools can.
-- **The `[env]` of the branch's `mise.toml` reaches the author's pi.** The runner gives pi itself
-  the environment mise computes in the checked-out branch, leaving out only the variables the run
-  sets. A branch whose `mise.toml` sets `NODE_OPTIONS` or a proxy variable runs code inside pi,
-  gateway token included. The spec check and the reviewer run no mise.
+  model any file pi can read, as the agent's file tools can. Under the local runner, that includes pi's own
+  environment, with the run's tokens; the image of the other two keeps it unreadable.
 - **The outcome is text the model writes.** No model is held to the outcome's schema: a last
   message without a valid outcome ends the run as crashed, and the attempt counts.
 - **A rotation keeps a leaked private key from nothing already copied.** Every credential a copy

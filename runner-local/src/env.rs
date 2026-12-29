@@ -62,7 +62,7 @@ pub fn passed_through(names: &[String]) -> Env {
 }
 
 /// mise's data and configuration directories as fournil's account resolves them, so that a
-/// run, which gets a home of its own, still finds the tools mise installed and their shims.
+/// run, which gets a home of its own, still finds the tools mise installed.
 pub fn mise_dirs() -> Env {
     let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let home = var("HOME");

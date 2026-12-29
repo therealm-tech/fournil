@@ -75,6 +75,7 @@ fn ticket() -> RunInput {
 
 fn dirs() -> RunDirs {
     RunDirs {
+        shell: None,
         workspace: "/runs/r1/workspace".into(),
         engine_state: "/artifacts/runs/r1/engine".into(),
         mirrors: "/runs/r1/mirrors".into(),
@@ -675,4 +676,21 @@ fn declares_an_openai_compatible_endpoint_behind_the_gateway_with_its_prices() {
             }],
         })
     );
+}
+
+#[test]
+fn sends_the_commands_through_the_shell_of_the_run() {
+    let dirs = RunDirs {
+        shell: Some("/usr/local/bin/fournil-tools".into()),
+        ..dirs()
+    };
+
+    let invocation = engine().invocation(&spec(Role::Author, ticket()), &dirs);
+
+    let settings = invocation
+        .files
+        .iter()
+        .find(|(path, _)| path == Path::new("settings.json"));
+    let settings: serde_json::Value = serde_json::from_str(&settings.unwrap().1).unwrap();
+    assert_eq!(settings["shellPath"], "/usr/local/bin/fournil-tools");
 }

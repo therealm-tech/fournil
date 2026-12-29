@@ -58,6 +58,11 @@ it.each([
     { role: "author", end: "crashed", costUsd: null, tokens: 42_000, costComplete: false },
     "Author run crashed: 42K\u00a0tokens, no price, partial",
   ],
+  [
+    "run.ended",
+    { role: "author", end: "tools_unavailable", costUsd: 0, costComplete: true },
+    "Author run stopped, tools unavailable: $0.00",
+  ],
   ["auto_merge.disabled", { pullRequest: 161 }, "Auto-merge off for #161: not what was approved"],
   [
     "verdict.posted",

@@ -177,7 +177,7 @@ mod tests {
                     "public_key_file": self.public(runners),
                     "private_key_file": self.private(runners),
                     "kubernetes": {
-                        "image": "fournil-run",
+                        "image": "fournil-run", "tools_image": "fournil-tools:1",
                         "broker": {"url": "http://broker:7070/"},
                         "gateway": {
                             "url": "http://gateway",

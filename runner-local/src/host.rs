@@ -6,8 +6,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use domain::ports::PortResult;
 use domain::ports::engine::Invocation;
+use domain::ports::{PortError, PortResult};
 use domain::run::{CommitId, RunDirs, RunId};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tracing::debug;
@@ -19,23 +19,6 @@ use crate::git::{Git, GitError};
 pub const STDERR_LOG: &str = "fournil-stderr.log";
 /// Where the runner copies the engine's standard output, in the engine's state.
 pub const STDOUT_LOG: &str = "fournil-stdout.jsonl";
-
-/// Where mise looks for a project's tools, relative to the project.
-const MISE_CONFIGS: &[&str] = &[
-    "mise.toml",
-    ".mise.toml",
-    "mise/config.toml",
-    ".mise/config.toml",
-    ".config/mise.toml",
-    ".config/mise/config.toml",
-    ".tool-versions",
-];
-
-/// Whether `workspace` declares tools for mise to install.
-#[must_use]
-pub fn has_mise_config(workspace: &Path) -> bool {
-    MISE_CONFIGS.iter().any(|c| workspace.join(c).exists())
-}
 
 /// A run as the runner laid it out on the operator side, before its engine starts.
 #[derive(Debug, Clone)]
@@ -51,9 +34,29 @@ pub struct Layout {
     pub engine_state: PathBuf,
     /// The operator's template of the run's home.
     pub home: Option<PathBuf>,
-    /// Whether mise installs the workspace's tools and gives the engine their environment. When
-    /// unset, the host runs no mise and the engine gets no variable of mise's.
+    /// Whether the run's agent runs commands, with the repository's tools. When unset, nothing
+    /// of the repository runs for the run.
     pub tools: bool,
+}
+
+/// The variables of a run, over what the host sets itself.
+#[derive(Debug, Clone, Default)]
+pub struct RunEnv {
+    /// The engine's, but for the invocation's own.
+    pub engine: Env,
+    /// Those of the commands its agent runs, where they run apart from the engine: none is a
+    /// credential of the run.
+    pub commands: Env,
+}
+
+/// Why a run has no place in a host.
+#[derive(Debug, thiserror::Error)]
+pub enum PrepareError {
+    /// The tools of the repository, rather than the host, are at fault.
+    #[error("the run's tools are unavailable: {0}")]
+    ToolsUnavailable(String),
+    #[error(transparent)]
+    Host(#[from] PortError),
 }
 
 impl Layout {
@@ -64,6 +67,7 @@ impl Layout {
             workspace: self.workspace.clone(),
             engine_state: self.engine_state.clone(),
             mirrors: self.mirrors.clone().unwrap_or_default(),
+            shell: None,
         }
     }
 }
@@ -118,15 +122,15 @@ pub trait Host: Send + Sync + 'static {
 
     /// Readies the place of the run laid out as `layout`, its tools installed when the layout
     /// asks for them, for the engine
-    /// `invocation` starts, given `env` over what the host sets itself and the invocation's own
-    /// variables over `env`. `git` runs on the operator side.
+    /// `invocation` starts, given the variables of `env` over what the host sets itself and the
+    /// invocation's own over them. `git` runs on the operator side.
     fn prepare(
         &self,
         git: &Git,
         layout: &Layout,
         invocation: Invocation,
-        env: Env,
-    ) -> impl Future<Output = PortResult<Self::Place>> + Send;
+        env: RunEnv,
+    ) -> impl Future<Output = Result<Self::Place, PrepareError>> + Send;
 
     /// The runs with a place in the host, whichever runner started it.
     fn places(&self) -> impl Future<Output = PortResult<Vec<RunId>>> + Send;

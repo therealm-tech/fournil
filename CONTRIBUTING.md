@@ -263,8 +263,8 @@ task test:e2e -- gitlab
 The Kubernetes runner's tests start real runs in a disposable [k3d](https://k3d.io) cluster,
 `fournil-test`, whose k3s enforces NetworkPolicies: they check what a run pod can see and reach,
 and that its commits come back. They need Docker, and download the k3s image, about 85 MB, on
-the first run. `task test:kubernetes` creates the cluster when it is missing, builds the run image
-and imports it, applies [runner-kubernetes/manifests](runner-kubernetes/manifests/) and the
+the first run. `task test:kubernetes` creates the cluster when it is missing, builds the run and
+tools images and imports them, applies [runner-kubernetes/manifests](runner-kubernetes/manifests/) and the
 fixtures of [runner-kubernetes/tests/cluster](runner-kubernetes/tests/cluster/), then runs the
 tests as the runner's service account, on the database `task db` starts. The cluster's kubeconfig is
 `target/k3d-fournil-test.kubeconfig`, never merged into `~/.kube/config`, and the tests refuse any
@@ -279,8 +279,8 @@ The Docker runner's tests start real runs on a disposable Docker host, `fournil-
 Docker in a privileged container of yours, its API published on `127.0.0.1:23750` alone. They
 check what a run container can see and reach, that `fournil standalone` refuses a network that lets it
 reach the host, and that its commits come back. They download the Docker image, about 110 MB, on
-the first run. `task test:docker` starts the host when it is missing, builds the run image and
-loads it there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
+the first run. `task test:docker` starts the host when it is missing, builds the run and tools
+images and loads them there, then runs [runner-docker/tests/docker/setup.sh](runner-docker/tests/docker/setup.sh)
 in it: the runs' network filtered by [runner-docker/firewall.sh](runner-docker/firewall.sh), as
 [the Docker Compose guide](https://therealm-tech.github.io/fournil/modes/docker-compose/) sets it up, a
 network left unfiltered, a database and services of the host to probe. The runs' artifacts go to
@@ -296,7 +296,7 @@ task dind:down
 disposable Docker host, `fournil-test-compose`, set up as its guide says, and has a ticket go through
 two runs there, the spec check and the author's. The forge and the model are fake, served by
 [check.mjs](deploy/docker-compose/check/check.mjs), so it takes no account and costs nothing; pi and every
-component of Fournil are real. It builds the three images first, which takes several minutes the first
+component of Fournil are real. It builds the four images first, which takes several minutes the first
 time, and fails when a run does not finish or when a service stopped or restarted. Run it when a change
 touches the deployment or how the components talk:
 
@@ -337,7 +337,7 @@ pre-commit run cargo-clippy --all-files
 | `docs-biome` | the documentation site's formatting and lint rules | `npm --prefix docs run lint -- --write` |
 | `astro-check` | the documentation site's types and page frontmatter | the reported errors |
 | `sqlfluff-lint` | the style of the migrations and queries, per [.sqlfluff](.sqlfluff) | `sqlfluff fix <file>` |
-| `hadolint`, `trivy-dockerfile*` | the Dockerfiles: the run image's, Fournil's and the firewall's | the reported lines |
+| `hadolint`, `trivy-dockerfile*` | the Dockerfiles: the run image's, the tools image's, Fournil's and the firewall's | the reported lines |
 
 `--no-verify` and `SKIP=` are not the fix: a red hook is a real finding. If a rule is wrong for this
 repository, change its configuration in the same pull request and say why.

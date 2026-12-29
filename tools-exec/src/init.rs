@@ -24,10 +24,7 @@ const SETTLED: Duration = Duration::from_secs(10);
 ///
 /// The path of this program is unknown.
 pub fn init(socket: &Path, deadline: Duration) -> io::Result<()> {
-    std::thread::Builder::new().spawn(move || {
-        std::thread::sleep(deadline);
-        std::process::exit(0);
-    })?;
+    end_at(deadline)?;
     let program = std::env::current_exe()?;
     let mut restart = RESTART_WAIT;
     loop {
@@ -69,4 +66,26 @@ fn reap_until(server: u32) {
             _ => {}
         }
     }
+}
+
+/// Keeps the engine's container up until `deadline`, and reaps every process left there.
+///
+/// # Errors
+///
+/// The deadline cannot be kept.
+pub fn hold(deadline: Duration) -> io::Result<()> {
+    end_at(deadline)?;
+    loop {
+        if matches!(wait(WaitOptions::empty()), Err(Errno::CHILD)) {
+            std::thread::sleep(RESTART_WAIT);
+        }
+    }
+}
+
+fn end_at(deadline: Duration) -> io::Result<()> {
+    std::thread::Builder::new().spawn(move || {
+        std::thread::sleep(deadline);
+        std::process::exit(0);
+    })?;
+    Ok(())
 }

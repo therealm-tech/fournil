@@ -4729,6 +4729,9 @@ mod run_queue {
             Some(RunEnd::Crashed {
                 reason: "cannot start the engine".into(),
             }),
+            Some(RunEnd::ToolsUnavailable {
+                reason: "no such tool".into(),
+            }),
             Some(RunEnd::Cancelled),
             Some(RunEnd::ConnectionUnusable),
             Some(RunEnd::TimedOut),

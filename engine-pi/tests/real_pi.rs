@@ -249,6 +249,7 @@ fn ticket() -> TicketText {
 /// A run's directories, the workspace holding the `planted` files.
 fn run_dirs(root: &Path, planted: &[(&str, &str)]) -> RunDirs {
     let dirs = RunDirs {
+        shell: None,
         workspace: root.join("workspace"),
         engine_state: root.join("engine"),
         mirrors: root.join("mirrors"),

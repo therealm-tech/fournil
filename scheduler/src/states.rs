@@ -310,6 +310,7 @@ where
             }
             RunStatus::Ended(
                 end @ (RunEnd::Crashed { .. }
+                | RunEnd::ToolsUnavailable { .. }
                 | RunEnd::Cancelled
                 | RunEnd::TimedOut
                 | RunEnd::BudgetSpent),
@@ -328,6 +329,7 @@ where
             RunStatus::Interrupted
             | RunStatus::Ended(
                 RunEnd::Crashed { .. }
+                | RunEnd::ToolsUnavailable { .. }
                 | RunEnd::Cancelled
                 | RunEnd::ConnectionUnusable
                 | RunEnd::TimedOut
@@ -696,6 +698,10 @@ where
                 let reason = "the previous run went past the longest a run may last".into();
                 self.retry(tick, ticket, history, reason).await
             }
+            RunStatus::Ended(RunEnd::ToolsUnavailable { reason }) => {
+                let reason = format!("the repository's tools could not be prepared: {reason}");
+                self.retry(tick, ticket, history, reason).await
+            }
             RunStatus::Ended(RunEnd::Finished {
                 outcome: Outcome::Author(outcome),
             }) => self.authored(tick, ticket, history, run, outcome).await,
@@ -1018,6 +1024,7 @@ where
             }
             RunStatus::Ended(
                 end @ (RunEnd::Crashed { .. }
+                | RunEnd::ToolsUnavailable { .. }
                 | RunEnd::Cancelled
                 | RunEnd::TimedOut
                 | RunEnd::BudgetSpent),
@@ -1036,6 +1043,7 @@ where
             RunStatus::Interrupted
             | RunStatus::Ended(
                 RunEnd::Crashed { .. }
+                | RunEnd::ToolsUnavailable { .. }
                 | RunEnd::Cancelled
                 | RunEnd::ConnectionUnusable
                 | RunEnd::TimedOut

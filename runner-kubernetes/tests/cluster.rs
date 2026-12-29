@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use domain::outcome::{AuthorOutcome, Outcome, Role};
 use domain::ports::artifacts::ArtifactStore;
@@ -125,11 +125,18 @@ struct Fixture {
 
 impl Fixture {
     fn new(pool: PgPool) -> Self {
+        Self::with_files(pool, &[])
+    }
+
+    /// A ticket whose repository holds `files` as well.
+    fn with_files(pool: PgPool, files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("forge/shop");
         std::fs::create_dir_all(&target).unwrap();
         git(&target, &["init", "--quiet", "--initial-branch=main"]);
-        std::fs::write(target.join("README.md"), "shop\n").unwrap();
+        for (path, content) in [("README.md", "shop\n")].iter().chain(files) {
+            std::fs::write(target.join(path), content).unwrap();
+        }
         git(&target, &["add", "."]);
         git(&target, &["commit", "--quiet", "--message", "README.md"]);
         let base = CommitId(git(&target, &["rev-parse", "HEAD"]));
@@ -148,7 +155,7 @@ impl Fixture {
         config.pass_env = vec![CREDENTIAL.to_owned()];
         let pods = Pods::connect(
             cluster(true).await,
-            PodsConfig::new(RUNS, "fournil-run:dev"),
+            PodsConfig::new(RUNS, "fournil-run:dev", "fournil-tools:dev"),
         )
         .await
         .unwrap();
@@ -275,7 +282,7 @@ async fn pod_ip(namespace: &str, name: &str) -> String {
 #[tokio::test]
 #[ignore = "needs the test cluster: task test:kubernetes"]
 async fn refuses_a_namespace_whose_policy_lets_run_pods_reach_the_node() {
-    let config = PodsConfig::new("fournil-leaky", "fournil-run:dev");
+    let config = PodsConfig::new("fournil-leaky", "fournil-run:dev", "fournil-tools:dev");
 
     let result = Pods::connect(cluster(false).await, config).await;
 
@@ -286,7 +293,7 @@ async fn refuses_a_namespace_whose_policy_lets_run_pods_reach_the_node() {
 #[ignore = "needs the test cluster: task test:kubernetes"]
 async fn bundles_the_commits_the_agent_made_in_its_pod(pool: PgPool) {
     let fx = Fixture::new(pool);
-    let script = "echo change > f.txt && git add f.txt && git commit --quiet --message change \
+    let script = "/usr/local/bin/fournil-tools -c 'echo change > f.txt && git add f.txt && git commit --quiet --message change' \
                   && echo done";
 
     let manifest = fx.run("bundle", script).await;
@@ -328,6 +335,13 @@ async fn deletes_the_pod_and_its_secret_once_the_run_ends(pool: PgPool) {
         .filter_map(|s| s.metadata.name.as_deref())
         .collect();
     assert!(names.is_empty(), "Secrets left: {names:?}");
+}
+
+/// How many containers the pod of `run` has.
+async fn containers_of(run: &str) -> usize {
+    let pods = Api::<Pod>::namespaced(cluster(false).await, RUNS);
+    let pod = pods.get(&format!("fournil-run-{run}")).await.unwrap();
+    pod.spec.unwrap().containers.len()
 }
 
 /// The Secrets of `run`, and its pods not being deleted.
@@ -409,7 +423,7 @@ async fn mounts_no_volume_but_its_own_directories(pool: PgPool) {
         )
         .await;
 
-    assert_eq!(probe, "/fournil\n/tmp");
+    assert_eq!(probe, "/fournil\n/fournil-engine\n/tmp");
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -571,4 +585,113 @@ async fn keeps_the_model_gateway_out_of_reach_of_other_pods() {
     let reached = reach_from("default", "outsider", GATEWAY, 7080).await;
 
     assert_eq!(reached, "closed");
+}
+
+/// The script of an engine that has its commands run as pi does, each by the relay it takes for
+/// its shell: `run '<command>'`.
+const RELAY: &str = r#"run() { /usr/local/bin/fournil-tools -c "$1"; }"#;
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn runs_the_commands_apart_from_the_engine_and_its_tokens(pool: PgPool) {
+    let fx = Fixture::new(pool);
+    // `/proc` shows a process the variables of those of its user, were they in reach.
+    let command = format!(
+        "cat /proc/[0-9]*/environ | tr \"\\0\" \"\\n\" | grep -cE \"^({MODEL_KEY}|{CREDENTIAL})=\"; \
+         cat /proc/[0-9]*/comm | grep -c the-engine; \
+         ls -d /fournil-engine 2>/dev/null || echo no engine directory; \
+         command -v pi || echo no pi"
+    );
+
+    let probe = fx
+        .probe(
+            "apart",
+            &format!(
+                "{RELAY}; cp /bin/sleep /tmp/the-engine; /tmp/the-engine 60 & run '{command}'"
+            ),
+        )
+        .await;
+
+    assert_eq!(probe, "0\n0\nno engine directory\nno pi");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn keeps_the_tokens_of_the_engine_s_first_process_unreadable(pool: PgPool) {
+    let fx = Fixture::new(pool);
+
+    let probe = fx
+        .probe("first", "cat /proc/1/environ 2>/dev/null || echo refused")
+        .await;
+
+    assert_eq!(probe, "refused");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn runs_the_commands_in_the_workspace_the_engine_sees(pool: PgPool) {
+    let fx = Fixture::new(pool);
+
+    let probe = fx
+        .probe(
+            "workspace",
+            &format!("{RELAY}; run 'pwd; id -u; cat README.md; echo written > f.txt'; cat f.txt"),
+        )
+        .await;
+
+    assert_eq!(probe, "/fournil/workspace\n65532\nshop\nwritten");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn gives_the_commands_what_the_repository_declares_for_mise(pool: PgPool) {
+    let fx = Fixture::with_files(pool, &[("mise.toml", "[env]\nFROM_MISE = \"yes\"\n")]);
+
+    let probe = fx
+        .probe(
+            "mise",
+            &format!("{RELAY}; run 'echo command: $FROM_MISE'; echo engine: $FROM_MISE"),
+        )
+        .await;
+
+    assert_eq!(probe, "command: yes\nengine:");
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn ends_a_run_whose_tools_cannot_be_prepared(pool: PgPool) {
+    let fx = Fixture::with_files(pool, &[("mise.toml", "[tools]\nnosuchtool = \"1\"\n")]);
+    let runner = fx.runner("echo done").await;
+
+    let started = runner.start(fx.spec("unprepared")).await;
+
+    assert!(started.is_err());
+    let run = RunId("unprepared".into());
+    let manifest = fx.artifacts.manifest(&run).await.unwrap().unwrap();
+    assert!(
+        matches!(&manifest.end, Some(RunEnd::ToolsUnavailable { reason }) if reason.contains("nosuchtool")),
+        "{:?}",
+        manifest.end
+    );
+    // What is left is removed in the background.
+    let since = Instant::now();
+    while left_of("unprepared").await != (Vec::new(), Vec::new()) {
+        assert!(since.elapsed() < Duration::from_secs(60), "still there");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+#[ignore = "needs the test cluster: task test:kubernetes"]
+async fn starts_no_tools_for_a_reviewer(pool: PgPool) {
+    let fx = Fixture::with_files(pool, &[("mise.toml", "[tools]\nnosuchtool = \"1\"\n")]);
+    let runner = fx.runner("sleep 60").await;
+    let mut spec = fx.spec("reviewer");
+    spec.role = Role::Reviewer;
+
+    runner.start(spec).await.unwrap();
+
+    let started = containers_of("reviewer").await;
+    runner.cancel(&RunId("reviewer".into())).await.unwrap();
+    assert_eq!(started, 1);
 }

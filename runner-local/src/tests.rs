@@ -1091,18 +1091,15 @@ impl std::io::Write for Logs {
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn gives_the_engine_a_home_of_its_own_and_mise_s_directories(pool: PgPool) {
+async fn gives_the_engine_a_home_of_its_own(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
-    let runner = fx.runner(
-        "echo \"$HOME\" > \"$OUT/home\"; echo \"$MISE_DATA_DIR\" > \"$OUT/mise\"; echo needs_input",
-    );
+    let runner = fx.runner("echo \"$HOME\" > \"$OUT/home\"; echo needs_input");
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
     let home = fx.read_out("r1", "home");
     assert!(home.trim_end().ends_with("/r1/home"), "{home}");
     assert_ne!(Some(home.trim_end()), std::env::var("HOME").ok().as_deref());
-    assert_ne!(fx.read_out("r1", "mise").trim(), "");
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
@@ -1373,59 +1370,99 @@ async fn removes_the_run_directory_once_the_run_ends(pool: PgPool) {
     assert!(!fx.dir.path().join("runner/runs/r1").exists());
 }
 
-/// A mise that records how it was called, and gives the tools' environment.
-fn fake_mise(dir: &Path) -> PathBuf {
-    let mise = dir.join("fake-mise");
-    let log = dir.join("mise.log");
+/// `config` with a mise on the runs' `PATH` that records how it was called, gives a variable to
+/// the commands, and installs with `install`.
+fn with_mise(mut config: LocalRunnerConfig, dir: &Path, install: &str) -> LocalRunnerConfig {
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let mise = bin.join("mise");
     std::fs::write(
         &mise,
         format!(
             "#!/bin/sh\n\
-             echo \"$1 $MISE_TRUSTED_CONFIG_PATHS\" >> '{log}'\n\
-             [ \"$1\" = env ] && echo '{{\"FROM_MISE\": \"yes\"}}'\n\
-             exit 0\n",
-            log = log.display()
+             echo \"$1 $MISE_TRUSTED_CONFIG_PATHS $MISE_DATA_DIR\" >> '{log}'\n\
+             case \"$1\" in install) {install} ;; env) echo 'export FROM_MISE=yes' ;; esac\n",
+            log = dir.join("mise.log").display()
         ),
     )
     .unwrap();
     std::fs::set_permissions(&mise, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    mise
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    config.env.push(("PATH".to_owned(), path));
+    config
 }
 
 /// A `mise.toml` setting a variable, which the fake mise gives back.
 const MISE_ENV: (&str, &str) = ("mise.toml", "[env]\nFROM_MISE = \"yes\"\n");
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn installs_the_tools_of_the_ticket_repository_for_the_engine(pool: PgPool) {
+async fn gives_the_agent_s_commands_the_tools_of_the_ticket_repository(pool: PgPool) {
     let fx = Fixture::with_files(&pool, &[MISE_ENV]).await;
-    let mut config = fx.config();
-    config.mise = fake_mise(fx.dir.path());
+    let config = with_mise(fx.config(), fx.dir.path(), "exit 0");
     let runner = fx.runner_with(
         config,
-        "echo \"$FROM_MISE\" > \"$OUT/mise\"; echo \"$MISE_TRUSTED_CONFIG_PATHS\" > \"$OUT/trust\"; echo needs_input",
+        "bash -c 'echo \"$FROM_MISE\"' > \"$OUT/command\"; echo needs_input",
     );
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
 
-    assert_eq!(fx.read_out("r1", "mise"), "yes");
-    let config_paths = fx.read_out("r1", "trust");
-    assert!(
-        config_paths.ends_with("/runs/r1/workspace"),
-        "{config_paths}"
-    );
+    assert_eq!(fx.read_out("r1", "command"), "yes");
     let log = std::fs::read_to_string(fx.dir.path().join("mise.log")).unwrap();
-    let calls: Vec<_> = log.lines().map(|l| l.split(' ').next().unwrap()).collect();
-    assert_eq!(calls, ["install", "env"]);
-    let workspace = log.lines().next().unwrap().split(' ').nth(1).unwrap();
-    assert!(workspace.ends_with("/runs/r1/workspace"), "{workspace}");
+    let calls: Vec<Vec<_>> = log.lines().map(|l| l.split(' ').collect()).collect();
+    let steps: Vec<_> = calls.iter().map(|call| call[0]).collect();
+    assert_eq!(steps, ["install", "env"]);
+    for call in calls {
+        assert!(call[1].ends_with("/runs/r1/workspace"), "{call:?}");
+        assert!(
+            !call[2].is_empty() && !call[2].contains("/runs/r1/"),
+            "{call:?}"
+        );
+    }
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn runs_no_mise_and_gives_none_of_its_variables_to_a_spec_check_or_a_reviewer(pool: PgPool) {
+async fn gives_the_engine_no_variable_the_repository_declares(pool: PgPool) {
+    let fx = Fixture::with_files(&pool, &[MISE_ENV]).await;
+    let config = with_mise(fx.config(), fx.dir.path(), "exit 0");
+    let runner = fx.runner_with(config, "env > \"$OUT/env\"; echo needs_input");
+
+    run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;
+
+    assert_eq!(of_mise(&fx.read_out("r1", "env")), [] as [&str; 0]);
+}
+
+/// The variables of `env` that come from mise.
+fn of_mise(env: &str) -> Vec<&str> {
+    env.lines()
+        .filter(|l| l.starts_with("MISE_") || l.starts_with("FROM_MISE="))
+        .collect()
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn ends_a_run_whose_tools_cannot_be_prepared_before_its_engine_starts(pool: PgPool) {
+    let fx = Fixture::with_files(&pool, &[MISE_ENV]).await;
+    let config = with_mise(fx.config(), fx.dir.path(), "echo no such tool >&2; exit 1");
+    let runner = fx.runner_with(config, "touch \"$OUT/started\"; echo needs_input");
+
+    let started = runner.start(fx.spec("r1")).await;
+
+    assert!(started.is_err());
+    let manifest = fx.artifacts.manifest(&RunId("r1".into())).await.unwrap();
+    let manifest = manifest.unwrap();
+    assert!(
+        matches!(&manifest.end, Some(RunEnd::ToolsUnavailable { reason }) if reason.contains("no such tool")),
+        "{:?}",
+        manifest.end
+    );
+    assert!(manifest.ended_at.is_some());
+    assert!(!fx.dir.path().join("out/r1/started").exists());
+}
+
+#[sqlx::test(migrator = "store_postgres::MIGRATOR")]
+async fn runs_nothing_of_the_repository_for_a_spec_check_or_a_reviewer(pool: PgPool) {
     for role in [Role::SpecCheck, Role::Reviewer] {
         let fx = Fixture::with_files(&pool, &[MISE_ENV]).await;
-        let mut config = fx.config();
-        config.mise = fake_mise(fx.dir.path());
+        let config = with_mise(fx.config(), fx.dir.path(), "exit 0");
         let runner = fx.runner_with(config, "env > \"$OUT/env\"; echo needs_input");
         let mut spec = fx.spec("r1");
         spec.role = role;
@@ -1437,19 +1474,15 @@ async fn runs_no_mise_and_gives_none_of_its_variables_to_a_spec_check_or_a_revie
             "{role:?} ran mise"
         );
         let env = fx.read_out("r1", "env");
-        let from_mise: Vec<_> = env
-            .lines()
-            .filter(|l| l.starts_with("MISE_") || l.starts_with("FROM_MISE="))
-            .collect();
-        assert_eq!(from_mise, [] as [&str; 0], "{role:?}");
+        assert_eq!(of_mise(&env), [] as [&str; 0], "{role:?}");
+        assert!(!env.contains("BASH_ENV="), "{role:?}");
     }
 }
 
 #[sqlx::test(migrator = "store_postgres::MIGRATOR")]
-async fn skips_mise_for_a_repository_without_its_configuration(pool: PgPool) {
+async fn installs_nothing_for_a_repository_that_declares_no_tool(pool: PgPool) {
     let fx = Fixture::new(&pool).await;
-    let mut config = fx.config();
-    config.mise = fake_mise(fx.dir.path());
+    let config = with_mise(fx.config(), fx.dir.path(), "exit 0");
     let runner = fx.runner_with(config, "echo needs_input");
 
     run_to_end(&runner, &fx.artifacts, fx.spec("r1")).await;

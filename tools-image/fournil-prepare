@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Runs once in the workspace of each author run, before its agent starts: installs the tools the
+# repository declares for mise.
+set -euo pipefail
+
+for config in mise.toml .mise.toml mise/config.toml .mise/config.toml \
+  .config/mise.toml .config/mise/config.toml .tool-versions; do
+  if [ -e "$config" ]; then
+    exec mise install
+  fi
+done

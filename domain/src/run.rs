@@ -417,6 +417,10 @@ pub enum RunEnd {
     Crashed {
         reason: String,
     },
+    /// Its tools container did not start or could not be prepared: its engine never started.
+    ToolsUnavailable {
+        reason: String,
+    },
 }
 
 /// The record of a run in the artifact store, written when it starts and when it ends.
@@ -467,6 +471,9 @@ pub struct RunDirs {
     pub engine_state: PathBuf,
     /// The mirrors, read-only, with the catalogue of the repositories they hold.
     pub mirrors: PathBuf,
+    /// The program that takes the engine's commands to the run's tools container, as a shell
+    /// takes them; the engine's own shell when `None`.
+    pub shell: Option<PathBuf>,
 }
 
 #[cfg(test)]

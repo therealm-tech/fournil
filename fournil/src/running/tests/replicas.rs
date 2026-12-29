@@ -5,15 +5,14 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use domain::config::GitIdentity;
 use domain::outcome::{AuthorOutcome, Outcome};
 use domain::ports::PortResult;
 use domain::ports::artifacts::ArtifactStore as _;
 use domain::ports::engine::{EngineEvent, Invocation, MockEngine, MockStreamReader};
 use domain::ports::gateway::{Metered, MockModelGateway};
 use domain::run::{CommitId, RunDirs, RunEnd, SessionId};
-use runner_local::host::{Host, Layout};
-use runner_local::{Directory, Env, Git, HostRunner, LocalRunnerConfig, Processes};
+use runner_local::host::{Host, Layout, PrepareError, RunEnv};
+use runner_local::{Directory, Git, HostRunner, LocalRunnerConfig, Processes};
 use store_postgres::artifacts::PgArtifactStore;
 use tokio::runtime::Runtime;
 
@@ -47,8 +46,8 @@ impl Host for Lasting {
         git: &Git,
         layout: &Layout,
         invocation: Invocation,
-        env: Env,
-    ) -> PortResult<Directory> {
+        env: RunEnv,
+    ) -> Result<Directory, PrepareError> {
         self.places.lock().unwrap().insert(layout.run.clone());
         self.processes.prepare(git, layout, invocation, env).await
     }
@@ -180,7 +179,7 @@ impl Factory {
             asked: Runs::new(scheduler.clone()).sealed_to(key.sealing_key().clone()),
             artifacts: PgArtifactStore::new(scheduler),
             host: Lasting {
-                processes: Processes::new("mise".into(), GitIdentity::default()),
+                processes: Processes::new(),
                 places: Arc::default(),
             },
             pool,

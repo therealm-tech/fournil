@@ -1,7 +1,6 @@
 //! A run's container once it runs: the engine started in it, stopped, its commits and its
 //! state brought back to the operator side, the container taken down.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,7 +15,7 @@ use tracing::{debug, info, warn};
 
 use crate::archive;
 use crate::exec::{Exec, ExecError, LONG, QUICK, Shell};
-use crate::paths;
+use crate::{Shells, paths};
 
 /// How long a killed engine has to report its end.
 const KILLED_WAIT: Duration = Duration::from_secs(10);
@@ -40,55 +39,17 @@ pub trait Cleanup: Send + Sync + 'static {
     fn delete(self) -> impl Future<Output = ()> + Send;
 }
 
-/// Installs the tools of the workspace's mise configuration, in the container, with none of
-/// the run's variables but its home; returns the environment mise gives them, but for the
-/// variables `names` sets already, the workspace's trust included.
-///
-/// # Errors
-///
-/// mise fails, or prints something other than its environment.
-pub async fn mise(
-    shell: &Shell<impl Exec>,
-    names: &[String],
-) -> Result<Vec<(String, String)>, ExecError> {
-    let trust = (
-        "MISE_TRUSTED_CONFIG_PATHS".to_owned(),
-        paths::WORKSPACE.to_owned(),
-    );
-    let run = |step: &str| {
-        let script = format!(
-            "cd {} && exec env -i PATH=\"$PATH\" HOME=\"$HOME\" {}={} MISE_YES=1 mise {step}",
-            paths::WORKSPACE,
-            trust.0,
-            trust.1
-        );
-        shell.run(strings(&["sh", "-c", &script]), NO_INPUT, None, LONG)
-    };
-    run("install").await?;
-    let json = run("env --json").await?;
-    let vars: BTreeMap<String, String> =
-        serde_json::from_slice(&json).map_err(|e| ExecError::Io(std::io::Error::other(e)))?;
-    debug!(vars = vars.len(), "mise installed in the run's container");
-    Ok(vars
-        .into_iter()
-        .filter(|(name, _)| !names.contains(name))
-        .chain([trust])
-        .collect())
-}
-
-/// A container whose files and tools are ready.
+/// Containers whose files and tools are ready.
 pub struct Ready<E, C> {
-    pub shell: Shell<E>,
+    pub shells: Shells<E>,
     pub cleanup: C,
     pub invocation: Invocation,
-    /// What mise sets for the workspace's tools.
-    pub tools: Vec<(String, String)>,
     pub engine_state: PathBuf,
     pub origin: PathBuf,
     pub run_dir: PathBuf,
 }
 
-/// A run's container.
+/// A run's containers.
 pub struct ContainerPlace<E, C> {
     ready: Ready<E, C>,
 }
@@ -98,30 +59,32 @@ impl<E: Exec, C: Cleanup> ContainerPlace<E, C> {
         Self { ready }
     }
 
-    /// The engine's command: in the workspace, its input from its file, the tools' variables
-    /// set; the others come from the container's environment.
+    /// The engine's command: in the workspace, its input from its file; its variables come from
+    /// its container's environment.
     fn command(&self) -> Vec<String> {
         let script = format!("cd {} && exec \"$@\" < {}", paths::WORKSPACE, paths::STDIN);
         let invocation = &self.ready.invocation;
-        strings(&["sh", "-c", &script, "sh", "env"])
+        strings(&["sh", "-c", &script, "sh"])
             .into_iter()
-            .chain(self.ready.tools.iter().map(|(k, v)| format!("{k}={v}")))
             .chain([invocation.program.display().to_string()])
             .chain(invocation.args.iter().cloned())
             .collect()
     }
 
-    /// Fetches the bundle the container made of the agent's commits into the operator's copy
+    /// Fetches the bundle the tools container made of the agent's commits into the operator's copy
     /// of the ticket's repository, which holds the base commit; returns the commit the agent
-    /// ended on. Nothing of the agent's runs meanwhile: what it left is killed first.
+    /// ended on. Nothing of the agent's runs meanwhile: what it left is killed first. git runs
+    /// there and not next to the engine: the agent wrote the configuration it reads.
     async fn fetch_agent_commits(
         &self,
         git: &Git,
         base: &CommitId,
     ) -> Result<CommitId, BundleError> {
-        let shell = &self.ready.shell;
         let failed = |e: ExecError| BundleError::Failed(e.to_string());
-        kill_all(shell, "KILL").await.map_err(failed)?;
+        self.ready.shells.kill().await.map_err(failed)?;
+        let Some(shell) = &self.ready.shells.tools else {
+            return Err(BundleError::NothingCommitted);
+        };
         let head = shell
             .run(
                 strings(&["git", "-C", paths::WORKSPACE, "rev-parse", "HEAD"]),
@@ -199,7 +162,8 @@ impl<E: Exec, C: Cleanup> ContainerPlace<E, C> {
     async fn collect_state(&self) -> Result<usize, String> {
         let archive = self.ready.run_dir.join("engine.tar");
         self.ready
-            .shell
+            .shells
+            .engine
             .run(
                 strings(&["tar", "-c", "-f", "-", "-C", paths::ENGINE_STATE, "."]),
                 NO_INPUT,
@@ -225,15 +189,16 @@ impl<E: Exec, C: Cleanup> Place for ContainerPlace<E, C> {
     type Process = ContainerProcess<E>;
 
     async fn spawn(&self) -> std::io::Result<ContainerProcess<E>> {
-        let shell = self.ready.shell.clone();
-        let attached = shell
+        let shells = self.ready.shells.clone();
+        let attached = shells
+            .engine
             .spawn(self.command())
             .await
             .map_err(std::io::Error::other)?;
         let stderr_log = tokio::fs::File::create(self.ready.engine_state.join(STDERR_LOG)).await?;
         debug!(program = %self.ready.invocation.program.display(), "engine started in its container");
         Ok(ContainerProcess {
-            shell,
+            shells,
             connection: attached.connection,
             stdout: BufReader::new(attached.stdout),
             line: Vec::new(),
@@ -266,7 +231,7 @@ impl<E: Exec, C: Cleanup> Place for ContainerPlace<E, C> {
 
 /// The engine, run in its container through an exec.
 pub struct ContainerProcess<E: Exec> {
-    shell: Shell<E>,
+    shells: Shells<E>,
     /// Holds the connection: dropping it ends the engine's streams.
     connection: E::Connection,
     stdout: BufReader<ReadHalf<SimplexStream>>,
@@ -276,15 +241,25 @@ pub struct ContainerProcess<E: Exec> {
     stderr: JoinHandle<String>,
 }
 
-/// Sends `signal` to every process of the container but its first, which keeps it up: the
-/// engine and whatever the agent started, all of them the run's user. Fails only when the
-/// container cannot be reached: none left to signal is no failure.
-async fn kill_all(shell: &Shell<impl Exec>, signal: &str) -> Result<(), ExecError> {
-    let script = format!("kill -s {signal} -1 2>/dev/null; exit 0");
+/// Sends `signal` to every process of the container but its first, which keeps it up, all of them
+/// the run's user, with the relay at `relay`. Fails only when the container cannot be reached:
+/// none left to signal is no failure.
+async fn signal_all(shell: &Shell<impl Exec>, relay: &str, signal: &str) -> Result<(), ExecError> {
     shell
-        .run(strings(&["sh", "-c", &script]), NO_INPUT, None, QUICK)
+        .run(strings(&[relay, "kill", signal]), NO_INPUT, None, QUICK)
         .await
         .map(drop)
+}
+
+impl<E: Exec> Shells<E> {
+    /// Kills everything the run left: the engine first, which would start other commands.
+    async fn kill(&self) -> Result<(), ExecError> {
+        let engine = signal_all(&self.engine, paths::RELAY, "kill").await;
+        if let Some(tools) = &self.tools {
+            signal_all(tools, paths::TOOLS_RELAY, "kill").await?;
+        }
+        engine
+    }
 }
 
 /// Whether the file at `path` starts as a git bundle does.
@@ -301,9 +276,9 @@ async fn is_bundle(path: &Path) -> bool {
 }
 
 impl<E: Exec> ContainerProcess<E> {
-    async fn signal(&self, signal: &str) {
-        if let Err(error) = kill_all(&self.shell, signal).await {
-            warn!(%error, signal, "cannot signal the run container's processes");
+    async fn kill(&self) {
+        if let Err(error) = self.shells.kill().await {
+            warn!(%error, "cannot kill the processes of the run's containers");
         }
     }
 
@@ -346,12 +321,16 @@ impl<E: Exec> Process for ContainerProcess<E> {
     }
 
     async fn stop(mut self, grace: Duration) -> Vec<String> {
-        self.signal("TERM").await;
+        // The engine alone: it ends the commands it started, whose tools would otherwise lose the
+        // relay before it did.
+        if let Err(error) = signal_all(&self.shells.engine, paths::RELAY, "term").await {
+            warn!(%error, "cannot ask the engine to stop");
+        }
         let exited = tokio::time::timeout(grace, &mut self.exit).await.is_ok();
         if !exited {
             debug!(?grace, "the engine outlived its grace period");
         }
-        self.signal("KILL").await;
+        self.kill().await;
         // A `JoinHandle` that has returned panics when polled again.
         if !exited {
             let _ = tokio::time::timeout(KILLED_WAIT, &mut self.exit).await;
@@ -365,7 +344,7 @@ impl<E: Exec> Process for ContainerProcess<E> {
         let exit = (&mut self.exit)
             .await
             .unwrap_or_else(|e| Err(format!("the engine's end was lost: {e}")));
-        self.signal("KILL").await;
+        self.kill().await;
         let exit = exit.map(|code| format!("exit status: {code}"));
         (exit, self.finish().await)
     }
@@ -439,7 +418,10 @@ mod tests {
 
     fn process(stdout: ReadHalf<SimplexStream>) -> ContainerProcess<Silent> {
         ContainerProcess {
-            shell: Shell::new(Silent),
+            shells: Shells {
+                engine: Shell::new(Silent),
+                tools: None,
+            },
             connection: (),
             stdout: BufReader::new(stdout),
             line: Vec::new(),
@@ -453,7 +435,10 @@ mod tests {
         let (stdout, _stdout_writer) = pipe();
         let (mut stderr, _stderr_writer) = pipe();
         let process = ContainerProcess {
-            shell: Shell::new(Silent),
+            shells: Shells {
+                engine: Shell::new(Silent),
+                tools: None,
+            },
             connection: (),
             stdout: BufReader::new(stdout),
             line: Vec::new(),

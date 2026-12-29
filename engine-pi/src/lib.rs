@@ -32,6 +32,8 @@ const BROKER_TOKEN: &str = "FOURNIL_BROKER_TOKEN";
 /// The models of the run, in its agent directory: its provider, reached through fournil's model
 /// gateway.
 const MODELS_CONFIG: &str = "models.json";
+/// pi's settings for the run, in its agent directory.
+const SETTINGS: &str = "settings.json";
 /// The provider pi knows a workspace's OpenAI-compatible endpoint by.
 const ENDPOINT_PROVIDER: &str = "fournil-endpoint";
 /// The run's gateway token for an endpoint, which `models.json` reads from the environment so
@@ -216,12 +218,24 @@ impl Pi {
             .cloned()
     }
 
-    /// The files of a run on `model`: its MCP servers and its models.
-    fn files(model: &LeasedModel, broker: Option<&BrokerAccess>) -> Vec<(PathBuf, String)> {
-        vec![
+    /// The files of a run on `model`: its MCP servers, its models, and the shell of its commands
+    /// when it is not pi's own.
+    fn files(
+        model: &LeasedModel,
+        broker: Option<&BrokerAccess>,
+        shell: Option<&Path>,
+    ) -> Vec<(PathBuf, String)> {
+        let settings = shell.map(|shell| {
+            let settings = serde_json::json!({ "shellPath": shell });
+            (PathBuf::from(SETTINGS), settings.to_string())
+        });
+        [
             (PathBuf::from(MCP_CONFIG), mcp_config(broker)),
             (PathBuf::from(MODELS_CONFIG), models_config(model)),
         ]
+        .into_iter()
+        .chain(settings)
+        .collect()
     }
 
     /// The options every run gets: JSON mode, the model, the run's own agent directory and
@@ -291,7 +305,7 @@ impl Engine for Pi {
             env: vec![(OFFLINE.to_owned(), "1".to_owned())],
             secret_env,
             stdin: Some(prompt::message(spec, &dirs.mirrors)),
-            files: Self::files(&spec.model, broker),
+            files: Self::files(&spec.model, broker, dirs.shell.as_deref()),
         }
     }
 

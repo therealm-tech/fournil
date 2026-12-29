@@ -144,16 +144,15 @@ finished, hit the model's output limit or failed on an error.
 
 ## What each role loads
 
-| Role | Tools | Loads from the repository | mise |
+| Role | Tools | Loads from the repository | Its tools prepared |
 | --- | --- | --- | --- |
 | spec check | `read`, `grep`, `find`, `ls` | nothing | none |
-| author | read-only tools, `bash`, `edit`, `write` | the context files and `.agents/skills`, from its working branch | install and environment |
+| author | read-only tools, `bash`, `edit`, `write` | the context files and `.agents/skills`, from its working branch | yes |
 | reviewer | `read`, `grep`, `find`, `ls` | nothing | none |
 
 The spec check and the reviewer get the read-only tools, `read`, `grep`, `find` and `ls`, and run
 with `--no-context-files --no-skills --no-extensions --no-mcp --no-approve`: nothing the branch
-they read declares reaches them. The runner runs no mise for them either, so their pi gets no
-variable of the branch's `mise.toml`. The author gets `bash`, `edit` and `write` on
+they read declares reaches them, and nothing of it runs for them. The author gets `bash`, `edit` and `write` on
 top, and follows the repository's context files and its `.agents/skills`, which are text. It runs with
 `--no-approve --no-extensions -e builtin:mcp`, so its pi loads nothing the branch declares under
 `.pi/`: an extension or an MCP server there would run beside the run's tokens, and its settings would
@@ -212,7 +211,7 @@ sequenceDiagram
 
   S->>F: label running
   S->>R: start author run at base commit
-  R->>R: mise install, then the engine
+  R->>R: prepare the tools, then the engine
   R->>A: bundle, manifest, transcript
   R-->>S: done
   S->>P: publish
@@ -232,14 +231,21 @@ sequenceDiagram
 ## Preparing the workspace
 
 The workspace is prepared before the engine starts: the ticket's repository at the base commit, the
-mirrors updated, then, for the author, `mise install` from the ticket repository's own `mise.toml`,
-with the same privileges as the agent: the runner trusts that file for the install alone, through
-`MISE_TRUSTED_CONFIG_PATHS`, and `mise` gets none of the variables passed through to the engine.
-`mise env` gives the engine the tools' environment, the `[env]` of that file included. The spec
-check and the reviewer get neither: they run no command, so they need no tool, and the branch they
-read is an agent's. An environment its `mise.toml` sets would reach their pi, a `NODE_OPTIONS` that
-loads a file of the branch, or a proxy with `NODE_TLS_REJECT_UNAUTHORIZED=0`, and code running in
-the reviewer's pi could write its verdict. The skills and the `AGENTS.md` the author loads are the
+mirrors updated, then, for the author, the repository's tools prepared: `fournil-prepare`, the
+[tools image](/security/sandbox/#the-tools-image)'s own program, runs once in the workspace, with the
+privileges of the agent's commands and none of the engine's variables. In Fournil's image it runs
+`mise install` when the repository has a configuration of mise's, and bash evaluates `mise env` before
+each command, the `[env]` of the repository's `mise.toml` included, so a tool the agent adds there is on
+the `PATH` of its next command. The local runner does the same with the `mise` of the host, if there is
+one. pi itself gets nothing of it: a `NODE_OPTIONS` the branch sets there would load a file of the branch
+into pi, next to the run's tokens.
+
+A preparation that fails ends the run with `tools_unavailable`, before the engine starts and so at no
+cost, with the end of what it printed. It counts as an attempt, as a crash does, and the author of the
+next one is told why. The spec check and the reviewer run no command, so they need no tool and nothing is
+prepared for them: the branch they read is an agent's, and code of its own in the reviewer's pi could
+write its verdict.
+ The skills and the `AGENTS.md` the author loads are the
 ones committed in the ticket's repository, read from its working branch. Nothing in a mirror is
 loaded or installed.
 

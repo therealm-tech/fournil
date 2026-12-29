@@ -124,6 +124,12 @@ repos:
         language: system
         pass_filenames: false
         files: ^runner-kubernetes/Dockerfile$
+      - id: trivy-dockerfile-tools
+        name: trivy config (tools-image/Dockerfile)
+        entry: trivy config --exit-code 1 --quiet tools-image/Dockerfile
+        language: system
+        pass_filenames: false
+        files: ^tools-image/Dockerfile$
       - id: trivy-dockerfile-fournil
         name: trivy config (fournil/Dockerfile)
         entry: trivy config --exit-code 1 --quiet fournil/Dockerfile

@@ -27,11 +27,33 @@ enum Action {
         #[arg(long, env = "FOURNIL_TOOLS_DEADLINE")]
         deadline: u64,
     },
+    /// The first process of the engine's container: keeps it up, and reaps what is left there
+    Hold {
+        /// How long the container may live, in seconds
+        #[arg(long, env = "FOURNIL_TOOLS_DEADLINE")]
+        deadline: u64,
+    },
+    /// Runs the image's `fournil-prepare` in a workspace, when it has one
+    Prepare {
+        #[arg(env = "FOURNIL_TOOLS_WORKSPACE")]
+        workspace: PathBuf,
+    },
+    /// Signals every process of the container but its first
+    Kill {
+        #[arg(value_enum, env = "FOURNIL_TOOLS_SIGNAL")]
+        signal: Signal,
+    },
     /// Runs the commands the clients forward
     Serve {
         #[command(flatten)]
         socket: Socket,
     },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum Signal {
+    Term,
+    Kill,
 }
 
 #[derive(clap::Args)]
@@ -55,6 +77,12 @@ fn main() -> ExitCode {
         (None, Some(Action::Init { socket, deadline })) => {
             tools_exec::init(&socket.socket, Duration::from_secs(deadline))
         }
+        (None, Some(Action::Hold { deadline })) => tools_exec::hold(Duration::from_secs(deadline)),
+        (None, Some(Action::Prepare { workspace })) => tools_exec::prepare(&workspace),
+        (None, Some(Action::Kill { signal })) => tools_exec::kill_all(match signal {
+            Signal::Term => nix::sys::signal::Signal::SIGTERM,
+            Signal::Kill => nix::sys::signal::Signal::SIGKILL,
+        }),
         (None, Some(Action::Serve { socket })) => tools_exec::serve(&socket.socket),
         (None, None) => return ExitCode::FAILURE,
     };

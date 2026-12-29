@@ -82,9 +82,11 @@ pub fn review(manifest: &Manifest) -> Review {
         Some(RunEnd::TimedOut) => Review::NoVerdict {
             reason: "the run went past the longest a run may last".into(),
         },
-        Some(RunEnd::Crashed { reason }) => Review::NoVerdict {
-            reason: reason.clone(),
-        },
+        Some(RunEnd::Crashed { reason } | RunEnd::ToolsUnavailable { reason }) => {
+            Review::NoVerdict {
+                reason: reason.clone(),
+            }
+        }
     }
 }
 

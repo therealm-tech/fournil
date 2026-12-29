@@ -1,10 +1,13 @@
-//! The container of a run: what the agent gets, and all it gets.
+//! The containers of a run: what its engine and its agent's commands get, and all they get.
 
 use std::collections::{BTreeMap, HashMap};
 
-use bollard::models::{ContainerCreateBody, HostConfig, HostConfigLogConfig, Mount, MountType};
+use bollard::models::{
+    ContainerCreateBody, HostConfig, HostConfigLogConfig, Mount, MountType, MountVolumeOptions,
+    VolumeCreateRequest,
+};
 use domain::run::RunId;
-use runner_container::paths::{self, ROOT};
+use runner_container::paths::{self, ENGINE_ROOT, ROOT, TOOLS};
 
 use crate::ContainersConfig;
 
@@ -49,35 +52,128 @@ fn labels(instance: &str, run: &RunId) -> HashMap<String, String> {
     .collect()
 }
 
-/// The run's container: one process that waits for fournil to start the engine in it, on the
-/// runs' network, with its own environment, an anonymous volume for its files, no privilege,
-/// a read-only root filesystem and bounded resources.
+/// The name of the tools container of the run whose engine's container is `name`.
 #[must_use]
-pub fn container(
+pub fn tools_name(name: &str) -> String {
+    format!("{name}-tools")
+}
+
+/// The volume the two containers of the run share, and the one that holds the relay for its tools
+/// container.
+#[must_use]
+pub fn volumes(name: &str) -> [String; 2] {
+    [format!("{name}-files"), format!("{name}-relay")]
+}
+
+/// A volume named `name` of the run, removed with it.
+#[must_use]
+pub fn volume(name: &str, instance: &str, run: &RunId) -> VolumeCreateRequest {
+    VolumeCreateRequest {
+        name: Some(name.to_owned()),
+        labels: Some(labels(instance, run)),
+        ..VolumeCreateRequest::default()
+    }
+}
+
+fn mount(target: &str, volume: Option<&String>, read_only: bool) -> Mount {
+    Mount {
+        target: Some(target.to_owned()),
+        source: volume.cloned(),
+        typ: Some(MountType::VOLUME),
+        read_only: Some(read_only),
+        ..Mount::default()
+    }
+}
+
+fn variables(env: &BTreeMap<String, String>) -> Vec<String> {
+    env.iter().map(|(k, v)| format!("{k}={v}")).collect()
+}
+
+/// The container of the run's engine: one process that waits for fournil to start the engine next
+/// to it, on the runs' network, with its own environment, no privilege, a read-only root
+/// filesystem and bounded resources. Its state is in an anonymous volume of its own; with
+/// `tools`, a tools container goes with it, and takes most of the memory.
+#[must_use]
+pub fn engine(
+    run: &RunId,
+    config: &ContainersConfig,
+    env: &BTreeMap<String, String>,
+    tools: bool,
+) -> ContainerCreateBody {
+    let [files, relay] = volumes(&name(&config.instance, run));
+    let mut mounts = vec![
+        mount(ROOT, Some(&files), false),
+        mount(ENGINE_ROOT, None, false),
+    ];
+    if tools {
+        // Docker fills an empty volume with what the image holds there.
+        mounts.push(mount(TOOLS, Some(&relay), true));
+    }
+    let memory = if tools {
+        config.memory.min(runner_container::ENGINE_MEMORY)
+    } else {
+        config.memory
+    };
+    ContainerCreateBody {
+        image: Some(config.image.clone()),
+        cmd: Some(runner_container::engine_command(config.deadline)),
+        env: Some(variables(env)),
+        ..confined(run, config, config.network.clone(), memory, mounts)
+    }
+}
+
+/// The container where the agent's commands run, from the tools image: as confined as the
+/// engine's, whose network it shares and whose processes and variables it does not see.
+#[must_use]
+pub fn tools(
     run: &RunId,
     config: &ContainersConfig,
     env: &BTreeMap<String, String>,
 ) -> ContainerCreateBody {
-    let user = format!("{0}:{0}", paths::USER);
-    let memory = i64::try_from(config.memory).unwrap_or(i64::MAX);
+    let engine = name(&config.instance, run);
+    let [files, relay] = volumes(&engine);
+    // An empty volume takes the owner of the directory it is mounted on, and what the image holds
+    // there: neither is for a repository's image to decide.
+    let untouched = |mount: Mount| Mount {
+        volume_options: Some(MountVolumeOptions {
+            no_copy: Some(true),
+            ..MountVolumeOptions::default()
+        }),
+        ..mount
+    };
+    let mounts = vec![
+        untouched(mount(ROOT, Some(&files), false)),
+        untouched(mount(TOOLS, Some(&relay), true)),
+    ];
+    let network = format!("container:{engine}");
     ContainerCreateBody {
-        image: Some(config.image.clone()),
-        // The engine runs in execs fournil starts; this keeps the container up meanwhile, and
-        // ends it at the deadline, should fournil lose track of the run: the kernel kills every
-        // process of the container with its first. As that first process, `sleep` outlives
-        // `kill -1`, which stops everything else.
-        cmd: Some(vec![
-            "sleep".to_owned(),
-            config.deadline.as_secs().to_string(),
-        ]),
+        image: Some(config.tools_image.clone()),
+        cmd: Some(runner_container::tools_command(config.deadline)),
+        env: Some(variables(env)),
+        ..confined(run, config, network, config.memory, mounts)
+    }
+}
+
+/// What every container of a run is, whatever runs in it.
+fn confined(
+    run: &RunId,
+    config: &ContainersConfig,
+    network: String,
+    memory: u64,
+    mounts: Vec<Mount>,
+) -> ContainerCreateBody {
+    let user = format!("{0}:{0}", paths::USER);
+    let memory = i64::try_from(memory).unwrap_or(i64::MAX);
+    ContainerCreateBody {
+        // The first process ends at the deadline, should fournil lose track of the run: the kernel
+        // kills every process of the container with it.
         entrypoint: Some(Vec::new()),
         user: Some(user),
         working_dir: Some(ROOT.to_owned()),
-        env: Some(env.iter().map(|(k, v)| format!("{k}={v}")).collect()),
         labels: Some(labels(&config.instance, run)),
         network_disabled: Some(false),
         host_config: Some(HostConfig {
-            network_mode: Some(config.network.clone()),
+            network_mode: Some(network),
             privileged: Some(false),
             cap_drop: Some(vec!["ALL".to_owned()]),
             security_opt: Some(vec!["no-new-privileges".to_owned()]),
@@ -96,11 +192,7 @@ pub fn container(
                 typ: Some("none".to_owned()),
                 config: None,
             }),
-            mounts: Some(vec![Mount {
-                target: Some(ROOT.to_owned()),
-                typ: Some(MountType::VOLUME),
-                ..Mount::default()
-            }]),
+            mounts: Some(mounts),
             // A tmpfs counts against the container's memory.
             tmpfs: Some(HashMap::from([(
                 "/tmp".to_owned(),
@@ -119,11 +211,25 @@ mod tests {
     use super::*;
 
     fn config() -> ContainersConfig {
-        ContainersConfig::new("fournil", "fournil-runs", "fournil-run:test")
+        ContainersConfig::new(
+            "fournil",
+            "fournil-runs",
+            "fournil-run:test",
+            "fournil-tools:test",
+        )
     }
 
     fn run() -> RunId {
         RunId("0195f3e4-7b4a-7c2e-9d10-3a5b6c7d8e9f".into())
+    }
+
+    /// The engine's container and the tools container of a run.
+    fn both(config: &ContainersConfig) -> [ContainerCreateBody; 2] {
+        let env = BTreeMap::new();
+        [
+            engine(&run(), config, &env, true),
+            tools(&run(), config, &env),
+        ]
     }
 
     fn host(body: &ContainerCreateBody) -> &HostConfig {
@@ -132,49 +238,79 @@ mod tests {
 
     #[test]
     fn runs_unprivileged_on_a_read_only_root_filesystem() {
-        let body = container(&run(), &config(), &BTreeMap::new());
+        let bodies = both(&config());
 
-        let host = host(&body);
-        assert_eq!(body.user.as_deref(), Some("65532:65532"));
-        assert_eq!(host.privileged, Some(false));
-        assert_eq!(host.readonly_rootfs, Some(true));
-        assert_eq!(host.cap_drop.as_deref(), Some(&["ALL".to_owned()][..]));
-        assert_eq!(
-            host.security_opt.as_deref(),
-            Some(&["no-new-privileges".to_owned()][..])
-        );
+        for body in &bodies {
+            let host = host(body);
+            assert_eq!(body.user.as_deref(), Some("65532:65532"));
+            assert_eq!(host.privileged, Some(false));
+            assert_eq!(host.readonly_rootfs, Some(true));
+            assert_eq!(host.cap_drop.as_deref(), Some(&["ALL".to_owned()][..]));
+            assert_eq!(
+                host.security_opt.as_deref(),
+                Some(&["no-new-privileges".to_owned()][..])
+            );
+        }
     }
 
     #[test]
     fn mounts_nothing_of_the_host() {
-        let body = container(&run(), &config(), &BTreeMap::new());
+        let bodies = both(&config());
 
-        let host = host(&body);
-        assert_eq!(host.binds, None);
-        assert_eq!(host.devices, None);
-        let mounts = host.mounts.as_ref().unwrap();
-        assert!(
+        for body in &bodies {
+            let host = host(body);
+            assert_eq!(host.binds, None);
+            assert_eq!(host.devices, None);
+            let mounts = host.mounts.as_ref().unwrap();
+            assert!(
+                mounts.iter().all(|m| m.typ == Some(MountType::VOLUME)),
+                "{mounts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn shares_the_run_s_files_with_its_tools_and_not_the_engine_s() {
+        let [engine, tools] = both(&config());
+
+        let mounted = |body: &ContainerCreateBody| -> Vec<_> {
+            let mounts = host(body).mounts.clone().unwrap();
             mounts
-                .iter()
-                .all(|m| m.typ == Some(MountType::VOLUME) && m.source.is_none()),
-            "{mounts:?}"
-        );
+                .into_iter()
+                .map(|m| (m.target.unwrap(), m.source, m.read_only.unwrap()))
+                .collect()
+        };
+        let name = name("fournil", &run());
+        let files = ("/fournil".to_owned(), Some(format!("{name}-files")), false);
+        let relay = (TOOLS.to_owned(), Some(format!("{name}-relay")), true);
+        let own = ("/fournil-engine".to_owned(), None, false);
+        assert_eq!(mounted(&engine), [files.clone(), own, relay.clone()]);
+        assert_eq!(mounted(&tools), [files, relay]);
     }
 
     #[test]
     fn writes_no_log_on_the_host() {
-        let body = container(&run(), &config(), &BTreeMap::new());
+        let bodies = both(&config());
 
-        let log = host(&body).log_config.as_ref().unwrap();
-        assert_eq!(log.typ.as_deref(), Some("none"));
+        for body in &bodies {
+            let log = host(body).log_config.as_ref().unwrap();
+            assert_eq!(log.typ.as_deref(), Some("none"));
+        }
     }
 
     #[test]
     fn sits_on_the_runs_network_alone() {
-        let body = container(&run(), &config(), &BTreeMap::new());
+        let [engine, tools] = both(&config());
 
-        assert_eq!(host(&body).network_mode.as_deref(), Some("fournil-runs"));
-        assert_eq!(body.networking_config, None);
+        assert_eq!(host(&engine).network_mode.as_deref(), Some("fournil-runs"));
+        assert_eq!(
+            host(&tools).network_mode.as_deref(),
+            Some("container:fournil-run-0195f3e4-7b4a-7c2e-9d10-3a5b6c7d8e9f")
+        );
+        assert_eq!(
+            (engine.networking_config, tools.networking_config),
+            (None, None)
+        );
     }
 
     #[test]
@@ -187,19 +323,28 @@ mod tests {
             ..config()
         };
 
-        let body = container(&run(), &config, &BTreeMap::new());
+        let [engine, tools] = both(&config);
 
-        let host = host(&body);
-        assert_eq!(
-            (
-                host.memory,
-                host.memory_swap,
-                host.nano_cpus,
-                host.pids_limit
-            ),
-            (Some(2 << 30), Some(2 << 30), Some(1_500_000_000), Some(512))
-        );
-        assert_eq!(body.cmd.unwrap(), ["sleep", "7200"]);
+        for (body, memory) in [(engine, 1 << 30), (tools, 2 << 30)] {
+            let host = host(&body);
+            assert_eq!(
+                (
+                    host.memory,
+                    host.memory_swap,
+                    host.nano_cpus,
+                    host.pids_limit
+                ),
+                (Some(memory), Some(memory), Some(1_500_000_000), Some(512))
+            );
+            assert_eq!(body.cmd.unwrap().last().unwrap(), "7200");
+        }
+    }
+
+    #[test]
+    fn gives_an_engine_without_tools_all_the_memory() {
+        let body = engine(&run(), &config(), &BTreeMap::new(), false);
+
+        assert_eq!(host(&body).memory, Some(4 << 30));
     }
 
     #[test]
@@ -209,28 +354,32 @@ mod tests {
             ..config()
         };
 
-        let body = container(&run(), &config, &BTreeMap::new());
+        let bodies = both(&config);
 
-        assert_eq!(host(&body).runtime.as_deref(), Some("runsc"));
+        for body in &bodies {
+            assert_eq!(host(body).runtime.as_deref(), Some("runsc"));
+        }
     }
 
     #[test]
     fn carries_the_labels_of_its_instance_and_its_run() {
-        let body = container(&run(), &config(), &BTreeMap::new());
+        let bodies = both(&config());
 
-        let labels = body.labels.unwrap();
-        assert_eq!(labels["fournil.therealm.tech/instance"], "fournil");
-        assert_eq!(
-            labels["fournil.therealm.tech/run"],
-            "0195f3e4-7b4a-7c2e-9d10-3a5b6c7d8e9f"
-        );
+        for body in bodies {
+            let labels = body.labels.unwrap();
+            assert_eq!(labels["fournil.therealm.tech/instance"], "fournil");
+            assert_eq!(
+                labels["fournil.therealm.tech/run"],
+                "0195f3e4-7b4a-7c2e-9d10-3a5b6c7d8e9f"
+            );
+        }
     }
 
     #[test]
     fn takes_the_run_s_environment() {
         let env = BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), "sk-ant".to_owned())]);
 
-        let body = container(&run(), &config(), &env);
+        let body = engine(&run(), &config(), &env, true);
 
         assert_eq!(body.env.unwrap(), ["ANTHROPIC_API_KEY=sk-ant"]);
     }

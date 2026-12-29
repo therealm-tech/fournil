@@ -4,24 +4,27 @@
 pub mod container;
 mod exec;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bollard::Docker;
+use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{
-    CreateContainerOptionsBuilder, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
+    CreateContainerOptionsBuilder, ListContainersOptionsBuilder, ListVolumesOptionsBuilder,
+    RemoveContainerOptionsBuilder, RemoveVolumeOptions,
 };
 use domain::ports::engine::Invocation;
 use domain::ports::{PortError, PortResult};
 use domain::run::{RunDirs, RunId};
+use jiff::Timestamp;
 use runner_container::exec::{ExecError, LONG, Shell};
 use runner_container::place::{NO_INPUT, strings};
-use runner_container::{ContainerPlace, ContainerProcess};
-use runner_local::host::{Host, Layout};
-use runner_local::{Env, Git, HostRunner};
+use runner_container::{ContainerPlace, ContainerProcess, Shells, Variables};
+use runner_local::host::{Host, Layout, PrepareError, RunEnv};
+use runner_local::{Git, HostRunner};
 use tokio::net::TcpListener;
 use tokio::task::AbortHandle;
 use tracing::{debug, info, warn};
@@ -43,8 +46,10 @@ pub struct ContainersConfig {
     pub instance: String,
     /// The network of the run containers, which the operator filters.
     pub network: String,
-    /// The image with the engine and the tools every run needs.
+    /// The image with the engine.
     pub image: String,
+    /// The image the agents' commands run in.
+    pub tools_image: String,
     /// The OCI runtime of the run containers, a sandboxing one such as gVisor's `runsc`.
     pub runtime: Option<String>,
     /// The most memory a run container may use, its `/tmp` included, in bytes.
@@ -66,11 +71,13 @@ impl ContainersConfig {
         instance: impl Into<String>,
         network: impl Into<String>,
         image: impl Into<String>,
+        tools_image: impl Into<String>,
     ) -> Self {
         Self {
             instance: instance.into(),
             network: network.into(),
             image: image.into(),
+            tools_image: tools_image.into(),
             runtime: None,
             memory: 4 << 30,
             nano_cpus: 2_000_000_000,
@@ -103,6 +110,8 @@ pub enum ContainersError {
     Leaking { network: String, reached: String },
     #[error("the run container {container} did not start: {reason}")]
     NotStarted { container: String, reason: String },
+    #[error("the tools container of the image {image} did not start: {reason}")]
+    ToolsNotStarted { image: String, reason: String },
     #[error("cannot check the run container {container}: {source}")]
     Check {
         container: String,
@@ -114,6 +123,15 @@ pub enum ContainersError {
 impl From<ContainersError> for PortError {
     fn from(error: ContainersError) -> Self {
         Self::Other(Box::new(error))
+    }
+}
+
+impl From<ContainersError> for PrepareError {
+    fn from(error: ContainersError) -> Self {
+        match error {
+            ContainersError::ToolsNotStarted { .. } => Self::ToolsUnavailable(error.to_string()),
+            _ => Self::Host(error.into()),
+        }
     }
 }
 
@@ -262,29 +280,48 @@ fn gone(removed: Result<(), bollard::errors::Error>) -> Result<(), bollard::erro
     }
 }
 
+/// Removes the containers of the run whose engine's container is `name`, and their volumes: the
+/// tools container first, which lives in the network of the other.
 async fn remove(docker: &Docker, name: &str) -> Result<(), bollard::errors::Error> {
     let options = RemoveContainerOptionsBuilder::default()
         .force(true)
         .v(true)
         .build();
-    gone(docker.remove_container(name, Some(options)).await)
+    for container in [&container::tools_name(name), name] {
+        gone(
+            docker
+                .remove_container(container, Some(options.clone()))
+                .await,
+        )?;
+    }
+    for volume in container::volumes(name) {
+        let removed = docker
+            .remove_volume(&volume, None::<RemoveVolumeOptions>)
+            .await;
+        match removed {
+            Err(error) if not_found(&error) => {}
+            other => other?,
+        }
+    }
+    Ok(())
 }
 
-/// Removes the container; tries again for a minute when the API fails.
+/// Removes the run's containers; tries again for a minute when the API fails, or while one being
+/// removed still holds a volume.
 async fn remove_retrying(docker: &Docker, name: &str) {
     for attempt in 0..REMOVE_ATTEMPTS {
         match remove(docker, name).await {
             Ok(()) => {
-                debug!(name, "run container removed");
+                debug!(name, "run containers removed");
                 return;
             }
-            Err(error) => warn!(%error, name, attempt, "cannot remove the run container"),
+            Err(error) => warn!(%error, name, attempt, "cannot remove the run's containers"),
         }
         tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
     }
 }
 
-/// Removes a run's container and its volume: when told to, or when dropped first.
+/// Removes a run's containers and their volumes: when told to, or when dropped first.
 pub struct Removal {
     docker: Docker,
     name: String,
@@ -317,7 +354,7 @@ impl Drop for Removal {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move { remove_retrying(&docker, &name).await });
         } else {
-            warn!(container = %self.name, "cannot remove the run container");
+            warn!(container = %self.name, "cannot remove the run's containers");
         }
     }
 }
@@ -395,6 +432,7 @@ impl Containers {
         // bollard never negotiates by itself: an engine older than its version answers 400.
         let docker = docker.negotiate_version().await?;
         check_image(&docker, &config.image).await?;
+        check_image(&docker, &config.tools_image).await?;
         let mut hosts = gateways(&docker, &config.network).await?;
         hosts.extend(host_addresses());
         hosts.sort();
@@ -425,8 +463,9 @@ impl Containers {
     /// configuration forbids, or has an IPv6 address.
     async fn check_isolation(&self) -> Result<(), ContainersError> {
         let (probe, probe_removal) =
-            Box::pin(self.start(&checking("check"), BTreeMap::new())).await?;
-        let (peer, peer_removal) = Box::pin(self.start(&checking("peer"), BTreeMap::new())).await?;
+            Box::pin(self.start_engine(&checking("check"), &Variables::default())).await?;
+        let (peer, peer_removal) =
+            Box::pin(self.start_engine(&checking("peer"), &Variables::default())).await?;
         let check = |shell: &Shell<DockerExec>| {
             let container = shell.container().to_owned();
             move |source| ContainersError::Check { container, source }
@@ -476,58 +515,99 @@ impl Containers {
             })
     }
 
-    /// Creates the run's container with `env` and starts it. The guard returned removes it, as
-    /// does dropping it.
-    async fn start(
+    /// Creates the engine's container of the run and starts it, with the volumes it shares with a
+    /// tools container when `variables` has some for one. The guard returned removes whatever the
+    /// run has, as does dropping it.
+    async fn start_engine(
         &self,
         run: &RunId,
-        env: BTreeMap<String, String>,
+        variables: &Variables,
     ) -> Result<(Shell<DockerExec>, Removal), ContainersError> {
         let name = container::name(&self.config.instance, run);
-        let options = CreateContainerOptionsBuilder::default().name(&name).build();
-        let created = self
-            .docker
-            .create_container(Some(options), container::container(run, &self.config, &env))
-            .await?;
-        // By its id: a container of the same name that was there before is not this run's.
-        let removal = Removal::new(self.docker.clone(), created.id);
-        self.docker.start_container(&name, None).await?;
-        let state = self
-            .docker
-            .inspect_container(&name, None)
-            .await?
-            .state
-            .unwrap_or_default();
-        if state.running != Some(true) {
-            return Err(ContainersError::NotStarted {
-                container: name,
-                reason: state.error.unwrap_or_else(|| "not running".to_owned()),
-            });
+        let tools = variables.tools.is_some();
+        // What a run of the same id left is not this one's.
+        remove(&self.docker, &name).await?;
+        let removal = Removal::new(self.docker.clone(), name.clone());
+        for volume in container::volumes(&name) {
+            let request = container::volume(&volume, &self.config.instance, run);
+            self.docker.create_volume(request).await?;
         }
+        let body = container::engine(run, &self.config, &variables.engine, tools);
+        self.start(&name, body)
+            .await?
+            .map_err(|reason| ContainersError::NotStarted {
+                container: name.clone(),
+                reason,
+            })?;
         debug!(container = %name, "run container started");
-        Ok((
-            Shell::new(DockerExec::new(self.docker.clone(), name)),
-            removal,
-        ))
+        let shell = Shell::new(DockerExec::new(self.docker.clone(), name));
+        Ok((shell, removal))
     }
 
-    /// Starts the run's container as [`Self::start`] does, once it reaches nothing it must
-    /// not: the network's firewall can be lost while fournil runs, with the engine or the host
-    /// firewall restarted.
+    /// Creates the container `name` and starts it; says why it does not run, if it does not.
+    async fn start(
+        &self,
+        name: &str,
+        body: ContainerCreateBody,
+    ) -> Result<Result<(), String>, bollard::errors::Error> {
+        let options = CreateContainerOptionsBuilder::default().name(name).build();
+        self.docker.create_container(Some(options), body).await?;
+        self.docker.start_container(name, None).await?;
+        let inspected = self.docker.inspect_container(name, None).await?;
+        let state = inspected.state.unwrap_or_default();
+        Ok(if state.running == Some(true) {
+            Ok(())
+        } else {
+            Err(state.error.unwrap_or_else(|| "not running".to_owned()))
+        })
+    }
+
+    /// Starts the run's containers, once the engine's reaches nothing it must not: the network's
+    /// firewall can be lost while fournil runs, with the engine or the host firewall restarted.
+    /// The tools container, in the same network namespace, reaches what the engine's does.
     async fn start_isolated(
         &self,
         run: &RunId,
-        env: BTreeMap<String, String>,
-    ) -> Result<(Shell<DockerExec>, Removal), ContainersError> {
-        let (shell, removal) = Box::pin(self.start(run, env)).await?;
-        let unreached = runner_container::unreached(&shell, IPV6, &self.targets(None))
+        variables: Variables,
+    ) -> Result<(Shells<DockerExec>, Removal), ContainersError> {
+        let (engine, removal) = Box::pin(self.start_engine(run, &variables)).await?;
+        let unreached = runner_container::unreached(&engine, IPV6, &self.targets(None))
             .await
             .map_err(|source| ContainersError::Check {
-                container: shell.container().to_owned(),
+                container: engine.container().to_owned(),
                 source,
             })?;
         unreached.map_err(|reached| self.leaking(reached))?;
-        Ok((shell, removal))
+        let tools = match &variables.tools {
+            Some(env) => Some(self.start_tools(run, env).await?),
+            None => None,
+        };
+        Ok((Shells { engine, tools }, removal))
+    }
+
+    async fn start_tools(
+        &self,
+        run: &RunId,
+        env: &BTreeMap<String, String>,
+    ) -> Result<Shell<DockerExec>, ContainersError> {
+        let name = container::tools_name(&container::name(&self.config.instance, run));
+        let image = &self.config.tools_image;
+        let body = container::tools(run, &self.config, env);
+        // The engine refuses to create or start a container for a fault of its image: the image is
+        // missing, or cannot run the relay.
+        let started = self
+            .start(&name, body)
+            .await
+            .unwrap_or_else(|error| match error {
+                bollard::errors::Error::DockerResponseServerError { message, .. } => Err(message),
+                error => Err(error.to_string()),
+            });
+        started.map_err(|reason| ContainersError::ToolsNotStarted {
+            image: image.clone(),
+            reason,
+        })?;
+        debug!(container = %name, image, "tools container started");
+        Ok(Shell::new(DockerExec::new(self.docker.clone(), name)))
     }
 }
 
@@ -543,13 +623,11 @@ impl Host for Containers {
         git: &Git,
         layout: &Layout,
         invocation: Invocation,
-        env: Env,
-    ) -> PortResult<DockerPlace> {
+        env: RunEnv,
+    ) -> Result<DockerPlace, PrepareError> {
         let name = container::name(&self.config.instance, &layout.run);
-        let start = |env| Box::pin(self.start_isolated(&layout.run, env));
-        runner_container::prepare(&name, git, layout, invocation, env, start)
-            .await
-            .map_err(|e| PortError::Other(Box::new(e)))
+        let start = |variables| Box::pin(self.start_isolated(&layout.run, variables));
+        runner_container::prepare(&name, git, layout, invocation, env, start).await
     }
 
     async fn places(&self) -> PortResult<Vec<RunId>> {
@@ -558,12 +636,25 @@ impl Host for Containers {
             .filters(&container::filters(&self.config.instance))
             .build();
         let listed = self.docker.list_containers(Some(options)).await;
+        // The volumes of a run outlive its containers when these end at their deadline.
+        let options = ListVolumesOptionsBuilder::default()
+            .filters(&container::filters(&self.config.instance))
+            .build();
+        let volumes = self.docker.list_volumes(Some(options)).await;
         let now = SystemTime::now();
-        Ok(listed
-            .map_err(ContainersError::from)?
-            .into_iter()
+        let containers = listed.map_err(ContainersError::from)?.into_iter();
+        let volumes = volumes.map_err(ContainersError::from)?.volumes;
+        let runs: BTreeSet<_> = containers
             .filter_map(|c| run_of(&c.labels?, c.created.unwrap_or_default(), now))
-            .collect())
+            .chain(volumes.into_iter().flatten().filter_map(|volume| {
+                let created = volume
+                    .created_at
+                    .and_then(|at| at.parse::<Timestamp>().ok());
+                let created = created.map_or(0, Timestamp::as_second);
+                run_of(&volume.labels, created, now)
+            }))
+            .collect();
+        Ok(runs.into_iter().collect())
     }
 
     async fn discard(&self, run: &RunId) -> PortResult<()> {

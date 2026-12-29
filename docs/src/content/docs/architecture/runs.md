@@ -118,6 +118,12 @@ its model, tools and thinking level, the resumed run sets itself: `--model`, `--
 `--thinking medium`, pi's default, unless the model's name carries a level. Every run is given its
 session directory (`--session-dir`), since pi obeys the `sessionDir` of a branch's
 `.pi/settings.json` even when told not to trust the branch.
+
+pi reads its context files from the directory it runs in, the checkout's root, and from the
+directories above it, never from those below: in each, the first of `AGENTS.override.md`,
+`AGENTS.md`, `AGENTS.MD`, `CLAUDE.md` and `CLAUDE.MD`. The default
+[sensitive paths](/reference/configuration/#sensitive_paths) hold all five at any depth, since an
+agent can read one of a subdirectory with its tools.
 `PI_OFFLINE` keeps pi from calling pi.dev. The message goes on standard input; the role's instructions go through
 `--append-system-prompt`, and end with the JSON schema of the role's outcome. pi has no
 schema-constrained output: the agent ends with a last message holding its outcome as a JSON object

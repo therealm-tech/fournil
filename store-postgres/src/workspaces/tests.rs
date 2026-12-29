@@ -471,3 +471,44 @@ async fn keeps_the_files_guarded_in_a_workspace_from_before_the_lists(pool: PgPo
     assert!(paths.contains(&".github/workflows/**".to_owned()));
     assert!(paths.contains(&"**/CLAUDE.md".to_owned()));
 }
+
+#[sqlx::test(migrations = false)]
+async fn guards_every_context_file_where_a_workspace_guarded_one(pool: PgPool) {
+    const BEFORE_CONTEXT_FILES: i64 = 20_270_121_000_000;
+    let (guarding, unguarding) = (Uuid::now_v7(), Uuid::now_v7());
+    crate::MIGRATOR
+        .run_to(BEFORE_CONTEXT_FILES, &pool)
+        .await
+        .unwrap();
+    for (id, slug, paths) in [
+        (guarding, "acme", ["**/CLAUDE.md", "**/AGENTS.MD"]),
+        (unguarding, "globex", ["mise.toml", "infra/**"]),
+    ] {
+        sqlx::query(
+            "INSERT INTO workspaces (id, slug, display_name, sensitive_paths) \
+             VALUES ($1, $2, $2, $3)",
+        )
+        .bind(id)
+        .bind(slug)
+        .bind(paths.map(String::from).to_vec())
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    crate::MIGRATOR.run(&pool).await.unwrap();
+
+    let workspaces = Workspaces::new(pool);
+    let guarded = workspaces.sensitive_paths(guarding).await.unwrap();
+    assert_eq!(
+        guarded.unwrap(),
+        [
+            "**/CLAUDE.md",
+            "**/AGENTS.MD",
+            "**/AGENTS.override.md",
+            "**/CLAUDE.MD"
+        ]
+    );
+    let left = workspaces.sensitive_paths(unguarding).await.unwrap();
+    assert_eq!(left.unwrap(), ["mise.toml", "infra/**"]);
+}

@@ -1,5 +1,5 @@
 # The configuration of the `stack` profile of docker-compose.yaml, at the root of the repository.
-# Change the super admin's email if you like: it signs in with the password FOURNIL_SUPER_ADMIN_PASSWORD holds.
+# Change the super admin's email if you like: it signs in with `fournil-local`, or the password FOURNIL_SUPER_ADMIN_PASSWORD holds.
 state_dir = "/var/lib/fournil"
 
 # Every component connects as its own role, through the socket, with no password: the roles are no

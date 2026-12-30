@@ -55,12 +55,17 @@ From a clone of the repository:
 docker compose --profile stack up --build --detach
 ```
 
-On Linux, `DOCKER_GID` names the group of the engine's socket; Docker Desktop's and OrbStack's
-belong to root, the default. The web UI listens on `http://localhost:8080`, to the machine alone:
-sign in as `admin@example.com`, the email the configuration names, with the password
-`fournil-local`. `FOURNIL_SUPER_ADMIN_PASSWORD`, 12 characters or more, exported or written in
-`.env` at the root of the clone, which git ignores, replaces it once the UI's container is
-recreated, and signs out every session of the super admin:
+On Linux, the profile needs Docker Engine 28 or later, which keeps the UI's port from the local
+network, and `DOCKER_GID` names the group of the engine's socket; Docker Desktop's and OrbStack's
+belong to root, the default. The web UI listens on `http://localhost:8080`: sign in as
+`admin@example.com`, the email the configuration names, with the password `fournil-local`.
+
+Every program of the machine and every container of its engine reach the UI, and sign in with that
+password too: set another before giving Fournil a forge token or a model key.
+`FOURNIL_SUPER_ADMIN_PASSWORD`, 12 characters or more, written in `.env` at the root of the clone,
+which git ignores, replaces it once the UI's container is recreated, and signs out every session of
+the super admin. Exported instead, it has to be at every `up` that recreates the UI, or
+`fournil-local` comes back. `docker compose config` prints it.
 
 ```sh
 docker compose --profile stack up --detach --force-recreate --no-deps ui

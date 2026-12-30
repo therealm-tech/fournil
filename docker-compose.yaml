@@ -363,8 +363,8 @@ volumes:
   controller-state:
   runner-state:
 
-# A Compose secret takes no default, a config does. The UI's port listens on the machine alone, and
-# FOURNIL_SUPER_ADMIN_PASSWORD, exported or in .env, replaces the default.
+# A Compose secret takes no default, a config does. Every program of the machine and every container
+# of its engine reach the UI: FOURNIL_SUPER_ADMIN_PASSWORD, in .env, replaces the default.
 configs:
   super-admin-password:
     content: ${FOURNIL_SUPER_ADMIN_PASSWORD:-fournil-local}

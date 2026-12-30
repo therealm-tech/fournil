@@ -312,8 +312,8 @@ services:
 
   ui:
     <<: *fournil
-    # Compose copies a secret drawn from the environment into the container, which a read-only one
-    # refuses. Its user can write in /var/lib/fournil alone.
+    # Compose copies a config written inline into the container, which a read-only one refuses. Its
+    # user can write in /var/lib/fournil alone.
     read_only: false
     command:
       - ui
@@ -332,8 +332,9 @@ services:
         target: /run/keys/model-credentials-public
         volume:
           subpath: model-credentials-public
-    secrets:
+    configs:
       - source: super-admin-password
+        target: /run/secrets/super-admin-password
         uid: "65532"
         mode: 0400
     depends_on:
@@ -362,8 +363,8 @@ volumes:
   controller-state:
   runner-state:
 
-# Compose refuses to start the UI without it, and the UI refuses it empty: put it in .env, which git
-# ignores, or export it.
-secrets:
+# A Compose secret takes no default, a config does. Every program of the machine and every container
+# of its engine reach the UI: FOURNIL_SUPER_ADMIN_PASSWORD, in .env, replaces the default.
+configs:
   super-admin-password:
-    environment: FOURNIL_SUPER_ADMIN_PASSWORD
+    content: ${FOURNIL_SUPER_ADMIN_PASSWORD:-fournil-local}

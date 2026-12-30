@@ -49,19 +49,18 @@ also makes it fit for trying Fournil alone:
 - its runs' firewall uses the same chains as this mode's: an engine that runs an instance of this
   mode cannot run the profile beside it.
 
-The super admin's password, 12 characters or more, comes from `FOURNIL_SUPER_ADMIN_PASSWORD`,
-exported or written in `.env` at the root of the clone, which git ignores. From a clone of the
-repository:
+From a clone of the repository:
 
 ```sh
-echo "FOURNIL_SUPER_ADMIN_PASSWORD=$(openssl rand -base64 18)" > .env
 docker compose --profile stack up --build --detach
 ```
 
 On Linux, `DOCKER_GID` names the group of the engine's socket; Docker Desktop's and OrbStack's
-belong to root, the default. The web UI listens on `http://localhost:8080`: sign in as
-`admin@example.com`, the email the configuration names, with that password. Another value takes
-over once the UI's container is recreated, and signs out every session of the super admin:
+belong to root, the default. The web UI listens on `http://localhost:8080`, to the machine alone:
+sign in as `admin@example.com`, the email the configuration names, with the password
+`fournil-local`. `FOURNIL_SUPER_ADMIN_PASSWORD`, 12 characters or more, exported or written in
+`.env` at the root of the clone, which git ignores, replaces it once the UI's container is
+recreated, and signs out every session of the super admin:
 
 ```sh
 docker compose --profile stack up --detach --force-recreate --no-deps ui

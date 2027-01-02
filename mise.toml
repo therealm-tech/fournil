@@ -4,7 +4,7 @@ min_version = "2026.12.3"
 "aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
 cargo-nextest = "0.9.154"
 "github:groupbees/pollen" = "0.8.0"
-hadolint = "2.18.0"
+hadolint = "2.20.0"
 # The disposable cluster the Kubernetes runner's tests run against.
 k3d = "5.9.0"
 kubectl = "1.38.0"
@@ -26,7 +26,7 @@ shellcheck = "0.12.0"
 task = "3.55.0"
 trivy = "0.77.0"
 uv = "0.14.0"
-zizmor = "1.33.1"
+zizmor = "1.34.0"
 
 [settings]
 lockfile = true

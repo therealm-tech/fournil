@@ -868,7 +868,7 @@ name = "domain"
 version = "0.0.0"
 dependencies = [
  "humantime-serde",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "mockall",
  "schemars",
  "serde",
@@ -1094,7 +1094,7 @@ dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
  "domain",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "jsonwebtoken",
  "pem",
  "reqwest",
@@ -1111,7 +1111,7 @@ name = "forge-gitlab"
 version = "0.0.0"
 dependencies = [
  "domain",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "mockall",
  "reqwest",
  "serde",
@@ -1143,7 +1143,7 @@ dependencies = [
  "forge-gitlab",
  "futures-util",
  "gateway",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "mcp",
  "mockall",
  "nix",
@@ -1287,7 +1287,7 @@ dependencies = [
  "clap",
  "domain",
  "futures-util",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "rand",
  "reqwest",
  "serde",
@@ -1619,9 +1619,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-util"
-version = "0.1.22"
+version = "0.1.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a"
+checksum = "3ed6bc133d1596e01ed1c7cffec4c4e3cf6de9ff0e22bd3e805c89977614a2a7"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1824,12 +1824,12 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+checksum = "a0555a5f2ac759c253a55f129e234c771e6fc23d9c904f4ac86b58a6628f1318"
 dependencies = [
- "jiff-core 1.1.1",
- "jiff-static 1.1.1",
+ "jiff-core 1.1.2",
+ "jiff-static 1.2.0",
  "jiff-tzdb-platform",
  "log",
  "portable-atomic",
@@ -1849,9 +1849,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.1"
+version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+checksum = "5696afae4d60b0c721d361e00360451209d2319fcf23867ad0563e6931f04726"
 dependencies = [
  "log",
 ]
@@ -1870,11 +1870,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+checksum = "d9a9558b2642928ea592329a003faa905f360fd458e4abf7d5e9b801c67d300b"
 dependencies = [
- "jiff-core 1.1.1",
+ "jiff-core 1.1.2",
  "proc-macro2",
  "quote",
  "syn 3.0.12",
@@ -2076,7 +2076,7 @@ dependencies = [
  "tokio-tungstenite",
  "tokio-util",
  "tower",
- "tower-http 0.7.1",
+ "tower-http",
  "tracing",
 ]
 
@@ -2758,7 +2758,7 @@ name = "publisher"
 version = "0.0.0"
 dependencies = [
  "domain",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "mockall",
  "tempfile",
  "thiserror",
@@ -2773,7 +2773,7 @@ version = "0.0.0"
 dependencies = [
  "domain",
  "futures-util",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "mockall",
  "tokio",
  "tracing",
@@ -2947,9 +2947,9 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "reqwest"
-version = "0.13.5"
+version = "0.13.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
+checksum = "0e0653e9e1f72c9407e6ce9b60f1b71b1a8a1d73ad6ba82a8060205ac785ebe6"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -2980,7 +2980,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "tower",
- "tower-http 0.6.11",
+ "tower-http",
  "tower-service",
  "url",
  "wasm-bindgen",
@@ -3025,7 +3025,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "indexmap",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "libc",
  "pastey",
  "percent-encoding",
@@ -3084,7 +3084,7 @@ dependencies = [
  "bollard",
  "domain",
  "futures-util",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "nix",
  "runner-container",
  "runner-local",
@@ -3121,7 +3121,7 @@ name = "runner-local"
 version = "0.0.0"
 dependencies = [
  "domain",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "nix",
  "serde",
  "serde_json",
@@ -3264,7 +3264,7 @@ version = "0.0.0"
 dependencies = [
  "domain",
  "futures-util",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "mockall",
  "reviewer",
  "serde_json",
@@ -3415,9 +3415,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.157"
+version = "1.0.158"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+checksum = "32677bed4724cf5acfc0a6e253be59bdf934239bd35e0e5f7c67966db69bf39a"
 dependencies = [
  "itoa",
  "memchr",
@@ -3820,7 +3820,7 @@ dependencies = [
  "domain",
  "hkdf",
  "hpke",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "nix",
  "pem",
  "postgres-protocol",
@@ -3955,18 +3955,18 @@ checksum = "8f50febec83f5ee1df3015341d8bd429f2d1cc62bcba7ea2076759d315084683"
 
 [[package]]
 name = "thiserror"
-version = "2.0.27"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
+checksum = "9e8694ddce8283bcba300341399ee0ec1700ca7765170f9b03f85e5ec829a35c"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.27"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
+checksum = "dfb610aeb9fc84e5366be6490386efb0ea1525a3a194ddb143c6b2bfe6478a79"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4173,24 +4173,6 @@ dependencies = [
 
 [[package]]
 name = "tower-http"
-version = "0.6.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
-dependencies = [
- "bitflags",
- "bytes",
- "futures-util",
- "http",
- "http-body",
- "pin-project-lite",
- "tower",
- "tower-layer",
- "tower-service",
- "url",
-]
-
-[[package]]
-name = "tower-http"
 version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "08a05a66a4fdd61cbbe0a1d755ffe0ca6aba159dd4820936a0ff8a8278245b9c"
@@ -4198,6 +4180,7 @@ dependencies = [
  "base64 0.22.1",
  "bitflags",
  "bytes",
+ "futures-util",
  "http",
  "http-body",
  "mime",
@@ -4207,6 +4190,7 @@ dependencies = [
  "tower-layer",
  "tower-service",
  "tracing",
+ "url",
 ]
 
 [[package]]
@@ -4343,7 +4327,7 @@ dependencies = [
  "forge-gitlab",
  "hkdf",
  "hmac",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "mockall",
  "notifier-webhook",
  "rand",
@@ -4361,7 +4345,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tower",
- "tower-http 0.7.1",
+ "tower-http",
  "tracing",
  "tracing-core",
  "tracing-subscriber",
@@ -4467,9 +4451,9 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "uuid"
-version = "1.30.0"
+version = "1.30.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
+checksum = "d565c3f46bc4b62bdbff868a5e8625e36af4ec6e6f1d95e4a0a224166335fdb7"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",

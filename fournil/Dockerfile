@@ -2,7 +2,7 @@
 # from: the binary with its web UI, and the git and pi it calls. Built from the repository's
 # root, whose mise.toml and mise.lock pin rust, node and pi.
 
-FROM jdxcode/mise:2026.12.21@sha256:8eef8038d0896623077a810dd6bfd9cf8056a7534f672d5569565f6ab3d3d9da AS mise
+FROM jdxcode/mise:2027.1.1@sha256:6b37bbea1a9a63e9df99abb98b419190e7efcef27355d559b4183edc2be1e009 AS mise
 
 FROM debian:13.8-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS toolchain
 
